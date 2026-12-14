@@ -36,17 +36,17 @@ bundle exec exe/klim ui
 
 The optional Web UI listens on `http://127.0.0.1:4567`. On first run, Klim seeds a read-only sample job (`sample-local-audit`) and 4 reusable prompts in your user data directory.
 
-## Key Features
+## Key features
 
-- **Headless CLI (`klim`):** Manage jobs, linear job chains, reusable prompts, headless agents, run history, reports, and schedules without opening a browser (`run`, `status`, `doctor`, `jobs`, `chains`, `prompts`, `agents`, `history`, `reports`, `schedule`, `ui`, `completion`, `--json`, `--dry-run`).
-- **Linear Job Chains & `klim-handoff`:** Chain existing jobs sequentially (e.g., Audit → 2nd Opinion → Action Plan) across different agents with deterministic structured JSON handoff (` ```json klim-handoff `), isolated per-run artifact storage (`chains/<id>/runs/<run_id>/`), `best_effort` or `strict` validation, early stop (`continue: false`), and optional chain-level cron scheduling.
-- **Dynamic shell completions:** `klim completion <bash|zsh|fish|pwsh>` with live completion of configured job IDs, saved prompt IDs, and agents.
-- **Multi-agent headless execution & isolated worktree writes:** Supports `agy`, `claude`, `codex`, `opencode`, `gemini`, and `custom` CLIs. Default `source_type: "prompt"` runs directly in Ruby without requiring Bash; `inline` and `file` script modes remain supported. Jobs default to `workspace_mode: "read_only"` and optionally support `workspace_mode: "worktree_write"` (runs in an ephemeral `klim/<job>/<ts>` Git worktree branch, commits changes locally without ever pushing, appends a `Worktree Summary` diff stat to the report, and removes the temporary worktree directory).
-- **User-level multi-platform scheduler:** Linux user `crontab`, macOS `~/Library/LaunchAgents` (`launchd`), and Windows Task Scheduler (`schtasks.exe`).
-- **Optional local Web UI (`klim ui`):** Sinatra + Puma dashboard on `127.0.0.1:4567` with EN/TR localization (`KLIM_LANG=en|tr` or topbar switcher), AI Draft autofill across Jobs/Chains/Prompts/Scripts, Job Chains (`/chains`), Reports Archive (`/reports`) with follow-up links, System Diagnostics (`/system`), Prompt & Script libraries, live running indicator, filterable & paginated history, sanitized Markdown/raw/`stderr` report viewer, and log viewer.
-- **Safety & concurrency:** Per-job non-blocking `flock` (`skipped_locked`), process-group timeout termination (`timeout`), shell-free `Open3` argument-array execution, atomic JSON writes, and `File.realpath` report path guards.
+- **Headless CLI (`klim`).** Manage jobs, linear job chains, reusable prompts, headless agents, run history, reports, and schedules without a browser (`run`, `status`, `doctor`, `jobs`, `chains`, `prompts`, `agents`, `history`, `reports`, `schedule`, `ui`, `completion`, `--json`, `--dry-run`).
+- **Linear job chains and `klim-handoff`.** Chain existing jobs sequentially across the same or different agents (for example, an audit followed by a second opinion and an action plan). Each step writes structured JSON (` ```json klim-handoff `) to `chains/<id>/runs/<run_id>/`, supports `best_effort` or `strict` validation, stops early on `continue: false`, and accepts optional chain-level cron scheduling.
+- **Dynamic shell completions.** Run `klim completion <bash|zsh|fish|pwsh>` for live completion of configured job IDs, saved prompt IDs, and agents.
+- **Multi-agent execution and isolated worktree writes.** Supports `agy`, `claude`, `codex`, `opencode`, `gemini`, and `custom` CLIs. Default `source_type: "prompt"` runs directly in Ruby without Bash; `inline` and `file` script modes remain supported. Jobs default to `workspace_mode: "read_only"`. Setting `workspace_mode: "worktree_write"` runs the agent in an ephemeral `klim/<job>/<ts>` Git worktree branch, commits changes locally without pushing, appends a `Worktree Summary` diff stat to the report, and removes the temporary worktree directory.
+- **User-level multi-platform scheduler.** Installs schedules in Linux user `crontab`, macOS `~/Library/LaunchAgents` (`launchd`), or Windows Task Scheduler (`schtasks.exe`).
+- **Optional local Web UI (`klim ui`).** Sinatra + Puma dashboard on `127.0.0.1:4567` with EN/TR localization (`KLIM_LANG=en|tr` or topbar switcher). Includes AI Draft autofill for jobs, chains, prompts, and scripts, Job Chains (`/chains`), Reports Archive (`/reports`) with follow-up links, System Diagnostics (`/system`), prompt and script libraries, a live running indicator, filterable paginated history, sanitized Markdown/raw/`stderr` report viewing, and a log viewer.
+- **Safety and concurrency.** Enforces per-job non-blocking `flock` (`skipped_locked`), process-group timeout termination (`timeout`), shell-free `Open3` argument-array execution, atomic JSON writes, and `File.realpath` report path guards.
 
-## Shell Completion
+## Shell completion
 
 ```bash
 # Bash
@@ -59,7 +59,7 @@ klim completion fish | source
 klim completion pwsh | Out-String | Invoke-Expression
 ```
 
-## Agent Skills (`skills.sh`)
+## Agent skills (`skills.sh`)
 
 Install Klim's [agentskills.io](https://agentskills.io) skills so coding agents (Claude Code, OpenCode, Codex, Cursor, Antigravity, etc.) can operate `klim` headlessly:
 

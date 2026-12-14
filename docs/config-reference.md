@@ -1,8 +1,8 @@
-# Configuration Reference
+# Configuration reference
 
 English | [Türkçe](config-reference.tr.md)
 
-## Environment Variables
+## Environment variables
 
 Klim reads standard OS environment variables directly (no `.env` auto-loading, so running `klim` inside another repository never leaks that repository's `.env` file).
 
@@ -28,7 +28,7 @@ $env:KLIM_DATA_DIR = "$env:LOCALAPPDATA\klim"
 | `AUDIT_DEFAULT_AGENT_BIN` (alias: `AUDIT_DEFAULT_AGY_BIN`) | Provider default | Default agent CLI binary or path. |
 | `AUDIT_DRY_RUN` | `0` | When `1`, generates a safe dry-run report without invoking external AI CLIs. |
 
-## Script Environment Variables (`inline` & `file` modes)
+## Script environment variables (`inline` and `file` modes)
 
 When executing a job with `source_type: "inline"` or `"file"`, `Runner` sets `cwd` to `repo_dir` and passes these environment variables (not needed for default `source_type: "prompt"` jobs):
 
@@ -50,7 +50,7 @@ When executing a job with `source_type: "inline"` or `"file"`, `Runner` sets `cw
 - On Linux/macOS: runs directly if executable, otherwise via `/bin/bash <script>`.
 - On Windows: `.ps1` runs via `pwsh -NoProfile -File <script>`, `.bat`/`.cmd` via `cmd.exe /c <script>`, and `.sh` via `bash <script>`.
 
-## Data Directory Layout
+## Data directory layout
 
 | Path | Contents |
 |---|---|

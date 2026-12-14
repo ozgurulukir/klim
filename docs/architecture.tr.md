@@ -24,7 +24,7 @@ Klim, headless bir çekirdek (`lib/audit_manager/`) ve isteğe bağlı Sinatra +
 |---|---|---|---|
 | `prompt` *(varsayılan, önerilen)* | Yok (`script_path: null`) | Standart agent görevleri. Klim Git bağlamını toplar ve seçili agent'ı doğrudan Ruby ile çağırır. | Linux, macOS, Windows (Bash gerekmez) |
 | `inline` | `<data_dir>/scripts/<job_id>.sh` | Yalnızca tek bir işe özgü ön/son işlem, koşullu kontrol veya özel sarmalayıcı akış gerektiğinde. | POSIX doğrudan; Windows'ta `PATH` içindeki `bash` ile |
-| `file` | Mevcut herhangi bir betik yolu | Birden fazla işte paylaşılan veya bir repoda/kütüphanede tutulan betikler (`.sh`, `.ps1`, `.bat`, `.cmd`). | Linux/macOS (`.sh`), Windows (`.ps1` → `pwsh`, `.bat`/`.cmd` → `cmd.exe`, `.sh` → `bash`) |
+| `file` | Mevcut herhangi bir betik yolu | Birden fazla işte paylaşılan veya bir repoda/kütüphanede tutulan betikler (`.sh`, `.ps1`, `.bat`, `.cmd`). | Linux/macOS (`.sh`), Windows (`.ps1` için `pwsh`, `.bat`/`.cmd` için `cmd.exe`, `.sh` için `bash`) |
 
 **Betik kontratı (`inline` ve `file`):**
 - Çalışma dizini (`cwd`) olarak hedef `repo_dir` kullanılır.

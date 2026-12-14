@@ -81,7 +81,7 @@ klim reports my-repo-audit --path
 
 ### Chain jobs linearly with structured `klim-handoff`
 
-Link existing jobs sequentially across the same or different agents (e.g., `agy` audit → `opencode` 2nd opinion):
+Link existing jobs sequentially across the same or different agents (for example, an `agy` audit followed by an `opencode` second opinion):
 
 ```bash
 # Create a linear chain (handoff: best_effort [default] or strict)

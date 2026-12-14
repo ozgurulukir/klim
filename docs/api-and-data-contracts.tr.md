@@ -18,10 +18,10 @@ Global seçenek: `--lang <en|tr>` (veya `KLIM_LANG=en|tr`). Varsayılan dil kano
 | `klim agents` | Desteklenen headless agent'ları ve yerel kurulum durumlarını listele | `--json` |
 | `klim history` | Koşum geçmişini incele | `--job`, `--status`, `--limit`, `--json` |
 | `klim reports [JOB_ID]` | Son rapor içeriğini yazdır veya rapor yollarını listele | `--path` |
-| `klim schedule <action>` (alias: `cron`) | Kullanıcı seviyesi zamanlayıcı yönetimi (`preview`, `install`, `remove`, `status`) | — |
+| `klim schedule <action>` (alias: `cron`) | Kullanıcı seviyesi zamanlayıcı yönetimi (`preview`, `install`, `remove`, `status`) | Yok |
 | `klim ui` | İsteğe bağlı yerel Web UI'yi başlat | `--host`, `--port` |
 | `klim completion <shell>` | Kabuk tamamlama betiğini yazdır | `bash`, `zsh`, `fish`, `pwsh` |
-| `klim version` | Sürümü yazdır | — |
+| `klim version` | Sürümü yazdır | Yok |
 
 ### Çıkış Kodları
 

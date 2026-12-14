@@ -17,27 +17,27 @@ Yerel Git ve kod depolarında headless coding agent CLI'ları (`agy`, `claude`, 
 ## Hızlı kurulum ve başlatma
 
 ```bash
-# Yerel geliştirme
+# RubyGems üzerinden kurulum
+gem install klim
+klim doctor
+klim --help
+
+# Veya kaynaktan çalıştırma
 bundle install
 bundle exec ruby test/audit_manager_test.rb
-bundle exec bin/klim status
-bundle exec bin/klim ui
-
-# Ruby gem olarak derleme ve kurulum
-gem build klim.gemspec
-gem install ./klim-0.1.0.gem
-klim --help
+bundle exec exe/klim status
+bundle exec exe/klim ui
 ```
 
 Dashboard `http://127.0.0.1:4567` adresinde açılır (varsayılan dil İngilizce `en`; topbar'daki `EN / TR` seçicisi veya `KLIM_LANG=tr` ile Türkçe açılır). İlk çalıştırmada kullanıcı veri dizininde salt-okunur örnek iş (`sample-local-audit`, `source_type: "prompt"`) ve 4 yeniden kullanılabilir prompt otomatik oluşturulur.
 
 ## Temel özellikler
 
-- **Headless CLI ve shell completion (`bin/klim`):** Web arayüzü olmadan tüm iş, zincir, prompt, agent, geçmiş, rapor ve zamanlayıcı yönetimi (`klim run`, `jobs`, `chains`, `prompts`, `agents`, `status`, `history`, `reports`, `cron`, `--json`, `--dry-run`) ile `bash`, `zsh`, `fish` ve `pwsh` (PowerShell) için dinamik tab tamamlama (`klim completion <shell>`).
-- **Lineer İş Zincirleri (`klim chains` & `klim-handoff`):** Mevcut işleri sıralı olarak bağlayarak (örn. Denetim → 2. Görüş → Aksiyon Planı) farklı agent'lar arasında yapılandırılmış `klim-handoff` JSON çıktısı aktarır; her koşum için izole `chains/<id>/runs/<run_id>/step-NN-<job_id>/{input.json, handoff.json}` kaydı tutar, `best_effort`/`strict` doğrulama, `continue: false` ile erken durdurma ve zincir bazlı zamanlama destekler.
-- **Headless çalıştırıcı (`bin/runner.rb`) & izole `worktree_write`:** İş bazlı `flock` kilidi (`skipped_locked`), süreç grubu tabanlı `timeout_sec` sonlandırması (`timeout`), argüman dizisiyle shell'siz çalıştırma, varsayılan `read_only` modu ve opsiyonel `worktree_write` (izole `klim/<job>/<ts>` Git worktree branch'inde değişiklik + yerel commit + rapor `Worktree Summary` + geçici klasör temizliği, asla push yok), tarihli `.md` raporları, `latest-<job_id>.md` ve `.err.log`.
-- **Yerel dashboard (`bin/ui.rb`):** Sinatra + Puma tabanlı `127.0.0.1` arayüzü; çoklu headless agent seçimi, İş/Zincir/Prompt/Betik formlarında yerel agent ile **AI Taslak (Otomatik Doldurma)**, İş Zincirleri (`/chains`), Rapor Arşivi (`/reports`) ve rapor içi takip işi/zinciri bağlantıları, Sistem Tanılama (`/system`), Prompt & Betik Kütüphaneleri, canlı çalışıyor göstergesi, filtrelenebilir/sayfalı koşum geçmişi, güvenli HTML/`?view=raw`/`stderr` rapor görüntüleme, kullanıcı zamanlayıcı yönetimi (`/cron`) ve log görüntüleme (`/logs`).
-- **Çoklu platform zamanlayıcı (`klim schedule` / `klim cron` / `/cron`):** Yalnızca kullanıcı seviyesinde çalışır: Linux'ta user `crontab`, macOS'ta `~/Library/LaunchAgents` (`launchd`), Windows'ta `schtasks.exe` (Task Scheduler).
+- **Headless CLI ve shell completion (`klim`).** Web arayüzü olmadan iş, zincir, prompt, agent, geçmiş, rapor ve zamanlayıcı yönetimi sağlar (`klim run`, `jobs`, `chains`, `prompts`, `agents`, `status`, `history`, `reports`, `schedule`, `--json`, `--dry-run`). `klim completion <shell>` ile `bash`, `zsh`, `fish` ve `pwsh` için dinamik tab tamamlama üretir.
+- **Lineer iş zincirleri (`klim chains` ve `klim-handoff`).** Mevcut işleri sıralı olarak bağlar (örneğin Denetim, ardından 2. Görüş ve Aksiyon Planı). Farklı agent'lar arasında yapılandırılmış `klim-handoff` JSON çıktısı aktarır, her koşumu `chains/<id>/runs/<run_id>/step-NN-<job_id>/` altında saklar, `best_effort`/`strict` doğrulama, `continue: false` ile erken durdurma ve zincir bazlı zamanlama destekler.
+- **Headless çalıştırıcı ve izole `worktree_write`.** İş bazlı `flock` kilidi (`skipped_locked`), süreç grubu tabanlı `timeout_sec` sonlandırması (`timeout`) ve shell'siz `Open3` argüman dizisi çalıştırması uygular. Varsayılan mod `read_only` olup opsiyonel `worktree_write` modu değişiklikleri izole `klim/<job>/<ts>` Git worktree dalında yerelde commit eder, rapora `Worktree Summary` ekler ve geçici klasörü temizler (asla push yapmaz).
+- **Yerel dashboard (`klim ui`).** Sinatra + Puma tabanlı `127.0.0.1:4567` arayüzü sunar. İş/Zincir/Prompt/Betik formlarında yerel agent ile AI Taslak otomatik doldurma, İş Zincirleri (`/chains`), Rapor Arşivi (`/reports`) ve takip işi/zinciri bağlantıları, Sistem Tanılama (`/system`), Prompt ve Betik kütüphaneleri, filtrelenebilir/sayfalı geçmiş, güvenli HTML/`?view=raw`/`stderr` rapor görüntüleyici, zamanlayıcı yönetimi (`/cron`) ve log görüntüleyici içerir.
+- **Çoklu platform zamanlayıcı (`klim schedule` / `klim cron`).** Yalnızca kullanıcı seviyesinde çalışır: Linux'ta user `crontab`, macOS'ta `~/Library/LaunchAgents` (`launchd`), Windows'ta `schtasks.exe` (Task Scheduler).
 
 ## Agent Skills (`skills.sh`)
 

@@ -1,8 +1,8 @@
-# Getting Started
+# Getting started
 
 English | [Türkçe](getting-started.tr.md)
 
-This guide walks you from installing Klim to running your first headless job, inspecting reports, and enabling user-level scheduling.
+This guide covers installing Klim, running your first headless job, reading reports, and enabling user-level scheduling.
 
 ## 1. Install
 
@@ -19,7 +19,7 @@ bundle exec ruby test/audit_manager_test.rb
 bundle exec exe/klim doctor
 ```
 
-## 2. Check Available Headless Agents
+## 2. Check available headless agents
 
 ```bash
 klim agents
@@ -27,7 +27,7 @@ klim agents
 
 Supported providers: `agy`, `claude`, `codex`, `opencode`, `gemini`, and `custom`.
 
-## 3. Create and Run Your First Job (Headless)
+## 3. Create and run your first job (headless)
 
 ```bash
 klim jobs create \
@@ -47,7 +47,7 @@ klim run my-repo-audit
 klim reports my-repo-audit
 ```
 
-## 4. Enable User-Level Scheduling
+## 4. Enable user-level scheduling
 
 ```bash
 # Preview OS-native schedule (crontab on Linux, launchd on macOS, schtasks on Windows)
@@ -60,7 +60,7 @@ klim schedule install
 klim schedule status
 ```
 
-## 5. Optional Local Web UI
+## 5. Optional local Web UI
 
 ```bash
 klim ui

@@ -1,6 +1,6 @@
-# Security Policy
+# Security policy
 
-## Supported Versions
+## Supported versions
 
 Only the latest published release line receives security fixes.
 
@@ -9,7 +9,7 @@ Only the latest published release line receives security fixes.
 | `0.2.x` | Yes |
 | `< 0.2.0` | No |
 
-## Reporting a Vulnerability
+## Reporting a vulnerability
 
 Please **do not** open a public GitHub issue for security vulnerabilities.
 
@@ -18,7 +18,7 @@ Instead, report vulnerabilities privately through **GitHub Private Vulnerability
 1. Go to `https://github.com/ozgurulukir/klim/security/advisories/new`.
 2. Include a clear description of the issue, affected version, OS/Ruby environment, and minimal steps to reproduce.
 
-## Security Model & Boundaries
+## Security model and boundaries
 
 - **Local loopback UI:** `klim ui` binds to `127.0.0.1:4567` by default and does not include authentication. Do not expose it directly to untrusted networks.
 - **User-level scope:** Klim operates solely within the current user's data directory and user-level schedulers (`crontab`, `~/Library/LaunchAgents`, `schtasks.exe`).

@@ -2,7 +2,7 @@
 
 Thank you for contributing to Klim! Contributions of bug reports, documentation improvements, tests, and pull requests are welcome.
 
-## Development Setup
+## Development setup
 
 Prerequisites:
 - Ruby `>= 3.1`
@@ -16,7 +16,7 @@ cd klim
 bundle install
 ```
 
-## Verification Checks
+## Verification checks
 
 Run the checks that match your change before opening a pull request:
 
@@ -36,7 +36,7 @@ shellcheck bin/setup_cron.sh bin/default_agent_runner.sh examples/sample_file_au
 gem build klim.gemspec
 ```
 
-## Coding & Architecture Conventions
+## Coding and architecture conventions
 
 - **User-level only:** Keep all runtime state under the platform user data directory (`Platform.default_data_dir`: XDG on Linux, `~/Library/Application Support/klim` on macOS, `%LOCALAPPDATA%\klim` on Windows). Never touch `/etc`, `/var/log`, or `/usr/local/bin`.
 - **Safe command execution:** Invoke external commands with `Open3` argument arrays rather than shell string interpolation.
@@ -44,7 +44,7 @@ gem build klim.gemspec
 - **Isolated tests:** Add or update Minitest cases in `test/audit_manager_test.rb` using `Dir.mktmpdir` and isolated `AUDIT_DATA_DIR` / `KLIM_DATA_DIR` paths.
 - **Canonical language:** Keep code, CLI commands/flags, `README.md`, `docs/*.md`, and `skills/` in English (`en`). Update Turkish counterparts (`locales/tr.yml`, `README.tr.md`, `docs/*.tr.md`) when user-facing text or docs change.
 
-## Pull Request Process
+## Pull request process
 
 1. Fork the repository and create a feature branch from `master`.
 2. Make focused commits describing what changed and why.

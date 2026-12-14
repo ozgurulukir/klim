@@ -1,10 +1,10 @@
-# API and Data Contracts
+# API and data contracts
 
 English | [Türkçe](api-and-data-contracts.tr.md)
 
 This document defines Klim's CLI commands, exit codes, HTTP endpoints, and file-based JSON/JSONL schemas.
 
-## CLI Commands
+## CLI commands
 
 Global option: `--lang <en|tr>` (or `KLIM_LANG=en|tr`). Default is canonical English (`en`).
 
@@ -19,18 +19,18 @@ Global option: `--lang <en|tr>` (or `KLIM_LANG=en|tr`). Default is canonical Eng
 | `klim agents` | List supported headless agents and local installation status | `--json` |
 | `klim history` | Inspect run history | `--job`, `--status`, `--limit`, `--json` |
 | `klim reports [JOB_ID]` | Print latest report content or list report paths | `--path` |
-| `klim schedule <action>` (alias: `cron`) | Manage user-level scheduler (`preview`, `install`, `remove`, `status`) | — |
+| `klim schedule <action>` (alias: `cron`) | Manage user-level scheduler (`preview`, `install`, `remove`, `status`) | None |
 | `klim ui` | Start optional local Web UI | `--host`, `--port` |
 | `klim completion <shell>` | Print shell completion script | `bash`, `zsh`, `fish`, `pwsh` |
-| `klim version` | Print version | — |
+| `klim version` | Print version | None |
 
-### Exit Codes
+### Exit codes
 
 - `0`: Command succeeded, or all executed jobs finished with `ok` / `skipped_locked`.
 - `1`: One or more jobs finished with `error` or `timeout`, or scheduler command failed.
 - `2`: Unknown command, invalid flags, unsupported shell, or `ValidationError`.
 
-## HTTP Endpoints (`klim ui`, default `http://127.0.0.1:4567`)
+## HTTP endpoints (`klim ui`, default `http://127.0.0.1:4567`)
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -53,7 +53,7 @@ Global option: `--lang <en|tr>` (or `KLIM_LANG=en|tr`). Default is canonical Eng
 | GET/POST | `/cron`, `/cron/install`, `/cron/remove` | User-level scheduler management |
 | GET/POST | `/logs`, `/logs/:key/clear` | Tail and clear `ui-spawn` / `cron` logs |
 
-## Data Schemas
+## Data schemas
 
 ### Job (`<data_dir>/jobs.json`)
 
@@ -86,7 +86,7 @@ One JSON object per line: `run_id`, `timestamp`, `job_id`, `job_name`, `repo_dir
 - `stop_on_error` (boolean, default `true`): Halt remaining steps on `error`/`timeout`/`skipped_locked`
 - `handoff_mode` (string, default `best_effort`): `best_effort` (fallback to report excerpt) or `strict` (fail step with `invalid_output` if valid `klim-handoff` JSON is missing)
 
-### Structured Handoff Envelope (` ```json klim-handoff `)
+### Structured handoff envelope (` ```json klim-handoff `)
 
 Agents running inside a chain append a fenced JSON block at the end of their Markdown report:
 

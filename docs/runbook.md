@@ -13,7 +13,7 @@ klim doctor --json
 
 It checks OS/platform, Ruby version, writable data directory, Git binary, native scheduler backend, and installed headless agents.
 
-## Managing User-Level Schedules
+## Managing user-level schedules
 
 Klim uses your OS's native user-level scheduler without root privileges:
 
