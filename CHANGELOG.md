@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.2.1] - 2026-12-14
+
+### Removed
+- Removed `.env.example` and the `dotenv` runtime dependency so running `klim` inside another repository never auto-loads that repository's `.env` file.
+
+### Changed
+- Updated configuration docs (`docs/config-reference.md` and `docs/config-reference.tr.md`) with Linux/macOS (`export`) and Windows PowerShell (`$env:`) environment variable examples.
+
 ## [0.2.0] - 2026-12-14
 
 ### Added

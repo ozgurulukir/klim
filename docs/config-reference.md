@@ -4,7 +4,19 @@ English | [Türkçe](config-reference.tr.md)
 
 ## Environment Variables
 
-`lib/audit_manager.rb` loads `.env` via `dotenv/load` when present.
+Klim reads standard OS environment variables directly (no `.env` auto-loading, so running `klim` inside another repository never leaks that repository's `.env` file).
+
+```bash
+# Linux / macOS (bash, zsh)
+export KLIM_LANG=en
+export KLIM_DATA_DIR="$HOME/.local/share/klim"
+```
+
+```powershell
+# Windows (PowerShell)
+$env:KLIM_LANG = "en"
+$env:KLIM_DATA_DIR = "$env:LOCALAPPDATA\klim"
+```
 
 | Variable | Default | Purpose |
 |---|---|---|

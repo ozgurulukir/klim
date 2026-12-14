@@ -1,6 +1,5 @@
 # frozen_string_literal: true
 
-require "dotenv/load"
 require_relative "audit_manager/version"
 require_relative "audit_manager/platform"
 require_relative "audit_manager/i18n"

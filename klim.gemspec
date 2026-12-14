@@ -42,7 +42,6 @@ Gem::Specification.new do |spec|
   spec.executables = ["klim"]
   spec.require_paths = ["lib"]
 
-  spec.add_dependency "dotenv", "~> 3.1"
   spec.add_dependency "kramdown", "~> 2.5"
   spec.add_dependency "kramdown-parser-gfm", "~> 1.1"
   spec.add_dependency "puma", "~> 6.6"

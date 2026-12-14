@@ -6,7 +6,19 @@ Bu belge, Klim'in okuduğu tüm ortam değişkenlerini, betiklere aktarılan de�
 
 ## Uygulama ortam değişkenleri
 
-`lib/audit_manager.rb` açılışta `dotenv/load` yükler; proje kökündeki `.env` dosyası otomatik okunur. Başlangıç şablonu [.env.example](../.env.example) dosyasındadır.
+Klim standart işletim sistemi ortam değişkenlerini doğrudan okur (`.env` otomatik yüklenmez; böylece başka bir projenin dizininde `klim` çalıştırıldığında o projenin `.env` dosyası sızmaz).
+
+```bash
+# Linux / macOS (bash, zsh)
+export KLIM_LANG=tr
+export KLIM_DATA_DIR="$HOME/.local/share/klim"
+```
+
+```powershell
+# Windows (PowerShell)
+$env:KLIM_LANG = "tr"
+$env:KLIM_DATA_DIR = "$env:LOCALAPPDATA\klim"
+```
 
 | Değişken | Varsayılan | Kaynak | Kullanım |
 |---|---|---|---|
