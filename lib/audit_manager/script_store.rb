@@ -75,10 +75,15 @@ module AuditManager
 
     def check_syntax(content)
       normalized = normalize_content(content)
+      bash_bin = AgentRegistry.resolve_binary("bash") || (File.executable?("/bin/bash") ? "/bin/bash" : nil)
+      unless bash_bin
+        return { ok: true, error: nil, skipped: true }
+      end
+
       Tempfile.create(["audit-syntax-", ".sh"]) do |tf|
         tf.write(normalized)
         tf.flush
-        _out, err, status = Open3.capture3("/bin/bash", "-n", tf.path)
+        _out, err, status = Open3.capture3(bash_bin, "-n", tf.path)
         if status.success?
           { ok: true, error: nil }
         else

@@ -133,12 +133,13 @@ module AuditManager
     def run_prompt_directly(job, env, repo_dir, agent_type, agent_bin, timeout_sec)
       git_info = GitInspector.inspect_repo(repo_dir)
       if ENV["AUDIT_DRY_RUN"] == "1"
+        commit_hash = git_info.dig("commit", "hash") || "N/A"
         body = <<~MD
           # Dry-Run Raporu (#{job["id"]})
 
           - **Depo:** `#{repo_dir}`
           - **Agent:** `#{agent_type}` (`#{agent_bin}`)
-          - **Commit:** `#{git_info["commit_hash"] || "N/A"}` (#{git_info["dirty_tree"] ? "kirli" : "temiz"})
+          - **Commit:** `#{commit_hash}` (#{git_info["dirty_tree"] ? "kirli" : "temiz"})
           - **Mod:** `AUDIT_DRY_RUN=1` (harici agent çağrılmadı)
         MD
         return [body, "", 0, "ok"]
@@ -161,13 +162,15 @@ module AuditManager
     end
 
     def build_contextual_prompt(prompt, repo_dir, git_info)
+      commit_hash = git_info.dig("commit", "hash") || "N/A"
+      commit_msg = git_info.dig("commit", "message").to_s
       <<~PROMPT
         #{prompt}
 
         ---
         Yerel Repo Baglami (salt-okunur):
         - Dizin: #{repo_dir}
-        - Commit: #{git_info["commit_hash"] || "N/A"} #{git_info["commit_message"]}
+        - Commit: #{commit_hash} #{commit_msg}
         - Calisma agaci: #{git_info["dirty_tree"] ? "kirli" : "temiz"}
       PROMPT
     end

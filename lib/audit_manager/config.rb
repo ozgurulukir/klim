@@ -79,24 +79,20 @@ module AuditManager
       return if File.exist?(jobs_file)
 
       default_job_id = "sample-local-audit"
-      script_path = File.join(scripts_dir, "#{default_job_id}.sh")
-      File.write(script_path, default_inline_script)
-      File.chmod(0o755, script_path)
-
       sample_jobs = [
         {
           "id" => default_job_id,
           "name" => "Örnek Yerel Depo Denetimi",
           "enabled" => true,
-          "repo_dir" => root_dir,
+          "repo_dir" => Dir.pwd,
           "agent_type" => default_agent_type,
           "agent_bin" => default_agent_bin,
           "agent_model" => "",
           "agent_args" => "",
           "agy_bin" => default_agent_bin,
           "audit_prompt" => default_audit_prompt,
-          "source_type" => "inline",
-          "script_path" => script_path,
+          "source_type" => "prompt",
+          "script_path" => nil,
           "timeout_sec" => DEFAULT_TIMEOUT_SEC,
           "report_dir" => reports_dir,
           "cron_expr" => DEFAULT_CRON_EXPR

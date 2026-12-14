@@ -40,13 +40,15 @@ class AuditManagerTest < Minitest::Test
     FileUtils.rm_rf(@tmp_dir)
   end
 
-  def test_bootstrap_creates_default_job_and_executable_script
+  def test_bootstrap_creates_default_prompt_job
     assert File.exist?(@config.jobs_file)
     store = AuditManager::JobStore.new(@config)
     jobs = store.all
     assert_equal 1, jobs.size
     assert_equal "sample-local-audit", jobs.first["id"]
-    assert File.executable?(jobs.first["script_path"])
+    assert_equal "prompt", jobs.first["source_type"]
+    assert_nil jobs.first["script_path"]
+    assert_equal Dir.pwd, jobs.first["repo_dir"]
   end
 
   def test_job_store_saves_inline_and_file_jobs_with_validation
@@ -318,10 +320,10 @@ class AuditManagerTest < Minitest::Test
   end
 
   def test_ui_script_library_crud_syntax_check_and_repo_inspector
-    # List scripts page
+    # List scripts page (empty initially because default job is prompt-only)
     get "/scripts"
     assert_equal 200, last_response.status
-    assert_includes last_response.body, "sample-local-audit.sh"
+    assert_includes last_response.body, "Betik Kütüphanesi"
 
     # Reject broken bash syntax on create
     post "/scripts", {
@@ -730,6 +732,22 @@ class AuditManagerTest < Minitest::Test
     assert_includes weekly_args, "WEEKLY"
     assert_includes weekly_args, "MON,TUE,WED,THU,FRI"
     assert_includes weekly_args, "09:00"
+  end
+
+  def test_doctor_command_and_bootstrap_prompt_defaults
+    @config.bootstrap!
+    sample = AuditManager::JobStore.new(@config).find("sample-local-audit")
+    assert_equal "prompt", sample["source_type"]
+    assert_nil sample["script_path"]
+    assert_equal Dir.pwd, sample["repo_dir"]
+
+    code, out, err = run_cli(["doctor", "--json"])
+    assert_equal 0, code, err
+    doc = JSON.parse(out)
+    assert_equal AuditManager::VERSION, doc["version"]
+    assert_equal true, doc["data_dir_writable"]
+    assert_includes %w[linux macos windows], doc["platform"]
+    assert_includes %w[crontab launchd task_scheduler], doc["scheduler_backend"]
   end
 
   private

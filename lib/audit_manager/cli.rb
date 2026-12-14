@@ -9,7 +9,7 @@ module AuditManager
     include CLICommands
 
     TOP_COMMANDS = %w[
-      run status jobs prompts agents history reports cron ui completion version help
+      run status doctor jobs prompts agents history reports cron schedule ui completion version help
     ].freeze
 
     def initialize(argv, config: nil, stdout: $stdout, stderr: $stderr)
@@ -30,6 +30,7 @@ module AuditManager
       case cmd
       when "run"                   then cmd_run(@argv)
       when "status"                then cmd_status(@argv)
+      when "doctor"                then cmd_doctor(@argv)
       when "jobs"                  then cmd_jobs(@argv)
       when "prompts"               then cmd_prompts(@argv)
       when "agents"                then cmd_agents(@argv)
@@ -128,6 +129,7 @@ module AuditManager
         Commands:
           run [JOB_ID]       Run a single job or all enabled jobs (--all, --dry-run, --json)
           status             Show summary metrics and data directory (--json)
+          doctor             Check OS, Ruby, data dir, git, scheduler, and agents (--json)
           jobs               Manage jobs (list, show, create, delete, enable, disable)
           prompts            Manage reusable prompts (list, show, create, delete)
           agents             List supported headless agents and local availability (--json)
@@ -140,7 +142,8 @@ module AuditManager
           help               Show this help
 
         Environment:
-          AUDIT_DATA_DIR     Override runtime data directory (default: ./data)
+          KLIM_DATA_DIR      Override runtime data directory (OS default: XDG / App Support / LocalAppData)
+          AUDIT_DATA_DIR     Legacy alias for KLIM_DATA_DIR
           AUDIT_DRY_RUN=1    Skip external agent invocation during runs
       HELP
       code

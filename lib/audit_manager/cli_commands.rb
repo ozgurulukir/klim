@@ -75,6 +75,50 @@ module AuditManager
       0
     end
 
+    def cmd_doctor(args)
+      json_mode = parse_json_flag(args, "Usage: klim doctor [--json]")
+      @config.ensure_directories!
+
+      sched = Scheduler.new(@config)
+      sched_bin =
+        case sched.backend
+        when :task_scheduler then "schtasks"
+        when :launchd        then "launchctl"
+        else "crontab"
+        end
+
+      agents = AgentRegistry.all_with_status
+      installed_agents = agents.select { |a| a["installed"] }.map { |a| a["id"] }
+
+      report = {
+        "version" => AuditManager::VERSION,
+        "ruby_version" => RUBY_VERSION,
+        "platform" => Platform.os.to_s,
+        "host_os" => RbConfig::CONFIG["host_os"],
+        "data_dir" => @config.data_dir,
+        "data_dir_writable" => File.writable?(@config.data_dir),
+        "git_path" => AgentRegistry.resolve_binary("git"),
+        "scheduler_backend" => sched.backend.to_s,
+        "scheduler_bin" => sched_bin,
+        "scheduler_available" => !AgentRegistry.resolve_binary(sched_bin).nil?,
+        "installed_agents" => installed_agents
+      }
+
+      if json_mode
+        @stdout.puts JSON.pretty_generate(report)
+      else
+        @stdout.puts "Klim Doctor (v#{report["version"]})"
+        @stdout.puts "  Platform:   #{report["platform"]} (#{report["host_os"]})"
+        @stdout.puts "  Ruby:       #{report["ruby_version"]}"
+        @stdout.puts "  Data dir:   #{report["data_dir"]} (writable: #{report["data_dir_writable"]})"
+        @stdout.puts "  Git:        #{report["git_path"] || "missing"}"
+        @stdout.puts "  Scheduler:  #{report["scheduler_backend"]} (#{sched_bin}: #{report["scheduler_available"] ? "ok" : "missing"})"
+        @stdout.puts "  Agents:     #{installed_agents.empty? ? "none found in PATH" : installed_agents.join(", ")}"
+      end
+
+      report["data_dir_writable"] ? 0 : 1
+    end
+
     def cmd_jobs(args)
       action = args.shift || "list"
       case action
@@ -405,8 +449,8 @@ module AuditManager
     end
 
     def cmd_ui(args)
-      host = ENV.fetch("AUDIT_UI_HOST", "127.0.0.1")
-      port = ENV.fetch("AUDIT_UI_PORT", "4567")
+      host = ENV["KLIM_UI_HOST"] || ENV.fetch("AUDIT_UI_HOST", "127.0.0.1")
+      port = ENV["KLIM_UI_PORT"] || ENV.fetch("AUDIT_UI_PORT", "4567")
       parser = OptionParser.new do |o|
         o.banner = "Usage: klim ui [--host HOST] [--port PORT]"
         o.on("--host HOST", "Bind address (default: 127.0.0.1)") { |v| host = v }
@@ -416,7 +460,14 @@ module AuditManager
 
       ui_script = File.join(@config.root_dir, "bin", "ui.rb")
       exec(
-        { "AUDIT_UI_HOST" => host, "AUDIT_UI_PORT" => port, "AUDIT_DATA_DIR" => @config.data_dir },
+        {
+          "KLIM_UI_HOST" => host,
+          "KLIM_UI_PORT" => port,
+          "AUDIT_UI_HOST" => host,
+          "AUDIT_UI_PORT" => port,
+          "KLIM_DATA_DIR" => @config.data_dir,
+          "AUDIT_DATA_DIR" => @config.data_dir
+        },
         RbConfig.ruby,
         ui_script
       )

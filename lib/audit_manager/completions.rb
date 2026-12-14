@@ -34,7 +34,7 @@ module AuditManager
           cmd="${COMP_WORDS[1]:-}"
           subcmd="${COMP_WORDS[2]:-}"
 
-          local top_cmds="run status jobs prompts agents history reports cron ui completion version help"
+          local top_cmds="run status doctor jobs prompts agents history reports cron schedule ui completion version help"
 
           if [[ ${COMP_CWORD} -eq 1 ]]; then
             COMPREPLY=( $(compgen -W "${top_cmds}" -- "${cur}") )
@@ -80,7 +80,7 @@ module AuditManager
                 COMPREPLY=( $(compgen -W "$(klim __complete jobs 2>/dev/null)" -- "${cur}") )
               fi
               ;;
-            status|agents)
+            status|doctor|agents)
               COMPREPLY=( $(compgen -W "--json -j" -- "${cur}") )
               ;;
             jobs)
@@ -119,7 +119,7 @@ module AuditManager
                 COMPREPLY=( $(compgen -W "$(klim __complete jobs 2>/dev/null)" -- "${cur}") )
               fi
               ;;
-            cron)
+            cron|schedule)
               COMPREPLY=( $(compgen -W "preview install remove status" -- "${cur}") )
               ;;
             ui)
@@ -164,6 +164,7 @@ module AuditManager
           commands=(
             'run:Run a single job or all enabled jobs'
             'status:Show summary metrics and data directory'
+            'doctor:Check OS, Ruby, data dir, git, scheduler, and agents'
             'jobs:Manage jobs (list, show, create, delete, enable, disable)'
             'prompts:Manage reusable prompts'
             'agents:List supported headless agents'
@@ -189,7 +190,7 @@ module AuditManager
                 '(-j --json)'{-j,--json}'[Emit JSON output]' \
                 '1:job:_klim_jobs'
               ;;
-            status|agents)
+            status|doctor|agents)
               _arguments '(-j --json)'{-j,--json}'[Emit JSON output]'
               ;;
             jobs)
@@ -261,7 +262,7 @@ module AuditManager
             reports)
               _arguments '--path[Print latest report path only]' '1:job:_klim_jobs'
               ;;
-            cron)
+            cron|schedule)
               local -a actions=(preview install remove status)
               _describe 'cron action' actions
               ;;
@@ -289,12 +290,14 @@ module AuditManager
         # Top-level commands
         complete -c klim -n "__fish_use_subcommand" -a "run" -d "Run a single job or all enabled jobs"
         complete -c klim -n "__fish_use_subcommand" -a "status" -d "Show summary metrics"
+        complete -c klim -n "__fish_use_subcommand" -a "doctor" -d "Check environment and dependencies"
         complete -c klim -n "__fish_use_subcommand" -a "jobs" -d "Manage jobs"
         complete -c klim -n "__fish_use_subcommand" -a "prompts" -d "Manage reusable prompts"
         complete -c klim -n "__fish_use_subcommand" -a "agents" -d "List supported headless agents"
         complete -c klim -n "__fish_use_subcommand" -a "history" -d "Inspect run history"
         complete -c klim -n "__fish_use_subcommand" -a "reports" -d "Show latest job report"
-        complete -c klim -n "__fish_use_subcommand" -a "cron" -d "Manage user-level crontab"
+        complete -c klim -n "__fish_use_subcommand" -a "cron" -d "Manage user-level scheduler"
+        complete -c klim -n "__fish_use_subcommand" -a "schedule" -d "Manage user-level scheduler"
         complete -c klim -n "__fish_use_subcommand" -a "ui" -d "Start optional local Web UI"
         complete -c klim -n "__fish_use_subcommand" -a "completion" -d "Print shell completion script"
         complete -c klim -n "__fish_use_subcommand" -a "version" -d "Print version"
@@ -306,8 +309,8 @@ module AuditManager
         complete -c klim -n "__fish_seen_subcommand_from run" -s j -l json -d "Emit JSON output"
         complete -c klim -n "__fish_seen_subcommand_from run" -a "(klim __complete jobs 2>/dev/null)"
 
-        # status & agents
-        complete -c klim -n "__fish_seen_subcommand_from status agents" -s j -l json -d "Emit JSON output"
+        # status, doctor & agents
+        complete -c klim -n "__fish_seen_subcommand_from status doctor agents" -s j -l json -d "Emit JSON output"
 
         # jobs
         complete -c klim -n "__fish_seen_subcommand_from jobs; and not __fish_seen_subcommand_from list show create delete enable disable" -a "list show create delete enable disable"
@@ -341,8 +344,8 @@ module AuditManager
         complete -c klim -n "__fish_seen_subcommand_from reports" -l path -d "Print latest report path only"
         complete -c klim -n "__fish_seen_subcommand_from reports" -a "(klim __complete jobs 2>/dev/null)"
 
-        # cron, ui, completion
-        complete -c klim -n "__fish_seen_subcommand_from cron" -a "preview install remove status"
+        # cron, schedule, ui, completion
+        complete -c klim -n "__fish_seen_subcommand_from cron schedule" -a "preview install remove status"
         complete -c klim -n "__fish_seen_subcommand_from ui" -l host -r -d "Bind address"
         complete -c klim -n "__fish_seen_subcommand_from ui" -l port -r -d "Listen port"
         complete -c klim -n "__fish_seen_subcommand_from completion" -a "bash zsh fish pwsh"
@@ -390,7 +393,7 @@ module AuditManager
 
             if ($null -eq $candidates) {
                 if ($cmd -eq '') {
-                    $candidates = @('run', 'status', 'jobs', 'prompts', 'agents', 'history', 'reports', 'cron', 'ui', 'completion', 'version', 'help')
+                    $candidates = @('run', 'status', 'doctor', 'jobs', 'prompts', 'agents', 'history', 'reports', 'cron', 'schedule', 'ui', 'completion', 'version', 'help')
                 } else {
                     $candidates = switch ($cmd) {
                         'run' {
@@ -398,6 +401,7 @@ module AuditManager
                             else { & $dynamic 'jobs' }
                         }
                         'status' { @('--json', '-j') }
+                        'doctor' { @('--json', '-j') }
                         'agents' { @('--json', '-j') }
                         'jobs' {
                             if ($subcmd -eq '') {
@@ -424,6 +428,7 @@ module AuditManager
                         'history'    { @('--job', '--status', '--limit', '--json', '-l', '-j') }
                         'reports'    { if ($wordToComplete -like '-*') { @('--path') } else { & $dynamic 'jobs' } }
                         'cron'       { @('preview', 'install', 'remove', 'status') }
+                        'schedule'   { @('preview', 'install', 'remove', 'status') }
                         'ui'         { @('--host', '--port') }
                         'completion' { @('bash', 'zsh', 'fish', 'pwsh') }
                         default      { @() }

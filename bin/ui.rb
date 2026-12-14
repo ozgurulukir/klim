@@ -12,8 +12,8 @@ module AuditManager
     set :root, File.expand_path("..", __dir__)
     set :views, File.join(settings.root, "views")
     set :public_folder, File.join(settings.root, "public")
-    set :bind, ENV.fetch("AUDIT_UI_HOST", "127.0.0.1")
-    set :port, Integer(ENV.fetch("AUDIT_UI_PORT", "4567"))
+    set :bind, ENV["KLIM_UI_HOST"] || ENV.fetch("AUDIT_UI_HOST", "127.0.0.1")
+    set :port, Integer(ENV["KLIM_UI_PORT"] || ENV.fetch("AUDIT_UI_PORT", "4567"))
     set :server, :puma
     set :protection, except: :json_csrf
 
@@ -152,7 +152,7 @@ module AuditManager
         spawn_log = File.join(config.logs_dir, "ui-spawn.log")
         config.ensure_directories!
 
-        env = { "AUDIT_DATA_DIR" => config.data_dir }
+        env = { "KLIM_DATA_DIR" => config.data_dir, "AUDIT_DATA_DIR" => config.data_dir }
         env["AUDIT_DRY_RUN"] = "1" if dry_run
 
         pid = Process.spawn(

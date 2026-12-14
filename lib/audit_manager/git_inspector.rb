@@ -79,10 +79,12 @@ module AuditManager
     end
 
     def self.default_discovery_roots
-      home = Dir.home
+      home = Platform.resolve_home
       candidates = [
         File.join(home, "Projects"),
         File.join(home, "projects"),
+        File.join(home, "Developer"),
+        File.join(home, "source", "repos"),
         File.join(home, "src"),
         File.join(home, "workspace"),
         File.join(home, "code")
