@@ -51,19 +51,20 @@ Source: `lib/audit_manager/config.rb`
 | `DEFAULT_TIMEOUT_SEC` | `300` | Yeni iş formunda varsayılan zaman aşımı (saniye). |
 | `DEFAULT_CRON_EXPR` | `0 2 * * *` | Boş bırakılan `cron_expr` alanının varsayılan zamanlaması. |
 
-## `data/` dizin düzeni
+## Kullanıcı veri dizini düzeni (`<data_dir>`)
 
-Tüm dosya yolları `AuditManager::Config` tarafından tek yerden tanımlanır ve ilk çalıştırmada oluşturulur:
+Tüm dosya yolları `AuditManager::Platform.default_data_dir` ve `AuditManager::Config` tarafından tek yerden tanımlanır ve ilk çalıştırmada oluşturulur:
 
 | Yol | Tür | İçerik |
 |---|---|---|
-| `data/jobs.json` | JSON dizisi | Kayıtlı tüm denetim işleri ([Job şeması](api-and-data-contracts.md#job)). |
-| `data/scripts/<job_id>.sh` | Çalıştırılabilir Bash (`0755`) | `source_type: "inline"` işlerin saklanan betikleri. |
-| `data/reports/audit-<job_id>-YYYYMMDD-HHMMSS.md` | Markdown | Tarihli denetim raporu. |
-| `data/reports/audit-<job_id>-YYYYMMDD-HHMMSS.err.log` | Düz metin | Betik `stderr` çıktısı (yalnızca boş değilse oluşturulur). |
-| `data/reports/latest-<job_id>.md` | Symlink | İlgili işin en son üretilen `.md` raporuna işaret eden bağlantı. |
-| `data/locks/<job_id>.lock` | Lock dosyası | İş bazlı `flock` (`LOCK_EX \| LOCK_NB`) çakışma kilidi. |
-| `data/locks/_jobs_store.lock` | Lock dosyası | `data/jobs.json` yazımlarını seri hale getiren kilit. |
-| `data/logs/ui-spawn.log` | Log dosyası | UI üzerinden `Process.spawn` ile tetiklenen koşumların stdout/stderr kaydı. |
-| `data/logs/cron.log` | Log dosyası | `bin/setup_cron.sh` tarafından kurulan cron satırlarının çıktı kaydı. |
-| `data/history.jsonl` | JSON Lines | Her koşum için tek satır [HistoryRecord](api-and-data-contracts.md#historyrecord). |
+| `<data_dir>/jobs.json` | JSON dizisi | Kayıtlı tüm işler ([Job şeması](api-and-data-contracts.tr.md#job)). |
+| `<data_dir>/prompts.json` | JSON dizisi | Yeniden kullanılabilir prompt kütüphanesi. |
+| `<data_dir>/scripts/<job_id>.sh` | Çalıştırılabilir Bash (`0755`) | `source_type: "inline"` işlerin saklanan betikleri. |
+| `<data_dir>/reports/audit-<job_id>-YYYYMMDD-HHMMSS.md` | Markdown | Tarihli rapor çıktısı. |
+| `<data_dir>/reports/audit-<job_id>-YYYYMMDD-HHMMSS.err.log` | Düz metin | `stderr` çıktısı (yalnızca boş değilse oluşturulur). |
+| `<data_dir>/reports/latest-<job_id>.md` | Symlink (Windows'ta kopya) | İlgili işin en son üretilen `.md` raporuna işaret eder. |
+| `<data_dir>/locks/<job_id>.lock` | Lock dosyası | İş bazlı `flock` (`LOCK_EX \| LOCK_NB`) çakışma kilidi. |
+| `<data_dir>/locks/_jobs_store.lock` | Lock dosyası | `jobs.json` yazımlarını seri hale getiren kilit. |
+| `<data_dir>/logs/ui-spawn.log` | Log dosyası | UI üzerinden `Process.spawn` ile tetiklenen koşumların stdout/stderr kaydı. |
+| `<data_dir>/logs/cron.log` | Log dosyası | Zamanlanmış görevlerin çıktı kaydı. |
+| `<data_dir>/history.jsonl` | JSON Lines | Her koşum için tek satır [HistoryRecord](api-and-data-contracts.tr.md#historyrecord). |

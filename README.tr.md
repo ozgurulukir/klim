@@ -29,7 +29,7 @@ gem install ./klim-0.1.0.gem
 klim --help
 ```
 
-Dashboard `http://127.0.0.1:4567` adresinde açılır. İlk çalıştırmada `data/jobs.json` ve salt-okunur örnek denetim işi (`sample-local-audit`) otomatik oluşturulur.
+Dashboard `http://127.0.0.1:4567` adresinde açılır (varsayılan dil İngilizce `en`; topbar'daki `EN / TR` seçicisi veya `KLIM_LANG=tr` ile Türkçe açılır). İlk çalıştırmada kullanıcı veri dizininde salt-okunur örnek iş (`sample-local-audit`, `source_type: "prompt"`) ve 4 yeniden kullanılabilir prompt otomatik oluşturulur.
 
 ## Temel özellikler
 
