@@ -1477,6 +1477,46 @@ class AuditManagerTest < Minitest::Test
     assert_nil timed[:exit_code]
   end
 
+  def test_platform_gated_scripts_powershell_and_windows_rubyw
+    assert_equal ".ps1", @config.default_script_ext(windows: true)
+    assert_equal ".sh", @config.default_script_ext(windows: false)
+    assert @config.default_runner_script_path(windows: true).end_with?("default_agent_runner.ps1")
+    assert File.file?(@config.default_runner_script_path(windows: true))
+    assert_includes @config.default_inline_script(windows: true), "$ErrorActionPreference"
+    assert_includes @config.default_inline_script(windows: false), "#!/usr/bin/env bash"
+
+    script_store = AuditManager::ScriptStore.new(@config)
+    win_tpl = script_store.templates(windows: true)
+    posix_tpl = script_store.templates(windows: false)
+    assert_includes win_tpl["agy_readonly"], "$ErrorActionPreference"
+    assert_includes win_tpl["quick_git_summary"], "Write-Output"
+    assert_includes posix_tpl["quick_git_summary"], "#!/usr/bin/env bash"
+
+    runner = AuditManager::Runner.new(config: @config)
+    win_ps_cmd = runner.send(:resolve_script_command, "C:/klim/scripts/audit.ps1", windows: true)
+    assert_includes win_ps_cmd, "-NoProfile"
+    assert_includes win_ps_cmd, "-NonInteractive"
+    assert_includes win_ps_cmd, "-ExecutionPolicy"
+    assert_includes win_ps_cmd, "Bypass"
+    assert_includes win_ps_cmd, "-WindowStyle"
+    assert_includes win_ps_cmd, "Hidden"
+    assert_equal ["-File", "C:/klim/scripts/audit.ps1"], win_ps_cmd.last(2)
+
+    assert_equal ["cmd.exe", "/c", "C:/klim/scripts/run.cmd"], runner.send(:resolve_script_command, "C:/klim/scripts/run.cmd", windows: true)
+    assert_equal ["pwsh", "-NoProfile", "-NonInteractive", "-File", "/tmp/audit.ps1"], runner.send(:resolve_script_command, "/tmp/audit.ps1", windows: false)
+
+    scheduler = AuditManager::Scheduler.new(@config)
+    Dir.mktmpdir do |fake_bin|
+      ruby_exe = File.join(fake_bin, "ruby.exe")
+      rubyw_exe = File.join(fake_bin, "rubyw.exe")
+      File.write(ruby_exe, "")
+      assert_equal ruby_exe, scheduler.send(:resolve_windows_ruby_bin, ruby_exe)
+
+      File.write(rubyw_exe, "")
+      assert_equal rubyw_exe, scheduler.send(:resolve_windows_ruby_bin, ruby_exe)
+    end
+  end
+
   private
 
   def run_cli(argv)

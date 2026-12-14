@@ -34,7 +34,7 @@ module AuditManager
 
     def script_path_for(job_id)
       validate_job_id!(job_id)
-      File.join(@config.scripts_dir, "#{job_id}.sh")
+      File.join(@config.scripts_dir, "#{job_id}#{@config.default_script_ext}")
     end
 
     def read_inline_script(job_id)

@@ -15,8 +15,9 @@ module AuditManager
     end
 
     def all
-      Dir.glob(File.join(@config.scripts_dir, "*.sh")).sort.map do |path|
-        name = File.basename(path, ".sh")
+      Dir.glob(File.join(@config.scripts_dir, "*.{sh,ps1}")).sort.map do |path|
+        ext = File.extname(path)
+        name = File.basename(path, ext)
         stat = File.stat(path)
         {
           "name" => name,
@@ -30,7 +31,7 @@ module AuditManager
     end
 
     def find(name)
-      path = safe_path_for(name)
+      path = existing_or_default_path_for(name)
       return nil unless File.file?(path)
 
       {
@@ -44,16 +45,16 @@ module AuditManager
     def save(name, content, creating: false)
       validate_name!(name)
       body = normalize_content(content)
-      raise ValidationError, "Cannot save script because content is empty. To fix, write a bash script." if body.strip.empty?
+      raise ValidationError, "Cannot save script because content is empty. To fix, write a script body." if body.strip.empty?
 
-      path = safe_path_for(name)
+      path = existing_or_default_path_for(name)
       if creating && File.exist?(path)
         raise ValidationError, "Cannot create script '#{name}' because it already exists. To fix, choose another name or edit it."
       end
 
-      syntax = check_syntax(body)
+      syntax = check_syntax(body, ext: File.extname(path))
       unless syntax[:ok]
-        raise ValidationError, "Cannot save script because bash syntax check failed: #{syntax[:error]}"
+        raise ValidationError, "Cannot save script because syntax check failed: #{syntax[:error]}"
       end
 
       @config.ensure_directories!
@@ -63,15 +64,17 @@ module AuditManager
     end
 
     def delete(name)
-      path = safe_path_for(name)
+      path = existing_or_default_path_for(name)
       return false unless File.file?(path)
 
       FileUtils.rm_f(path)
       true
     end
 
-    def check_syntax(content)
+    def check_syntax(content, ext: @config.default_script_ext)
       normalized = normalize_content(content)
+      return check_powershell_syntax(normalized) if ext.to_s.downcase == ".ps1"
+
       bash_bin = AgentRegistry.resolve_binary("bash") || (File.executable?("/bin/bash") ? "/bin/bash" : nil)
       unless bash_bin
         return { ok: true, error: nil, skipped: true }
@@ -91,34 +94,64 @@ module AuditManager
       { ok: false, error: e.message }
     end
 
-    def templates
-      {
-        "agy_readonly" => @config.default_inline_script,
-        "quick_git_summary" => <<~'BASH'
-          #!/usr/bin/env bash
-          set -euo pipefail
+    def templates(windows: Platform.windows?)
+      if windows
+        {
+          "agy_readonly" => @config.default_inline_script(windows: true),
+          "quick_git_summary" => <<~'PS1'
+            $ErrorActionPreference = "Stop"
 
-          REPO_DIR="${AUDIT_REPO_DIR:-$(pwd)}"
-          JOB_NAME="${AUDIT_JOB_NAME:-Hizli Git Ozeti}"
-          cd "$REPO_DIR"
+            $RepoDir = if ($env:AUDIT_REPO_DIR) { $env:AUDIT_REPO_DIR } else { (Get-Location).Path }
+            $JobName = if ($env:AUDIT_JOB_NAME) { $env:AUDIT_JOB_NAME } else { "Quick Git Summary" }
+            Set-Location -LiteralPath $RepoDir
 
-          BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo 'yok')"
-          STATUS="$(git status --short 2>/dev/null | head -n 50 || true)"
-          [ -z "$STATUS" ] && STATUS="(temiz)"
+            $Branch = (& git rev-parse --abbrev-ref HEAD 2>$null | Out-String).Trim()
+            if (-not $Branch) { $Branch = "none" }
+            $Status = (& git status --short 2>$null | Select-Object -First 50 | Out-String).Trim()
+            if (-not $Status) { $Status = "(clean)" }
 
-          cat <<EOF
-          # ${JOB_NAME}
+            Write-Output @"
+            # $JobName
 
-          - **Depo:** \`${REPO_DIR}\`
-          - **Branch:** \`${BRANCH}\`
+            - **Repository:** ``$RepoDir``
+            - **Branch:** ``$Branch``
 
-          ## Git Calisma Agaci
-          \`\`\`text
-          ${STATUS}
-          \`\`\`
-          EOF
-        BASH
-      }
+            ## Git Working Tree
+            ``````text
+            $Status
+            ``````
+            "@
+          PS1
+        }
+      else
+        {
+          "agy_readonly" => @config.default_inline_script(windows: false),
+          "quick_git_summary" => <<~'BASH'
+            #!/usr/bin/env bash
+            set -euo pipefail
+
+            REPO_DIR="${AUDIT_REPO_DIR:-$(pwd)}"
+            JOB_NAME="${AUDIT_JOB_NAME:-Quick Git Summary}"
+            cd "$REPO_DIR"
+
+            BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo 'none')"
+            STATUS="$(git status --short 2>/dev/null | head -n 50 || true)"
+            [ -z "$STATUS" ] && STATUS="(clean)"
+
+            cat <<EOF
+            # ${JOB_NAME}
+
+            - **Repository:** \`${REPO_DIR}\`
+            - **Branch:** \`${BRANCH}\`
+
+            ## Git Working Tree
+            \`\`\`text
+            ${STATUS}
+            \`\`\`
+            EOF
+          BASH
+        }
+      end
     end
 
     private
@@ -129,9 +162,35 @@ module AuditManager
       raise ValidationError, "Cannot use script name '#{name}' because it contains invalid characters. To fix, use only letters, digits, '-' or '_'."
     end
 
-    def safe_path_for(name)
+    def safe_path_for(name, ext: @config.default_script_ext)
       validate_name!(name)
-      File.join(@config.scripts_dir, "#{name}.sh")
+      File.join(@config.scripts_dir, "#{name}#{ext}")
+    end
+
+    def existing_or_default_path_for(name)
+      default_path = safe_path_for(name)
+      return default_path if File.file?(default_path)
+
+      alt_ext = @config.default_script_ext == ".ps1" ? ".sh" : ".ps1"
+      alt_path = safe_path_for(name, ext: alt_ext)
+      File.file?(alt_path) ? alt_path : default_path
+    end
+
+    def check_powershell_syntax(normalized)
+      ps_bin = AgentRegistry.resolve_binary("pwsh") || AgentRegistry.resolve_binary("powershell")
+      return { ok: true, error: nil, skipped: true } unless ps_bin
+
+      Tempfile.create(["audit-syntax-", ".ps1"]) do |tf|
+        tf.write(normalized)
+        tf.flush
+        script = "$e=$null; [void][System.Management.Automation.Language.Parser]::ParseFile($args[0], [ref]$null, [ref]$e); if ($e.Count -gt 0) { $e | ForEach-Object { [Console]::Error.WriteLine($_.Message) }; exit 1 }"
+        _out, err, status = Open3.capture3(ps_bin, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script, tf.path)
+        if status.success?
+          { ok: true, error: nil }
+        else
+          { ok: false, error: err.to_s.gsub(tf.path, "script.ps1").strip }
+        end
+      end
     end
 
     def normalize_content(content)

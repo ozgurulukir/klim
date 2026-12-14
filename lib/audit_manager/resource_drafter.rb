@@ -177,8 +177,18 @@ module AuditManager
         return dry_run_script(clean, chosen)
       end
 
+      ext = @config.default_script_ext
+      is_ps1 = ext == ".ps1"
+      shell_rule =
+        if is_ps1
+          "Must be valid PowerShell compatible with Windows PowerShell 5.1 and PowerShell 7+ (`$ErrorActionPreference = \"Stop\"`)."
+        else
+          "Must start with `#!/usr/bin/env bash` and `set -euo pipefail`."
+        end
+      example_content = is_ps1 ? "$ErrorActionPreference = \"Stop\"\\n..." : "#!/usr/bin/env bash\\nset -euo pipefail\\n..."
+
       prompt = <<~PROMPT
-        You are helping author a safe, READ-ONLY Bash wrapper script for Klim's Script Library.
+        You are helping author a safe, READ-ONLY #{is_ps1 ? "PowerShell" : "Bash"} wrapper script for Klim's Script Library.
         DO NOT read, modify, or create any files. Respond ONLY with a single fenced `json klim-script-draft` block.
 
         User Intent:
@@ -188,18 +198,18 @@ module AuditManager
         - Working directory is target `repo_dir`.
         - Available env vars: `AUDIT_JOB_ID`, `AUDIT_JOB_NAME`, `AUDIT_REPO_DIR`, `AUDIT_AGENT_TYPE`, `AUDIT_AGENT_BIN`, `AUDIT_AGENT_MODEL`, `AUDIT_AGENT_ARGS`, `AUDIT_PROMPT` (and optional `KLIM_CHAIN_INPUT_FILE`, `KLIM_PREV_REPORT_FILE` inside chains).
         - Output Markdown to `stdout` (saved as the report); exit 0 on success.
-        - Must start with `#!/usr/bin/env bash` and `set -euo pipefail`.
+        - #{shell_rule}
         - Must be READ-ONLY against target repo (never delete/modify files or run git reset/clean/commit).
 
         Rules:
-        - `name`: lowercase filename slug without `.sh` matching `[a-z0-9][a-z0-9_-]{0,63}`.
-        - `content`: full valid Bash script string.
+        - `name`: lowercase filename slug without `#{ext}` matching `[a-z0-9][a-z0-9_-]{0,63}`.
+        - `content`: full valid #{is_ps1 ? "PowerShell" : "Bash"} script string.
         - `notes`: 1 short sentence for the user in the same language as User Intent.
 
         ```json klim-script-draft
         {
           "name": "example-wrapper",
-          "content": "#!/usr/bin/env bash\\nset -euo pipefail\\n...",
+          "content": "#{example_content}",
           "notes": ""
         }
         ```
@@ -215,7 +225,7 @@ module AuditManager
       return error_response(res) unless res[:ok]
 
       p = res[:parsed]
-      slug = @agent_drafter.slugify(p["name"].to_s.sub(/\.sh\z/i, ""))
+      slug = @agent_drafter.slugify(p["name"].to_s.sub(/\.(sh|ps1)\z/i, ""))
       slug = "ai-draft-script" if slug.empty?
       content = p["content"].to_s
       syntax = @script_store.check_syntax(content)

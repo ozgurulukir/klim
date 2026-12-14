@@ -27,6 +27,7 @@ Gem::Specification.new do |spec|
     "bin/runner.rb",
     "bin/ui.rb",
     "bin/default_agent_runner.sh",
+    "bin/default_agent_runner.ps1",
     "bin/setup_cron.sh",
     "views/**/*.erb",
     "public/**/*",

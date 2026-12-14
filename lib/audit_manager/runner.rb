@@ -258,15 +258,20 @@ module AuditManager
       end
     end
 
-    def resolve_script_command(script_path)
-      return [script_path] if File.executable?(script_path) && !Platform.windows?
+    def resolve_script_command(script_path, windows: Platform.windows?)
+      ext = File.extname(script_path).downcase
 
-      if Platform.windows?
-        ext = File.extname(script_path).downcase
-        return ["pwsh", "-NoProfile", "-File", script_path] if ext == ".ps1"
+      if windows
+        if ext == ".ps1"
+          ps_bin = AgentRegistry.resolve_binary("pwsh") || AgentRegistry.resolve_binary("powershell") || "powershell.exe"
+          return [ps_bin, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", script_path]
+        end
         return ["cmd.exe", "/c", script_path] if %w[.bat .cmd].include?(ext)
         return ["bash", script_path]
       end
+
+      return ["pwsh", "-NoProfile", "-NonInteractive", "-File", script_path] if ext == ".ps1"
+      return [script_path] if File.executable?(script_path)
 
       ["/bin/bash", script_path]
     end

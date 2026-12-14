@@ -1,6 +1,6 @@
 <div class="page-header">
   <div>
-    <h1><%= @creating ? h(t("ui.scripts.new_title")) : h(t("ui.scripts.edit_title", name: "#{@script["name"]}.sh")) %></h1>
+    <h1><%= @creating ? h(t("ui.scripts.new_title")) : h(t("ui.scripts.edit_title", name: @script["filename"] || "#{@script["name"]}#{config.default_script_ext}")) %></h1>
     <p class="page-subtitle"><%= h(t("ui.scripts.form_subtitle")) %></p>
   </div>
   <div class="actions">

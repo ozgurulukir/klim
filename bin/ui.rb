@@ -735,7 +735,7 @@ module AuditManager
       end
       halt 404, t("ui.errors.script_not_found") unless @script
 
-      @page_title = t("ui.scripts.edit_title", name: "#{@script["name"]}.sh")
+      @page_title = t("ui.scripts.edit_title", name: @script["filename"] || "#{@script["name"]}#{config.default_script_ext}")
       @creating = false
       @templates = script_store.templates
       @error = nil
@@ -754,10 +754,10 @@ module AuditManager
         saved = script_store.save(existing["name"], params["content"], creating: false)
         redirect "/scripts?notice=#{URI.encode_www_form_component(t("ui.scripts.notice_updated", name: saved["filename"]))}"
       rescue AuditManager::ValidationError => e
-        @page_title = t("ui.scripts.edit_title", name: "#{existing["name"]}.sh")
+        @page_title = t("ui.scripts.edit_title", name: existing["filename"] || "#{existing["name"]}#{config.default_script_ext}")
         @creating = false
         @templates = script_store.templates
-        @script = { "name" => existing["name"], "content" => params["content"].to_s }
+        @script = { "name" => existing["name"], "filename" => existing["filename"], "content" => params["content"].to_s }
         @error = e.message
         status 422
         erb :script_form
@@ -772,7 +772,7 @@ module AuditManager
       end
       halt 404, t("ui.errors.script_not_found") unless deleted
 
-      redirect "/scripts?notice=#{URI.encode_www_form_component(t("ui.scripts.notice_deleted", name: "#{params["name"]}.sh"))}"
+      redirect "/scripts?notice=#{URI.encode_www_form_component(t("ui.scripts.notice_deleted", name: "#{params["name"]}#{config.default_script_ext}"))}"
     end
 
     get "/chains" do

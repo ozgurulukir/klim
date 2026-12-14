@@ -1,0 +1,117 @@
+# Klim standard multi-agent runner for Windows (compatible with Windows PowerShell 5.1 and PowerShell 7+).
+# Environment variables provided by the runner:
+#   AUDIT_JOB_ID, AUDIT_JOB_NAME, AUDIT_REPO_DIR, AUDIT_PROMPT, AUDIT_WORKSPACE_MODE,
+#   AUDIT_AGENT_TYPE, AUDIT_AGENT_BIN, AUDIT_AGENT_MODEL, AUDIT_AGENT_ARGS, AUDIT_AGY_BIN
+
+$ErrorActionPreference = "Stop"
+
+$AgentType = if ($env:AUDIT_AGENT_TYPE) { $env:AUDIT_AGENT_TYPE } else { "agy" }
+$AgentBin = if ($env:AUDIT_AGENT_BIN) { $env:AUDIT_AGENT_BIN } elseif ($env:AUDIT_AGY_BIN) { $env:AUDIT_AGY_BIN } else { "agy" }
+$AgentModel = if ($env:AUDIT_AGENT_MODEL) { $env:AUDIT_AGENT_MODEL } else { "" }
+$AgentArgsRaw = if ($env:AUDIT_AGENT_ARGS) { $env:AUDIT_AGENT_ARGS } else { "" }
+$WorkspaceMode = if ($env:AUDIT_WORKSPACE_MODE) { $env:AUDIT_WORKSPACE_MODE } else { "read_only" }
+$RepoDir = if ($env:AUDIT_REPO_DIR) { $env:AUDIT_REPO_DIR } else { (Get-Location).Path }
+$JobName = if ($env:AUDIT_JOB_NAME) { $env:AUDIT_JOB_NAME } else { "Repo Job" }
+$PromptBody = if ($env:AUDIT_PROMPT) { $env:AUDIT_PROMPT } else { "Produce a read-only repository audit report in Markdown." }
+
+Set-Location -LiteralPath $RepoDir
+
+$GitBranch = "(not a git repository)"
+$GitStatus = "(not a git repository)"
+$GitLastCommit = "(none)"
+
+$null = & git rev-parse --is-inside-work-tree 2>$null
+if ($LASTEXITCODE -eq 0) {
+  $branchOut = (& git rev-parse --abbrev-ref HEAD 2>$null)
+  $GitBranch = if ($branchOut) { ($branchOut | Out-String).Trim() } else { "detached" }
+
+  $statusOut = (& git status --short 2>$null | Select-Object -First 50 | Out-String).Trim()
+  $GitStatus = if ($statusOut) { $statusOut } else { "(clean)" }
+
+  $commitOut = (& git log -1 --pretty="%h %s" 2>$null | Out-String).Trim()
+  $GitLastCommit = if ($commitOut) { $commitOut } else { "(no commits)" }
+}
+
+if ($env:AUDIT_DRY_RUN -eq "1") {
+  Write-Output @"
+# $JobName (Dry-Run Report)
+
+## Summary
+| Category | Status | Value |
+|---|---|---|
+| Agent | Info | ``$AgentType`` (``$AgentBin``) |
+| Git Branch | Info | ``$GitBranch`` |
+| Last Commit | Info | ``$GitLastCommit`` |
+
+## Git Working Tree
+``````text
+$GitStatus
+``````
+"@
+  exit 0
+}
+
+$FullPrompt = @"
+$PromptBody
+
+---
+### Automatically Collected Repository Context
+- Job Name: $JobName
+- Repository Directory: $RepoDir
+- Branch: $GitBranch
+- Last Commit: $GitLastCommit
+
+#### Git Status (first 50 lines)
+``````
+$GitStatus
+``````
+"@
+
+$ExtraArgs = @()
+if ($AgentArgsRaw.Trim().Length -gt 0) {
+  $ExtraArgs = $AgentArgsRaw.Trim() -split '\s+'
+}
+
+$CmdArgs = @()
+switch ($AgentType) {
+  "agy" {
+    $CmdArgs += "--disable-slash-commands"
+    if ($AgentModel) { $CmdArgs += @("--model", $AgentModel) }
+    if ($ExtraArgs.Count -gt 0) { $CmdArgs += $ExtraArgs }
+    $CmdArgs += "-p=$FullPrompt"
+  }
+  "claude" {
+    if ($AgentModel) { $CmdArgs += @("--model", $AgentModel) }
+    if ($ExtraArgs.Count -gt 0) { $CmdArgs += $ExtraArgs }
+    $CmdArgs += @("-p", $FullPrompt)
+  }
+  "codex" {
+    $CodexSandbox = if ($WorkspaceMode -eq "worktree_write") { "workspace-write" } else { "read-only" }
+    $CmdArgs += @("exec", "-s", $CodexSandbox)
+    if ($AgentModel) { $CmdArgs += @("--model", $AgentModel) }
+    if ($ExtraArgs.Count -gt 0) { $CmdArgs += $ExtraArgs }
+    $CmdArgs += $FullPrompt
+  }
+  "opencode" {
+    $CmdArgs += "run"
+    if ($AgentModel) { $CmdArgs += @("--model", $AgentModel) }
+    if ($ExtraArgs.Count -gt 0) { $CmdArgs += $ExtraArgs }
+    $CmdArgs += $FullPrompt
+  }
+  "gemini" {
+    if ($AgentModel) { $CmdArgs += @("--model", $AgentModel) }
+    if ($ExtraArgs.Count -gt 0) { $CmdArgs += $ExtraArgs }
+    $CmdArgs += @("-p", $FullPrompt)
+  }
+  "custom" {
+    if ($ExtraArgs.Count -gt 0) { $CmdArgs += $ExtraArgs }
+    $CmdArgs += $FullPrompt
+  }
+  default {
+    [Console]::Error.WriteLine("Unsupported AUDIT_AGENT_TYPE: $AgentType")
+    exit 2
+  }
+}
+
+& $AgentBin @CmdArgs
+exit $LASTEXITCODE

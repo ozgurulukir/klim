@@ -344,7 +344,15 @@ module AuditManager
 
     def windows_task_command(id, kind: :job)
       argv = kind == :chain ? chain_command_argv(id) : job_command_argv(id)
+      argv = [resolve_windows_ruby_bin(argv[0]), *argv[1..]] unless argv.empty?
       argv.map { |a| a.include?(" ") ? "\"#{a}\"" : a }.join(" ")
+    end
+
+    def resolve_windows_ruby_bin(ruby_bin)
+      return ruby_bin unless ruby_bin.to_s.downcase.end_with?("ruby.exe")
+
+      rubyw = File.join(File.dirname(ruby_bin), "rubyw.exe")
+      File.exist?(rubyw) ? rubyw : ruby_bin
     end
 
     def cron_to_schtasks_schedule(cron)

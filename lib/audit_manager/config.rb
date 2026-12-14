@@ -32,7 +32,14 @@ module AuditManager
     def locks_dir = File.join(data_dir, "locks")
     def logs_dir = File.join(data_dir, "logs")
     def history_file = File.join(data_dir, "history.jsonl")
-    def default_runner_script_path = File.join(root_dir, "bin", "default_agent_runner.sh")
+    def default_script_ext(windows: Platform.windows?)
+      windows ? ".ps1" : ".sh"
+    end
+
+    def default_runner_script_path(windows: Platform.windows?)
+      filename = windows ? "default_agent_runner.ps1" : "default_agent_runner.sh"
+      File.join(root_dir, "bin", filename)
+    end
 
     def default_agent_type
       env_type = ENV["AUDIT_DEFAULT_AGENT_TYPE"].to_s.strip
@@ -50,8 +57,8 @@ module AuditManager
       I18n.t("defaults.audit_prompt")
     end
 
-    def default_inline_script
-      File.read(default_runner_script_path)
+    def default_inline_script(windows: Platform.windows?)
+      File.read(default_runner_script_path(windows: windows))
     end
 
     def ensure_directories!
