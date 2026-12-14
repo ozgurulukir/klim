@@ -249,38 +249,27 @@
 
 <script>
   var IS_CREATING = <%= @creating ? "true" : "false" %>;
-  var IS_TR = <%= current_locale == "tr" ? "true" : "false" %>;
   var AGENT_PROFILES = <%= JSON.generate(@agents.each_with_object({}) { |a, h| h[a["id"]] = a }).gsub("</", "<\\/") %>;
   var PROMPT_PRESETS = <%= JSON.generate(@saved_prompts.each_with_object({}) { |p, h| h[p["id"]] = p["content"] }).gsub("</", "<\\/") %>;
 
   var I18N = {
-    installedPrefix: IS_TR ? "Kurulu: " : "Installed: ",
-    notInPath: IS_TR ? "PATH içinde bulunamadı. Kuruluysa tam yolunu sağdaki alana yazın." : "Not found in PATH. Enter full path on the right if installed.",
-    enterDir: IS_TR ? "Lütfen bir dizin yolu girin." : "Please enter a directory path.",
-    checkingRepo: IS_TR ? "Depo kontrol ediliyor…" : "Checking repository…",
-    dirMissing: IS_TR ? "Dizin bulunamadı: " : "Directory not found: ",
-    notGitRepo: IS_TR ? "Dizin mevcut ancak Git deposu değil." : "Directory exists but is not a Git repository.",
-    repoOk: IS_TR ? "Git deposu doğrulandı" : "Git repository verified",
-    branch: IS_TR ? "dal" : "branch",
-    tree: IS_TR ? "çalışma ağacı" : "working tree",
-    dirty: IS_TR ? "kirli" : "dirty",
-    clean: IS_TR ? "temiz" : "clean",
-    repoReqFail: IS_TR ? "Depo doğrulama isteği başarısız oldu." : "Repository verification request failed.",
+    installedPrefix: <%= JSON.generate(t("ui.jobs.js_installed_prefix")) %>,
+    notInPath: <%= JSON.generate(t("ui.jobs.js_not_in_path")) %>,
+    enterDir: <%= JSON.generate(t("ui.jobs.js_enter_dir")) %>,
+    checkingRepo: <%= JSON.generate(t("ui.jobs.js_checking_repo")) %>,
+    dirMissing: <%= JSON.generate(t("ui.jobs.js_dir_missing")) %>,
+    notGitRepo: <%= JSON.generate(t("ui.jobs.js_not_git_repo")) %>,
+    repoOk: <%= JSON.generate(t("ui.jobs.js_repo_ok")) %>,
+    branch: <%= JSON.generate(t("ui.jobs.js_branch")) %>,
+    tree: <%= JSON.generate(t("ui.jobs.js_tree")) %>,
+    dirty: <%= JSON.generate(t("ui.jobs.js_dirty")) %>,
+    clean: <%= JSON.generate(t("ui.jobs.js_clean")) %>,
+    repoReqFail: <%= JSON.generate(t("ui.jobs.js_repo_req_fail")) %>,
     checkingSyntax: <%= JSON.generate(t("ui.scripts.checking_syntax")) %>,
     syntaxOk: <%= JSON.generate(t("ui.scripts.syntax_ok")) %>,
     syntaxErr: <%= JSON.generate(t("ui.scripts.syntax_err")) %>,
     syntaxFail: <%= JSON.generate(t("ui.scripts.syntax_req_failed")) %>
   };
-
-  function slugifyTurkish(text) {
-    var map = { "ç": "c", "ğ": "g", "ı": "i", "İ": "i", "ö": "o", "ş": "s", "ü": "u", "Ç": "c", "Ğ": "g", "Ö": "o", "Ş": "s", "Ü": "u" };
-    return text
-      .replace(/[çğıİöşüÇĞÖŞÜ]/g, function(ch) { return map[ch] || ch; })
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 64);
-  }
 
   (function initAutoSlug() {
     if (!IS_CREATING) return;
@@ -293,7 +282,7 @@
       userEditedId = idInput.value.trim().length > 0;
     });
     nameInput.addEventListener("input", function() {
-      if (!userEditedId) idInput.value = slugifyTurkish(nameInput.value);
+      if (!userEditedId) idInput.value = window.klimSlugify(nameInput.value);
     });
   })();
 

@@ -71,22 +71,12 @@
     var idInput = document.getElementById("id");
     if (!titleInput || !idInput) return;
 
-    var map = { "ç": "c", "ğ": "g", "ı": "i", "İ": "i", "ö": "o", "ş": "s", "ü": "u", "Ç": "c", "Ğ": "g", "Ö": "o", "Ş": "s", "Ü": "u" };
-    function slugify(text) {
-      return text
-        .replace(/[çğıİöşüÇĞÖŞÜ]/g, function(ch) { return map[ch] || ch; })
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, "-")
-        .replace(/^-+|-+$/g, "")
-        .slice(0, 64);
-    }
-
     var userEdited = idInput.value.trim().length > 0;
     idInput.addEventListener("input", function() {
       userEdited = idInput.value.trim().length > 0;
     });
     titleInput.addEventListener("input", function() {
-      if (!userEdited) idInput.value = slugify(titleInput.value);
+      if (!userEdited) idInput.value = window.klimSlugify(titleInput.value);
     });
   })();
 

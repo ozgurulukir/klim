@@ -6,7 +6,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-DATA_DIR="${AUDIT_DATA_DIR:-$PROJECT_DIR/data}"
+DATA_DIR="${KLIM_DATA_DIR:-${AUDIT_DATA_DIR:-$PROJECT_DIR/data}}"
 JOBS_FILE="$DATA_DIR/jobs.json"
 LOG_FILE="$DATA_DIR/logs/cron.log"
 
@@ -15,7 +15,7 @@ BUNDLE_BIN="$(command -v bundle || true)"
 AGY_BIN="$(command -v agy || true)"
 
 if [ -z "$RUBY_BIN" ] || [ -z "$BUNDLE_BIN" ]; then
-  echo "Hata: ruby veya bundle PATH icinde bulunamadi." >&2
+  echo "Error: ruby or bundle was not found in PATH." >&2
   exit 1
 fi
 
@@ -46,18 +46,18 @@ for arg in "$@"; do
     --yes|-y)  AUTO_YES="true" ;;
     --help|-h)
       cat <<USAGE
-Kullanim: $0 [--preview | --install [--yes] | --remove]
+Usage: $0 [--preview | --install [--yes] | --remove]
 
-Secenekler:
-  --preview  (varsayilan) Kullanici crontab'ina eklenecek blok satirlarini gosterir.
-  --install  Onay alarak mevcut kullanicinin crontab'ina (crontab -) ekler/gunceller.
-  --yes, -y  --install sirasinda etkilesimli onay sormadan uygular.
-  --remove   Sadece Klim zamanlama blogunu kullanici crontab'indan kaldirir.
+Options:
+  --preview  (default) Print the managed block to be added to the user crontab.
+  --install  Install or update the managed block in the current user's crontab (with confirmation).
+  --yes, -y  Skip interactive confirmation during --install.
+  --remove   Remove only the Klim managed block from the user crontab.
 USAGE
       exit 0
       ;;
     *)
-      echo "Bilinmeyen parametre: $arg" >&2
+      echo "Unknown option: $arg" >&2
       exit 2
       ;;
   esac
@@ -82,7 +82,7 @@ generate_block() {
 
       enabled = jobs.select { |j| j["enabled"] == true }
       if enabled.empty?
-        puts "# Aktif is yok; ornek toplu kosum satiri:"
+        puts "# No enabled jobs; sample batch run entry:"
         puts "0 2 * * * cd #{project_dir} && #{bundle_bin} exec #{ruby_bin} #{project_dir}/bin/runner.rb >> #{log_file} 2>&1"
       else
         enabled.each do |j|
@@ -95,7 +95,7 @@ generate_block() {
       end
     ' "$JOBS_FILE" "$PROJECT_DIR" "$BUNDLE_BIN" "$RUBY_BIN" "$LOG_FILE"
   else
-    echo "# Varsayilan toplu denetim (jobs.json henuz olusturulmadi)"
+    echo "# Default batch run (jobs.json does not exist yet)"
     echo "0 2 * * * cd $PROJECT_DIR && $BUNDLE_BIN exec $RUBY_BIN $PROJECT_DIR/bin/runner.rb >> $LOG_FILE 2>&1"
   fi
 
@@ -113,15 +113,15 @@ strip_existing_block() {
 BLOCK="$(generate_block)"
 
 if [ "$MODE" = "preview" ]; then
-  echo "=== Kullanici Crontab Onizlemesi (henuz uygulanmadi) ==="
+  echo "=== User Crontab Preview (not applied) ==="
   echo "$BLOCK"
   echo ""
-  echo "Uygulamak icin: $0 --install"
+  echo "To apply: $0 --install"
   exit 0
 fi
 
 if ! command -v crontab >/dev/null 2>&1; then
-  echo "Hata: crontab komutu sistemde bulunamadi." >&2
+  echo "Error: crontab command not found on this system." >&2
   exit 1
 fi
 
@@ -130,20 +130,20 @@ CLEANED_CRON="$(printf '%s\n' "$CURRENT_CRON" | strip_existing_block)"
 
 if [ "$MODE" = "remove" ]; then
   printf '%s\n' "$CLEANED_CRON" | sed '/^[[:space:]]*$/N;/^\n$/D' | crontab -
-  echo "Klim zamanlama blogu kullanici crontab'indan kaldirildi."
+  echo "Removed Klim managed block from user crontab."
   exit 0
 fi
 
-echo "=== Kullanici Crontab'ina Eklenecek Blok ==="
+echo "=== Block to Install in User Crontab ==="
 echo "$BLOCK"
 echo ""
 
 if [ "$AUTO_YES" != "true" ]; then
-  read -r -p "Mevcut kullanicinin ($USER) crontab'ina eklensin mi? [e/H]: " answer
+  read -r -p "Install into current user ($USER) crontab? [y/N]: " answer
   case "$answer" in
-    e|E|y|Y|evet|yes) ;;
+    y|Y|yes|YES) ;;
     *)
-      echo "Iptal edildi. Crontab degistirilmedi."
+      echo "Cancelled. Crontab was not modified."
       exit 0
       ;;
   esac
@@ -156,5 +156,5 @@ fi
   printf '%s\n' "$BLOCK"
 } | crontab -
 
-echo "Basarili: Kullanici ($USER) crontab'i guncellendi."
-echo "Dogrulamak icin: crontab -l"
+echo "Updated user ($USER) crontab."
+echo "Verify with: crontab -l"

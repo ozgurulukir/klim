@@ -10,42 +10,42 @@ module AuditManager
         "id" => "agy",
         "label" => "AGY (Antigravity CLI)",
         "default_bin" => "agy",
-        "description" => "Antigravity print modu (--disable-slash-commands -p=<prompt>).",
+        "description" => "Antigravity non-interactive print mode (--disable-slash-commands -p=<prompt>).",
         "command_preview" => 'agy --disable-slash-commands [--model MODEL] [ARGS] -p="<prompt>"'
       },
       "claude" => {
         "id" => "claude",
         "label" => "Claude Code CLI",
         "default_bin" => "claude",
-        "description" => "Anthropic Claude Code non-interactive print modu (-p).",
+        "description" => "Anthropic Claude Code non-interactive print mode (-p).",
         "command_preview" => 'claude [--model MODEL] [ARGS] -p "<prompt>"'
       },
       "codex" => {
         "id" => "codex",
         "label" => "OpenAI Codex CLI",
         "default_bin" => "codex",
-        "description" => "Codex non-interactive salt-okunur sandbox modu (exec -s read-only).",
+        "description" => "Codex non-interactive sandbox mode (exec -s read-only or workspace-write).",
         "command_preview" => 'codex exec -s read-only [--model MODEL] [ARGS] "<prompt>"'
       },
       "opencode" => {
         "id" => "opencode",
         "label" => "OpenCode CLI",
         "default_bin" => "opencode",
-        "description" => "OpenCode tek seferlik headless çalıştırma (run).",
+        "description" => "OpenCode single-shot headless execution (run).",
         "command_preview" => 'opencode run [--model PROVIDER/MODEL] [ARGS] "<prompt>"'
       },
       "gemini" => {
         "id" => "gemini",
         "label" => "Gemini CLI",
         "default_bin" => "gemini",
-        "description" => "Google Gemini CLI non-interactive print modu (-p).",
+        "description" => "Google Gemini CLI non-interactive print mode (-p).",
         "command_preview" => 'gemini [--model MODEL] [ARGS] -p "<prompt>"'
       },
       "custom" => {
         "id" => "custom",
-        "label" => "Özel Headless Agent",
+        "label" => "Custom Headless Agent",
         "default_bin" => "",
-        "description" => "Herhangi bir özel CLI komutu (binary + ek argümanlar + prompt).",
+        "description" => "Any custom CLI command (binary + extra args + prompt).",
         "command_preview" => '<agent_bin> [ARGS] "<prompt>"'
       }
     }.freeze

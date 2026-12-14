@@ -28,7 +28,7 @@ Most jobs do **not** need a script. Klim provides three explicit modes:
 
 **Script contract (`inline` and `file`):**
 - Executed with working directory set to `repo_dir`.
-- Receives job context via environment variables (`AUDIT_JOB_ID`, `AUDIT_REPO_DIR`, `AUDIT_AGENT_TYPE`, `AUDIT_AGENT_BIN`, `AUDIT_PROMPT`, etc. — see [Configuration Reference](config-reference.md)).
+- Receives job context via environment variables (`AUDIT_JOB_ID`, `AUDIT_REPO_DIR`, `AUDIT_AGENT_TYPE`, `AUDIT_AGENT_BIN`, `AUDIT_PROMPT`, and related fields; see [Configuration Reference](config-reference.md)).
 - `stdout` is saved as the Markdown report; `stderr` is saved to `.err.log` when non-empty; exit code `0` marks the run `ok`.
 
 ## Concurrency & Timeout Model

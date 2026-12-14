@@ -43,5 +43,17 @@
   <main id="main-content" class="container" tabindex="-1">
     <%= yield %>
   </main>
+
+  <script>
+    window.klimSlugify = function(text) {
+      var map = { "ç": "c", "ğ": "g", "ı": "i", "İ": "i", "ö": "o", "ş": "s", "ü": "u", "Ç": "c", "Ğ": "g", "Ö": "o", "Ş": "s", "Ü": "u" };
+      return String(text || "")
+        .replace(/[çğıİöşüÇĞÖŞÜ]/g, function(ch) { return map[ch] || ch; })
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .slice(0, 64);
+    };
+  </script>
 </body>
 </html>

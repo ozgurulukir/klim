@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Ornek "file" kaynak tipinde salt-okunur coklu-agent repo denetim betigi.
-# Runner tarafindan saglanan cevre degiskenleri:
+# Sample read-only multi-agent repository audit script for "file" source_type jobs.
+# Environment variables provided by the runner:
 #   AUDIT_JOB_ID, AUDIT_JOB_NAME, AUDIT_REPO_DIR, AUDIT_PROMPT,
 #   AUDIT_AGENT_TYPE, AUDIT_AGENT_BIN, AUDIT_AGENT_MODEL, AUDIT_AGENT_ARGS, AUDIT_AGY_BIN
 
@@ -12,39 +12,39 @@ AGENT_MODEL="${AUDIT_AGENT_MODEL:-}"
 AGENT_ARGS_RAW="${AUDIT_AGENT_ARGS:-}"
 REPO_DIR="${AUDIT_REPO_DIR:-$(pwd)}"
 JOB_NAME="${AUDIT_JOB_NAME:-File Script Repo Audit}"
-PROMPT_BODY="${AUDIT_PROMPT:-Bu depoda salt-okunur denetim yap ve Markdown raporu uret.}"
+PROMPT_BODY="${AUDIT_PROMPT:-Run a read-only audit on this repository and produce a Markdown report.}"
 
 cd "$REPO_DIR"
 
-GIT_BRANCH="(git yok)"
-GIT_STATUS="(git yok)"
+GIT_BRANCH="(no git)"
+GIT_STATUS="(no git)"
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   GIT_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo 'detached')"
   GIT_STATUS="$(git status --short 2>/dev/null | head -n 40 || true)"
-  [ -z "$GIT_STATUS" ] && GIT_STATUS="(temiz)"
+  [ -z "$GIT_STATUS" ] && GIT_STATUS="(clean)"
 fi
 
 TODO_COUNT="$(grep -rnE 'TODO|FIXME|HACK' --exclude-dir=.git --exclude-dir=vendor --exclude-dir=node_modules --exclude-dir=data . 2>/dev/null | wc -l | tr -d ' ')"
 LARGE_FILES="$(find . -maxdepth 4 -not -path '*/.git/*' -type f -size +1M 2>/dev/null | head -n 15 || true)"
-[ -z "$LARGE_FILES" ] && LARGE_FILES="(yok)"
+[ -z "$LARGE_FILES" ] && LARGE_FILES="(none)"
 
 if [ "${AUDIT_DRY_RUN:-0}" = "1" ]; then
   cat <<EOF
-# ${JOB_NAME} (Dry-Run Raporu)
+# ${JOB_NAME} (Dry-Run Report)
 
-## Ozet Tablosu
-| Kategori | Durum | Bulgu Sayisi | Not |
+## Summary
+| Category | Status | Finding Count | Note |
 |---|---|---|---|
-| Agent | Bilgi | 1 | \`${AGENT_TYPE}\` (\`${AGENT_BIN}\`) |
-| Git Branch | Bilgi | 1 | \`${GIT_BRANCH}\` |
-| TODO/FIXME/HACK | Kontrol | ${TODO_COUNT} | Otomatik tarama |
+| Agent | Info | 1 | \`${AGENT_TYPE}\` (\`${AGENT_BIN}\`) |
+| Git Branch | Info | 1 | \`${GIT_BRANCH}\` |
+| TODO/FIXME/HACK | Check | ${TODO_COUNT} | Automatic scan |
 
-## Git Calisma Agaci
+## Git Working Tree
 \`\`\`text
 ${GIT_STATUS}
 \`\`\`
 
-## 1MB Uzeri Dosyalar
+## Files Over 1MB
 \`\`\`text
 ${LARGE_FILES}
 \`\`\`
@@ -56,18 +56,18 @@ FULL_PROMPT="$(cat <<EOF
 ${PROMPT_BODY}
 
 ---
-### Depo Ozeti
-- Is Adi: ${JOB_NAME}
-- Depo: ${REPO_DIR}
+### Repository Summary
+- Job Name: ${JOB_NAME}
+- Repository: ${REPO_DIR}
 - Branch: ${GIT_BRANCH}
-- TODO/FIXME/HACK Sayisi: ${TODO_COUNT}
+- TODO/FIXME/HACK Count: ${TODO_COUNT}
 
 #### Git Status
 \`\`\`
 ${GIT_STATUS}
 \`\`\`
 
-#### 1MB Uzeri Dosyalar
+#### Files Over 1MB
 \`\`\`
 ${LARGE_FILES}
 \`\`\`
@@ -122,7 +122,7 @@ case "$AGENT_TYPE" in
     exec "${CMD[@]}"
     ;;
   *)
-    echo "Desteklenmeyen AUDIT_AGENT_TYPE: ${AGENT_TYPE}" >&2
+    echo "Unsupported AUDIT_AGENT_TYPE: ${AGENT_TYPE}" >&2
     exit 2
     ;;
 esac

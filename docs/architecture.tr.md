@@ -28,7 +28,7 @@ Klim, headless bir çekirdek (`lib/audit_manager/`) ve isteğe bağlı Sinatra +
 
 **Betik kontratı (`inline` ve `file`):**
 - Çalışma dizini (`cwd`) olarak hedef `repo_dir` kullanılır.
-- İş bağlamı ortam değişkenleriyle aktarılır (`AUDIT_JOB_ID`, `AUDIT_REPO_DIR`, `AUDIT_AGENT_TYPE`, `AUDIT_AGENT_BIN`, `AUDIT_PROMPT` vb. — bkz. [Yapılandırma Referansı](config-reference.tr.md)).
+- İş bağlamı ortam değişkenleriyle aktarılır (`AUDIT_JOB_ID`, `AUDIT_REPO_DIR`, `AUDIT_AGENT_TYPE`, `AUDIT_AGENT_BIN`, `AUDIT_PROMPT` ve ilgili alanlar; bkz. [Yapılandırma Referansı](config-reference.tr.md)).
 - `stdout` çıktısı Markdown raporu olarak kaydedilir; `stderr` boş değilse `.err.log` dosyasına yazılır; çıkış kodu `0` ise durum `ok` olur.
 
 ## Eşzamanlılık ve Zaman Aşımı Modeli

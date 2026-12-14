@@ -1,59 +1,60 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Klim standart coklu-agent calistiricisi (source_type="prompt" ve varsayilan inline sablonu).
-# Runner tarafindan saglanan cevre degiskenleri:
-#   AUDIT_JOB_ID, AUDIT_JOB_NAME, AUDIT_REPO_DIR, AUDIT_PROMPT,
+# Klim standard multi-agent runner (used by default inline templates and standalone scripts).
+# Environment variables provided by the runner:
+#   AUDIT_JOB_ID, AUDIT_JOB_NAME, AUDIT_REPO_DIR, AUDIT_PROMPT, AUDIT_WORKSPACE_MODE,
 #   AUDIT_AGENT_TYPE, AUDIT_AGENT_BIN, AUDIT_AGENT_MODEL, AUDIT_AGENT_ARGS, AUDIT_AGY_BIN
 
 AGENT_TYPE="${AUDIT_AGENT_TYPE:-agy}"
 AGENT_BIN="${AUDIT_AGENT_BIN:-${AUDIT_AGY_BIN:-agy}}"
 AGENT_MODEL="${AUDIT_AGENT_MODEL:-}"
 AGENT_ARGS_RAW="${AUDIT_AGENT_ARGS:-}"
+WORKSPACE_MODE="${AUDIT_WORKSPACE_MODE:-read_only}"
 REPO_DIR="${AUDIT_REPO_DIR:-$(pwd)}"
 JOB_NAME="${AUDIT_JOB_NAME:-Repo Job}"
-PROMPT_BODY="${AUDIT_PROMPT:-Salt-okunur repo denetim raporu uret.}"
+PROMPT_BODY="${AUDIT_PROMPT:-Produce a read-only repository audit report in Markdown.}"
 
 cd "$REPO_DIR"
 
-GIT_BRANCH="(git deposu degil)"
-GIT_STATUS="(git deposu degil)"
-GIT_LAST_COMMIT="(yok)"
+GIT_BRANCH="(not a git repository)"
+GIT_STATUS="(not a git repository)"
+GIT_LAST_COMMIT="(none)"
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   GIT_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo 'detached')"
   GIT_STATUS="$(git status --short 2>/dev/null | head -n 50 || true)"
-  [ -z "$GIT_STATUS" ] && GIT_STATUS="(temiz)"
-  GIT_LAST_COMMIT="$(git log -1 --pretty='%h %s' 2>/dev/null || echo '(commit yok)')"
+  [ -z "$GIT_STATUS" ] && GIT_STATUS="(clean)"
+  GIT_LAST_COMMIT="$(git log -1 --pretty='%h %s' 2>/dev/null || echo '(no commits)')"
 fi
 
 LARGE_FILES="$(find . -maxdepth 4 -not -path '*/.git/*' -type f -size +1M 2>/dev/null | head -n 20 || true)"
-[ -z "$LARGE_FILES" ] && LARGE_FILES="(1MB uzeri dosya yok)"
+[ -z "$LARGE_FILES" ] && LARGE_FILES="(none over 1MB)"
 
 TODO_HITS="$(grep -rnE 'TODO|FIXME|HACK' --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=vendor --exclude-dir=data . 2>/dev/null | head -n 30 || true)"
-[ -z "$TODO_HITS" ] && TODO_HITS="(bulunmadi)"
+[ -z "$TODO_HITS" ] && TODO_HITS="(none)"
 
 if [ "${AUDIT_DRY_RUN:-0}" = "1" ]; then
   cat <<EOF
-# ${JOB_NAME} (Dry-Run Raporu)
+# ${JOB_NAME} (Dry-Run Report)
 
-## Özet Tablosu
-| Kategori | Durum | Değer |
+## Summary
+| Category | Status | Value |
 |---|---|---|
-| Agent | Bilgi | \`${AGENT_TYPE}\` (\`${AGENT_BIN}\`) |
-| Git Branch | Bilgi | \`${GIT_BRANCH}\` |
-| Son Commit | Bilgi | \`${GIT_LAST_COMMIT}\` |
+| Agent | Info | \`${AGENT_TYPE}\` (\`${AGENT_BIN}\`) |
+| Git Branch | Info | \`${GIT_BRANCH}\` |
+| Last Commit | Info | \`${GIT_LAST_COMMIT}\` |
 
-## Git Çalışma Ağacı
+## Git Working Tree
 \`\`\`text
 ${GIT_STATUS}
 \`\`\`
 
-## 1MB Üzeri Dosyalar
+## Files Over 1MB
 \`\`\`text
 ${LARGE_FILES}
 \`\`\`
 
-## TODO / FIXME / HACK (ilk 30)
+## TODO / FIXME / HACK (first 30)
 \`\`\`text
 ${TODO_HITS}
 \`\`\`
@@ -65,23 +66,23 @@ FULL_PROMPT="$(cat <<EOF
 ${PROMPT_BODY}
 
 ---
-### Otomatik Toplanan Depo Bağlamı
-- İş Adı: ${JOB_NAME}
-- Depo Dizini: ${REPO_DIR}
+### Automatically Collected Repository Context
+- Job Name: ${JOB_NAME}
+- Repository Directory: ${REPO_DIR}
 - Branch: ${GIT_BRANCH}
-- Son Commit: ${GIT_LAST_COMMIT}
+- Last Commit: ${GIT_LAST_COMMIT}
 
-#### Git Status (ilk 50 satır)
+#### Git Status (first 50 lines)
 \`\`\`
 ${GIT_STATUS}
 \`\`\`
 
-#### 1MB Üzeri Dosyalar (ilk 20)
+#### Files Over 1MB (first 20)
 \`\`\`
 ${LARGE_FILES}
 \`\`\`
 
-#### TODO / FIXME / HACK Eşleşmeleri (ilk 30)
+#### TODO / FIXME / HACK Matches (first 30)
 \`\`\`
 ${TODO_HITS}
 \`\`\`
@@ -109,7 +110,9 @@ case "$AGENT_TYPE" in
     exec "${CMD[@]}"
     ;;
   codex)
-    CMD=("$AGENT_BIN" "exec" "-s" "read-only")
+    CODEX_SANDBOX="read-only"
+    [ "$WORKSPACE_MODE" = "worktree_write" ] && CODEX_SANDBOX="workspace-write"
+    CMD=("$AGENT_BIN" "exec" "-s" "$CODEX_SANDBOX")
     [ -n "$AGENT_MODEL" ] && CMD+=("--model" "$AGENT_MODEL")
     [ "${#EXTRA_ARGS[@]}" -gt 0 ] && CMD+=("${EXTRA_ARGS[@]}")
     CMD+=("$FULL_PROMPT")
@@ -136,7 +139,7 @@ case "$AGENT_TYPE" in
     exec "${CMD[@]}"
     ;;
   *)
-    echo "Desteklenmeyen AUDIT_AGENT_TYPE: ${AGENT_TYPE}" >&2
+    echo "Unsupported AUDIT_AGENT_TYPE: ${AGENT_TYPE}" >&2
     exit 2
     ;;
 esac
