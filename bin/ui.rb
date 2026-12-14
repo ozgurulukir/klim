@@ -136,12 +136,33 @@ module AuditManager
         nil
       end
 
-      def report_url(report_file, raw: false)
+      def report_url(report_file, raw: false, download: false)
         return nil unless report_file
 
         query = "file=#{URI.encode_www_form_component(report_file)}"
         query += "&view=raw" if raw
+        query += "&download=1" if download
         "/reports?#{query}"
+      end
+
+      def format_bytes(bytes)
+        n = bytes.to_i
+        if n < 1024
+          "#{n} B"
+        elsif n < 1024 * 1024
+          format("%.1f KB", n / 1024.0)
+        else
+          format("%.1f MB", n / (1024.0 * 1024.0))
+        end
+      end
+
+      def dashboard_page_url(page_num)
+        q = []
+        q << "job_id=#{URI.encode_www_form_component(@filter_job_id)}" unless @filter_job_id.to_s.empty?
+        q << "status=#{URI.encode_www_form_component(@filter_status)}" unless @filter_status.to_s.empty?
+        q << "per_page=#{@per_page}" unless @per_page == 25
+        q << "page=#{page_num}" if page_num > 1
+        q.empty? ? "/" : "/?#{q.join("&")}"
       end
 
       def load_job_form_helpers
@@ -214,7 +235,7 @@ module AuditManager
     end
 
     get "/" do
-      @page_title = "Dashboard"
+      @page_title = t("ui.dashboard.title")
       @jobs = job_store.all
       @running_ids = running_job_ids(@jobs)
       all_runs = history_store.all
@@ -226,7 +247,13 @@ module AuditManager
       filtered = all_runs
       filtered = filtered.select { |r| r["job_id"] == @filter_job_id } unless @filter_job_id.empty?
       filtered = filtered.select { |r| r["status"] == @filter_status } unless @filter_status.empty?
-      @runs = filtered.first(100)
+
+      @per_page = [25, 50, 100].include?(params["per_page"].to_i) ? params["per_page"].to_i : 25
+      @total_filtered_runs = filtered.size
+      @total_pages = [(@total_filtered_runs.to_f / @per_page).ceil, 1].max
+      @page = [[params["page"].to_i, 1].max, @total_pages].min
+      offset = (@page - 1) * @per_page
+      @runs = filtered.slice(offset, @per_page) || []
 
       @notice = params["notice"]
       @error = params["error"]
@@ -255,25 +282,45 @@ module AuditManager
       @page_title = t("ui.jobs.new_title")
       @creating = true
       load_job_form_helpers
+
+      clone_source = params["clone_from"].to_s.strip.empty? ? nil : job_store.find(params["clone_from"].to_s.strip)
       selected_prompt = params["prompt_id"].to_s.strip.empty? ? nil : prompt_store.find(params["prompt_id"].to_s.strip)
-      @job = {
-        "id" => "",
-        "name" => "",
-        "enabled" => true,
-        "repo_dir" => config.root_dir,
-        "agent_type" => config.default_agent_type,
-        "agent_bin" => config.default_agent_bin,
-        "agent_model" => "",
-        "agent_args" => "",
-        "agy_bin" => config.default_agent_bin,
-        "audit_prompt" => selected_prompt ? selected_prompt["content"] : config.default_audit_prompt,
-        "source_type" => "prompt",
-        "script_path" => "",
-        "timeout_sec" => Config::DEFAULT_TIMEOUT_SEC,
-        "report_dir" => config.reports_dir,
-        "cron_expr" => Config::DEFAULT_CRON_EXPR
-      }
-      @inline_script = config.default_inline_script
+      requested_agent = params["agent_type"].to_s.strip
+      requested_agent = nil unless AgentRegistry::ALLOWED_IDS.include?(requested_agent)
+
+      if clone_source
+        @job = clone_source.merge(
+          "id" => "",
+          "name" => "#{clone_source["name"]} (#{t("ui.jobs.copy_suffix")})"
+        )
+        @inline_script =
+          if clone_source["source_type"] == "inline"
+            job_store.read_inline_script(clone_source["id"])
+          else
+            config.default_inline_script
+          end
+      else
+        agent_type = requested_agent || config.default_agent_type
+        agent_bin = requested_agent ? AgentRegistry.default_bin_for(agent_type) : config.default_agent_bin
+        @job = {
+          "id" => "",
+          "name" => "",
+          "enabled" => true,
+          "repo_dir" => config.root_dir,
+          "agent_type" => agent_type,
+          "agent_bin" => agent_bin,
+          "agent_model" => "",
+          "agent_args" => "",
+          "agy_bin" => agent_bin,
+          "audit_prompt" => selected_prompt ? selected_prompt["content"] : config.default_audit_prompt,
+          "source_type" => "prompt",
+          "script_path" => "",
+          "timeout_sec" => Config::DEFAULT_TIMEOUT_SEC,
+          "report_dir" => config.reports_dir,
+          "cron_expr" => Config::DEFAULT_CRON_EXPR
+        }
+        @inline_script = config.default_inline_script
+      end
       @error = nil
       erb :job_form
     end
@@ -308,7 +355,7 @@ module AuditManager
 
     get "/jobs/:id/edit" do
       @job = job_store.find(params["id"])
-      halt 404, "İş bulunamadı." unless @job
+      halt 404, t("ui.errors.job_not_found") unless @job
 
       @page_title = t("ui.jobs.edit_title", name: @job["name"])
       @creating = false
@@ -325,7 +372,7 @@ module AuditManager
 
     post "/jobs/:id" do
       existing = job_store.find(params["id"])
-      halt 404, "Is bulunamadi." unless existing
+      halt 404, t("ui.errors.job_not_found") unless existing
 
       begin
         merged = params.merge("id" => existing["id"])
@@ -345,7 +392,7 @@ module AuditManager
 
     post "/jobs/:id/toggle" do
       job = job_store.toggle_enabled!(params["id"])
-      halt 404, "İş bulunamadı." unless job
+      halt 404, t("ui.errors.job_not_found") unless job
 
       state = job["enabled"] ? t("status.enabled") : t("status.paused")
       redirect "/?notice=#{URI.encode_www_form_component(t("ui.jobs.notice_toggled", name: job["name"], state: state))}"
@@ -353,14 +400,14 @@ module AuditManager
 
     post "/jobs/:id/delete" do
       deleted = job_store.delete(params["id"])
-      halt 404, "İş bulunamadı." unless deleted
+      halt 404, t("ui.errors.job_not_found") unless deleted
 
       redirect "/?notice=#{URI.encode_www_form_component(t("ui.jobs.notice_deleted", id: params["id"]))}"
     end
 
     post "/jobs/:id/run" do
       job = job_store.find(params["id"])
-      halt 404, "İş bulunamadı." unless job
+      halt 404, t("ui.errors.job_not_found") unless job
 
       dry_run = params["dry_run"] == "1"
       pid = spawn_runner(job["id"], dry_run: dry_run)
@@ -370,10 +417,47 @@ module AuditManager
     end
 
     get "/reports" do
+      if params["file"].to_s.strip.empty?
+        @page_title = t("ui.reports.title")
+        @jobs = job_store.all
+        all_reports = inspector.list_reports(allowed_report_roots, jobs: @jobs, runs: history_store.all)
+
+        @reports_total = all_reports.size
+        @reports_total_bytes = all_reports.sum { |r| r["size"].to_i }
+        @reports_with_errors = all_reports.count { |r| !r["err_log"].nil? }
+        @latest_report_mtime = all_reports.first&.dig("mtime")
+
+        @filter_job_id = params["job_id"].to_s.strip
+        @filter_query = params["q"].to_s.strip
+
+        filtered = all_reports
+        filtered = filtered.select { |r| r["job_id"] == @filter_job_id } unless @filter_job_id.empty?
+        unless @filter_query.empty?
+          needle = @filter_query.downcase
+          filtered = filtered.select do |r|
+            r["filename"].to_s.downcase.include?(needle) ||
+              r["job_id"].to_s.downcase.include?(needle) ||
+              r["job_name"].to_s.downcase.include?(needle)
+          end
+        end
+
+        @reports = filtered
+        @notice = params["notice"]
+        @error = params["error"]
+        return erb :reports
+      end
+
       safe_path = resolve_safe_report_path(params["file"])
-      halt 403, "Erişim reddedildi veya rapor bulunamadı." unless safe_path
+      halt 403, t("ui.errors.report_forbidden") unless safe_path
 
       content = File.read(safe_path)
+      if params["download"] == "1"
+        safe_filename = File.basename(safe_path).gsub(/[^A-Za-z0-9._-]/, "_")
+        content_type "text/markdown; charset=utf-8"
+        headers "Content-Disposition" => "attachment; filename=\"#{safe_filename}\""
+        return content
+      end
+
       if params["view"] == "raw" || safe_path.end_with?(".err.log")
         content_type "text/plain; charset=utf-8"
         return content
@@ -385,10 +469,30 @@ module AuditManager
       @report_size = File.size(safe_path)
       @report_mtime = File.mtime(safe_path).iso8601
       @raw_url = report_url(safe_path, raw: true)
+      @download_url = report_url(safe_path, download: true)
       err_candidate = inspector.err_log_for_report(safe_path)
       @err_url = err_candidate ? report_url(err_candidate, raw: true) : nil
       @rendered_html = MarkdownRenderer.render(content)
       erb :report
+    end
+
+    post "/reports/delete" do
+      safe_path = resolve_safe_report_path(params["file"])
+      halt 403, t("ui.errors.report_forbidden") unless safe_path
+
+      name = File.basename(safe_path)
+      if inspector.delete_report!(safe_path)
+        redirect "/reports?notice=#{URI.encode_www_form_component(t("ui.reports.notice_deleted", name: name))}"
+      else
+        redirect "/reports?error=#{URI.encode_www_form_component(t("ui.errors.report_delete_failed"))}"
+      end
+    end
+
+    get "/system" do
+      @page_title = t("ui.system.title")
+      @doctor = inspector.doctor_report(scheduler: cron_manager)
+      @agents = @doctor["agents"]
+      erb :system
     end
 
     get "/cron" do
@@ -412,7 +516,7 @@ module AuditManager
         redirect "/cron?notice=#{URI.encode_www_form_component(t("ui.cron.notice_installed", backend: cron_manager.backend))}"
       else
         msg = res[:stderr].to_s.strip
-        msg = "Zamanlayıcı güncellenemedi (çıkış kodu #{res[:exit_code]})." if msg.empty?
+        msg = t("ui.cron.error_install", code: res[:exit_code]) if msg.empty?
         redirect "/cron?error=#{URI.encode_www_form_component(msg)}"
       end
     end
@@ -423,7 +527,7 @@ module AuditManager
         redirect "/cron?notice=#{URI.encode_www_form_component(t("ui.cron.notice_removed"))}"
       else
         msg = res[:stderr].to_s.strip
-        msg = "Klim görevleri kaldırılamadı (çıkış kodu #{res[:exit_code]})." if msg.empty?
+        msg = t("ui.cron.error_remove", code: res[:exit_code]) if msg.empty?
         redirect "/cron?error=#{URI.encode_www_form_component(msg)}"
       end
     end
@@ -438,7 +542,7 @@ module AuditManager
     end
 
     post "/logs/:key/clear" do
-      halt 404, "Log bulunamadı." unless inspector.clear_log!(params["key"])
+      halt 404, t("ui.errors.log_not_found") unless inspector.clear_log!(params["key"])
 
       redirect "/logs?notice=#{URI.encode_www_form_component(t("ui.logs.notice_cleared", key: params["key"]))}"
     end
@@ -480,7 +584,7 @@ module AuditManager
 
     get "/prompts/:id/edit" do
       @prompt = prompt_store.find(params["id"])
-      halt 404, "Prompt bulunamadı." unless @prompt
+      halt 404, t("ui.errors.prompt_not_found") unless @prompt
 
       @page_title = t("ui.prompts.edit_title", title: @prompt["title"])
       @creating = false
@@ -490,7 +594,7 @@ module AuditManager
 
     post "/prompts/:id" do
       existing = prompt_store.find(params["id"])
-      halt 404, "Prompt bulunamadı." unless existing
+      halt 404, t("ui.errors.prompt_not_found") unless existing
 
       begin
         merged = params.merge("id" => existing["id"])
@@ -517,7 +621,7 @@ module AuditManager
       rescue AuditManager::ValidationError
         false
       end
-      halt 404, "Prompt bulunamadı." unless deleted
+      halt 404, t("ui.errors.prompt_not_found") unless deleted
 
       redirect "/prompts?notice=#{URI.encode_www_form_component(t("ui.prompts.notice_deleted", id: params["id"]))}"
     end
@@ -566,7 +670,7 @@ module AuditManager
       rescue AuditManager::ValidationError
         @script = nil
       end
-      halt 404, "Betik bulunamadı." unless @script
+      halt 404, t("ui.errors.script_not_found") unless @script
 
       @page_title = t("ui.scripts.edit_title", name: "#{@script["name"]}.sh")
       @creating = false
@@ -581,7 +685,7 @@ module AuditManager
       rescue AuditManager::ValidationError
         nil
       end
-      halt 404, "Betik bulunamadı." unless existing
+      halt 404, t("ui.errors.script_not_found") unless existing
 
       begin
         saved = script_store.save(existing["name"], params["content"], creating: false)
@@ -603,7 +707,7 @@ module AuditManager
       rescue AuditManager::ValidationError
         false
       end
-      halt 404, "Betik bulunamadı." unless deleted
+      halt 404, t("ui.errors.script_not_found") unless deleted
 
       redirect "/scripts?notice=#{URI.encode_www_form_component(t("ui.scripts.notice_deleted", name: "#{params["name"]}.sh"))}"
     end

@@ -5,6 +5,10 @@
   </div>
   <div class="actions">
     <form action="/jobs/run-all" method="post" class="inline-form">
+      <input type="hidden" name="dry_run" value="1">
+      <button type="submit" class="btn btn-ghost"><%= h(t("ui.dashboard.dry_run_all")) %></button>
+    </form>
+    <form action="/jobs/run-all" method="post" class="inline-form">
       <button type="submit" class="btn btn-secondary"><%= h(t("ui.dashboard.run_all")) %></button>
     </form>
   </div>
@@ -77,6 +81,7 @@
       <h2 id="jobs-heading"><%= h(t("ui.dashboard.jobs_heading")) %> <span class="count-pill num"><%= @jobs.size %></span></h2>
     </div>
     <div class="actions">
+      <a class="btn btn-ghost btn-sm" href="/reports"><%= h(t("nav.reports")) %></a>
       <a class="btn btn-ghost btn-sm" href="/prompts"><%= h(t("nav.prompts")) %></a>
       <a class="btn btn-ghost btn-sm" href="/scripts"><%= h(t("nav.scripts")) %></a>
       <a class="btn btn-secondary btn-sm" href="/cron"><%= h(t("ui.dashboard.schedule_settings")) %></a>
@@ -166,6 +171,7 @@
                     <button type="submit" class="btn btn-secondary btn-sm"><%= h(t("ui.dashboard.dry_run")) %></button>
                   </form>
                   <a class="btn btn-secondary btn-sm" href="/jobs/<%= h(job["id"]) %>/edit"><%= h(t("ui.common.edit")) %></a>
+                  <a class="btn btn-ghost btn-sm" href="/jobs/new?clone_from=<%= URI.encode_www_form_component(job["id"]) %>"><%= h(t("ui.dashboard.duplicate")) %></a>
                   <form action="/jobs/<%= h(job["id"]) %>/delete" method="post" class="inline-form" onsubmit="return confirm(<%= js_str(t("ui.dashboard.confirm_delete_job", name: job["name"])) %>);">
                     <button type="submit" class="btn btn-danger-ghost btn-sm"><%= h(t("ui.common.delete")) %></button>
                   </form>
@@ -176,13 +182,35 @@
         </tbody>
       </table>
     </div>
+    <% if @total_filtered_runs > 0 %>
+      <% from_idx = ((@page - 1) * @per_page) + 1 %>
+      <% to_idx = [(@page * @per_page), @total_filtered_runs].min %>
+      <nav class="pagination-bar" aria-label="Pagination">
+        <span class="subtle-sm num"><%= h(t("ui.dashboard.showing_range", from: from_idx, to: to_idx, total: @total_filtered_runs)) %></span>
+        <% if @total_pages > 1 %>
+          <div class="actions">
+            <% if @page > 1 %>
+              <a class="btn btn-secondary btn-sm" href="<%= h(dashboard_page_url(@page - 1)) %>"><%= h(t("ui.dashboard.prev_page")) %></a>
+            <% else %>
+              <span class="btn btn-secondary btn-sm is-disabled" aria-disabled="true"><%= h(t("ui.dashboard.prev_page")) %></span>
+            <% end %>
+            <span class="subtle-sm num"><%= h(t("ui.dashboard.page_of", page: @page, total: @total_pages)) %></span>
+            <% if @page < @total_pages %>
+              <a class="btn btn-secondary btn-sm" href="<%= h(dashboard_page_url(@page + 1)) %>"><%= h(t("ui.dashboard.next_page")) %></a>
+            <% else %>
+              <span class="btn btn-secondary btn-sm is-disabled" aria-disabled="true"><%= h(t("ui.dashboard.next_page")) %></span>
+            <% end %>
+          </div>
+        <% end %>
+      </nav>
+    <% end %>
   <% end %>
 </section>
 
 <section class="panel" aria-labelledby="history-heading">
   <div class="panel-header">
     <div>
-      <h2 id="history-heading"><%= h(t("ui.dashboard.recent_runs")) %> <span class="count-pill num"><%= @runs.size %></span></h2>
+      <h2 id="history-heading"><%= h(t("ui.dashboard.recent_runs")) %> <span class="count-pill num"><%= @total_filtered_runs %></span></h2>
     </div>
     <form action="/" method="get" class="filter-form">
       <select name="job_id" aria-label="<%= h(t("ui.dashboard.col_job")) %>">
@@ -197,7 +225,15 @@
           <option value="<%= st %>" <%= @filter_status == st ? "selected" : "" %>><%= h(status_label(st)) %> (<%= st %>)</option>
         <% end %>
       </select>
+      <select name="per_page" aria-label="<%= h(t("ui.dashboard.per_page_label")) %>">
+        <% [25, 50, 100].each do |n| %>
+          <option value="<%= n %>" <%= @per_page == n ? "selected" : "" %>><%= n %></option>
+        <% end %>
+      </select>
       <button type="submit" class="btn btn-secondary btn-sm"><%= h(t("ui.common.filter")) %></button>
+      <% unless @filter_job_id.empty? && @filter_status.empty? %>
+        <a class="btn btn-ghost btn-sm" href="/"><%= h(t("ui.dashboard.clear_filters")) %></a>
+      <% end %>
     </form>
   </div>
 
@@ -278,5 +314,27 @@
         </tbody>
       </table>
     </div>
+    <% if @total_filtered_runs > 0 %>
+      <% from_idx = ((@page - 1) * @per_page) + 1 %>
+      <% to_idx = [(@page * @per_page), @total_filtered_runs].min %>
+      <nav class="pagination-bar" aria-label="Pagination">
+        <span class="subtle-sm num"><%= h(t("ui.dashboard.showing_range", from: from_idx, to: to_idx, total: @total_filtered_runs)) %></span>
+        <% if @total_pages > 1 %>
+          <div class="actions">
+            <% if @page > 1 %>
+              <a class="btn btn-secondary btn-sm" href="<%= h(dashboard_page_url(@page - 1)) %>"><%= h(t("ui.dashboard.prev_page")) %></a>
+            <% else %>
+              <span class="btn btn-secondary btn-sm is-disabled" aria-disabled="true"><%= h(t("ui.dashboard.prev_page")) %></span>
+            <% end %>
+            <span class="subtle-sm num"><%= h(t("ui.dashboard.page_of", page: @page, total: @total_pages)) %></span>
+            <% if @page < @total_pages %>
+              <a class="btn btn-secondary btn-sm" href="<%= h(dashboard_page_url(@page + 1)) %>"><%= h(t("ui.dashboard.next_page")) %></a>
+            <% else %>
+              <span class="btn btn-secondary btn-sm is-disabled" aria-disabled="true"><%= h(t("ui.dashboard.next_page")) %></span>
+            <% end %>
+          </div>
+        <% end %>
+      </nav>
+    <% end %>
   <% end %>
 </section>

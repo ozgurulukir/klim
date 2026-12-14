@@ -14,13 +14,18 @@
     </p>
   </div>
   <div class="actions">
+    <a class="btn btn-secondary btn-sm" href="<%= h(@download_url) %>"><%= h(t("ui.report.download")) %></a>
     <button type="button" class="btn btn-secondary btn-sm" data-copy-url="<%= h(@raw_url) %>"><%= h(t("ui.report.copy_markdown")) %></button>
     <a class="btn btn-secondary btn-sm" href="<%= h(@raw_url) %>"><%= h(t("ui.report.raw_view")) %></a>
     <% if @err_url %>
       <a class="btn btn-danger-ghost btn-sm" href="<%= h(@err_url) %>"><%= h(t("ui.report.stderr_log")) %></a>
     <% end %>
     <button type="button" class="btn btn-ghost btn-sm" onclick="window.print()"><%= h(t("ui.common.print")) %></button>
-    <a class="btn btn-primary btn-sm" href="/"><%= h(t("nav.dashboard")) %></a>
+    <form action="/reports/delete" method="post" class="inline-form" onsubmit="return confirm(<%= js_str(t("ui.report.confirm_delete", name: @report_name)) %>);">
+      <input type="hidden" name="file" value="<%= h(@report_path) %>">
+      <button type="submit" class="btn btn-danger-ghost btn-sm"><%= h(t("ui.common.delete")) %></button>
+    </form>
+    <a class="btn btn-primary btn-sm" href="/reports"><%= h(t("ui.report.back_to_reports")) %></a>
   </div>
 </div>
 

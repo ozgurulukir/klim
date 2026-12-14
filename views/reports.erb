@@ -1,0 +1,148 @@
+<div class="page-header">
+  <div>
+    <h1><%= h(t("ui.reports.heading")) %></h1>
+    <p class="page-subtitle"><%= h(t("ui.reports.subtitle")) %></p>
+  </div>
+  <div class="actions">
+    <a class="btn btn-secondary" href="/"><%= h(t("ui.common.back_to_dashboard")) %></a>
+  </div>
+</div>
+
+<% if @notice %>
+  <div class="alert alert-success" role="status" aria-live="polite">
+    <span><%= h(@notice) %></span>
+    <button type="button" class="alert-close" data-dismiss-alert aria-label="<%= h(t("ui.common.close")) %>">&times;</button>
+  </div>
+<% end %>
+<% if @error %>
+  <div class="alert alert-error" role="alert" aria-live="assertive">
+    <span><%= h(@error) %></span>
+    <button type="button" class="alert-close" data-dismiss-alert aria-label="<%= h(t("ui.common.close")) %>">&times;</button>
+  </div>
+<% end %>
+
+<section class="metrics-strip metrics-strip-4" aria-label="<%= h(t("ui.reports.title")) %>">
+  <div class="metric-item">
+    <div class="metric-label"><%= h(t("ui.reports.total_reports")) %></div>
+    <div class="metric-value num"><%= @reports_total %></div>
+  </div>
+  <div class="metric-item">
+    <div class="metric-label"><%= h(t("ui.reports.total_size")) %></div>
+    <div class="metric-value num"><%= h(format_bytes(@reports_total_bytes)) %></div>
+  </div>
+  <div class="metric-item">
+    <div class="metric-label"><%= h(t("ui.reports.with_errors")) %></div>
+    <div class="metric-value num <%= @reports_with_errors > 0 ? "text-err" : "" %>"><%= @reports_with_errors %></div>
+  </div>
+  <div class="metric-item">
+    <div class="metric-label"><%= h(t("ui.reports.latest_generated")) %></div>
+    <div class="metric-value metric-time">
+      <% if @latest_report_mtime %>
+        <time data-iso="<%= h(@latest_report_mtime) %>" title="<%= h(@latest_report_mtime) %>"><%= h(@latest_report_mtime) %></time>
+      <% else %>
+        <span class="muted"><%= h(t("ui.common.never")) %></span>
+      <% end %>
+    </div>
+  </div>
+</section>
+
+<section class="panel" aria-labelledby="reports-heading">
+  <div class="panel-header">
+    <div>
+      <h2 id="reports-heading"><%= h(t("ui.reports.archive_heading")) %> <span class="count-pill num"><%= @reports.size %></span></h2>
+    </div>
+    <form action="/reports" method="get" class="filter-form">
+      <input type="search" name="q" value="<%= h(@filter_query) %>" aria-label="<%= h(t("ui.reports.search_placeholder")) %>" placeholder="<%= h(t("ui.reports.search_placeholder")) %>" autocomplete="off" spellcheck="false" class="filter-search-input">
+      <select name="job_id" aria-label="<%= h(t("ui.dashboard.col_job")) %>">
+        <option value=""><%= h(t("ui.common.all_jobs")) %></option>
+        <% @jobs.each do |job| %>
+          <option value="<%= h(job["id"]) %>" <%= @filter_job_id == job["id"] ? "selected" : "" %>><%= h(job["name"]) %> (<%= h(job["id"]) %>)</option>
+        <% end %>
+      </select>
+      <button type="submit" class="btn btn-secondary btn-sm"><%= h(t("ui.common.filter")) %></button>
+      <% unless @filter_job_id.empty? && @filter_query.empty? %>
+        <a class="btn btn-ghost btn-sm" href="/reports"><%= h(t("ui.dashboard.clear_filters")) %></a>
+      <% end %>
+    </form>
+  </div>
+
+  <% if @reports.empty? %>
+    <div class="empty-state">
+      <% if @reports_total.zero? %>
+        <p class="empty-title"><%= h(t("ui.reports.empty_title")) %></p>
+        <p class="muted"><%= h(t("ui.reports.empty_desc")) %></p>
+        <a class="btn btn-primary" href="/"><%= h(t("nav.dashboard")) %></a>
+      <% else %>
+        <p class="empty-title"><%= h(t("ui.reports.empty_filtered_title")) %></p>
+        <p class="muted"><%= h(t("ui.reports.empty_filtered_desc")) %></p>
+        <a class="btn btn-secondary" href="/reports"><%= h(t("ui.dashboard.clear_filters")) %></a>
+      <% end %>
+    </div>
+  <% else %>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th><%= h(t("ui.reports.col_file")) %></th>
+            <th><%= h(t("ui.reports.col_status")) %></th>
+            <th class="num"><%= h(t("ui.reports.col_size")) %></th>
+            <th><%= h(t("ui.reports.col_updated")) %></th>
+            <th class="col-actions"><%= h(t("ui.reports.col_actions")) %></th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @reports.each do |rep| %>
+            <tr>
+              <td class="col-job">
+                <div class="cell-title-row">
+                  <a class="report-title-link" href="<%= h(report_url(rep["path"])) %>" translate="no"><%= h(rep["filename"]) %></a>
+                  <% if rep["is_latest"] %>
+                    <span class="badge badge-ok"><%= h(t("ui.reports.latest_badge")) %></span>
+                  <% end %>
+                </div>
+                <div class="chip-list">
+                  <% if rep["job_name"] %>
+                    <span class="subtle-sm"><%= h(rep["job_name"]) %></span>
+                  <% end %>
+                  <% if rep["job_id"] %>
+                    <code class="subtle code-nowrap" translate="no"><%= h(rep["job_id"]) %></code>
+                  <% end %>
+                  <% if rep["agent_type"] %>
+                    <span class="badge badge-neutral" translate="no"><%= h(rep["agent_type"]) %></span>
+                  <% end %>
+                </div>
+              </td>
+              <td>
+                <div class="status-stack">
+                  <% if rep["status"] %>
+                    <span class="badge <%= status_badge_class(rep["status"]) %>"><%= h(status_label(rep["status"])) %></span>
+                  <% else %>
+                    <span class="muted">—</span>
+                  <% end %>
+                  <% if rep["err_log"] %>
+                    <a href="<%= h(report_url(rep["err_log"], raw: true)) %>" class="badge badge-error" translate="no">stderr</a>
+                  <% end %>
+                </div>
+              </td>
+              <td class="num nowrap"><%= h(format_bytes(rep["size"])) %></td>
+              <td class="num nowrap">
+                <time data-iso="<%= h(rep["mtime"]) %>" title="<%= h(rep["mtime"]) %>"><%= h(rep["mtime"]) %></time>
+              </td>
+              <td class="col-actions">
+                <div class="actions actions-nowrap">
+                  <a class="btn btn-primary btn-sm" href="<%= h(report_url(rep["path"])) %>"><%= h(t("ui.reports.html")) %></a>
+                  <a class="btn btn-secondary btn-sm" href="<%= h(report_url(rep["path"], raw: true)) %>"><%= h(t("ui.reports.raw")) %></a>
+                  <a class="btn btn-secondary btn-sm" href="<%= h(report_url(rep["path"], download: true)) %>"><%= h(t("ui.reports.download")) %></a>
+                  <form action="/reports/delete" method="post" class="inline-form" onsubmit="return confirm(<%= js_str(t("ui.reports.confirm_delete", name: rep["filename"])) %>);">
+                    <input type="hidden" name="file" value="<%= h(rep["path"]) %>">
+                    <button type="submit" class="btn btn-danger-ghost btn-sm"><%= h(t("ui.common.delete")) %></button>
+                  </form>
+                </div>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+  <% end %>
+</section>

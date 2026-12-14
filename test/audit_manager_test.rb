@@ -792,6 +792,87 @@ class AuditManagerTest < Minitest::Test
     end
   end
 
+  def test_ui_reports_archive_download_delete_and_traversal_guard
+    ENV["AUDIT_DRY_RUN"] = "1"
+    runner = AuditManager::Runner.new(config: @config)
+    result = runner.run_job("sample-local-audit")
+    report_file = result["report_file"]
+    assert File.file?(report_file)
+
+    err_file = report_file.sub(/\.md\z/, ".err.log")
+    File.write(err_file, "sample stderr warning\n")
+
+    # Archive listing (no file param)
+    get "/reports"
+    assert last_response.ok?
+    assert_includes last_response.body, "Report Archive"
+    assert_includes last_response.body, File.basename(report_file)
+    assert_includes last_response.body, "Latest"
+
+    # Filter by job_id and search query
+    get "/reports?job_id=sample-local-audit&q=sample-local"
+    assert last_response.ok?
+    assert_includes last_response.body, File.basename(report_file)
+
+    get "/reports?q=nonexistent-needle-xyz"
+    assert last_response.ok?
+    assert_includes last_response.body, "No reports match these filters"
+
+    # Download endpoint
+    get "/reports?file=#{URI.encode_www_form_component(report_file)}&download=1"
+    assert last_response.ok?
+    assert_includes last_response.headers["Content-Disposition"].to_s, "attachment"
+    assert_includes last_response.headers["Content-Disposition"].to_s, File.basename(report_file)
+
+    # Path traversal blocked on delete
+    post "/reports/delete", { "file" => "/etc/passwd" }
+    assert_equal 403, last_response.status
+
+    # Delete allowed report (also cleans up .err.log and broken latest symlink)
+    post "/reports/delete", { "file" => report_file }
+    assert_equal 302, last_response.status
+    refute File.exist?(report_file)
+    refute File.exist?(err_file)
+  ensure
+    ENV.delete("AUDIT_DRY_RUN")
+  end
+
+  def test_ui_system_page_clone_job_pagination_and_localized_errors
+    # System / Doctor & Agents page
+    get "/system"
+    assert last_response.ok?
+    assert_includes last_response.body, "System Diagnostics &amp; Agents"
+    assert_includes last_response.body, AuditManager::VERSION
+    assert_includes last_response.body, RUBY_VERSION
+    assert_includes last_response.body, "claude"
+    assert_includes last_response.body, "codex"
+
+    # Clone job form prefill
+    get "/jobs/new?clone_from=sample-local-audit"
+    assert last_response.ok?
+    assert_includes last_response.body, "(Copy)"
+
+    # Agent preselection from System page
+    get "/jobs/new?agent_type=claude"
+    assert last_response.ok?
+    assert_includes last_response.body, 'value="claude" selected'
+
+    # Dashboard Dry-Run All, Duplicate, and pagination controls
+    get "/?per_page=25&page=1"
+    assert last_response.ok?
+    assert_includes last_response.body, "Dry-Run All"
+    assert_includes last_response.body, "Duplicate"
+
+    # Localized 404 errors (EN default vs TR)
+    get "/jobs/does-not-exist/edit"
+    assert_equal 404, last_response.status
+    assert_equal "Job not found.", last_response.body
+
+    get "/jobs/does-not-exist/edit?lang=tr"
+    assert_equal 404, last_response.status
+    assert_equal "İş bulunamadı.", last_response.body
+  end
+
   private
 
   def run_cli(argv)

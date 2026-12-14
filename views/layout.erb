@@ -23,10 +23,12 @@
 
       <nav class="nav" aria-label="<%= h(t("nav.aria_label")) %>">
         <a href="/" class="nav-link<%= nav_active?("/") ? " is-active" : "" %>"<%= nav_active?("/") ? ' aria-current="page"' : "" %>><%= h(t("nav.dashboard")) %></a>
+        <a href="/reports" class="nav-link<%= nav_active?("/reports") ? " is-active" : "" %>"<%= nav_active?("/reports") ? ' aria-current="page"' : "" %>><%= h(t("nav.reports")) %></a>
         <a href="/prompts" class="nav-link<%= nav_active?("/prompts") ? " is-active" : "" %>"<%= nav_active?("/prompts") ? ' aria-current="page"' : "" %>><%= h(t("nav.prompts")) %></a>
         <a href="/scripts" class="nav-link<%= nav_active?("/scripts") ? " is-active" : "" %>"<%= nav_active?("/scripts") ? ' aria-current="page"' : "" %>><%= h(t("nav.scripts")) %></a>
         <a href="/cron" class="nav-link<%= nav_active?("/cron") ? " is-active" : "" %>"<%= nav_active?("/cron") ? ' aria-current="page"' : "" %>><%= h(t("nav.schedule")) %></a>
         <a href="/logs" class="nav-link<%= nav_active?("/logs") ? " is-active" : "" %>"<%= nav_active?("/logs") ? ' aria-current="page"' : "" %>><%= h(t("nav.logs")) %></a>
+        <a href="/system" class="nav-link<%= nav_active?("/system") ? " is-active" : "" %>"<%= nav_active?("/system") ? ' aria-current="page"' : "" %>><%= h(t("nav.system")) %></a>
         <span class="lang-switch" translate="no" aria-label="Language">
           <a href="/lang/en" class="lang-link<%= current_locale == "en" ? " is-active" : "" %>">EN</a>
           <span aria-hidden="true">/</span>

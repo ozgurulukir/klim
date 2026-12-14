@@ -1,0 +1,141 @@
+<div class="page-header">
+  <div>
+    <h1><%= h(t("ui.system.heading")) %></h1>
+    <p class="page-subtitle"><%= h(t("ui.system.subtitle")) %></p>
+  </div>
+  <div class="actions">
+    <a class="btn btn-secondary" href="/system" aria-label="Refresh">↻</a>
+  </div>
+</div>
+
+<section class="metrics-strip metrics-strip-4" aria-label="<%= h(t("ui.system.title")) %>">
+  <div class="metric-item">
+    <div class="metric-label"><%= h(t("ui.system.klim_version")) %></div>
+    <div class="metric-value num" translate="no">v<%= h(@doctor["version"]) %></div>
+  </div>
+  <div class="metric-item">
+    <div class="metric-label"><%= h(t("ui.system.runtime_env")) %></div>
+    <div class="metric-value metric-time" translate="no"><%= h(@doctor["platform"]) %> · Ruby <%= h(@doctor["ruby_version"]) %></div>
+  </div>
+  <div class="metric-item">
+    <div class="metric-label"><%= h(t("ui.system.installed_agents")) %></div>
+    <div class="metric-value num <%= @doctor["installed_agents_count"] > 0 ? "text-ok" : "text-warn" %>"><%= @doctor["installed_agents_count"] %> / <%= @agents.size %></div>
+  </div>
+  <div class="metric-item">
+    <div class="metric-label"><%= h(t("ui.system.data_dir_status")) %></div>
+    <div class="metric-value metric-time">
+      <% if @doctor["data_dir_writable"] %>
+        <span class="badge badge-ok"><%= h(t("ui.system.writable")) %></span>
+      <% else %>
+        <span class="badge badge-error"><%= h(t("ui.system.not_writable")) %></span>
+      <% end %>
+    </div>
+  </div>
+</section>
+
+<section class="panel" aria-labelledby="env-heading">
+  <div class="panel-header">
+    <div>
+      <h2 id="env-heading"><%= h(t("ui.system.env_heading")) %></h2>
+      <small class="panel-subtitle"><%= h(t("ui.system.env_subtitle")) %></small>
+    </div>
+  </div>
+
+  <dl class="diag-list">
+    <div class="diag-row">
+      <dt><%= h(t("ui.system.field_platform")) %></dt>
+      <dd><code translate="no"><%= h(@doctor["platform"]) %></code> <span class="muted" translate="no">(<%= h(@doctor["host_os"]) %>)</span></dd>
+    </div>
+    <div class="diag-row">
+      <dt><%= h(t("ui.system.field_ruby")) %></dt>
+      <dd><code translate="no"><%= h(@doctor["ruby_version"]) %></code></dd>
+    </div>
+    <div class="diag-row">
+      <dt><%= h(t("ui.system.field_data_dir")) %></dt>
+      <dd class="diag-val-actions">
+        <code id="diag-data-dir" class="path-code" translate="no"><%= h(@doctor["data_dir"]) %></code>
+        <button type="button" class="btn btn-secondary btn-sm" data-copy-target="#diag-data-dir"><%= h(t("ui.common.copy")) %></button>
+        <span class="badge <%= @doctor["data_dir_writable"] ? "badge-ok" : "badge-error" %>">
+          <%= @doctor["data_dir_writable"] ? h(t("ui.system.writable")) : h(t("ui.system.not_writable")) %>
+        </span>
+      </dd>
+    </div>
+    <div class="diag-row">
+      <dt><%= h(t("ui.system.field_git")) %></dt>
+      <dd>
+        <% if @doctor["git_path"] %>
+          <span class="badge badge-ok"><%= h(t("ui.system.available")) %></span>
+          <code class="path-code" translate="no"><%= h(@doctor["git_path"]) %></code>
+        <% else %>
+          <span class="badge badge-error"><%= h(t("ui.common.missing")) %></span>
+        <% end %>
+      </dd>
+    </div>
+    <div class="diag-row">
+      <dt><%= h(t("ui.system.field_scheduler")) %></dt>
+      <dd>
+        <span class="badge <%= @doctor["scheduler_available"] ? "badge-ok" : "badge-warn" %>">
+          <%= @doctor["scheduler_available"] ? h(t("ui.system.available")) : h(t("ui.common.missing")) %>
+        </span>
+        <code translate="no"><%= h(@doctor["scheduler_backend"]) %></code>
+        <span class="muted" translate="no">(<%= h(@doctor["scheduler_bin"]) %>)</span>
+      </dd>
+    </div>
+  </dl>
+</section>
+
+<section class="panel" aria-labelledby="agents-heading">
+  <div class="panel-header">
+    <div>
+      <h2 id="agents-heading"><%= h(t("ui.system.agents_heading")) %> <span class="count-pill num"><%= @agents.size %></span></h2>
+      <small class="panel-subtitle"><%= h(t("ui.system.agents_subtitle")) %></small>
+    </div>
+  </div>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th><%= h(t("ui.system.col_agent")) %></th>
+          <th><%= h(t("ui.system.col_availability")) %></th>
+          <th><%= h(t("ui.system.col_binary")) %></th>
+          <th><%= h(t("ui.system.col_command")) %></th>
+          <th class="col-actions"><%= h(t("ui.system.col_actions")) %></th>
+        </tr>
+      </thead>
+      <tbody>
+        <% @agents.each do |agent| %>
+          <tr>
+            <td class="col-job">
+              <div class="cell-title"><%= h(agent["label"]) %></div>
+              <code class="subtle code-nowrap" translate="no"><%= h(agent["id"]) %></code>
+              <div class="subtle-sm"><%= h(agent["description"]) %></div>
+            </td>
+            <td class="nowrap">
+              <% if agent["installed"] %>
+                <span class="badge badge-ok"><%= h(t("ui.common.installed")) %></span>
+              <% else %>
+                <span class="badge badge-neutral"><%= h(t("ui.common.missing")) %></span>
+              <% end %>
+            </td>
+            <td>
+              <% if agent["resolved_bin"] %>
+                <code class="path-code" translate="no"><%= h(agent["resolved_bin"]) %></code>
+              <% else %>
+                <span class="muted"><%= h(t("ui.system.not_in_path")) %></span>
+              <% end %>
+            </td>
+            <td>
+              <code class="path-code" translate="no"><%= h(agent["example"]) %></code>
+            </td>
+            <td class="col-actions">
+              <div class="actions actions-nowrap">
+                <a class="btn <%= agent["installed"] ? "btn-primary" : "btn-secondary" %> btn-sm" href="/jobs/new?agent_type=<%= URI.encode_www_form_component(agent["id"]) %>"><%= h(t("ui.system.use_in_job")) %></a>
+              </div>
+            </td>
+          </tr>
+        <% end %>
+      </tbody>
+    </table>
+  </div>
+</section>
