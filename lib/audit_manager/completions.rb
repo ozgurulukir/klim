@@ -87,7 +87,7 @@ module AuditManager
               if [[ ${COMP_CWORD} -eq 2 ]]; then
                 COMPREPLY=( $(compgen -W "list show create delete enable disable" -- "${cur}") )
               elif [[ "${subcmd}" == "create" ]]; then
-                COMPREPLY=( $(compgen -W "--id --name --repo --agent --bin --model --args --source --script --inline-file --prompt --prompt-id --cron --timeout --report-dir --disabled --json" -- "${cur}") )
+                COMPREPLY=( $(compgen -W "--id --name --repo --agent --bin --model --args --source --workspace --script --inline-file --prompt --prompt-id --cron --timeout --report-dir --disabled --json" -- "${cur}") )
               elif [[ "${subcmd}" == "list" ]]; then
                 COMPREPLY=( $(compgen -W "--json -j" -- "${cur}") )
               elif [[ "${cur}" == -* ]]; then
@@ -439,7 +439,7 @@ module AuditManager
                             if ($subcmd -eq '') {
                                 @('list', 'show', 'create', 'delete', 'enable', 'disable')
                             } elseif ($subcmd -eq 'create') {
-                                @('--id', '--name', '--repo', '--agent', '--bin', '--model', '--args', '--source', '--script', '--inline-file', '--prompt', '--prompt-id', '--cron', '--timeout', '--report-dir', '--disabled', '--json')
+                                @('--id', '--name', '--repo', '--agent', '--bin', '--model', '--args', '--source', '--workspace', '--script', '--inline-file', '--prompt', '--prompt-id', '--cron', '--timeout', '--report-dir', '--disabled', '--json')
                             } elseif ($subcmd -eq 'list' -or $wordToComplete -like '-*') {
                                 @('--json', '-j')
                             } else {

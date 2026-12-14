@@ -106,6 +106,8 @@ module AuditManager
           prev_status: prev_step ? prev_step["status"] : nil,
           prev_report_file: prev_step ? prev_step["report_file"] : nil,
           prev_handoff_file: prev_step ? prev_step["handoff_file"] : nil,
+          prev_worktree_branch: prev_step ? prev_step["worktree_branch"] : nil,
+          prev_repo_dir: prev_step ? prev_step["repo_dir"] : nil,
           prompt_suffix: prompt_suffix
         }
 
@@ -140,6 +142,8 @@ module AuditManager
           "duration_sec" => run_record["duration_sec"],
           "exit_code" => run_record["exit_code"],
           "report_file" => run_record["report_file"],
+          "repo_dir" => run_record["repo_dir"],
+          "worktree_branch" => run_record["worktree_branch"],
           "input_file" => input_path,
           "handoff_file" => handoff_path,
           "handoff_valid" => extracted[:valid],
@@ -200,6 +204,7 @@ module AuditManager
         "prev_status" => prev_step ? prev_step["status"] : nil,
         "prev_report_file" => prev_step ? prev_step["report_file"] : nil,
         "prev_handoff_file" => prev_step ? prev_step["handoff_file"] : nil,
+        "prev_worktree_branch" => prev_step ? prev_step["worktree_branch"] : nil,
         "prev_handoff" => prev_step ? prev_step["handoff"] : nil
       }
     end

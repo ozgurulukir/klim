@@ -43,7 +43,8 @@ When executing a job with `source_type: "inline"` or `"file"`, `Runner` sets `cw
 | `AUDIT_AGENT_ARGS` | `job["agent_args"]` | Optional extra CLI flags |
 | `AUDIT_PROMPT` | `job["audit_prompt"]` | Task prompt text configured on the job |
 | `KLIM_CHAIN_ID`, `KLIM_CHAIN_RUN_ID`, `KLIM_CHAIN_STEP_INDEX`, `KLIM_CHAIN_TOTAL_STEPS` | `ChainRunner` | Set only when a job executes as part of a chain |
-| `KLIM_CHAIN_INPUT_FILE`, `KLIM_PREV_JOB_ID`, `KLIM_PREV_STATUS`, `KLIM_PREV_REPORT_FILE`, `KLIM_PREV_HANDOFF_FILE` | `ChainRunner` | Paths and metadata for the previous chain step's input/output artifacts |
+| `KLIM_CHAIN_INPUT_FILE`, `KLIM_PREV_JOB_ID`, `KLIM_PREV_STATUS`, `KLIM_PREV_REPORT_FILE`, `KLIM_PREV_HANDOFF_FILE`, `KLIM_PREV_WORKTREE_BRANCH` | `ChainRunner` | Paths and metadata for the previous chain step's input/output artifacts (including `prev_worktree_branch` when the previous step committed changes in `worktree_write` mode) |
+| `AUDIT_WORKSPACE_MODE`, `AUDIT_WORKTREE_DIR`, `AUDIT_WORKTREE_BRANCH`, `AUDIT_SOURCE_REPO_DIR` | `Runner` | Set during execution; worktree variables are populated in `worktree_write` mode |
 
 **Cross-platform script execution (`Runner#resolve_script_command`):**
 - On Linux/macOS: runs directly if executable, otherwise via `/bin/bash <script>`.
@@ -59,6 +60,7 @@ When executing a job with `source_type: "inline"` or `"file"`, `Runner` sets `cw
 | `<data_dir>/chains/<id>/latest.json` | Pointer to the latest `chain_run_id` (Windows-safe, no symlink required) |
 | `<data_dir>/chains/<id>/runs/<run_id>/manifest.json` | Chain run summary and step statuses |
 | `<data_dir>/chains/<id>/runs/<run_id>/step-NN-<job_id>/{input.json,handoff.json}` | Per-step input context and parsed `klim-handoff` JSON |
+| `<data_dir>/worktrees/` | Ephemeral Git worktrees for `worktree_write` jobs (automatically cleaned up after each run) |
 | `<data_dir>/scripts/*.sh` | Saved `inline` / library scripts |
 | `<data_dir>/reports/audit-<id>-YYYYMMDD-HHMMSS.md` | Timestamped Markdown reports |
 | `<data_dir>/reports/audit-<id>-YYYYMMDD-HHMMSS.err.log` | Captured `stderr` (written only when non-empty) |

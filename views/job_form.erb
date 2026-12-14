@@ -118,6 +118,15 @@
         <div id="repo-status" class="helper-status subtle" role="status" aria-live="polite"></div>
       </div>
 
+      <div class="field">
+        <label for="workspace_mode"><%= h(t("ui.jobs.field_workspace_mode")) %></label>
+        <select id="workspace_mode" name="workspace_mode">
+          <option value="read_only"<%= (@job["workspace_mode"] || "read_only") == "read_only" ? " selected" : "" %>><%= h(t("ui.jobs.workspace_read_only")) %></option>
+          <option value="worktree_write"<%= @job["workspace_mode"] == "worktree_write" ? " selected" : "" %>><%= h(t("ui.jobs.workspace_worktree_write")) %></option>
+        </select>
+        <small class="field-hint"><%= h(t("ui.jobs.hint_workspace_mode")) %></small>
+      </div>
+
       <div class="form-row form-row-3">
         <div class="field">
           <label for="timeout_sec"><%= h(t("ui.jobs.field_timeout")) %></label>
@@ -553,6 +562,7 @@
       setVal("agent_model", d.agent_model || "");
       setVal("agent_args", d.agent_args || "");
       setVal("repo_dir", d.repo_dir);
+      if (d.workspace_mode) setVal("workspace_mode", d.workspace_mode);
       setVal("timeout_sec", d.timeout_sec);
       setVal("cron_expr", d.cron_expr);
       setVal("audit_prompt", d.audit_prompt);

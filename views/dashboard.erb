@@ -284,6 +284,9 @@
                   <% if run["dirty_tree"] %>
                     <span class="badge badge-warn"><%= h(t("status.dirty_tree")) %></span>
                   <% end %>
+                  <% if run["worktree_branch"] %>
+                    <span class="badge badge-ok" translate="no" title="<%= h("#{run["worktree_branch"]} (#{run["changed_files_count"]} files)") %>">worktree: <%= h(run["changed_files_count"]) %>f</span>
+                  <% end %>
                 </div>
               </td>
               <td>

@@ -43,11 +43,12 @@ module AuditManager
         - `agent_model`: optional model string or "".
         - `agent_args`: optional extra CLI flags or "".
         - `repo_dir`: local repository path if mentioned, otherwise "#{default_repo}".
+        - `workspace_mode`: "worktree_write" ONLY if the user explicitly asks to fix, implement, edit, refactor, or write code; otherwise "read_only".
         - `cron_expr`: 5-field cron expression (default "0 2 * * *" if schedule not mentioned).
         - `timeout_sec`: integer between 30 and 3600 (default 300).
         - `enabled`: true unless user wants it paused/disabled.
-        - `audit_prompt`: well-structured, READ-ONLY Markdown-producing prompt matching the user's intent (never delete/modify files or commit).
-        - `notes`: 1 short sentence for the user in the same language as User Intent.
+        - `audit_prompt`: well-structured Markdown-producing prompt matching the user's intent. If `workspace_mode` is "worktree_write", instruct the agent to implement fixes and run tests inside the isolated Git worktree (never `git push`). If `workspace_mode` is "read_only", keep it strictly READ-ONLY.
+        - `notes`: 1 short sentence for the user in the same language as User Intent (mention isolated `klim/...` worktree branch when `worktree_write` is selected).
 
         ```json klim-job-draft
         {
@@ -57,6 +58,7 @@ module AuditManager
           "agent_model": "",
           "agent_args": "",
           "repo_dir": "#{default_repo}",
+          "workspace_mode": "read_only",
           "cron_expr": "0 2 * * *",
           "timeout_sec": 300,
           "enabled": true,
@@ -84,6 +86,8 @@ module AuditManager
       timeout = Config::DEFAULT_TIMEOUT_SEC unless timeout.between?(1, 86_400)
       repo = p["repo_dir"].to_s.strip
       repo = default_repo if repo.empty?
+      workspace_mode = p["workspace_mode"].to_s.strip
+      workspace_mode = "read_only" unless JobStore::ALLOWED_WORKSPACE_MODES.include?(workspace_mode)
 
       {
         "ok" => true,
@@ -96,6 +100,7 @@ module AuditManager
           "agent_model" => p["agent_model"].to_s.strip,
           "agent_args" => p["agent_args"].to_s.strip,
           "repo_dir" => repo,
+          "workspace_mode" => workspace_mode,
           "cron_expr" => p["cron_expr"].to_s.strip.empty? ? Config::DEFAULT_CRON_EXPR : p["cron_expr"].to_s.strip,
           "timeout_sec" => timeout,
           "enabled" => p.key?("enabled") ? (p["enabled"] != false) : true,
@@ -245,6 +250,14 @@ module AuditManager
 
     def dry_run_job(intent, chosen, default_repo)
       slug = "draft-#{@agent_drafter.slugify(intent)[0, 24]}".sub(/-+\z/, "")
+      is_write = intent.match?(/fix|implement|refactor|düzelt|duzelt|implemente|yaz/i)
+      mode = is_write ? "worktree_write" : "read_only"
+      prompt_body =
+        if is_write
+          "Work inside the isolated Git worktree to: #{intent}\n\nRun relevant tests and output a concise Markdown summary of changes."
+        else
+          "Perform a READ-ONLY check: #{intent}\n\nOutput a structured Markdown report."
+        end
       {
         "ok" => true,
         "agent_type" => chosen,
@@ -256,10 +269,11 @@ module AuditManager
           "agent_model" => "",
           "agent_args" => "",
           "repo_dir" => default_repo,
+          "workspace_mode" => mode,
           "cron_expr" => intent.match?(/09:00|9:00|pazartesi|monday/i) ? "0 9 * * 1" : Config::DEFAULT_CRON_EXPR,
           "timeout_sec" => Config::DEFAULT_TIMEOUT_SEC,
           "enabled" => true,
-          "audit_prompt" => "Perform a READ-ONLY check: #{intent}\n\nOutput a structured Markdown report."
+          "audit_prompt" => prompt_body
         },
         "notes" => "Dry-run job draft generated without calling external agent."
       }

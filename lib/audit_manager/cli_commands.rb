@@ -178,6 +178,7 @@ module AuditManager
         "enabled" => true,
         "agent_type" => "agy",
         "source_type" => "prompt",
+        "workspace_mode" => "read_only",
         "timeout_sec" => 300,
         "cron_expr" => "0 2 * * *"
       }
@@ -195,6 +196,7 @@ module AuditManager
         o.on("--model MODEL", "Optional model identifier") { |v| opts["agent_model"] = v }
         o.on("--args ARGS", "Optional extra CLI arguments") { |v| opts["agent_args"] = v }
         o.on("--source TYPE", "Execution source: prompt, inline, file") { |v| opts["source_type"] = v }
+        o.on("--workspace MODE", "Workspace mode: read_only (default) or worktree_write") { |v| opts["workspace_mode"] = v }
         o.on("--script PATH", "Script file path (for --source file)") { |v| opts["script_path"] = v }
         o.on("--inline-file PATH", "Read inline script body from file") { |v| inline_script = File.read(v) }
         o.on("--prompt TEXT", "Task prompt text") { |v| opts["audit_prompt"] = v }

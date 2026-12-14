@@ -47,8 +47,11 @@ Choose `--source` explicitly only when a custom script is needed:
 | `file` | Existing script path | Shared script reused across jobs (`.sh`, `.ps1`, `.bat`, `.cmd`; pass `--script <path>`). |
 
 ```bash
-# Recommended: prompt-only (cross-platform, no script needed)
+# Recommended: prompt-only read-only audit (cross-platform, no script needed)
 klim jobs create --id my-repo-audit --name "My Repo Audit" --repo "<repo_path>" --agent claude --prompt-id repo-audit --cron "0 2 * * *" --json
+
+# Optional: isolated Git worktree write mode for automated fixes/implementations (commits locally to klim/<job>/<ts>, never pushes)
+klim jobs create --id my-repo-fix --name "My Repo Fix" --repo "<repo_path>" --agent claude --workspace worktree_write --prompt "Fix failing tests in this isolated worktree and run the test suite." --json
 
 # Optional: job-specific inline wrapper script
 klim jobs create --id custom-inline --name "Custom Inline" --repo "<repo_path>" --source inline --inline-file "<script_path>" --json

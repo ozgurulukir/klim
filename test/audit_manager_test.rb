@@ -1145,6 +1145,137 @@ class AuditManagerTest < Minitest::Test
     ENV.delete("AUDIT_DRY_RUN")
   end
 
+  def test_worktree_write_isolation_local_commit_and_cleanup
+    # Codex sandbox flag switches based on workspace_mode
+    ro_cmd = AuditManager::AgentRegistry.build_command(agent_type: "codex", agent_bin: "codex", prompt: "hi", workspace_mode: "read_only")
+    ww_cmd = AuditManager::AgentRegistry.build_command(agent_type: "codex", agent_bin: "codex", prompt: "hi", workspace_mode: "worktree_write")
+    assert_equal %w[codex exec -s read-only hi], ro_cmd
+    assert_equal %w[codex exec -s workspace-write hi], ww_cmd
+
+    job_store = AuditManager::JobStore.new(@config)
+    runner = AuditManager::Runner.new(config: @config)
+
+    # 1) Job that writes a file inside isolated worktree
+    writer_script = <<~SH
+      #!/usr/bin/env bash
+      set -euo pipefail
+      echo "# Fix Applied"
+      echo "WORKTREE_MODE=${AUDIT_WORKSPACE_MODE}"
+      echo "fixed line" > fixed_by_agent.txt
+    SH
+    job_store.save(
+      {
+        "id" => "wt-fix-job",
+        "name" => "Worktree Fix Job",
+        "repo_dir" => @repo_dir,
+        "workspace_mode" => "worktree_write",
+        "source_type" => "inline",
+        "timeout_sec" => 30,
+        "enabled" => false
+      },
+      inline_script: writer_script,
+      creating: true
+    )
+
+    rec = runner.run_job("wt-fix-job")
+    assert_equal "ok", rec["status"]
+    assert_equal "worktree_write", rec["workspace_mode"]
+    assert rec["worktree_branch"].to_s.start_with?("klim/wt-fix-job/")
+    assert_equal 1, rec["changed_files_count"]
+
+    # Main repo working tree must remain 100% untouched!
+    refute File.exist?(File.join(@repo_dir, "fixed_by_agent.txt"))
+    main_status, = Open3.capture3("git", "status", "--porcelain", chdir: @repo_dir)
+    assert_equal "", main_status.strip
+
+    # Isolated branch must exist and contain the committed file
+    branch_files, _, st = Open3.capture3("git", "ls-tree", "-r", "--name-only", rec["worktree_branch"], chdir: @repo_dir)
+    assert st.success?
+    assert_includes branch_files, "fixed_by_agent.txt"
+
+    # Temporary worktree directory must be cleaned up
+    assert_equal [], Dir.children(@config.worktrees_dir)
+
+    # Report must contain Worktree Summary + diff stat
+    report_body = File.read(rec["report_file"])
+    assert_includes report_body, "## Worktree Summary"
+    assert_includes report_body, rec["worktree_branch"]
+    assert_includes report_body, "fixed_by_agent.txt"
+
+    # 2) No-change run cleans up both worktree AND empty branch
+    noop_script = "#!/usr/bin/env bash\necho '# No changes needed'\n"
+    job_store.save(
+      {
+        "id" => "wt-noop-job",
+        "name" => "Worktree Noop Job",
+        "repo_dir" => @repo_dir,
+        "workspace_mode" => "worktree_write",
+        "source_type" => "inline",
+        "timeout_sec" => 30,
+        "enabled" => false
+      },
+      inline_script: noop_script,
+      creating: true
+    )
+
+    noop_rec = runner.run_job("wt-noop-job")
+    assert_equal "ok", noop_rec["status"]
+    assert_nil noop_rec["worktree_branch"]
+    branches_out, = Open3.capture3("git", "branch", "--list", "klim/wt-noop-job/*", chdir: @repo_dir)
+    assert_equal "", branches_out.strip
+
+    # 3) Chain: Step 1 (worktree_write) -> Step 2 (worktree_write) continues from Step 1's branch
+    step2_wt_script = <<~SH
+      #!/usr/bin/env bash
+      set -euo pipefail
+      test -f fixed_by_agent.txt
+      test -n "${KLIM_PREV_WORKTREE_BRANCH}"
+      echo "step 2 addition" > step2_followup.txt
+      echo "# Step 2 Built On Step 1 (${KLIM_PREV_WORKTREE_BRANCH})"
+    SH
+    job_store.save(
+      {
+        "id" => "wt-step2-job",
+        "name" => "Worktree Step 2",
+        "repo_dir" => @repo_dir,
+        "workspace_mode" => "worktree_write",
+        "source_type" => "inline",
+        "timeout_sec" => 30,
+        "enabled" => false
+      },
+      inline_script: step2_wt_script,
+      creating: true
+    )
+    AuditManager::ChainStore.new(@config).save(
+      {
+        "id" => "wt-chain",
+        "name" => "Worktree Chain",
+        "steps" => %w[wt-fix-job wt-step2-job],
+        "enabled" => false
+      },
+      creating: true
+    )
+    wt_manifest = AuditManager::ChainRunner.new(config: @config).run_chain("wt-chain")
+    assert_equal "ok", wt_manifest["status"]
+    step1_branch = wt_manifest["steps"][0]["worktree_branch"]
+    step2_branch = wt_manifest["steps"][1]["worktree_branch"]
+    refute_nil step1_branch
+    refute_nil step2_branch
+    step2_files, _, st2 = Open3.capture3("git", "ls-tree", "-r", "--name-only", step2_branch, chdir: @repo_dir)
+    assert st2.success?
+    assert_includes step2_files, "fixed_by_agent.txt"
+    assert_includes step2_files, "step2_followup.txt"
+    refute File.exist?(File.join(@repo_dir, "step2_followup.txt"))
+
+    # 4) ResourceDrafter auto-detects worktree_write for fix/implement intent
+    ENV["AUDIT_DRY_RUN"] = "1"
+    drafter = AuditManager::ResourceDrafter.new(config: @config)
+    draft = drafter.draft_job(intent: "Kod review yap ve bulguları düzelt", agent_type: "agy")
+    assert_equal "worktree_write", draft.dig("draft", "workspace_mode")
+  ensure
+    ENV.delete("AUDIT_DRY_RUN")
+  end
+
   private
 
   def run_cli(argv)

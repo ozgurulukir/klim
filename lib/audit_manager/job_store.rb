@@ -9,6 +9,7 @@ module AuditManager
   class JobStore
     JOB_ID_REGEX = /\A[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\z/
     ALLOWED_SOURCE_TYPES = %w[prompt inline file].freeze
+    ALLOWED_WORKSPACE_MODES = %w[read_only worktree_write].freeze
 
     def initialize(config)
       @config = config
@@ -169,12 +170,18 @@ module AuditManager
         end
 
       enabled = parse_bool(attrs["enabled"])
+      workspace_mode = attrs["workspace_mode"].to_s.strip
+      workspace_mode = "read_only" if workspace_mode.empty?
+      unless ALLOWED_WORKSPACE_MODES.include?(workspace_mode)
+        raise ValidationError, "Cannot save job because workspace_mode '#{workspace_mode}' is invalid. To fix, choose 'read_only' or 'worktree_write'."
+      end
 
       {
         "id" => id,
         "name" => name,
         "enabled" => enabled,
         "repo_dir" => File.expand_path(repo_dir),
+        "workspace_mode" => workspace_mode,
         "agent_type" => agent_type,
         "agent_bin" => agent_bin,
         "agent_model" => agent_model,
@@ -198,7 +205,11 @@ module AuditManager
       agent_bin = job["agy_bin"].to_s.strip if agent_bin.empty?
       agent_bin = AgentRegistry.default_bin_for(agent_type) if agent_bin.empty?
 
+      workspace_mode = job["workspace_mode"].to_s.strip
+      workspace_mode = "read_only" unless ALLOWED_WORKSPACE_MODES.include?(workspace_mode)
+
       job.merge(
+        "workspace_mode" => workspace_mode,
         "agent_type" => agent_type,
         "agent_bin" => agent_bin,
         "agent_model" => job["agent_model"].to_s,

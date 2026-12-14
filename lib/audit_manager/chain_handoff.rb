@@ -110,6 +110,9 @@ module AuditManager
         "- Previous Job: #{input_payload["prev_job_id"]} (status: #{input_payload["prev_status"]})",
         "- Previous Report Path: #{input_payload["prev_report_file"] || "N/A"}"
       ]
+      if input_payload["prev_worktree_branch"] && !input_payload["prev_worktree_branch"].to_s.strip.empty?
+        lines << "- Previous Worktree Branch: #{input_payload["prev_worktree_branch"]} (inspect with: git show #{input_payload["prev_worktree_branch"]})"
+      end
 
       if input_payload["prev_handoff"].is_a?(Hash)
         json_str = JSON.pretty_generate(input_payload["prev_handoff"])

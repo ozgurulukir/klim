@@ -77,7 +77,7 @@ module AuditManager
         - `name`: clear short display name.
         - `description`: 1 sentence describing the workflow.
         - `steps`: ordered array of job IDs for the chain. Reuse existing job IDs whenever they match.
-        - `suggested_new_jobs`: if the user's intent requires step(s) that do NOT exist in Available Existing Jobs (e.g., a 2nd-opinion reviewer with another agent or an action-plan step), define those new jobs here and include their `id` in `steps`. Keep prompts READ-ONLY against target repos. Otherwise return `[]`.
+        - `suggested_new_jobs`: if the user's intent requires step(s) that do NOT exist in Available Existing Jobs (e.g., a 2nd-opinion reviewer, an isolated `worktree_write` fix step, or an action-plan step), define those new jobs here and include their `id` in `steps`. Use `"workspace_mode": "worktree_write"` only for steps that explicitly edit code; otherwise `"read_only"`. Otherwise return `[]`.
         - `cron_expr`: 5-field cron expression if the user asked for a schedule, otherwise "".
         - `handoff_mode`: "strict" if the user asked for strict JSON validation, otherwise "best_effort".
         - `stop_on_error`: true (default) unless user explicitly wants to continue on error.
@@ -174,10 +174,14 @@ module AuditManager
         prompt = item["audit_prompt"].to_s.strip
         prompt = @config.default_audit_prompt if prompt.empty?
 
+        workspace_mode = item["workspace_mode"].to_s.strip
+        workspace_mode = "read_only" unless JobStore::ALLOWED_WORKSPACE_MODES.include?(workspace_mode)
+
         {
           "id" => id,
           "name" => item["name"].to_s.strip.empty? ? id : item["name"].to_s.strip,
           "repo_dir" => repo,
+          "workspace_mode" => workspace_mode,
           "agent_type" => agent,
           "agent_bin" => AgentRegistry.default_bin_for(agent),
           "agent_model" => item["agent_model"].to_s.strip,

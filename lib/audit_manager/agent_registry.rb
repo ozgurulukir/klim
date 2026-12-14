@@ -81,7 +81,7 @@ module AuditManager
       end
     end
 
-    def build_command(agent_type:, agent_bin:, prompt:, agent_model: nil, agent_args: nil)
+    def build_command(agent_type:, agent_bin:, prompt:, agent_model: nil, agent_args: nil, workspace_mode: "read_only")
       bin = agent_bin.to_s.strip
       bin = default_bin_for(agent_type) if bin.empty?
       extra = agent_args.to_s.strip.empty? ? [] : Shellwords.split(agent_args.to_s)
@@ -97,7 +97,8 @@ module AuditManager
         cmd += ["--model", model] unless model.empty?
         cmd + extra + ["-p", prompt]
       when "codex"
-        cmd = [bin, "exec", "-s", "read-only"]
+        sandbox = workspace_mode.to_s == "worktree_write" ? "workspace-write" : "read-only"
+        cmd = [bin, "exec", "-s", sandbox]
         cmd += ["--model", model] unless model.empty?
         cmd + extra + [prompt]
       when "opencode"
