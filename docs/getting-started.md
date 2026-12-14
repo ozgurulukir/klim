@@ -29,6 +29,8 @@ Supported providers: `agy`, `claude`, `codex`, `opencode`, `gemini`, and `custom
 
 ## 3. Create and run your first job (headless)
 
+`--prompt-id repo-audit` uses one of the four built-in prompts seeded on first run (`repo-audit`, `weekly-changes`, `security-check`, `docs-sync`). Run `klim prompts list` to inspect them, or pass custom instructions directly with `--prompt "..."`.
+
 ```bash
 klim jobs create \
   --id my-repo-audit \

@@ -29,6 +29,8 @@ Desteklenen sağlayıcılar: `agy`, `claude`, `codex`, `opencode`, `gemini` ve `
 
 ## 3. İlk İşi Oluştur ve Çalıştır (Headless)
 
+`--prompt-id repo-audit`, ilk çalıştırmada otomatik oluşturulan 4 hazır prompttan birini kullanır (`repo-audit`, `weekly-changes`, `security-check`, `docs-sync`). Hazır promptları görmek için `klim prompts list` çalıştırabilir veya kendi talimatınızı doğrudan `--prompt "..."` ile verebilirsiniz.
+
 ```bash
 klim jobs create \
   --id my-repo-audit \
