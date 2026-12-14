@@ -11,6 +11,9 @@
 | `klim jobs show <id>` | `--json` | Single job definition |
 | `klim jobs create` | `--id`, `--name`, `--repo`, `--agent`, `--bin`, `--model`, `--args`, `--source`, `--script`, `--inline-file`, `--prompt`, `--prompt-id`, `--cron`, `--timeout`, `--report-dir`, `--disabled`, `--json` | Created job |
 | `klim jobs enable\|disable\|delete <id>` | — | Confirmation line |
+| `klim chains list\|show\|create\|delete\|enable\|disable` | `--id`, `--name`, `--description`, `--steps`, `--cron`, `--handoff`, `--continue-on-error`, `--disabled`, `--json` | Chain definitions |
+| `klim chains run <id>` | `--dry-run`, `--json` | Chain `manifest.json` with per-step statuses and parsed handoffs |
+| `klim chains runs <id>` | `--limit`, `--json` | Recent chain run manifests |
 | `klim prompts list\|show\|create\|delete` | `--id`, `--title`, `--description`, `--content`, `--file`, `--json` | Prompt records |
 | `klim agents` | `--json` | Supported providers (`agy`, `claude`, `codex`, `opencode`, `gemini`, `custom`) and `PATH` status |
 | `klim history` | `--job`, `--status`, `--limit`, `--json` | Filtered `history.jsonl` entries |
@@ -25,7 +28,7 @@ Scripts are only needed for custom pre/post processing, conditional logic, or no
 
 - **Working directory:** `repo_dir`
 - **Outputs:** `stdout` is saved as the Markdown report; non-empty `stderr` is saved to `.err.log`; exit code `0` marks the run `ok`.
-- **Environment variables:** `AUDIT_JOB_ID`, `AUDIT_JOB_NAME`, `AUDIT_REPO_DIR`, `AUDIT_AGENT_TYPE`, `AUDIT_AGENT_BIN`, `AUDIT_AGENT_MODEL`, `AUDIT_AGENT_ARGS`, `AUDIT_AGY_BIN` (legacy alias), `AUDIT_PROMPT`.
+- **Environment variables:** `AUDIT_JOB_ID`, `AUDIT_JOB_NAME`, `AUDIT_REPO_DIR`, `AUDIT_AGENT_TYPE`, `AUDIT_AGENT_BIN`, `AUDIT_AGENT_MODEL`, `AUDIT_AGENT_ARGS`, `AUDIT_AGY_BIN` (legacy alias), `AUDIT_PROMPT`. When running inside a chain, Klim also sets `KLIM_CHAIN_ID`, `KLIM_CHAIN_RUN_ID`, `KLIM_CHAIN_STEP_INDEX`, `KLIM_CHAIN_TOTAL_STEPS`, `KLIM_CHAIN_INPUT_FILE`, `KLIM_PREV_JOB_ID`, `KLIM_PREV_STATUS`, `KLIM_PREV_REPORT_FILE`, and `KLIM_PREV_HANDOFF_FILE`.
 - **Cross-platform dispatch:** On Windows, `.ps1` runs via `pwsh -NoProfile -File`, `.bat`/`.cmd` via `cmd.exe /c`, and `.sh` via `bash`.
 
 ## Environment Variables

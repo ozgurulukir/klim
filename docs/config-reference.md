@@ -42,6 +42,8 @@ When executing a job with `source_type: "inline"` or `"file"`, `Runner` sets `cw
 | `AUDIT_AGENT_MODEL` | `job["agent_model"]` | Optional model identifier |
 | `AUDIT_AGENT_ARGS` | `job["agent_args"]` | Optional extra CLI flags |
 | `AUDIT_PROMPT` | `job["audit_prompt"]` | Task prompt text configured on the job |
+| `KLIM_CHAIN_ID`, `KLIM_CHAIN_RUN_ID`, `KLIM_CHAIN_STEP_INDEX`, `KLIM_CHAIN_TOTAL_STEPS` | `ChainRunner` | Set only when a job executes as part of a chain |
+| `KLIM_CHAIN_INPUT_FILE`, `KLIM_PREV_JOB_ID`, `KLIM_PREV_STATUS`, `KLIM_PREV_REPORT_FILE`, `KLIM_PREV_HANDOFF_FILE` | `ChainRunner` | Paths and metadata for the previous chain step's input/output artifacts |
 
 **Cross-platform script execution (`Runner#resolve_script_command`):**
 - On Linux/macOS: runs directly if executable, otherwise via `/bin/bash <script>`.
@@ -53,6 +55,10 @@ When executing a job with `source_type: "inline"` or `"file"`, `Runner` sets `cw
 |---|---|
 | `<data_dir>/jobs.json` | Configured job definitions |
 | `<data_dir>/prompts.json` | Reusable prompt library |
+| `<data_dir>/chains.json` | Linear job chain definitions |
+| `<data_dir>/chains/<id>/latest.json` | Pointer to the latest `chain_run_id` (Windows-safe, no symlink required) |
+| `<data_dir>/chains/<id>/runs/<run_id>/manifest.json` | Chain run summary and step statuses |
+| `<data_dir>/chains/<id>/runs/<run_id>/step-NN-<job_id>/{input.json,handoff.json}` | Per-step input context and parsed `klim-handoff` JSON |
 | `<data_dir>/scripts/*.sh` | Saved `inline` / library scripts |
 | `<data_dir>/reports/audit-<id>-YYYYMMDD-HHMMSS.md` | Timestamped Markdown reports |
 | `<data_dir>/reports/audit-<id>-YYYYMMDD-HHMMSS.err.log` | Captured `stderr` (written only when non-empty) |

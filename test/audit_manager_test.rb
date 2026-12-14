@@ -873,6 +873,245 @@ class AuditManagerTest < Minitest::Test
     assert_equal "İş bulunamadı.", last_response.body
   end
 
+  def test_chain_handoff_extraction_and_normalization
+    md = <<~MD
+      # Audit Findings
+      Found 2 issues.
+
+      ```json klim-handoff
+      {
+        "continue": true,
+        "severity": "high",
+        "summary": "Two issues found",
+        "next_focus": ["Check auth.rb"],
+        "data": { "count": 2 }
+      }
+      ```
+    MD
+    res = AuditManager::ChainHandoff.extract(md)
+    assert res[:found]
+    assert res[:valid]
+    assert_equal true, res[:data]["continue"]
+    assert_equal "high", res[:data]["severity"]
+    assert_equal "Two issues found", res[:data]["summary"]
+    assert_equal ["Check auth.rb"], res[:data]["next_focus"]
+    assert_equal({ "count" => 2 }, res[:data]["data"])
+
+    broken = "```json klim-handoff\n{not json}\n```"
+    bad = AuditManager::ChainHandoff.extract(broken)
+    assert bad[:found]
+    refute bad[:valid]
+    assert_includes bad[:error], "Invalid JSON"
+
+    missing = "# Just markdown without handoff"
+    none = AuditManager::ChainHandoff.extract(missing)
+    refute none[:found]
+    refute none[:valid]
+  end
+
+  def test_chain_runner_handoff_passing_early_stop_and_strict_mode
+    job_store = AuditManager::JobStore.new(@config)
+    chain_store = AuditManager::ChainStore.new(@config)
+    chain_runner = AuditManager::ChainRunner.new(config: @config)
+
+    # Step 1 emits markdown + klim-handoff JSON
+    step1_script = <<~SH
+      #!/usr/bin/env bash
+      set -euo pipefail
+      echo "# Step 1 Audit"
+      echo '```json klim-handoff'
+      echo '{"continue": true, "severity": "high", "summary": "Found issue X", "next_focus": ["Verify X"], "data": {"findings": 1}}'
+      echo '```'
+    SH
+    job_store.save(
+      { "id" => "chain-step-1", "name" => "Step 1", "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 30, "enabled" => false },
+      inline_script: step1_script,
+      creating: true
+    )
+
+    # Step 2 reads KLIM_CHAIN_INPUT_FILE and echoes prev_handoff summary
+    step2_script = <<~SH
+      #!/usr/bin/env bash
+      set -euo pipefail
+      echo "# Step 2 Verification"
+      echo "INPUT_FILE=${KLIM_CHAIN_INPUT_FILE}"
+      echo "PREV_JOB=${KLIM_PREV_JOB_ID}"
+      grep -q "Found issue X" "${KLIM_CHAIN_INPUT_FILE}"
+      echo '```json klim-handoff'
+      echo '{"continue": false, "severity": "info", "summary": "Verified issue X", "next_focus": [], "data": {"verified": true}}'
+      echo '```'
+    SH
+    job_store.save(
+      { "id" => "chain-step-2", "name" => "Step 2", "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 30, "enabled" => false },
+      inline_script: step2_script,
+      creating: true
+    )
+
+    chain_store.save(
+      {
+        "id" => "two-step-audit",
+        "name" => "Two Step Audit",
+        "steps" => %w[chain-step-1 chain-step-2],
+        "cron_expr" => "0 3 * * *",
+        "handoff_mode" => "strict",
+        "stop_on_error" => true,
+        "enabled" => true
+      },
+      creating: true
+    )
+
+    manifest = chain_runner.run_chain("two-step-audit")
+    assert_equal "ok", manifest["status"]
+    assert_equal 2, manifest["steps"].size
+    assert_equal "ok", manifest["steps"][0]["status"]
+    assert_equal "ok", manifest["steps"][1]["status"]
+    assert_equal "Found issue X", manifest["steps"][0]["handoff"]["summary"]
+    assert_equal "Verified issue X", manifest["steps"][1]["handoff"]["summary"]
+    assert File.file?(manifest["steps"][1]["input_file"])
+    assert File.file?(manifest["steps"][1]["handoff_file"])
+
+    input2 = JSON.parse(File.read(manifest["steps"][1]["input_file"]))
+    assert_equal "chain-step-1", input2["prev_job_id"]
+    assert_equal "Found issue X", input2["prev_handoff"]["summary"]
+
+    latest = chain_store.latest_run("two-step-audit")
+    assert_equal manifest["chain_run_id"], latest["chain_run_id"]
+
+    # History entries carry chain metadata
+    history = AuditManager::HistoryStore.new(@config).all(limit: 5)
+    assert history.any? { |r| r["chain_id"] == "two-step-audit" && r["step_index"] == 2 }
+
+    # Early stop via continue: false
+    early_stop_script = <<~SH
+      #!/usr/bin/env bash
+      echo "# Clean repo"
+      echo '```json klim-handoff'
+      echo '{"continue": false, "severity": "info", "summary": "Nothing to review"}'
+      echo '```'
+    SH
+    job_store.save(
+      { "id" => "chain-early", "name" => "Early Stop", "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 30, "enabled" => false },
+      inline_script: early_stop_script,
+      creating: true
+    )
+    chain_store.save(
+      { "id" => "early-chain", "name" => "Early Chain", "steps" => %w[chain-early chain-step-2], "enabled" => false },
+      creating: true
+    )
+    early_manifest = chain_runner.run_chain("early-chain")
+    assert_equal "ok", early_manifest["status"]
+    assert_equal "stopped_by_handoff", early_manifest["stop_reason"]
+    assert_equal "skipped_by_handoff", early_manifest["steps"][1]["status"]
+
+    # Strict mode fails if handoff block is missing
+    no_handoff_script = "#!/usr/bin/env bash\necho '# Plain markdown only'\n"
+    job_store.save(
+      { "id" => "chain-plain", "name" => "Plain", "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 30, "enabled" => false },
+      inline_script: no_handoff_script,
+      creating: true
+    )
+    chain_store.save(
+      { "id" => "strict-chain", "name" => "Strict", "steps" => %w[chain-plain chain-step-2], "handoff_mode" => "strict", "enabled" => false },
+      creating: true
+    )
+    strict_manifest = chain_runner.run_chain("strict-chain")
+    assert_equal "error", strict_manifest["status"]
+    assert_equal "invalid_handoff", strict_manifest["stop_reason"]
+    assert_equal "invalid_output", strict_manifest["steps"][0]["status"]
+    assert_equal "skipped", strict_manifest["steps"][1]["status"]
+
+    # Scheduler includes enabled chain with cron_expr across Linux, macOS, Windows
+    linux_sched = AuditManager::Scheduler.new(@config, os: :linux)
+    assert_includes linux_sched.preview[:stdout], "'chains' 'run' 'two-step-audit'"
+
+    mac_sched = AuditManager::Scheduler.new(@config, os: :macos)
+    assert_includes mac_sched.preview[:stdout], "io.klim.chain.two-step-audit"
+
+    win_sched = AuditManager::Scheduler.new(@config, os: :windows)
+    assert_includes win_sched.preview[:stdout], "\\Klim\\chain-two-step-audit"
+  end
+
+  def test_cli_and_ui_chains_workflow
+    code, out, err = run_cli([
+      "chains", "create",
+      "--id", "cli-chain",
+      "--name", "CLI Chain",
+      "--steps", "sample-local-audit,sample-local-audit",
+      "--cron", "30 4 * * *",
+      "--json"
+    ])
+    assert_equal 0, code, err
+    created = JSON.parse(out)
+    assert_equal "cli-chain", created["id"]
+    assert_equal 2, created["steps"].size
+
+    code, out, err = run_cli(["chains", "run", "cli-chain", "--dry-run", "--json"])
+    assert_equal 0, code, err
+    manifest = JSON.parse(out)
+    assert_equal "ok", manifest["status"]
+    assert_equal 2, manifest["steps"].size
+    assert manifest["steps"][0]["handoff_valid"]
+
+    code, out, err = run_cli(["chains", "runs", "cli-chain", "--json"])
+    assert_equal 0, code, err
+    runs = JSON.parse(out)
+    assert_equal 1, runs.size
+
+    # UI routes
+    get "/chains"
+    assert last_response.ok?
+    assert_includes last_response.body, "CLI Chain"
+
+    get "/chains/new"
+    assert last_response.ok?
+
+    get "/chains/cli-chain/edit"
+    assert last_response.ok?
+    assert_includes last_response.body, "CLI Chain"
+
+    get "/chains/cli-chain/runs"
+    assert last_response.ok?
+    assert_includes last_response.body, manifest["chain_run_id"]
+    assert_includes last_response.body, "klim-handoff"
+
+    post "/chains/cli-chain/toggle"
+    assert_equal 302, last_response.status
+
+    post "/chains/cli-chain/delete"
+    assert_equal 302, last_response.status
+    assert_nil AuditManager::ChainStore.new(@config).find("cli-chain")
+
+    # AI Chain Draft API (dry-run + suggested_new_jobs + POST /api/jobs + validation)
+    ENV["AUDIT_DRY_RUN"] = "1"
+    post "/api/chains/draft", JSON.generate({ "intent" => "Nightly 03:00 strict security audit then 2nd opinion review", "agent_type" => "agy" }), { "CONTENT_TYPE" => "application/json" }
+    assert last_response.ok?
+    draft_res = JSON.parse(last_response.body)
+    assert draft_res["ok"]
+    assert_equal "0 3 * * *", draft_res.dig("draft", "cron_expr")
+    assert_equal "strict", draft_res.dig("draft", "handoff_mode")
+    assert_equal ["sample-local-audit"], draft_res.dig("draft", "steps")
+    assert_equal %w[sample-local-audit second-opinion-review], draft_res.dig("draft", "planned_steps")
+    assert_equal 1, draft_res["suggested_new_jobs"].size
+
+    # Approve and create suggested jobs via POST /api/jobs (idempotent on repeat)
+    post "/api/jobs", JSON.generate({ "jobs" => draft_res["suggested_new_jobs"] }), { "CONTENT_TYPE" => "application/json" }
+    assert_equal 201, last_response.status
+    batch_res = JSON.parse(last_response.body)
+    assert batch_res["ok"]
+    assert_equal ["second-opinion-review"], batch_res["created"].map { |j| j["id"] }
+    refute_nil AuditManager::JobStore.new(@config).find("second-opinion-review")
+
+    post "/api/jobs", JSON.generate({ "jobs" => draft_res["suggested_new_jobs"] }), { "CONTENT_TYPE" => "application/json" }
+    assert_equal 201, last_response.status
+    repeat_res = JSON.parse(last_response.body)
+    assert_equal ["second-opinion-review"], repeat_res["skipped_existing"]
+
+    post "/api/chains/draft", JSON.generate({ "intent" => "", "agent_type" => "agy" }), { "CONTENT_TYPE" => "application/json" }
+    assert_equal 422, last_response.status
+  ensure
+    ENV.delete("AUDIT_DRY_RUN")
+  end
+
   private
 
   def run_cli(argv)

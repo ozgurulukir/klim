@@ -23,6 +23,7 @@
 
       <nav class="nav" aria-label="<%= h(t("nav.aria_label")) %>">
         <a href="/" class="nav-link<%= nav_active?("/") ? " is-active" : "" %>"<%= nav_active?("/") ? ' aria-current="page"' : "" %>><%= h(t("nav.dashboard")) %></a>
+        <a href="/chains" class="nav-link<%= nav_active?("/chains") ? " is-active" : "" %>"<%= nav_active?("/chains") ? ' aria-current="page"' : "" %>><%= h(t("nav.chains")) %></a>
         <a href="/reports" class="nav-link<%= nav_active?("/reports") ? " is-active" : "" %>"<%= nav_active?("/reports") ? ' aria-current="page"' : "" %>><%= h(t("nav.reports")) %></a>
         <a href="/prompts" class="nav-link<%= nav_active?("/prompts") ? " is-active" : "" %>"<%= nav_active?("/prompts") ? ' aria-current="page"' : "" %>><%= h(t("nav.prompts")) %></a>
         <a href="/scripts" class="nav-link<%= nav_active?("/scripts") ? " is-active" : "" %>"<%= nav_active?("/scripts") ? ' aria-current="page"' : "" %>><%= h(t("nav.scripts")) %></a>

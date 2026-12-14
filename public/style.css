@@ -1477,3 +1477,150 @@ textarea.prose-input {
     min-width: 0;
   }
 }
+
+/* Chains */
+.chain-pipeline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.chain-step-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--surface-muted, #f3f4f6);
+  border: 1px solid var(--border);
+  font-size: 0.82rem;
+}
+
+.chain-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.chain-step-agent {
+  font-size: 0.72rem;
+  color: var(--ink-muted);
+  font-family: var(--mono);
+}
+
+.chain-arrow {
+  color: var(--ink-muted);
+  font-weight: 600;
+}
+
+.chain-steps-builder {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.chain-step-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.chain-step-select {
+  flex: 1;
+}
+
+.chain-run-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.chain-step-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px 14px;
+  background: var(--surface);
+}
+
+.chain-step-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.chain-handoff-box {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+
+.is-selected-row {
+  background: var(--accent-soft, rgba(15, 118, 110, 0.06));
+}
+
+.ai-draft-panel {
+  border-color: var(--accent);
+  background: linear-gradient(180deg, rgba(15, 118, 110, 0.04) 0%, var(--surface) 100%);
+}
+
+.ai-draft-controls {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr auto;
+  gap: 12px;
+  align-items: end;
+}
+
+.ai-draft-btn-wrap {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.ai-draft-status {
+  margin-top: 4px;
+}
+
+@media (max-width: 720px) {
+  .ai-draft-controls {
+    grid-template-columns: 1fr;
+  }
+}
+
+.ai-suggested-box {
+  margin-top: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.ai-suggested-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.ai-suggested-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ai-suggested-item {
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px dashed var(--border);
+  background: var(--surface-muted, #f9fafb);
+}

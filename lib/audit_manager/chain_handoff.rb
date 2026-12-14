@@ -1,0 +1,141 @@
+# frozen_string_literal: true
+
+require "json"
+
+module AuditManager
+  # Extracts and formats structured `klim-handoff` JSON envelopes for linear chains.
+  module ChainHandoff
+    FENCE_REGEX = /```[ \t]*json[ \t]+klim-handoff[^\n]*\r?\n(.*?)```/im
+    MAX_INLINE_BYTES = 4096
+    DEFAULT_SEVERITY = "info"
+
+    module_function
+
+    # Parse a fenced `json klim-handoff` block from a Markdown report (or a raw JSON object).
+    # Returns { found:, valid:, data:, error:, raw: }.
+    def extract(text)
+      content = text.to_s
+      matches = content.scan(FENCE_REGEX)
+
+      raw_json =
+        if !matches.empty?
+          matches.last.first.to_s.strip
+        elsif raw_json_handoff?(content)
+          content.strip
+        end
+
+      if raw_json.nil?
+        return { found: false, valid: false, data: nil, error: nil, raw: nil }
+      end
+
+      parsed = JSON.parse(raw_json)
+      unless parsed.is_a?(Hash)
+        return {
+          found: true,
+          valid: false,
+          data: nil,
+          error: "klim-handoff payload must be a JSON object.",
+          raw: raw_json
+        }
+      end
+
+      {
+        found: true,
+        valid: true,
+        data: normalize(parsed),
+        error: nil,
+        raw: raw_json
+      }
+    rescue JSON::ParserError => e
+      {
+        found: true,
+        valid: false,
+        data: nil,
+        error: "Invalid JSON in klim-handoff block: #{e.message}",
+        raw: raw_json
+      }
+    end
+
+    def normalize(hash)
+      cont = hash.key?("continue") ? (hash["continue"] != false) : true
+      severity = hash["severity"].to_s.strip
+      severity = DEFAULT_SEVERITY if severity.empty?
+
+      next_focus =
+        case hash["next_focus"]
+        when Array then hash["next_focus"].map(&:to_s).reject(&:empty?)
+        when String then hash["next_focus"].strip.empty? ? [] : [hash["next_focus"].strip]
+        else []
+        end
+
+      data = hash["data"].is_a?(Hash) ? hash["data"] : {}
+
+      {
+        "continue" => cont,
+        "severity" => severity,
+        "summary" => hash["summary"].to_s.strip,
+        "next_focus" => next_focus,
+        "data" => data
+      }
+    end
+
+    def build_output_instructions(step_index:, total_steps:)
+      is_last = step_index >= total_steps
+      next_hint = is_last ? "Set \"continue\": false (final step)." : "Set \"continue\": false ONLY if no further steps are needed."
+
+      <<~CONTRACT
+        ---
+        Klim Chain Handoff Contract (Step #{step_index}/#{total_steps}):
+        Write your normal human-readable Markdown report first, then append this exact fenced JSON block at the very end:
+        ```json klim-handoff
+        {
+          "continue": #{!is_last},
+          "severity": "info|low|medium|high|critical",
+          "summary": "1-2 sentence concise summary for the next step",
+          "next_focus": ["specific item or file for the next step"],
+          "data": {}
+        }
+        ```
+        #{next_hint} Output valid JSON inside the block.
+      CONTRACT
+    end
+
+    def build_previous_context(input_payload, prev_report_excerpt: nil, max_inline_bytes: MAX_INLINE_BYTES)
+      return "" unless input_payload["prev_job_id"]
+
+      lines = [
+        "---",
+        "Klim Chain Previous Step Input (Step #{input_payload["step_index"]}/#{input_payload["total_steps"]}):",
+        "- Chain: #{input_payload["chain_id"]} (run: #{input_payload["chain_run_id"]})",
+        "- Previous Job: #{input_payload["prev_job_id"]} (status: #{input_payload["prev_status"]})",
+        "- Previous Report Path: #{input_payload["prev_report_file"] || "N/A"}"
+      ]
+
+      if input_payload["prev_handoff"].is_a?(Hash)
+        json_str = JSON.pretty_generate(input_payload["prev_handoff"])
+        json_str = truncate_bytes(json_str, max_inline_bytes)
+        lines << "- Structured Handoff JSON:"
+        lines << "```json"
+        lines << json_str
+        lines << "```"
+      elsif !prev_report_excerpt.to_s.strip.empty?
+        lines << "- Previous Report Excerpt (fallback — no structured handoff block found):"
+        lines << truncate_bytes(prev_report_excerpt.to_s.strip, max_inline_bytes)
+      end
+
+      lines.join("\n") + "\n"
+    end
+
+    def raw_json_handoff?(content)
+      stripped = content.strip
+      stripped.start_with?("{") && stripped.end_with?("}") &&
+        (stripped.include?('"summary"') || stripped.include?('"continue"') || stripped.include?('"next_focus"'))
+    end
+
+    def truncate_bytes(str, limit)
+      return str if str.bytesize <= limit
+
+      "#{str.byteslice(0, limit).scrub("")}\n... [truncated at #{limit} bytes]"
+    end
+  end
+end

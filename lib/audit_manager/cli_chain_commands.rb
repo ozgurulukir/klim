@@ -1,0 +1,205 @@
+# frozen_string_literal: true
+
+require "json"
+require "optparse"
+
+module AuditManager
+  # Chain subcommand handlers for AuditManager::CLI.
+  module CLIChainCommands
+    private
+
+    def cmd_chains(args)
+      action = args.shift || "list"
+      case action
+      when "list", "ls"   then chains_list(args)
+      when "show"         then chains_show(args)
+      when "create"       then chains_create(args)
+      when "delete", "rm" then chains_delete(args)
+      when "enable"       then chains_toggle(args, true)
+      when "disable"      then chains_toggle(args, false)
+      when "run"          then chains_run(args)
+      when "runs"         then chains_runs(args)
+      else
+        raise ValidationError, "Unknown chains subcommand '#{action}'. Expected: list, show, create, delete, enable, disable, run, runs."
+      end
+    end
+
+    def chains_list(args)
+      json_mode = parse_json_flag(args, "Usage: klim chains list [--json]")
+      chains = @chain_store.all
+      if json_mode
+        @stdout.puts JSON.pretty_generate(chains)
+      elsif chains.empty?
+        @stdout.puts "No chains configured."
+      else
+        @stdout.puts format("%-22s %-8s %-12s %-14s %s", "ID", "STATE", "HANDOFF", "CRON", "STEPS")
+        chains.each do |chain|
+          @stdout.puts format(
+            "%-22s %-8s %-12s %-14s %s",
+            chain["id"],
+            chain["enabled"] ? "enabled" : "paused",
+            chain["handoff_mode"],
+            chain["cron_expr"].empty? ? "-" : chain["cron_expr"],
+            chain["steps"].join(" -> ")
+          )
+        end
+      end
+      0
+    end
+
+    def chains_show(args)
+      json_mode = parse_json_flag(args, "Usage: klim chains show <CHAIN_ID> [--json]", keep_rest: true)
+      chain_id = args.first
+      raise ValidationError, "Cannot show chain because CHAIN_ID is missing. Usage: klim chains show <CHAIN_ID>." if chain_id.to_s.empty?
+
+      chain = @chain_store.find(chain_id)
+      raise ValidationError, "Chain '#{chain_id}' was not found." unless chain
+
+      if json_mode
+        @stdout.puts JSON.pretty_generate(chain)
+      else
+        @stdout.puts "ID:            #{chain["id"]}"
+        @stdout.puts "Name:          #{chain["name"]}"
+        @stdout.puts "Enabled:       #{chain["enabled"]}"
+        @stdout.puts "Steps:         #{chain["steps"].join(" -> ")}"
+        @stdout.puts "Cron:          #{chain["cron_expr"].empty? ? "(none)" : chain["cron_expr"]}"
+        @stdout.puts "Handoff Mode:  #{chain["handoff_mode"]}"
+        @stdout.puts "Stop on Error: #{chain["stop_on_error"]}"
+        @stdout.puts "Description:   #{chain["description"]}" unless chain["description"].empty?
+      end
+      0
+    end
+
+    def chains_create(args)
+      opts = {
+        "enabled" => true,
+        "stop_on_error" => true,
+        "handoff_mode" => "best_effort",
+        "cron_expr" => "",
+        "description" => ""
+      }
+      json_mode = false
+
+      parser = OptionParser.new do |o|
+        o.banner = "Usage: klim chains create --id ID --name NAME --steps JOB1,JOB2 [options]"
+        o.on("--id ID", "Unique chain ID") { |v| opts["id"] = v }
+        o.on("--name NAME", "Display name") { |v| opts["name"] = v }
+        o.on("--description DESC", "Optional description") { |v| opts["description"] = v }
+        o.on("--steps LIST", "Comma-separated ordered job IDs (e.g. audit,review)") { |v| opts["steps"] = v }
+        o.on("--cron EXPR", "Optional 5-field cron schedule") { |v| opts["cron_expr"] = v }
+        o.on("--handoff MODE", "Handoff mode: best_effort (default) or strict") { |v| opts["handoff_mode"] = v }
+        o.on("--continue-on-error", "Continue remaining steps even if a step fails") { opts["stop_on_error"] = false }
+        o.on("--disabled", "Create chain in paused state") { opts["enabled"] = false }
+        o.on("-j", "--json", "Emit JSON output") { json_mode = true }
+      end
+      parser.parse!(args)
+
+      chain = @chain_store.save(opts, creating: true)
+      if json_mode
+        @stdout.puts JSON.pretty_generate(chain)
+      else
+        @stdout.puts "Created chain '#{chain["id"]}' (#{chain["steps"].join(" -> ")})."
+      end
+      0
+    end
+
+    def chains_delete(args)
+      chain_id = args.first
+      raise ValidationError, "Cannot delete chain because CHAIN_ID is missing. Usage: klim chains delete <CHAIN_ID>." if chain_id.to_s.empty?
+
+      deleted = @chain_store.delete(chain_id)
+      raise ValidationError, "Chain '#{chain_id}' was not found." unless deleted
+
+      @stdout.puts "Deleted chain '#{chain_id}'."
+      0
+    end
+
+    def chains_toggle(args, target_state)
+      chain_id = args.first
+      raise ValidationError, "Cannot update chain because CHAIN_ID is missing." if chain_id.to_s.empty?
+
+      chain = @chain_store.find(chain_id)
+      raise ValidationError, "Chain '#{chain_id}' was not found." unless chain
+
+      if chain["enabled"] != target_state
+        chain = @chain_store.toggle_enabled!(chain_id)
+      end
+      @stdout.puts "Chain '#{chain["id"]}' is now #{chain["enabled"] ? "enabled" : "paused"}."
+      0
+    end
+
+    def chains_run(args)
+      opts = { dry_run: false, json: false }
+      parser = OptionParser.new do |o|
+        o.banner = "Usage: klim chains run <CHAIN_ID> [--dry-run] [--json]"
+        o.on("-n", "--dry-run", "Run without invoking AI agents (AUDIT_DRY_RUN=1)") { opts[:dry_run] = true }
+        o.on("-j", "--json", "Emit JSON output") { opts[:json] = true }
+      end
+      rest = parser.parse(args)
+      chain_id = rest.first
+      raise ValidationError, "Cannot run chain because CHAIN_ID is missing. Usage: klim chains run <CHAIN_ID>." if chain_id.to_s.empty?
+
+      manifest = with_dry_run(opts[:dry_run]) { @chain_runner.run_chain(chain_id) }
+
+      if opts[:json]
+        @stdout.puts JSON.pretty_generate(manifest)
+      else
+        @stdout.puts format(
+          "Chain %-20s run=%-22s status=%-14s duration=%ss%s",
+          manifest["chain_id"],
+          manifest["chain_run_id"] || "-",
+          manifest["status"],
+          manifest["duration_sec"],
+          manifest["stop_reason"] ? " stop_reason=#{manifest["stop_reason"]}" : ""
+        )
+        Array(manifest["steps"]).each do |step|
+          handoff_tag = step["handoff_valid"] ? "handoff=ok" : (step["handoff_error"] ? "handoff=invalid" : "handoff=none")
+          @stdout.puts format(
+            "  [%d] %-20s status=%-18s duration=%-6s %s report=%s",
+            step["step_index"],
+            step["job_id"],
+            step["status"],
+            "#{step["duration_sec"]}s",
+            handoff_tag,
+            step["report_file"] || "-"
+          )
+        end
+      end
+
+      %w[error timeout].include?(manifest["status"]) ? 1 : 0
+    end
+
+    def chains_runs(args)
+      opts = { limit: 10, json: false }
+      parser = OptionParser.new do |o|
+        o.banner = "Usage: klim chains runs <CHAIN_ID> [--limit N] [--json]"
+        o.on("-l", "--limit N", Integer, "Max runs to show (default: 10)") { |v| opts[:limit] = [v, 1].max }
+        o.on("-j", "--json", "Emit JSON output") { opts[:json] = true }
+      end
+      rest = parser.parse(args)
+      chain_id = rest.first
+      raise ValidationError, "Cannot list chain runs because CHAIN_ID is missing. Usage: klim chains runs <CHAIN_ID>." if chain_id.to_s.empty?
+
+      runs = @chain_store.list_runs(chain_id, limit: opts[:limit])
+      if opts[:json]
+        @stdout.puts JSON.pretty_generate(runs)
+      elsif runs.empty?
+        @stdout.puts "No runs recorded for chain '#{chain_id}'."
+      else
+        @stdout.puts format("%-24s %-12s %-8s %-20s %s", "CHAIN_RUN_ID", "STATUS", "DUR", "STOP_REASON", "STEPS")
+        runs.each do |m|
+          steps_summary = Array(m["steps"]).map { |s| "#{s["job_id"]}:#{s["status"]}" }.join(" -> ")
+          @stdout.puts format(
+            "%-24s %-12s %-8s %-20s %s",
+            m["chain_run_id"],
+            m["status"],
+            "#{m["duration_sec"]}s",
+            m["stop_reason"] || "-",
+            steps_summary
+          )
+        end
+      end
+      0
+    end
+  end
+end

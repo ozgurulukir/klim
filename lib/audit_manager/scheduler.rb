@@ -23,6 +23,7 @@ module AuditManager
       @config = config
       @os = os
       @job_store = JobStore.new(@config)
+      @chain_store = ChainStore.new(@config)
     end
 
     def backend
@@ -72,12 +73,13 @@ module AuditManager
       { minute: parts[0], hour: parts[1], day: parts[2], month: parts[3], weekday: parts[4] }
     end
 
-    # Build a macOS launchd plist XML string for a single job.
-    def build_launchd_plist(job)
-      label = "#{LAUNCHD_PREFIX}.#{job["id"]}"
+    # Build a macOS launchd plist XML string for a single job or chain.
+    def build_launchd_plist(item, kind = :job)
+      label_suffix = kind == :chain ? "chain.#{item["id"]}" : item["id"]
+      label = "#{LAUNCHD_PREFIX}.#{label_suffix}"
       log_file = File.join(@config.logs_dir, "cron.log")
-      program_args = job_command_argv(job["id"])
-      cal = cron_to_launchd_calendar(parse_cron(job["cron_expr"]))
+      program_args = kind == :chain ? chain_command_argv(item["id"]) : job_command_argv(item["id"])
+      cal = cron_to_launchd_calendar(parse_cron(item["cron_expr"]))
 
       args_xml = program_args.map { |a| "      <string>#{CGI.escapeHTML(a)}</string>" }.join("\n")
       cal_xml = cal.map { |k, v| "      <key>#{k}</key>\n      <integer>#{v}</integer>" }.join("\n")
@@ -113,11 +115,12 @@ module AuditManager
       PLIST
     end
 
-    # Build a Windows schtasks.exe argument array for creating a single job.
-    def build_schtasks_create_args(job)
-      task_name = "\\#{WINDOWS_FOLDER}\\#{job["id"]}"
-      cron = parse_cron(job["cron_expr"])
-      tr = windows_task_command(job["id"])
+    # Build a Windows schtasks.exe argument array for creating a single job or chain.
+    def build_schtasks_create_args(item, kind = :job)
+      task_slug = kind == :chain ? "chain-#{item["id"]}" : item["id"]
+      task_name = "\\#{WINDOWS_FOLDER}\\#{task_slug}"
+      cron = parse_cron(item["cron_expr"])
+      tr = windows_task_command(item["id"], kind: kind)
 
       args = ["schtasks", "/Create", "/F", "/TN", task_name, "/TR", tr]
       args.concat(cron_to_schtasks_schedule(cron))
@@ -128,6 +131,14 @@ module AuditManager
 
     def enabled_jobs
       @job_store.enabled_jobs
+    end
+
+    def scheduled_chains
+      @chain_store.enabled_chains.reject { |c| c["cron_expr"].to_s.strip.empty? }
+    end
+
+    def scheduled_items
+      enabled_jobs.map { |j| [j, :job] } + scheduled_chains.map { |c| [c, :chain] }
     end
 
     def klim_executable
@@ -149,6 +160,10 @@ module AuditManager
       end
     end
 
+    def chain_command_argv(chain_id)
+      [RbConfig.ruby, klim_executable, "chains", "run", chain_id]
+    end
+
     # --- Linux (user crontab) ---
 
     def render_linux_block
@@ -158,10 +173,11 @@ module AuditManager
         "PATH=#{ENV.fetch("PATH", "/usr/local/bin:/usr/bin:/bin")}"
       ]
       log_file = File.join(@config.logs_dir, "cron.log")
-      enabled_jobs.each do |job|
-        expr = job["cron_expr"].to_s.strip
+      scheduled_items.each do |item, kind|
+        expr = item["cron_expr"].to_s.strip
         expr = Config::DEFAULT_CRON_EXPR if expr.empty?
-        cmd = job_command_argv(job["id"]).map { |a| shell_quote_posix(a) }.join(" ")
+        argv = kind == :chain ? chain_command_argv(item["id"]) : job_command_argv(item["id"])
+        cmd = argv.map { |a| shell_quote_posix(a) }.join(" ")
         lines << "#{expr} #{cmd} >> #{shell_quote_posix(log_file)} 2>&1"
       end
       lines << CRON_END
@@ -241,11 +257,12 @@ module AuditManager
     end
 
     def preview_macos
-      chunks = enabled_jobs.map do |job|
-        path = File.join(launch_agents_dir, "#{LAUNCHD_PREFIX}.#{job["id"]}.plist")
-        "# #{path}\n#{build_launchd_plist(job)}"
+      chunks = scheduled_items.map do |item, kind|
+        suffix = kind == :chain ? "chain.#{item["id"]}" : item["id"]
+        path = File.join(launch_agents_dir, "#{LAUNCHD_PREFIX}.#{suffix}.plist")
+        "# #{path}\n#{build_launchd_plist(item, kind)}"
       end
-      out = chunks.empty? ? "# No enabled jobs.\n" : chunks.join("\n")
+      out = chunks.empty? ? "# No enabled jobs or chains.\n" : chunks.join("\n")
       { ok: true, exit_code: 0, stdout: out, stderr: "", backend: :launchd, platform: :macos }
     end
 
@@ -255,15 +272,16 @@ module AuditManager
       installed = []
       errors = []
 
-      enabled_jobs.each do |job|
-        path = File.join(launch_agents_dir, "#{LAUNCHD_PREFIX}.#{job["id"]}.plist")
-        File.write(path, build_launchd_plist(job))
+      scheduled_items.each do |item, kind|
+        suffix = kind == :chain ? "chain.#{item["id"]}" : item["id"]
+        path = File.join(launch_agents_dir, "#{LAUNCHD_PREFIX}.#{suffix}.plist")
+        File.write(path, build_launchd_plist(item, kind))
         Open3.capture3("launchctl", "unload", path)
         _o, err, st = Open3.capture3("launchctl", "load", "-w", path)
         if st.success?
           installed << path
         else
-          errors << "#{job["id"]}: #{err.strip}"
+          errors << "#{item["id"]}: #{err.strip}"
         end
       end
 
@@ -324,8 +342,8 @@ module AuditManager
 
     # --- Windows (Task Scheduler / schtasks.exe) ---
 
-    def windows_task_command(job_id)
-      argv = job_command_argv(job_id)
+    def windows_task_command(id, kind: :job)
+      argv = kind == :chain ? chain_command_argv(id) : job_command_argv(id)
       argv.map { |a| a.include?(" ") ? "\"#{a}\"" : a }.join(" ")
     end
 
@@ -355,23 +373,23 @@ module AuditManager
     end
 
     def preview_windows
-      lines = enabled_jobs.map do |job|
-        build_schtasks_create_args(job).map { |a| a.include?(" ") ? "\"#{a}\"" : a }.join(" ")
+      lines = scheduled_items.map do |item, kind|
+        build_schtasks_create_args(item, kind).map { |a| a.include?(" ") ? "\"#{a}\"" : a }.join(" ")
       end
-      out = lines.empty? ? "REM No enabled jobs.\n" : lines.join("\n") + "\n"
+      out = lines.empty? ? "REM No enabled jobs or chains.\n" : lines.join("\n") + "\n"
       { ok: true, exit_code: 0, stdout: out, stderr: "", backend: :task_scheduler, platform: :windows }
     end
 
     def install_windows!
       outputs = []
       errors = []
-      enabled_jobs.each do |job|
-        cmd = build_schtasks_create_args(job)
+      scheduled_items.each do |item, kind|
+        cmd = build_schtasks_create_args(item, kind)
         out, err, st = Open3.capture3(*cmd)
         if st.success?
           outputs << out.strip
         else
-          errors << "#{job["id"]}: #{err.strip}"
+          errors << "#{item["id"]}: #{err.strip}"
         end
       end
       {
@@ -389,13 +407,14 @@ module AuditManager
     def remove_windows!
       outputs = []
       errors = []
-      @job_store.all.each do |job|
-        task_name = "\\#{WINDOWS_FOLDER}\\#{job["id"]}"
+      task_slugs = @job_store.all.map { |j| j["id"] } + @chain_store.all.map { |c| "chain-#{c["id"]}" }
+      task_slugs.each do |slug|
+        task_name = "\\#{WINDOWS_FOLDER}\\#{slug}"
         out, err, st = Open3.capture3("schtasks", "/Delete", "/TN", task_name, "/F")
         if st.success?
           outputs << out.strip
         elsif !err.include?("cannot find")
-          errors << "#{job["id"]}: #{err.strip}"
+          errors << "#{slug}: #{err.strip}"
         end
       end
       {

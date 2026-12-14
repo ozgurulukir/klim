@@ -34,7 +34,7 @@ module AuditManager
           cmd="${COMP_WORDS[1]:-}"
           subcmd="${COMP_WORDS[2]:-}"
 
-          local top_cmds="run status doctor jobs prompts agents history reports cron schedule ui completion version help"
+          local top_cmds="run status doctor jobs chains prompts agents history reports cron schedule ui completion version help"
 
           if [[ ${COMP_CWORD} -eq 1 ]]; then
             COMPREPLY=( $(compgen -W "${top_cmds}" -- "${cur}") )
@@ -94,6 +94,21 @@ module AuditManager
                 COMPREPLY=( $(compgen -W "--json -j" -- "${cur}") )
               else
                 COMPREPLY=( $(compgen -W "$(klim __complete jobs 2>/dev/null)" -- "${cur}") )
+              fi
+              ;;
+            chains)
+              if [[ ${COMP_CWORD} -eq 2 ]]; then
+                COMPREPLY=( $(compgen -W "list show create delete enable disable run runs" -- "${cur}") )
+              elif [[ "${subcmd}" == "create" ]]; then
+                COMPREPLY=( $(compgen -W "--id --name --description --steps --cron --handoff --continue-on-error --disabled --json" -- "${cur}") )
+              elif [[ "${subcmd}" == "run" && "${cur}" == -* ]]; then
+                COMPREPLY=( $(compgen -W "--dry-run --json -n -j" -- "${cur}") )
+              elif [[ "${subcmd}" == "runs" && "${cur}" == -* ]]; then
+                COMPREPLY=( $(compgen -W "--limit --json -l -j" -- "${cur}") )
+              elif [[ "${subcmd}" == "list" || "${cur}" == -* ]]; then
+                COMPREPLY=( $(compgen -W "--json -j" -- "${cur}") )
+              else
+                COMPREPLY=( $(compgen -W "$(klim __complete chains 2>/dev/null)" -- "${cur}") )
               fi
               ;;
             prompts)
@@ -166,6 +181,7 @@ module AuditManager
             'status:Show summary metrics and data directory'
             'doctor:Check OS, Ruby, data dir, git, scheduler, and agents'
             'jobs:Manage jobs (list, show, create, delete, enable, disable)'
+            'chains:Manage and run linear job chains'
             'prompts:Manage reusable prompts'
             'agents:List supported headless agents'
             'history:Inspect run history'
@@ -226,6 +242,21 @@ module AuditManager
                     _arguments '(-j --json)'{-j,--json}'[Emit JSON output]'
                     ;;
                 esac
+              fi
+              ;;
+            chains)
+              if [[ ${COMP_CWORD} -eq 2 ]]; then
+                COMPREPLY=( $(compgen -W "list show create delete enable disable run runs" -- "${cur}") )
+              elif [[ "${subcmd}" == "create" ]]; then
+                COMPREPLY=( $(compgen -W "--id --name --description --steps --cron --handoff --continue-on-error --disabled --json" -- "${cur}") )
+              elif [[ "${subcmd}" == "run" && "${cur}" == -* ]]; then
+                COMPREPLY=( $(compgen -W "--dry-run --json -n -j" -- "${cur}") )
+              elif [[ "${subcmd}" == "runs" && "${cur}" == -* ]]; then
+                COMPREPLY=( $(compgen -W "--limit --json -l -j" -- "${cur}") )
+              elif [[ "${subcmd}" == "list" || "${cur}" == -* ]]; then
+                COMPREPLY=( $(compgen -W "--json -j" -- "${cur}") )
+              else
+                COMPREPLY=( $(compgen -W "$(klim __complete chains 2>/dev/null)" -- "${cur}") )
               fi
               ;;
             prompts)
@@ -292,6 +323,7 @@ module AuditManager
         complete -c klim -n "__fish_use_subcommand" -a "status" -d "Show summary metrics"
         complete -c klim -n "__fish_use_subcommand" -a "doctor" -d "Check environment and dependencies"
         complete -c klim -n "__fish_use_subcommand" -a "jobs" -d "Manage jobs"
+        complete -c klim -n "__fish_use_subcommand" -a "chains" -d "Manage and run linear job chains"
         complete -c klim -n "__fish_use_subcommand" -a "prompts" -d "Manage reusable prompts"
         complete -c klim -n "__fish_use_subcommand" -a "agents" -d "List supported headless agents"
         complete -c klim -n "__fish_use_subcommand" -a "history" -d "Inspect run history"
@@ -393,7 +425,7 @@ module AuditManager
 
             if ($null -eq $candidates) {
                 if ($cmd -eq '') {
-                    $candidates = @('run', 'status', 'doctor', 'jobs', 'prompts', 'agents', 'history', 'reports', 'cron', 'schedule', 'ui', 'completion', 'version', 'help')
+                    $candidates = @('run', 'status', 'doctor', 'jobs', 'chains', 'prompts', 'agents', 'history', 'reports', 'cron', 'schedule', 'ui', 'completion', 'version', 'help')
                 } else {
                     $candidates = switch ($cmd) {
                         'run' {
@@ -412,6 +444,21 @@ module AuditManager
                                 @('--json', '-j')
                             } else {
                                 & $dynamic 'jobs'
+                            }
+                        }
+                        'chains' {
+                            if ($subcmd -eq '') {
+                                @('list', 'show', 'create', 'delete', 'enable', 'disable', 'run', 'runs')
+                            } elseif ($subcmd -eq 'create') {
+                                @('--id', '--name', '--description', '--steps', '--cron', '--handoff', '--continue-on-error', '--disabled', '--json')
+                            } elseif ($subcmd -eq 'run' -and $wordToComplete -like '-*') {
+                                @('--dry-run', '--json', '-n', '-j')
+                            } elseif ($subcmd -eq 'runs' -and $wordToComplete -like '-*') {
+                                @('--limit', '--json', '-l', '-j')
+                            } elseif ($subcmd -eq 'list' -or $wordToComplete -like '-*') {
+                                @('--json', '-j')
+                            } else {
+                                & $dynamic 'chains'
                             }
                         }
                         'prompts' {

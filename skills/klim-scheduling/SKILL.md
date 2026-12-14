@@ -5,7 +5,7 @@ license: MIT
 compatibility: Requires the `klim` gem (`gem install klim`) and an OS user scheduler (`crontab`, `launchctl`, or `schtasks.exe`).
 metadata:
   author: ozgurulukir
-  version: "0.2.2"
+  version: "0.3.0"
   homepage: https://github.com/ozgurulukir/klim
 ---
 
@@ -20,17 +20,18 @@ klim doctor --json
 ```
 
 Check `scheduler_backend` and `scheduler_available`:
-- **Linux (`crontab`):** Manages `# BEGIN KLIM MANAGED BLOCK` ... `# END KLIM MANAGED BLOCK` in the current user's crontab.
-- **macOS (`launchd`):** Writes `~/Library/LaunchAgents/io.klim.<job_id>.plist` (`StartCalendarInterval`) and loads via `launchctl`.
-- **Windows (`task_scheduler`):** Registers `\Klim\<job_id>` tasks via `schtasks.exe` (`MINUTE`, `HOURLY`, `DAILY`, `WEEKLY`).
+- **Linux (`crontab`):** Manages `# BEGIN KLIM MANAGED BLOCK` ... `# END KLIM MANAGED BLOCK` in the current user's crontab (schedules enabled jobs and enabled chains with a `cron_expr`).
+- **macOS (`launchd`):** Writes `~/Library/LaunchAgents/io.klim.<job_id>.plist` and `io.klim.chain.<chain_id>.plist` (`StartCalendarInterval`) and loads via `launchctl`.
+- **Windows (`task_scheduler`):** Registers `\Klim\<job_id>` and `\Klim\chain-<chain_id>` tasks via `schtasks.exe` (`MINUTE`, `HOURLY`, `DAILY`, `WEEKLY`).
 
 ## 2. Safe preview-then-install workflow
 
 Always preview before modifying the user's scheduler:
 
 ```bash
-# 1. Verify enabled jobs and their cron expressions
+# 1. Verify enabled jobs and scheduled chains
 klim jobs list --json
+klim chains list --json
 
 # 2. Preview generated schedule entries
 klim schedule preview

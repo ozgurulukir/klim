@@ -12,7 +12,7 @@
 Yerel Git ve kod depolarında headless coding agent CLI'ları (`agy`, `claude`, `codex`, `opencode`, `gemini`, `custom`) ile periyodik işler ve salt-okunur denetimler çalıştıran, çıktıları kullanıcı veri dizininde saklayan ve sonuçları `127.0.0.1:4567` üzerinde tek bir yerel dashboard'dan izleyen kullanıcı seviyesi Ruby uygulaması. Root yetkisi veya sistem dizinleri (`/etc`, `/var/log`, `/usr/local/bin`) kullanılmaz.
 
 > [!NOTE]
-> Tüm çalışma verisi (`jobs.json`, `prompts.json`, `scripts/`, `reports/`, `locks/`, `logs/`, `history.jsonl`) işletim sisteminin standart kullanıcı veri dizininde tutulur (Linux: `$XDG_DATA_HOME/klim` veya `~/.local/share/klim`, macOS: `~/Library/Application Support/klim`, Windows: `%LOCALAPPDATA%\klim`). `KLIM_DATA_DIR` veya `AUDIT_DATA_DIR` ile özelleştirilebilir.
+> Tüm çalışma verisi (`jobs.json`, `prompts.json`, `chains.json`, `chains/`, `scripts/`, `reports/`, `locks/`, `logs/`, `history.jsonl`) işletim sisteminin standart kullanıcı veri dizininde tutulur (Linux: `$XDG_DATA_HOME/klim` veya `~/.local/share/klim`, macOS: `~/Library/Application Support/klim`, Windows: `%LOCALAPPDATA%\klim`). `KLIM_DATA_DIR` veya `AUDIT_DATA_DIR` ile özelleştirilebilir.
 
 ## Hızlı kurulum ve başlatma
 
@@ -33,9 +33,10 @@ Dashboard `http://127.0.0.1:4567` adresinde açılır (varsayılan dil İngilizc
 
 ## Temel özellikler
 
-- **Headless CLI ve shell completion (`bin/klim`):** Web arayüzü olmadan tüm iş, prompt, agent, geçmiş, rapor ve crontab yönetimi (`klim run`, `jobs`, `prompts`, `agents`, `status`, `history`, `reports`, `cron`, `--json`, `--dry-run`) ile `bash`, `zsh`, `fish` ve `pwsh` (PowerShell) için dinamik tab tamamlama (`klim completion <shell>`).
+- **Headless CLI ve shell completion (`bin/klim`):** Web arayüzü olmadan tüm iş, zincir, prompt, agent, geçmiş, rapor ve zamanlayıcı yönetimi (`klim run`, `jobs`, `chains`, `prompts`, `agents`, `status`, `history`, `reports`, `cron`, `--json`, `--dry-run`) ile `bash`, `zsh`, `fish` ve `pwsh` (PowerShell) için dinamik tab tamamlama (`klim completion <shell>`).
+- **Lineer İş Zincirleri (`klim chains` & `klim-handoff`):** Mevcut işleri sıralı olarak bağlayarak (örn. Denetim → 2. Görüş → Aksiyon Planı) farklı agent'lar arasında yapılandırılmış `klim-handoff` JSON çıktısı aktarır; her koşum için izole `chains/<id>/runs/<run_id>/step-NN-<job_id>/{input.json, handoff.json}` kaydı tutar, `best_effort`/`strict` doğrulama, `continue: false` ile erken durdurma ve zincir bazlı zamanlama destekler.
 - **Headless çalıştırıcı (`bin/runner.rb`):** İş bazlı `flock` kilidi (`skipped_locked`), süreç grubu tabanlı `timeout_sec` sonlandırması (`timeout`), argüman dizisiyle shell'siz çalıştırma, Git commit ve kirli ağaç tespiti, tarihli `.md` raporları, `latest-<job_id>.md` bağlantısı ve `.err.log`.
-- **Yerel dashboard (`bin/ui.rb`):** Sinatra + Puma tabanlı `127.0.0.1` arayüzü; çoklu headless agent seçimi, yeniden kullanılabilir Prompt Kütüphanesi (`/prompts`), Betik Kütüphanesi (`/scripts`), `prompt` (standart çalıştırıcı), `inline` ve `file` çalıştırma modları, tek tıkla aktif/pasif ve toplu/tekil/dry-run tetikleme, canlı çalışıyor göstergesi, filtrelenebilir koşum geçmişi, güvenli HTML/`?view=raw`/`stderr` rapor görüntüleme, kullanıcı crontab yönetimi (`/cron`) ve log görüntüleme (`/logs`).
+- **Yerel dashboard (`bin/ui.rb`):** Sinatra + Puma tabanlı `127.0.0.1` arayüzü; çoklu headless agent seçimi, İş Zincirleri (`/chains`), Rapor Arşivi (`/reports`), Sistem Tanılama (`/system`), Prompt Kütüphanesi (`/prompts`), Betik Kütüphanesi (`/scripts`), `prompt` / `inline` / `file` modları, canlı çalışıyor göstergesi, filtrelenebilir/sayfalı koşum geçmişi, güvenli HTML/`?view=raw`/`stderr` rapor görüntüleme, kullanıcı zamanlayıcı yönetimi (`/cron`) ve log görüntüleme (`/logs`).
 - **Çoklu platform zamanlayıcı (`klim schedule` / `klim cron` / `/cron`):** Yalnızca kullanıcı seviyesinde çalışır: Linux'ta user `crontab`, macOS'ta `~/Library/LaunchAgents` (`launchd`), Windows'ta `schtasks.exe` (Task Scheduler).
 
 ## Agent Skills (`skills.sh`)

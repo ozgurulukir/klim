@@ -2,14 +2,16 @@
 
 require "rbconfig"
 require_relative "cli_commands"
+require_relative "cli_chain_commands"
 
 module AuditManager
   # Headless CLI entrypoint for Klim (`bin/klim`).
   class CLI
     include CLICommands
+    include CLIChainCommands
 
     TOP_COMMANDS = %w[
-      run status doctor jobs prompts agents history reports cron schedule ui completion version help
+      run status doctor jobs chains prompts agents history reports cron schedule ui completion version help
     ].freeze
 
     def initialize(argv, config: nil, stdout: $stdout, stderr: $stderr)
@@ -19,8 +21,10 @@ module AuditManager
       @stderr = stderr
       @job_store = AuditManager::JobStore.new(@config)
       @prompt_store = AuditManager::PromptStore.new(@config)
+      @chain_store = AuditManager::ChainStore.new(@config)
       @history_store = AuditManager::HistoryStore.new(@config)
       @runner = AuditManager::Runner.new(config: @config)
+      @chain_runner = AuditManager::ChainRunner.new(config: @config)
     end
 
     def run
@@ -33,6 +37,7 @@ module AuditManager
       when "status"                then cmd_status(@argv)
       when "doctor"                then cmd_doctor(@argv)
       when "jobs"                  then cmd_jobs(@argv)
+      when "chains", "chain"       then cmd_chains(@argv)
       when "prompts"               then cmd_prompts(@argv)
       when "agents"                then cmd_agents(@argv)
       when "history"               then cmd_history(@argv)
@@ -85,6 +90,7 @@ module AuditManager
       items =
         case topic
         when "jobs"     then @job_store.all.map { |j| j["id"] }
+        when "chains"   then @chain_store.all.map { |c| c["id"] }
         when "prompts"  then @prompt_store.all.map { |p| p["id"] }
         when "agents"   then AgentRegistry::ALLOWED_IDS
         when "shells"   then Completions::SUPPORTED_SHELLS
@@ -141,6 +147,7 @@ module AuditManager
           status             Show summary metrics and data directory (--json)
           doctor             Check OS, Ruby, data dir, git, scheduler, and agents (--json)
           jobs               Manage jobs (list, show, create, delete, enable, disable)
+          chains             Manage & run linear job chains (list, show, create, delete, enable, disable, run, runs)
           prompts            Manage reusable prompts (list, show, create, delete)
           agents             List supported headless agents and local availability (--json)
           history            Inspect run history (--job, --status, --limit, --json)

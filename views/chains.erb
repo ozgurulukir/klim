@@ -1,0 +1,120 @@
+<% if @notice && !@notice.empty? %>
+  <div class="alert alert-notice" role="status"><%= h(@notice) %></div>
+<% end %>
+
+<section class="page-head">
+  <div>
+    <h1><%= h(t("ui.chains.heading")) %></h1>
+    <p class="subtitle"><%= h(t("ui.chains.subtitle")) %></p>
+  </div>
+  <div class="page-actions">
+    <a class="btn btn-primary" href="/chains/new"><%= h(t("ui.chains.new_button")) %></a>
+  </div>
+</section>
+
+<section class="panel">
+  <div class="panel-header">
+    <h2><%= h(t("ui.chains.list_heading")) %> <span class="count-pill"><%= @chains.size %></span></h2>
+    <p class="hint"><%= h(t("ui.chains.storage_hint")) %></p>
+  </div>
+
+  <% if @chains.empty? %>
+    <div class="empty-state">
+      <h3><%= h(t("ui.chains.empty_title")) %></h3>
+      <p><%= h(t("ui.chains.empty_body")) %></p>
+      <a class="btn btn-primary" href="/chains/new"><%= h(t("ui.chains.create_first")) %></a>
+    </div>
+  <% else %>
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th><%= h(t("ui.chains.col_chain")) %></th>
+            <th><%= h(t("ui.chains.col_steps")) %></th>
+            <th><%= h(t("ui.chains.col_policy")) %></th>
+            <th><%= h(t("ui.chains.col_last_run")) %></th>
+            <th class="col-actions"><%= h(t("ui.chains.col_actions")) %></th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @chains.each do |chain| %>
+            <% latest = @latest_runs[chain["id"]] %>
+            <tr>
+              <td>
+                <div class="cell-title-row">
+                  <strong><%= h(chain["name"]) %></strong>
+                  <span class="badge <%= chain["enabled"] ? "badge-ok" : "badge-neutral" %>">
+                    <%= h(chain["enabled"] ? t("status.enabled") : t("status.paused")) %>
+                  </span>
+                </div>
+                <div class="cell-sub"><code><%= h(chain["id"]) %></code></div>
+                <% unless chain["description"].to_s.empty? %>
+                  <div class="cell-sub"><%= h(chain["description"]) %></div>
+                <% end %>
+              </td>
+              <td>
+                <div class="chain-pipeline">
+                  <% chain["steps"].each_with_index do |job_id, idx| %>
+                    <% job = @jobs_by_id[job_id] %>
+                    <span class="chain-step-pill" title="<%= h(job ? "#{job["name"]} (#{job["agent_type"]})" : job_id) %>">
+                      <span class="chain-step-num"><%= idx + 1 %></span>
+                      <span><%= h(job_id) %></span>
+                      <% if job %>
+                        <span class="chain-step-agent"><%= h(job["agent_type"]) %></span>
+                      <% end %>
+                    </span>
+                    <% if idx < chain["steps"].size - 1 %>
+                      <span class="chain-arrow" aria-hidden="true">→</span>
+                    <% end %>
+                  <% end %>
+                </div>
+              </td>
+              <td>
+                <div><code><%= h(chain["cron_expr"].empty? ? t("ui.chains.manual_only") : chain["cron_expr"]) %></code></div>
+                <div class="cell-sub">
+                  <span class="badge badge-neutral"><%= h(chain["handoff_mode"]) %></span>
+                  <% if chain["stop_on_error"] %>
+                    <span class="badge badge-neutral"><%= h(t("ui.chains.stop_on_error_short")) %></span>
+                  <% end %>
+                </div>
+              </td>
+              <td>
+                <% if latest %>
+                  <div>
+                    <span class="badge <%= status_badge_class(latest["status"]) %>"><%= h(status_label(latest["status"])) %></span>
+                    <span class="mono-num"><%= h("#{latest["duration_sec"]}s") %></span>
+                  </div>
+                  <div class="cell-sub"><time data-iso="<%= h(latest["started_at"]) %>" title="<%= h(latest["started_at"]) %>"><%= h(latest["started_at"]) %></time></div>
+                  <div class="cell-sub">
+                    <a class="inline-link" href="/chains/<%= h(chain["id"]) %>/runs?run_id=<%= h(latest["chain_run_id"]) %>"><%= h(t("ui.chains.inspect_run")) %></a>
+                  </div>
+                <% else %>
+                  <span class="muted"><%= h(t("ui.dashboard.not_run_yet")) %></span>
+                <% end %>
+              </td>
+              <td class="col-actions">
+                <div class="action-row">
+                  <form method="post" action="/chains/<%= h(chain["id"]) %>/run" class="inline-form">
+                    <button type="submit" class="btn btn-primary btn-sm"><%= h(t("ui.chains.btn_run")) %></button>
+                  </form>
+                  <form method="post" action="/chains/<%= h(chain["id"]) %>/run" class="inline-form">
+                    <input type="hidden" name="dry_run" value="1">
+                    <button type="submit" class="btn btn-ghost btn-sm"><%= h(t("ui.chains.btn_dry_run")) %></button>
+                  </form>
+                  <a class="btn btn-ghost btn-sm" href="/chains/<%= h(chain["id"]) %>/runs"><%= h(t("ui.chains.btn_runs")) %></a>
+                  <a class="btn btn-ghost btn-sm" href="/chains/<%= h(chain["id"]) %>/edit"><%= h(t("ui.chains.btn_edit")) %></a>
+                  <form method="post" action="/chains/<%= h(chain["id"]) %>/toggle" class="inline-form">
+                    <button type="submit" class="btn btn-ghost btn-sm"><%= h(chain["enabled"] ? t("ui.chains.btn_pause") : t("ui.chains.btn_enable")) %></button>
+                  </form>
+                  <form method="post" action="/chains/<%= h(chain["id"]) %>/delete" class="inline-form" onsubmit="return confirm(<%= js_str(t("ui.chains.confirm_delete", name: chain["name"])) %>);">
+                    <button type="submit" class="btn btn-danger btn-sm"><%= h(t("ui.chains.btn_delete")) %></button>
+                  </form>
+                </div>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+  <% end %>
+</section>

@@ -50,6 +50,14 @@ module AuditManager
         @script_store ||= AuditManager::ScriptStore.new(config)
       end
 
+      def chain_store
+        @chain_store ||= AuditManager::ChainStore.new(config)
+      end
+
+      def chain_drafter
+        @chain_drafter ||= AuditManager::ChainDrafter.new(config: config)
+      end
+
       def history_store
         @history_store ||= AuditManager::HistoryStore.new(config)
       end
@@ -65,9 +73,9 @@ module AuditManager
       def status_badge_class(status)
         case status.to_s
         when "ok" then "badge-ok"
-        when "error" then "badge-error"
+        when "error", "invalid_output" then "badge-error"
         when "timeout" then "badge-timeout"
-        when "skipped_locked" then "badge-locked"
+        when "skipped_locked", "skipped_by_handoff", "skipped" then "badge-locked"
         else "badge-neutral"
         end
       end
@@ -186,6 +194,29 @@ module AuditManager
           RbConfig.ruby,
           runner_path,
           *args,
+          chdir: settings.root,
+          out: [spawn_log, "a"],
+          err: [spawn_log, "a"]
+        )
+        Process.detach(pid)
+        pid
+      end
+
+      def spawn_chain_runner(chain_id, dry_run: false)
+        cli_path = File.join(settings.root, "exe", "klim")
+        spawn_log = File.join(config.logs_dir, "ui-spawn.log")
+        config.ensure_directories!
+
+        env = { "KLIM_DATA_DIR" => config.data_dir, "AUDIT_DATA_DIR" => config.data_dir }
+        env["AUDIT_DRY_RUN"] = "1" if dry_run
+
+        pid = Process.spawn(
+          env,
+          RbConfig.ruby,
+          cli_path,
+          "chains",
+          "run",
+          chain_id.to_s,
           chdir: settings.root,
           out: [spawn_log, "a"],
           err: [spawn_log, "a"]
@@ -710,6 +741,258 @@ module AuditManager
       halt 404, t("ui.errors.script_not_found") unless deleted
 
       redirect "/scripts?notice=#{URI.encode_www_form_component(t("ui.scripts.notice_deleted", name: "#{params["name"]}.sh"))}"
+    end
+
+    get "/chains" do
+      @page_title = t("ui.chains.page_title")
+      @chains = chain_store.all
+      @jobs_by_id = job_store.all.each_with_object({}) { |j, h| h[j["id"]] = j }
+      @latest_runs = @chains.each_with_object({}) { |c, h| h[c["id"]] = chain_store.latest_run(c["id"]) }
+      @notice = params["notice"]
+      erb :chains
+    end
+
+    get "/chains/new" do
+      @page_title = t("ui.chains.new_title")
+      @creating = true
+      @jobs = job_store.all
+      @agents = AgentRegistry.all_with_status
+      @chain = {
+        "id" => "",
+        "name" => "",
+        "description" => "",
+        "enabled" => true,
+        "steps" => [],
+        "cron_expr" => "",
+        "stop_on_error" => true,
+        "handoff_mode" => "best_effort"
+      }
+      @error = nil
+      erb :chain_form
+    end
+
+    post "/chains" do
+      begin
+        attrs = {
+          "id" => params["id"],
+          "name" => params["name"],
+          "description" => params["description"],
+          "enabled" => params["enabled"] == "on",
+          "steps" => Array(params["steps"]).reject(&:empty?),
+          "cron_expr" => params["cron_expr"],
+          "stop_on_error" => params["stop_on_error"] == "on",
+          "handoff_mode" => params["handoff_mode"]
+        }
+        saved = chain_store.save(attrs, creating: true)
+        redirect "/chains?notice=#{URI.encode_www_form_component(t("ui.chains.notice_created", name: saved["name"]))}"
+      rescue AuditManager::ValidationError => e
+        @page_title = t("ui.chains.new_title")
+        @creating = true
+        @jobs = job_store.all
+        @agents = AgentRegistry.all_with_status
+        @chain = {
+          "id" => params["id"].to_s,
+          "name" => params["name"].to_s,
+          "description" => params["description"].to_s,
+          "enabled" => params["enabled"] == "on",
+          "steps" => Array(params["steps"]).reject(&:empty?),
+          "cron_expr" => params["cron_expr"].to_s,
+          "stop_on_error" => params["stop_on_error"] == "on",
+          "handoff_mode" => params["handoff_mode"].to_s
+        }
+        @error = e.message
+        status 422
+        erb :chain_form
+      end
+    end
+
+    get "/chains/:id/edit" do
+      @chain = chain_store.find(params["id"])
+      halt 404, t("ui.errors.chain_not_found") unless @chain
+
+      @page_title = t("ui.chains.edit_title", name: @chain["name"])
+      @creating = false
+      @jobs = job_store.all
+      @agents = AgentRegistry.all_with_status
+      @error = nil
+      erb :chain_form
+    end
+
+    post "/chains/:id" do
+      existing = chain_store.find(params["id"])
+      halt 404, t("ui.errors.chain_not_found") unless existing
+
+      begin
+        attrs = {
+          "id" => existing["id"],
+          "name" => params["name"],
+          "description" => params["description"],
+          "enabled" => params["enabled"] == "on",
+          "steps" => Array(params["steps"]).reject(&:empty?),
+          "cron_expr" => params["cron_expr"],
+          "stop_on_error" => params["stop_on_error"] == "on",
+          "handoff_mode" => params["handoff_mode"]
+        }
+        saved = chain_store.save(attrs, creating: false)
+        redirect "/chains?notice=#{URI.encode_www_form_component(t("ui.chains.notice_updated", name: saved["name"]))}"
+      rescue AuditManager::ValidationError => e
+        @page_title = t("ui.chains.edit_title", name: existing["name"])
+        @creating = false
+        @jobs = job_store.all
+        @agents = AgentRegistry.all_with_status
+        @chain = {
+          "id" => existing["id"],
+          "name" => params["name"].to_s,
+          "description" => params["description"].to_s,
+          "enabled" => params["enabled"] == "on",
+          "steps" => Array(params["steps"]).reject(&:empty?),
+          "cron_expr" => params["cron_expr"].to_s,
+          "stop_on_error" => params["stop_on_error"] == "on",
+          "handoff_mode" => params["handoff_mode"].to_s
+        }
+        @error = e.message
+        status 422
+        erb :chain_form
+      end
+    end
+
+    post "/chains/:id/run" do
+      chain = chain_store.find(params["id"])
+      halt 404, t("ui.errors.chain_not_found") unless chain
+
+      dry_run = params["dry_run"] == "1"
+      pid = spawn_chain_runner(chain["id"], dry_run: dry_run)
+      key = dry_run ? "ui.chains.notice_dry_run_started" : "ui.chains.notice_run_started"
+      redirect "/chains?notice=#{URI.encode_www_form_component(t(key, name: chain["name"], pid: pid))}"
+    end
+
+    post "/chains/:id/toggle" do
+      chain = chain_store.toggle_enabled!(params["id"])
+      halt 404, t("ui.errors.chain_not_found") unless chain
+
+      key = chain["enabled"] ? "ui.chains.notice_enabled" : "ui.chains.notice_paused"
+      redirect "/chains?notice=#{URI.encode_www_form_component(t(key, name: chain["name"]))}"
+    end
+
+    post "/chains/:id/delete" do
+      deleted = begin
+        chain_store.delete(params["id"])
+      rescue AuditManager::ValidationError
+        false
+      end
+      halt 404, t("ui.errors.chain_not_found") unless deleted
+
+      redirect "/chains?notice=#{URI.encode_www_form_component(t("ui.chains.notice_deleted", id: params["id"]))}"
+    end
+
+    get "/chains/:id/runs" do
+      @chain = chain_store.find(params["id"])
+      halt 404, t("ui.errors.chain_not_found") unless @chain
+
+      @runs = chain_store.list_runs(@chain["id"], limit: 30)
+      @selected_run =
+        if params["run_id"] && !params["run_id"].to_s.strip.empty?
+          chain_store.read_run(@chain["id"], params["run_id"])
+        else
+          @runs.first
+        end
+      @page_title = t("ui.chains.runs_title", name: @chain["name"])
+      erb :chain_run
+    end
+
+    post "/api/jobs" do
+      content_type :json
+      payload =
+        if request.content_type.to_s.include?("application/json")
+          JSON.parse(request.body.read.to_s)
+        else
+          params
+        end
+
+      items =
+        if payload.is_a?(Hash) && payload["jobs"].is_a?(Array)
+          payload["jobs"]
+        elsif payload.is_a?(Hash) && payload["id"]
+          [payload]
+        else
+          []
+        end
+
+      if items.empty?
+        status 422
+        return JSON.generate({ "ok" => false, "error" => "No job definitions provided." })
+      end
+
+      created = []
+      skipped_existing = []
+      errors = []
+
+      items.each do |raw|
+        next unless raw.is_a?(Hash)
+
+        id = raw["id"].to_s.strip
+        if !id.empty? && job_store.find(id)
+          skipped_existing << id
+          next
+        end
+
+        attrs = {
+          "id" => id,
+          "name" => raw["name"],
+          "repo_dir" => raw["repo_dir"],
+          "agent_type" => raw["agent_type"],
+          "agent_bin" => raw["agent_bin"],
+          "agent_model" => raw["agent_model"],
+          "agent_args" => raw["agent_args"],
+          "source_type" => raw["source_type"].to_s.strip.empty? ? "prompt" : raw["source_type"],
+          "audit_prompt" => raw["audit_prompt"],
+          "timeout_sec" => raw["timeout_sec"] || Config::DEFAULT_TIMEOUT_SEC,
+          "cron_expr" => raw["cron_expr"].to_s,
+          "enabled" => raw.key?("enabled") ? raw["enabled"] : false
+        }
+
+        begin
+          saved = job_store.save(attrs, creating: true)
+          created << saved
+        rescue AuditManager::ValidationError => e
+          errors << "#{id.empty? ? "(unnamed)" : id}: #{e.message}"
+        end
+      end
+
+      status(errors.empty? ? 201 : 422)
+      JSON.generate({
+        "ok" => errors.empty?,
+        "created" => created,
+        "skipped_existing" => skipped_existing,
+        "errors" => errors
+      })
+    rescue JSON::ParserError
+      status 400
+      JSON.generate({ "ok" => false, "error" => "Invalid JSON request body." })
+    end
+
+    post "/api/chains/draft" do
+      content_type :json
+      payload =
+        if request.content_type.to_s.include?("application/json")
+          JSON.parse(request.body.read.to_s)
+        else
+          params
+        end
+
+      result = chain_drafter.draft(
+        intent: payload["intent"],
+        agent_type: payload["agent_type"],
+        agent_args: payload["agent_args"]
+      )
+      status(result["ok"] ? 200 : 422)
+      JSON.generate(result)
+    rescue JSON::ParserError
+      status 400
+      JSON.generate({ "ok" => false, "error" => "Invalid JSON request body." })
+    rescue AuditManager::ValidationError => e
+      status 422
+      JSON.generate({ "ok" => false, "error" => e.message })
     end
 
     get "/api/agents" do

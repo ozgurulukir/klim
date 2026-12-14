@@ -19,7 +19,7 @@ module AuditManager
       jobs.map { |job| run_job(job["id"]) }
     end
 
-    def run_job(job_id)
+    def run_job(job_id, chain_context: nil)
       job = @job_store.find(job_id)
       unless job
         raise ValidationError, "Cannot run job '#{job_id}' because it was not found in #{@config.jobs_file}."
@@ -31,11 +31,11 @@ module AuditManager
 
       unless lock_file.flock(File::LOCK_EX | File::LOCK_NB)
         lock_file.close
-        return record_skipped_locked(job)
+        return record_skipped_locked(job, chain_context: chain_context)
       end
 
       begin
-        execute_locked_job(job)
+        execute_locked_job(job, chain_context: chain_context)
       ensure
         lock_file.flock(File::LOCK_UN)
         lock_file.close
@@ -44,7 +44,7 @@ module AuditManager
 
     private
 
-    def record_skipped_locked(job)
+    def record_skipped_locked(job, chain_context: nil)
       git_info = GitInspector.inspect_repo(job["repo_dir"])
       record = build_history_record(
         job: job,
@@ -52,12 +52,13 @@ module AuditManager
         exit_code: nil,
         status: "skipped_locked",
         git_info: git_info,
-        report_file: nil
+        report_file: nil,
+        chain_context: chain_context
       )
       @history_store.append(record)
     end
 
-    def execute_locked_job(job)
+    def execute_locked_job(job, chain_context: nil)
       started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       timestamp_tag = Time.now.strftime("%Y%m%d-%H%M%S")
       report_dir = File.expand_path(job["report_dir"] || @config.reports_dir)
@@ -70,7 +71,7 @@ module AuditManager
 
       git_info = GitInspector.inspect_repo(job["repo_dir"])
 
-      stdout, stderr, exit_code, status = run_script(job)
+      stdout, stderr, exit_code, status = run_script(job, chain_context: chain_context)
       duration_sec = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at).round(2)
 
       report_body = format_report_body(job, stdout, stderr, status, exit_code, duration_sec, git_info)
@@ -84,12 +85,13 @@ module AuditManager
         exit_code: exit_code,
         status: status,
         git_info: git_info,
-        report_file: report_path
+        report_file: report_path,
+        chain_context: chain_context
       )
       @history_store.append(record)
     end
 
-    def run_script(job)
+    def run_script(job, chain_context: nil)
       repo_dir = job["repo_dir"]
       timeout_sec = (job["timeout_sec"] || Config::DEFAULT_TIMEOUT_SEC).to_i
 
@@ -115,8 +117,22 @@ module AuditManager
         "AUDIT_PROMPT" => job["audit_prompt"].to_s
       }
 
+      if chain_context
+        env.merge!(
+          "KLIM_CHAIN_ID" => chain_context[:chain_id].to_s,
+          "KLIM_CHAIN_RUN_ID" => chain_context[:chain_run_id].to_s,
+          "KLIM_CHAIN_STEP_INDEX" => chain_context[:step_index].to_s,
+          "KLIM_CHAIN_TOTAL_STEPS" => chain_context[:total_steps].to_s,
+          "KLIM_CHAIN_INPUT_FILE" => chain_context[:input_file].to_s,
+          "KLIM_PREV_JOB_ID" => chain_context[:prev_job_id].to_s,
+          "KLIM_PREV_STATUS" => chain_context[:prev_status].to_s,
+          "KLIM_PREV_REPORT_FILE" => chain_context[:prev_report_file].to_s,
+          "KLIM_PREV_HANDOFF_FILE" => chain_context[:prev_handoff_file].to_s
+        )
+      end
+
       if job["source_type"] == "prompt" || job["script_path"].to_s.strip.empty?
-        return run_prompt_directly(job, env, repo_dir, agent_type, agent_bin, timeout_sec)
+        return run_prompt_directly(job, env, repo_dir, agent_type, agent_bin, timeout_sec, chain_context: chain_context)
       end
 
       script_path = job["script_path"]
@@ -130,7 +146,7 @@ module AuditManager
       ["", "Runner error: #{e.class}: #{e.message}\n", 1, "error"]
     end
 
-    def run_prompt_directly(job, env, repo_dir, agent_type, agent_bin, timeout_sec)
+    def run_prompt_directly(job, env, repo_dir, agent_type, agent_bin, timeout_sec, chain_context: nil)
       git_info = GitInspector.inspect_repo(repo_dir)
       if ENV["AUDIT_DRY_RUN"] == "1"
         commit_hash = git_info.dig("commit", "hash") || "N/A"
@@ -142,6 +158,17 @@ module AuditManager
           - **Commit:** `#{commit_hash}` (#{git_info["dirty_tree"] ? "dirty" : "clean"})
           - **Mode:** `#{I18n.t("defaults.dry_run_mode")}`
         MD
+        if chain_context
+          is_last = chain_context[:step_index].to_i >= chain_context[:total_steps].to_i
+          handoff_json = JSON.pretty_generate(
+            "continue" => !is_last,
+            "severity" => "info",
+            "summary" => "Dry-run completed for #{job["id"]} (step #{chain_context[:step_index]}/#{chain_context[:total_steps]}).",
+            "next_focus" => [],
+            "data" => { "dry_run" => true }
+          )
+          body += "\n```json klim-handoff\n#{handoff_json}\n```\n"
+        end
         return [body, "", 0, "ok"]
       end
 
@@ -151,6 +178,9 @@ module AuditManager
       end
 
       full_prompt = build_contextual_prompt(job["audit_prompt"].to_s, repo_dir, git_info)
+      if chain_context && !chain_context[:prompt_suffix].to_s.strip.empty?
+        full_prompt = "#{full_prompt}\n#{chain_context[:prompt_suffix]}"
+      end
       cmd = AgentRegistry.build_command(
         agent_type: agent_type,
         agent_bin: resolved,
@@ -270,8 +300,8 @@ module AuditManager
       MD
     end
 
-    def build_history_record(job:, duration_sec:, exit_code:, status:, git_info:, report_file:)
-      {
+    def build_history_record(job:, duration_sec:, exit_code:, status:, git_info:, report_file:, chain_context: nil)
+      record = {
         "run_id" => SecureRandom.uuid,
         "timestamp" => Time.now.iso8601,
         "job_id" => job["id"],
@@ -286,6 +316,12 @@ module AuditManager
         "commit" => git_info["commit"],
         "report_file" => report_file
       }
+      if chain_context
+        record["chain_id"] = chain_context[:chain_id]
+        record["chain_run_id"] = chain_context[:chain_run_id]
+        record["step_index"] = chain_context[:step_index]
+      end
+      record
     end
   end
 end

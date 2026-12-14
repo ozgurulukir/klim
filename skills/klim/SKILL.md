@@ -1,11 +1,11 @@
 ---
 name: klim
-description: Operates the Klim headless CLI (`klim`) to create, schedule, run, and inspect multi-repo coding-agent jobs, reusable prompts, run history, and Markdown reports across Linux, macOS, and Windows. Use when the user asks to automate repo audits, schedule coding agents (agy, claude, codex, opencode, gemini, custom), run `klim` headless commands, inspect job reports, or diagnose Klim setup.
+description: Operates the Klim headless CLI (`klim`) to create, chain, schedule, run, and inspect multi-repo coding-agent jobs, linear job chains (`klim-handoff`), reusable prompts, run history, and Markdown reports across Linux, macOS, and Windows. Use when the user asks to automate repo audits, chain multiple agents (e.g., 2nd opinion / audit-to-action), schedule coding agents (agy, claude, codex, opencode, gemini, custom), run `klim` headless commands, inspect job reports, or diagnose Klim setup.
 license: MIT
 compatibility: Requires Ruby >= 3.1 and the `klim` gem (`gem install klim`).
 metadata:
   author: ozgurulukir
-  version: "0.2.2"
+  version: "0.3.0"
   homepage: https://github.com/ozgurulukir/klim
 ---
 
@@ -75,6 +75,34 @@ klim reports my-repo-audit
 # Print only the latest report file path
 klim reports my-repo-audit --path
 ```
+
+### Chain jobs linearly with structured `klim-handoff`
+
+Link existing jobs sequentially across the same or different agents (e.g., `agy` audit → `opencode` 2nd opinion):
+
+```bash
+# Create a linear chain (handoff: best_effort [default] or strict)
+klim chains create \
+  --id audit-second-opinion \
+  --name "Audit -> Second Opinion" \
+  --steps job-audit,job-review \
+  --cron "0 3 * * *" \
+  --handoff best_effort \
+  --json
+
+# Dry-run first, then execute
+klim chains run audit-second-opinion --dry-run --json
+klim chains run audit-second-opinion --json
+
+# Inspect chain runs and per-step handoff artifacts
+klim chains list --json
+klim chains runs audit-second-opinion --limit 5 --json
+```
+
+How `klim-handoff` works:
+- Klim appends a compact output contract to chained steps asking the agent to finish its Markdown report with a fenced ```` ```json klim-handoff ```` block (`continue`, `severity`, `summary`, `next_focus`, `data`).
+- Klim parses the block and writes `<data_dir>/chains/<chain_id>/runs/<run_id>/step-NN-<job_id>/{input.json, handoff.json}` plus `manifest.json` and `latest.json` (never touching target repos).
+- Returning `"continue": false` cleanly stops remaining steps (`skipped_by_handoff`), saving tokens.
 
 ### Manage jobs and reusable prompts
 

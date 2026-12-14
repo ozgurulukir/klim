@@ -12,7 +12,7 @@ English | [Türkçe](README.tr.md)
 User-level, cross-platform Ruby CLI and optional local dashboard for scheduling and running headless coding-agent jobs (`agy`, `claude`, `codex`, `opencode`, `gemini`, `custom`) across local Git repositories. Never requires root privileges or touches system directories (`/etc`, `/var/log`, `/usr/local/bin`).
 
 > [!NOTE]
-> All runtime state (`jobs.json`, `prompts.json`, `scripts/`, `reports/`, `locks/`, `logs/`, `history.jsonl`) is stored in your OS user data directory:
+> All runtime state (`jobs.json`, `prompts.json`, `chains.json`, `chains/`, `scripts/`, `reports/`, `locks/`, `logs/`, `history.jsonl`) is stored in your OS user data directory:
 > - **Linux:** `$XDG_DATA_HOME/klim` (default: `~/.local/share/klim`)
 > - **macOS:** `~/Library/Application Support/klim`
 > - **Windows:** `%LOCALAPPDATA%\klim`
@@ -38,11 +38,12 @@ The optional Web UI listens on `http://127.0.0.1:4567`. On first run, Klim seeds
 
 ## Key Features
 
-- **Headless CLI (`klim`):** Manage jobs, reusable prompts, headless agents, run history, reports, and schedules without opening a browser (`run`, `status`, `doctor`, `jobs`, `prompts`, `agents`, `history`, `reports`, `schedule`, `ui`, `completion`, `--json`, `--dry-run`).
+- **Headless CLI (`klim`):** Manage jobs, linear job chains, reusable prompts, headless agents, run history, reports, and schedules without opening a browser (`run`, `status`, `doctor`, `jobs`, `chains`, `prompts`, `agents`, `history`, `reports`, `schedule`, `ui`, `completion`, `--json`, `--dry-run`).
+- **Linear Job Chains & `klim-handoff`:** Chain existing jobs sequentially (e.g., Audit → 2nd Opinion → Action Plan) across different agents with deterministic structured JSON handoff (` ```json klim-handoff `), isolated per-run artifact storage (`chains/<id>/runs/<run_id>/`), `best_effort` or `strict` validation, early stop (`continue: false`), and optional chain-level cron scheduling.
 - **Dynamic shell completions:** `klim completion <bash|zsh|fish|pwsh>` with live completion of configured job IDs, saved prompt IDs, and agents.
 - **Multi-agent headless execution:** Supports `agy`, `claude`, `codex`, `opencode`, `gemini`, and `custom` CLIs. Default `source_type: "prompt"` runs directly in Ruby without requiring Bash; `inline` and `file` script modes remain supported.
 - **User-level multi-platform scheduler:** Linux user `crontab`, macOS `~/Library/LaunchAgents` (`launchd`), and Windows Task Scheduler (`schtasks.exe`).
-- **Optional local Web UI (`klim ui`):** Sinatra + Puma dashboard on `127.0.0.1:4567` with EN/TR localization (`KLIM_LANG=en|tr` or topbar switcher), Prompt & Script libraries, live running indicator, filterable history, sanitized Markdown/raw/`stderr` report viewer, and log viewer.
+- **Optional local Web UI (`klim ui`):** Sinatra + Puma dashboard on `127.0.0.1:4567` with EN/TR localization (`KLIM_LANG=en|tr` or topbar switcher), Job Chains (`/chains`), Reports Archive (`/reports`), System Diagnostics (`/system`), Prompt & Script libraries, live running indicator, filterable & paginated history, sanitized Markdown/raw/`stderr` report viewer, and log viewer.
 - **Safety & concurrency:** Per-job non-blocking `flock` (`skipped_locked`), process-group timeout termination (`timeout`), shell-free `Open3` argument-array execution, atomic JSON writes, and `File.realpath` report path guards.
 
 ## Shell Completion

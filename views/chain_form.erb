@@ -1,0 +1,433 @@
+<section class="page-head">
+  <div>
+    <h1><%= h(@creating ? t("ui.chains.new_title") : t("ui.chains.edit_title", name: @chain["name"])) %></h1>
+    <p class="subtitle"><%= h(t("ui.chains.form_subtitle")) %></p>
+  </div>
+  <div class="page-actions">
+    <a class="btn btn-ghost" href="/chains"><%= h(t("ui.chains.back_to_list")) %></a>
+  </div>
+</section>
+
+<% if @error %>
+  <div class="alert alert-error" role="alert"><%= h(@error) %></div>
+<% end %>
+
+<% if @creating %>
+  <section id="ai-draft-panel" class="panel ai-draft-panel" aria-labelledby="ai-draft-heading"
+           data-msg-empty="<%= h(t("ui.chains.ai_draft_empty_intent")) %>"
+           data-msg-loading="<%= h(t("ui.chains.ai_draft_loading")) %>"
+           data-msg-waiting="<%= h(t("ui.chains.ai_draft_waiting")) %>"
+           data-msg-success="<%= h(t("ui.chains.ai_draft_success")) %>"
+           data-msg-missing="<%= h(t("ui.chains.ai_draft_missing_jobs")) %>"
+           data-msg-creating-jobs="<%= h(t("ui.chains.ai_draft_creating_jobs")) %>"
+           data-msg-jobs-created="<%= h(t("ui.chains.ai_draft_jobs_created")) %>">
+    <div class="panel-header">
+      <div>
+        <h2 id="ai-draft-heading"><%= h(t("ui.chains.ai_draft_heading")) %></h2>
+        <p class="hint"><%= h(t("ui.chains.ai_draft_subtitle")) %></p>
+      </div>
+      <span class="badge badge-neutral">klim-chain-draft</span>
+    </div>
+
+    <div class="form-stack">
+      <div class="field">
+        <label for="ai_draft_intent"><%= h(t("ui.chains.ai_draft_intent_label")) %></label>
+        <textarea id="ai_draft_intent" rows="2" placeholder="<%= h(t("ui.chains.ai_draft_placeholder")) %>"></textarea>
+      </div>
+
+      <div class="ai-draft-controls">
+        <div class="field">
+          <label for="ai_draft_agent"><%= h(t("ui.chains.ai_draft_agent_label")) %></label>
+          <select id="ai_draft_agent">
+            <% Array(@agents).each do |ag| %>
+              <% next if ag["id"] == "custom" %>
+              <option value="<%= h(ag["id"]) %>"<%= ag["installed"] ? "" : " disabled" %>>
+                <%= h("#{ag["label"]} (#{ag["id"]})#{ag["installed"] ? "" : " — #{t("ui.system.not_in_path")}"}") %>
+              </option>
+            <% end %>
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="ai_draft_args"><%= h(t("ui.chains.ai_draft_args_label")) %></label>
+          <input id="ai_draft_args" type="text" placeholder="--pure">
+        </div>
+
+        <div class="field ai-draft-btn-wrap">
+          <button type="button" id="ai-draft-btn" class="btn btn-primary" onclick="klimDraftChainWithAgent()">
+            <%= h(t("ui.chains.ai_draft_button")) %>
+          </button>
+        </div>
+      </div>
+
+      <div id="ai-draft-status" class="ai-draft-status" role="status" aria-live="polite" hidden></div>
+
+      <div id="ai-draft-suggested" class="ai-suggested-box" hidden>
+        <div class="ai-suggested-head">
+          <div>
+            <strong><%= h(t("ui.chains.ai_draft_suggested_title")) %></strong>
+            <p class="hint"><%= h(t("ui.chains.ai_draft_suggested_hint")) %></p>
+          </div>
+          <button type="button" id="ai-create-jobs-btn" class="btn btn-primary btn-sm" onclick="klimCreateSuggestedJobs()">
+            <%= h(t("ui.chains.ai_draft_create_jobs_btn")) %>
+          </button>
+        </div>
+        <div id="ai-draft-suggested-list" class="ai-suggested-list"></div>
+      </div>
+    </div>
+  </section>
+<% end %>
+
+<section class="panel">
+  <form method="post" action="<%= @creating ? "/chains" : "/chains/#{h(@chain["id"])}" %>" class="form-stack">
+    <div class="form-grid-2">
+      <div class="field">
+        <label for="chain_id"><%= h(t("ui.chains.field_id")) %></label>
+        <input id="chain_id" name="id" type="text" required pattern="[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}"
+               value="<%= h(@chain["id"]) %>" <%= @creating ? "" : "readonly" %>
+               placeholder="security-second-opinion">
+        <p class="hint"><%= h(t("ui.chains.hint_id")) %></p>
+      </div>
+
+      <div class="field">
+        <label for="chain_name"><%= h(t("ui.chains.field_name")) %></label>
+        <input id="chain_name" name="name" type="text" required value="<%= h(@chain["name"]) %>"
+               placeholder="Security Audit -> Second Opinion">
+      </div>
+    </div>
+
+    <div class="field">
+      <label for="chain_description"><%= h(t("ui.chains.field_description")) %></label>
+      <input id="chain_description" name="description" type="text" value="<%= h(@chain["description"]) %>"
+             placeholder="<%= h(t("ui.chains.placeholder_description")) %>">
+    </div>
+
+    <div class="field">
+      <label><%= h(t("ui.chains.field_steps")) %></label>
+      <p class="hint"><%= h(t("ui.chains.hint_steps")) %></p>
+
+      <% if @jobs.empty? %>
+        <div class="alert alert-notice"><%= h(t("ui.chains.no_jobs_warning")) %></div>
+      <% end %>
+      <template id="chain-step-template">
+        <div class="chain-step-row">
+          <span class="chain-step-num">1</span>
+          <select name="steps[]" class="chain-step-select" required>
+            <option value=""><%= h(t("ui.chains.select_job_placeholder")) %></option>
+            <% @jobs.each do |job| %>
+              <option value="<%= h(job["id"]) %>">
+                <%= h("#{job["name"]} (#{job["id"]} · #{job["agent_type"]})") %>
+              </option>
+            <% end %>
+          </select>
+          <button type="button" class="btn btn-ghost btn-sm" onclick="klimChainMoveStep(this, -1)" title="Up">↑</button>
+          <button type="button" class="btn btn-ghost btn-sm" onclick="klimChainMoveStep(this, 1)" title="Down">↓</button>
+          <button type="button" class="btn btn-danger btn-sm" onclick="klimChainRemoveStep(this)">×</button>
+        </div>
+      </template>
+      <div id="chain-steps-container" class="chain-steps-builder">
+        <% initial_steps = @chain["steps"].empty? ? [""] : @chain["steps"] %>
+        <% initial_steps.each_with_index do |selected_job_id, idx| %>
+          <div class="chain-step-row">
+            <span class="chain-step-num"><%= idx + 1 %></span>
+            <select name="steps[]" class="chain-step-select" required>
+              <option value=""<%= selected_job_id.to_s.empty? ? " selected" : "" %>><%= h(t("ui.chains.select_job_placeholder")) %></option>
+              <% @jobs.each do |job| %>
+                <option value="<%= h(job["id"]) %>"<%= job["id"] == selected_job_id ? " selected" : "" %>>
+                  <%= h("#{job["name"]} (#{job["id"]} · #{job["agent_type"]})") %>
+                </option>
+              <% end %>
+            </select>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="klimChainMoveStep(this, -1)" title="Up">↑</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="klimChainMoveStep(this, 1)" title="Down">↓</button>
+            <button type="button" class="btn btn-danger btn-sm" onclick="klimChainRemoveStep(this)">×</button>
+          </div>
+        <% end %>
+      </div>
+      <div style="margin-top: 8px;">
+        <button type="button" class="btn btn-ghost btn-sm" onclick="klimChainAddStep()"><%= h(t("ui.chains.btn_add_step")) %></button>
+      </div>
+    </div>
+
+    <div class="form-grid-2">
+      <div class="field">
+        <label for="chain_cron"><%= h(t("ui.chains.field_cron")) %></label>
+        <input id="chain_cron" name="cron_expr" type="text" value="<%= h(@chain["cron_expr"]) %>" placeholder="0 3 * * *">
+        <p class="hint"><%= h(t("ui.chains.hint_cron")) %></p>
+      </div>
+
+      <div class="field">
+        <label for="chain_handoff_mode"><%= h(t("ui.chains.field_handoff_mode")) %></label>
+        <select id="chain_handoff_mode" name="handoff_mode">
+          <option value="best_effort"<%= @chain["handoff_mode"] == "best_effort" ? " selected" : "" %>><%= h(t("ui.chains.handoff_best_effort")) %></option>
+          <option value="strict"<%= @chain["handoff_mode"] == "strict" ? " selected" : "" %>><%= h(t("ui.chains.handoff_strict")) %></option>
+        </select>
+        <p class="hint"><%= h(t("ui.chains.hint_handoff_mode")) %></p>
+      </div>
+    </div>
+
+    <div class="form-grid-2">
+      <label class="checkbox-row">
+        <input type="checkbox" name="stop_on_error"<%= @chain["stop_on_error"] ? " checked" : "" %>>
+        <span><%= h(t("ui.chains.field_stop_on_error")) %></span>
+      </label>
+
+      <label class="checkbox-row">
+        <input type="checkbox" name="enabled"<%= @chain["enabled"] ? " checked" : "" %>>
+        <span><%= h(t("ui.chains.field_enabled")) %></span>
+      </label>
+    </div>
+
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary">
+        <%= h(@creating ? t("ui.chains.btn_create") : t("ui.chains.btn_save")) %>
+      </button>
+      <a class="btn btn-ghost" href="/chains"><%= h(t("ui.common.cancel")) %></a>
+    </div>
+  </form>
+</section>
+
+<script>
+function klimChainRenumber() {
+  var rows = document.querySelectorAll('#chain-steps-container .chain-step-row');
+  rows.forEach(function(row, idx) {
+    var badge = row.querySelector('.chain-step-num');
+    if (badge) badge.textContent = String(idx + 1);
+  });
+}
+function klimChainAddStep() {
+  var container = document.getElementById('chain-steps-container');
+  var tpl = document.getElementById('chain-step-template');
+  if (!container || !tpl) return;
+  var clone = tpl.content.firstElementChild.cloneNode(true);
+  var sel = clone.querySelector('select');
+  if (sel) sel.value = '';
+  container.appendChild(clone);
+  klimChainRenumber();
+}
+function klimChainRemoveStep(btn) {
+  var container = document.getElementById('chain-steps-container');
+  if (!container) return;
+  var rows = container.querySelectorAll('.chain-step-row');
+  if (rows.length <= 1) return;
+  btn.closest('.chain-step-row').remove();
+  klimChainRenumber();
+}
+function klimChainMoveStep(btn, dir) {
+  var row = btn.closest('.chain-step-row');
+  var container = row.parentNode;
+  if (dir < 0 && row.previousElementSibling) {
+    container.insertBefore(row, row.previousElementSibling);
+  } else if (dir > 0 && row.nextElementSibling) {
+    container.insertBefore(row.nextElementSibling, row);
+  }
+  klimChainRenumber();
+}
+function klimChainSetSteps(stepIds) {
+  var container = document.getElementById('chain-steps-container');
+  var tpl = document.getElementById('chain-step-template');
+  if (!container || !tpl || !Array.isArray(stepIds) || stepIds.length === 0) return;
+  container.innerHTML = '';
+  stepIds.forEach(function(jobId) {
+    var row = tpl.content.firstElementChild.cloneNode(true);
+    var sel = row.querySelector('select');
+    if (sel) sel.value = jobId;
+    container.appendChild(row);
+  });
+  klimChainRenumber();
+}
+var klimPendingSuggestedJobs = [];
+var klimPendingPlannedSteps = [];
+
+function klimChainAppendJobOption(job) {
+  var label = job.name + ' (' + job.id + ' · ' + job.agent_type + ')';
+  var tpl = document.getElementById('chain-step-template');
+  var selects = Array.prototype.slice.call(document.querySelectorAll('#chain-steps-container select.chain-step-select'));
+  if (tpl) {
+    var tplSel = tpl.content.querySelector('select.chain-step-select');
+    if (tplSel) selects.push(tplSel);
+  }
+  selects.forEach(function(sel) {
+    var exists = Array.prototype.some.call(sel.options, function(o) { return o.value === job.id; });
+    if (!exists) {
+      var opt = document.createElement('option');
+      opt.value = job.id;
+      opt.textContent = label;
+      sel.appendChild(opt);
+    }
+  });
+}
+
+function klimRenderSuggestedJobs(jobs, plannedSteps) {
+  klimPendingSuggestedJobs = Array.isArray(jobs) ? jobs : [];
+  klimPendingPlannedSteps = Array.isArray(plannedSteps) ? plannedSteps : [];
+
+  var box = document.getElementById('ai-draft-suggested');
+  var list = document.getElementById('ai-draft-suggested-list');
+  if (!box || !list) return;
+
+  list.innerHTML = '';
+  if (klimPendingSuggestedJobs.length === 0) {
+    box.hidden = true;
+    return;
+  }
+
+  klimPendingSuggestedJobs.forEach(function(job) {
+    var item = document.createElement('div');
+    item.className = 'ai-suggested-item';
+
+    var title = document.createElement('div');
+    title.className = 'cell-title-row';
+    var strong = document.createElement('strong');
+    strong.textContent = job.name;
+    var idCode = document.createElement('code');
+    idCode.textContent = job.id;
+    var agentBadge = document.createElement('span');
+    agentBadge.className = 'badge badge-neutral';
+    agentBadge.textContent = job.agent_type;
+    title.appendChild(strong);
+    title.appendChild(idCode);
+    title.appendChild(agentBadge);
+
+    var promptPrev = document.createElement('div');
+    promptPrev.className = 'cell-sub';
+    promptPrev.textContent = (job.audit_prompt || '').slice(0, 140);
+
+    item.appendChild(title);
+    item.appendChild(promptPrev);
+    list.appendChild(item);
+  });
+
+  box.hidden = false;
+}
+
+async function klimCreateSuggestedJobs() {
+  var panel = document.getElementById('ai-draft-panel');
+  var statusEl = document.getElementById('ai-draft-status');
+  var btn = document.getElementById('ai-create-jobs-btn');
+  var box = document.getElementById('ai-draft-suggested');
+  if (!panel || !btn || klimPendingSuggestedJobs.length === 0) return;
+
+  var origLabel = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = panel.getAttribute('data-msg-creating-jobs') || 'Creating jobs...';
+
+  try {
+    var res = await fetch('/api/jobs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jobs: klimPendingSuggestedJobs })
+    });
+    var data = await res.json();
+    if (!res.ok || !data.ok) {
+      var errMsg = (Array.isArray(data.errors) && data.errors.length > 0) ? data.errors.join('; ') : (data.error || 'Failed to create jobs');
+      throw new Error(errMsg);
+    }
+
+    (data.created || []).forEach(klimChainAppendJobOption);
+    if (klimPendingPlannedSteps.length > 0) {
+      klimChainSetSteps(klimPendingPlannedSteps);
+    }
+
+    if (box) box.hidden = true;
+    klimPendingSuggestedJobs = [];
+    if (statusEl) {
+      var createdIds = (data.created || []).map(function(j) { return j.id; }).join(', ');
+      var tpl = panel.getAttribute('data-msg-jobs-created') || 'Created jobs: %{jobs}';
+      statusEl.hidden = false;
+      statusEl.className = 'ai-draft-status alert alert-notice';
+      statusEl.textContent = tpl.replace('%{jobs}', createdIds || 'OK');
+    }
+  } catch (err) {
+    if (statusEl) {
+      statusEl.hidden = false;
+      statusEl.className = 'ai-draft-status alert alert-error';
+      statusEl.textContent = err.message || String(err);
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = origLabel;
+  }
+}
+
+async function klimDraftChainWithAgent() {
+  var panel = document.getElementById('ai-draft-panel');
+  var intentEl = document.getElementById('ai_draft_intent');
+  var agentEl = document.getElementById('ai_draft_agent');
+  var argsEl = document.getElementById('ai_draft_args');
+  var btn = document.getElementById('ai-draft-btn');
+  var statusEl = document.getElementById('ai-draft-status');
+  if (!panel || !intentEl || !agentEl || !btn || !statusEl) return;
+
+  var msgEmpty = panel.getAttribute('data-msg-empty') || 'Please enter an intent.';
+  var msgLoading = panel.getAttribute('data-msg-loading') || 'Drafting with %{agent}...';
+  var msgWaiting = panel.getAttribute('data-msg-waiting') || 'Drafting with %{agent}...';
+  var msgSuccess = panel.getAttribute('data-msg-success') || 'Form filled by %{agent}.';
+  var msgMissing = panel.getAttribute('data-msg-missing') || 'Missing jobs:';
+
+  var intent = intentEl.value.trim();
+  if (!intent) {
+    statusEl.hidden = false;
+    statusEl.className = 'ai-draft-status alert alert-error';
+    statusEl.textContent = msgEmpty;
+    return;
+  }
+
+  var agentType = agentEl.value;
+  var origLabel = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = msgLoading.replace('%{agent}', agentType);
+  statusEl.hidden = false;
+  statusEl.className = 'ai-draft-status alert alert-notice';
+  statusEl.textContent = msgWaiting.replace('%{agent}', agentType);
+
+  try {
+    var res = await fetch('/api/chains/draft', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        intent: intent,
+        agent_type: agentType,
+        agent_args: argsEl ? argsEl.value.trim() : ''
+      })
+    });
+    var data = await res.json();
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || 'Draft request failed');
+    }
+
+    var d = data.draft || {};
+    var idEl = document.getElementById('chain_id');
+    var nameEl = document.getElementById('chain_name');
+    var descEl = document.getElementById('chain_description');
+    var cronEl = document.getElementById('chain_cron');
+    var handoffEl = document.getElementById('chain_handoff_mode');
+    var stopEl = document.querySelector('input[name="stop_on_error"]');
+    var enabledEl = document.querySelector('input[name="enabled"]');
+
+    if (idEl && !idEl.readOnly && d.id) idEl.value = d.id;
+    if (nameEl && d.name) nameEl.value = d.name;
+    if (descEl && typeof d.description === 'string') descEl.value = d.description;
+    if (cronEl && typeof d.cron_expr === 'string') cronEl.value = d.cron_expr;
+    if (handoffEl && d.handoff_mode) handoffEl.value = d.handoff_mode;
+    if (stopEl && typeof d.stop_on_error === 'boolean') stopEl.checked = d.stop_on_error;
+    if (enabledEl && typeof d.enabled === 'boolean') enabledEl.checked = d.enabled;
+    if (Array.isArray(d.steps) && d.steps.length > 0) klimChainSetSteps(d.steps);
+    klimRenderSuggestedJobs(data.suggested_new_jobs || [], d.planned_steps || d.steps || []);
+
+    var msg = msgSuccess.replace('%{agent}', data.agent_type || agentType);
+    if (data.notes) msg += ' ' + data.notes;
+    if (Array.isArray(data.missing_steps) && data.missing_steps.length > 0) {
+      msg += ' (' + msgMissing + ' ' + data.missing_steps.join(', ') + ')';
+    }
+    statusEl.className = 'ai-draft-status alert alert-notice';
+    statusEl.textContent = msg;
+  } catch (err) {
+    statusEl.className = 'ai-draft-status alert alert-error';
+    statusEl.textContent = err.message || String(err);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = origLabel;
+  }
+}
+</script>
