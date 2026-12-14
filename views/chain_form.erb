@@ -1,15 +1,18 @@
-<section class="page-head">
+<div class="page-header">
   <div>
     <h1><%= h(@creating ? t("ui.chains.new_title") : t("ui.chains.edit_title", name: @chain["name"])) %></h1>
-    <p class="subtitle"><%= h(t("ui.chains.form_subtitle")) %></p>
+    <p class="page-subtitle"><%= h(t("ui.chains.form_subtitle")) %></p>
   </div>
-  <div class="page-actions">
-    <a class="btn btn-ghost" href="/chains"><%= h(t("ui.chains.back_to_list")) %></a>
+  <div class="actions">
+    <a class="btn btn-secondary" href="/chains"><%= h(t("ui.chains.back_to_list")) %></a>
   </div>
-</section>
+</div>
 
 <% if @error %>
-  <div class="alert alert-error" role="alert"><%= h(@error) %></div>
+  <div class="alert alert-error" role="alert" aria-live="assertive">
+    <span><%= h(@error) %></span>
+    <button type="button" class="alert-close" data-dismiss-alert aria-label="<%= h(t("ui.common.close")) %>">&times;</button>
+  </div>
 <% end %>
 
 <% if @creating %>
@@ -24,9 +27,9 @@
     <div class="panel-header">
       <div>
         <h2 id="ai-draft-heading"><%= h(t("ui.chains.ai_draft_heading")) %></h2>
-        <p class="hint"><%= h(t("ui.chains.ai_draft_subtitle")) %></p>
+        <p class="field-hint"><%= h(t("ui.chains.ai_draft_subtitle")) %></p>
       </div>
-      <span class="badge badge-neutral">klim-chain-draft</span>
+      <span class="badge badge-neutral" translate="no">klim-chain-draft</span>
     </div>
 
     <div class="form-stack">
@@ -66,7 +69,7 @@
         <div class="ai-suggested-head">
           <div>
             <strong><%= h(t("ui.chains.ai_draft_suggested_title")) %></strong>
-            <p class="hint"><%= h(t("ui.chains.ai_draft_suggested_hint")) %></p>
+            <p class="field-hint"><%= h(t("ui.chains.ai_draft_suggested_hint")) %></p>
           </div>
           <button type="button" id="ai-create-jobs-btn" class="btn btn-primary btn-sm" onclick="klimCreateSuggestedJobs()">
             <%= h(t("ui.chains.ai_draft_create_jobs_btn")) %>
@@ -79,32 +82,32 @@
 <% end %>
 
 <section class="panel">
-  <form method="post" action="<%= @creating ? "/chains" : "/chains/#{h(@chain["id"])}" %>" class="form-stack">
-    <div class="form-grid-2">
+  <form method="post" action="<%= @creating ? "/chains" : "/chains/#{h(@chain["id"])}" %>" class="job-form" data-track-dirty data-submitting-label="<%= h(t("ui.common.saving")) %>">
+    <div class="form-row">
       <div class="field">
         <label for="chain_id"><%= h(t("ui.chains.field_id")) %></label>
-        <input id="chain_id" name="id" type="text" required pattern="[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}"
+        <input id="chain_id" name="id" type="text" required autocomplete="off" spellcheck="false" pattern="[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}"
                value="<%= h(@chain["id"]) %>" <%= @creating ? "" : "readonly" %>
                placeholder="security-second-opinion">
-        <p class="hint"><%= h(t("ui.chains.hint_id")) %></p>
+        <small class="field-hint"><%= h(t("ui.chains.hint_id")) %></small>
       </div>
 
       <div class="field">
         <label for="chain_name"><%= h(t("ui.chains.field_name")) %></label>
-        <input id="chain_name" name="name" type="text" required value="<%= h(@chain["name"]) %>"
+        <input id="chain_name" name="name" type="text" required autocomplete="off" value="<%= h(@chain["name"]) %>"
                placeholder="Security Audit -> Second Opinion">
       </div>
     </div>
 
     <div class="field">
       <label for="chain_description"><%= h(t("ui.chains.field_description")) %></label>
-      <input id="chain_description" name="description" type="text" value="<%= h(@chain["description"]) %>"
+      <input id="chain_description" name="description" type="text" autocomplete="off" value="<%= h(@chain["description"]) %>"
              placeholder="<%= h(t("ui.chains.placeholder_description")) %>">
     </div>
 
     <div class="field">
       <label><%= h(t("ui.chains.field_steps")) %></label>
-      <p class="hint"><%= h(t("ui.chains.hint_steps")) %></p>
+      <small class="field-hint"><%= h(t("ui.chains.hint_steps")) %></small>
 
       <% if @jobs.empty? %>
         <div class="alert alert-notice"><%= h(t("ui.chains.no_jobs_warning")) %></div>
@@ -120,9 +123,9 @@
               </option>
             <% end %>
           </select>
-          <button type="button" class="btn btn-ghost btn-sm" onclick="klimChainMoveStep(this, -1)" title="Up">↑</button>
-          <button type="button" class="btn btn-ghost btn-sm" onclick="klimChainMoveStep(this, 1)" title="Down">↓</button>
-          <button type="button" class="btn btn-danger btn-sm" onclick="klimChainRemoveStep(this)">×</button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="klimChainMoveStep(this, -1)" aria-label="Move step up" title="Up">↑</button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="klimChainMoveStep(this, 1)" aria-label="Move step down" title="Down">↓</button>
+          <button type="button" class="btn btn-danger-ghost btn-sm" onclick="klimChainRemoveStep(this)" aria-label="Remove step" title="Remove">×</button>
         </div>
       </template>
       <div id="chain-steps-container" class="chain-steps-builder">
@@ -138,22 +141,22 @@
                 </option>
               <% end %>
             </select>
-            <button type="button" class="btn btn-ghost btn-sm" onclick="klimChainMoveStep(this, -1)" title="Up">↑</button>
-            <button type="button" class="btn btn-ghost btn-sm" onclick="klimChainMoveStep(this, 1)" title="Down">↓</button>
-            <button type="button" class="btn btn-danger btn-sm" onclick="klimChainRemoveStep(this)">×</button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="klimChainMoveStep(this, -1)" aria-label="Move step up" title="Up">↑</button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="klimChainMoveStep(this, 1)" aria-label="Move step down" title="Down">↓</button>
+            <button type="button" class="btn btn-danger-ghost btn-sm" onclick="klimChainRemoveStep(this)" aria-label="Remove step" title="Remove">×</button>
           </div>
         <% end %>
       </div>
-      <div style="margin-top: 8px;">
-        <button type="button" class="btn btn-ghost btn-sm" onclick="klimChainAddStep()"><%= h(t("ui.chains.btn_add_step")) %></button>
+      <div class="helper-bar">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="klimChainAddStep()"><%= h(t("ui.chains.btn_add_step")) %></button>
       </div>
     </div>
 
-    <div class="form-grid-2">
+    <div class="form-row">
       <div class="field">
         <label for="chain_cron"><%= h(t("ui.chains.field_cron")) %></label>
-        <input id="chain_cron" name="cron_expr" type="text" value="<%= h(@chain["cron_expr"]) %>" placeholder="0 3 * * *">
-        <p class="hint"><%= h(t("ui.chains.hint_cron")) %></p>
+        <input id="chain_cron" name="cron_expr" type="text" autocomplete="off" spellcheck="false" value="<%= h(@chain["cron_expr"]) %>" placeholder="0 3 * * *">
+        <small class="field-hint"><%= h(t("ui.chains.hint_cron")) %></small>
       </div>
 
       <div class="field">
@@ -162,17 +165,17 @@
           <option value="best_effort"<%= @chain["handoff_mode"] == "best_effort" ? " selected" : "" %>><%= h(t("ui.chains.handoff_best_effort")) %></option>
           <option value="strict"<%= @chain["handoff_mode"] == "strict" ? " selected" : "" %>><%= h(t("ui.chains.handoff_strict")) %></option>
         </select>
-        <p class="hint"><%= h(t("ui.chains.hint_handoff_mode")) %></p>
+        <small class="field-hint"><%= h(t("ui.chains.hint_handoff_mode")) %></small>
       </div>
     </div>
 
-    <div class="form-grid-2">
-      <label class="checkbox-row">
+    <div class="form-row">
+      <label class="checkbox-label">
         <input type="checkbox" name="stop_on_error"<%= @chain["stop_on_error"] ? " checked" : "" %>>
         <span><%= h(t("ui.chains.field_stop_on_error")) %></span>
       </label>
 
-      <label class="checkbox-row">
+      <label class="checkbox-label">
         <input type="checkbox" name="enabled"<%= @chain["enabled"] ? " checked" : "" %>>
         <span><%= h(t("ui.chains.field_enabled")) %></span>
       </label>

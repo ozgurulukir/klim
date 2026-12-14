@@ -1,21 +1,24 @@
 <% if @notice && !@notice.empty? %>
-  <div class="alert alert-notice" role="status"><%= h(@notice) %></div>
+  <div class="alert alert-notice" role="status" aria-live="polite">
+    <span><%= h(@notice) %></span>
+    <button type="button" class="alert-close" data-dismiss-alert aria-label="<%= h(t("ui.common.close")) %>">&times;</button>
+  </div>
 <% end %>
 
-<section class="page-head">
+<div class="page-header">
   <div>
     <h1><%= h(t("ui.chains.heading")) %></h1>
-    <p class="subtitle"><%= h(t("ui.chains.subtitle")) %></p>
+    <p class="page-subtitle"><%= h(t("ui.chains.subtitle")) %></p>
   </div>
-  <div class="page-actions">
+  <div class="actions">
     <a class="btn btn-primary" href="/chains/new"><%= h(t("ui.chains.new_button")) %></a>
   </div>
-</section>
+</div>
 
 <section class="panel">
   <div class="panel-header">
     <h2><%= h(t("ui.chains.list_heading")) %> <span class="count-pill"><%= @chains.size %></span></h2>
-    <p class="hint"><%= h(t("ui.chains.storage_hint")) %></p>
+    <p class="field-hint"><%= h(t("ui.chains.storage_hint")) %></p>
   </div>
 
   <% if @chains.empty? %>
@@ -93,21 +96,21 @@
                 <% end %>
               </td>
               <td class="col-actions">
-                <div class="action-row">
+                <div class="actions">
                   <form method="post" action="/chains/<%= h(chain["id"]) %>/run" class="inline-form">
                     <button type="submit" class="btn btn-primary btn-sm"><%= h(t("ui.chains.btn_run")) %></button>
                   </form>
                   <form method="post" action="/chains/<%= h(chain["id"]) %>/run" class="inline-form">
                     <input type="hidden" name="dry_run" value="1">
-                    <button type="submit" class="btn btn-ghost btn-sm"><%= h(t("ui.chains.btn_dry_run")) %></button>
+                    <button type="submit" class="btn btn-secondary btn-sm"><%= h(t("ui.chains.btn_dry_run")) %></button>
                   </form>
-                  <a class="btn btn-ghost btn-sm" href="/chains/<%= h(chain["id"]) %>/runs"><%= h(t("ui.chains.btn_runs")) %></a>
+                  <a class="btn btn-secondary btn-sm" href="/chains/<%= h(chain["id"]) %>/runs"><%= h(t("ui.chains.btn_runs")) %></a>
                   <a class="btn btn-ghost btn-sm" href="/chains/<%= h(chain["id"]) %>/edit"><%= h(t("ui.chains.btn_edit")) %></a>
                   <form method="post" action="/chains/<%= h(chain["id"]) %>/toggle" class="inline-form">
                     <button type="submit" class="btn btn-ghost btn-sm"><%= h(chain["enabled"] ? t("ui.chains.btn_pause") : t("ui.chains.btn_enable")) %></button>
                   </form>
                   <form method="post" action="/chains/<%= h(chain["id"]) %>/delete" class="inline-form" onsubmit="return confirm(<%= js_str(t("ui.chains.confirm_delete", name: chain["name"])) %>);">
-                    <button type="submit" class="btn btn-danger btn-sm"><%= h(t("ui.chains.btn_delete")) %></button>
+                    <button type="submit" class="btn btn-danger-ghost btn-sm"><%= h(t("ui.chains.btn_delete")) %></button>
                   </form>
                 </div>
               </td>

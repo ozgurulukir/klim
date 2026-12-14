@@ -1,15 +1,15 @@
-<section class="page-head">
+<div class="page-header">
   <div>
     <h1><%= h(@chain["name"]) %> · <%= h(t("ui.chains.runs_heading")) %></h1>
-    <p class="subtitle"><code><%= h(@chain["id"]) %></code> · <%= h(@chain["steps"].join(" → ")) %></p>
+    <p class="page-subtitle"><code translate="no"><%= h(@chain["id"]) %></code> · <%= h(@chain["steps"].join(" → ")) %></p>
   </div>
-  <div class="page-actions">
+  <div class="actions">
     <form method="post" action="/chains/<%= h(@chain["id"]) %>/run" class="inline-form">
       <button type="submit" class="btn btn-primary"><%= h(t("ui.chains.btn_run")) %></button>
     </form>
-    <a class="btn btn-ghost" href="/chains"><%= h(t("ui.chains.back_to_list")) %></a>
+    <a class="btn btn-secondary" href="/chains"><%= h(t("ui.chains.back_to_list")) %></a>
   </div>
-</section>
+</div>
 
 <% if @runs.empty? %>
   <section class="panel">
@@ -71,10 +71,10 @@
                 <span class="badge <%= status_badge_class(step["status"]) %>"><%= h(status_label(step["status"])) %></span>
                 <span class="mono-num muted"><%= h("#{step["duration_sec"]}s") %></span>
               </div>
-              <div class="action-row">
+              <div class="actions">
                 <% if step["report_file"] %>
-                  <a class="btn btn-ghost btn-sm" href="<%= h(report_url(step["report_file"])) %>">HTML</a>
-                  <a class="btn btn-ghost btn-sm" href="<%= h(report_url(step["report_file"], raw: true)) %>"><%= h(t("ui.dashboard.raw")) %></a>
+                  <a class="btn btn-secondary btn-sm" href="<%= h(report_url(step["report_file"])) %>">HTML</a>
+                  <a class="btn btn-secondary btn-sm" href="<%= h(report_url(step["report_file"], raw: true)) %>"><%= h(t("ui.dashboard.raw")) %></a>
                 <% end %>
               </div>
             </div>
@@ -82,12 +82,12 @@
             <% if step["handoff"].is_a?(Hash) %>
               <div class="chain-handoff-box">
                 <div class="cell-title-row">
-                  <span class="badge badge-ok">klim-handoff</span>
+                  <span class="badge badge-ok" translate="no">klim-handoff</span>
                   <span class="badge badge-neutral">severity: <%= h(step["handoff"]["severity"]) %></span>
                   <span class="badge badge-neutral">continue: <%= h(step["handoff"]["continue"]) %></span>
                 </div>
                 <% unless step["handoff"]["summary"].to_s.empty? %>
-                  <p style="margin: 6px 0;"><%= h(step["handoff"]["summary"]) %></p>
+                  <p class="chain-handoff-summary"><%= h(step["handoff"]["summary"]) %></p>
                 <% end %>
                 <details>
                   <summary class="inline-link"><%= h(t("ui.chains.view_handoff_json")) %></summary>
@@ -95,7 +95,7 @@
                 </details>
               </div>
             <% elsif step["handoff_error"] %>
-              <p class="cell-sub" style="color: var(--danger);"><%= h(step["handoff_error"]) %></p>
+              <p class="cell-sub text-err"><%= h(step["handoff_error"]) %></p>
             <% else %>
               <p class="cell-sub muted"><%= h(t("ui.chains.no_handoff_block")) %></p>
             <% end %>

@@ -1624,3 +1624,7 @@ textarea.prose-input {
   border: 1px dashed var(--border);
   background: var(--surface-muted, #f9fafb);
 }
+
+.chain-handoff-summary {
+  margin: 6px 0;
+}
