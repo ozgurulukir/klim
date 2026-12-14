@@ -1,0 +1,26 @@
+# Security Policy
+
+## Supported Versions
+
+Only the latest published release line receives security fixes.
+
+| Version | Supported |
+| --- | --- |
+| `0.2.x` | Yes |
+| `< 0.2.0` | No |
+
+## Reporting a Vulnerability
+
+Please **do not** open a public GitHub issue for security vulnerabilities.
+
+Instead, report vulnerabilities privately through **GitHub Private Vulnerability Reporting**:
+
+1. Go to `https://github.com/ozgurulukir/klim/security/advisories/new`.
+2. Include a clear description of the issue, affected version, OS/Ruby environment, and minimal steps to reproduce.
+
+## Security Model & Boundaries
+
+- **Local loopback UI:** `klim ui` binds to `127.0.0.1:4567` by default and does not include authentication. Do not expose it directly to untrusted networks.
+- **User-level scope:** Klim operates solely within the current user's data directory and user-level schedulers (`crontab`, `~/Library/LaunchAgents`, `schtasks.exe`).
+- **Command execution:** External commands are invoked via `Open3` argument arrays without shell interpolation, and prompt-only jobs execute directly in Ruby.
+- **Report serving & Markdown:** `GET /reports` enforces `File.realpath` containment and `.md` / `.err.log` extensions; `MarkdownRenderer` sanitizes raw HTML and unsafe URL schemes.

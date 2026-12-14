@@ -1,0 +1,48 @@
+name: Bug report
+description: Report a reproducible bug in Klim
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: Clear summary of what went wrong and what you expected.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run `klim ...`
+        2. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Environment (`klim doctor --json`)
+      description: Paste the output of `klim doctor --json` (remove any sensitive paths if needed).
+      render: json
+    validations:
+      required: false
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Operating System
+      options:
+        - Linux
+        - macOS
+        - Windows
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs or stderr
+      description: Paste relevant output (sanitize any tokens, keys, or private paths).
+      render: text
