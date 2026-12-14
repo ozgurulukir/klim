@@ -36,6 +36,24 @@ bundle exec exe/klim ui
 
 The optional Web UI listens on `http://127.0.0.1:4567`. On first run, Klim seeds a read-only sample job (`sample-local-audit`) and 4 reusable prompts in your user data directory.
 
+## Screenshots
+
+![Klim Multi-Repo Job Dashboard](docs/screenshots/dashboard.png)
+
+<details>
+<summary>More screenshots (Chains, Report Archive, Markdown Report)</summary>
+
+### Job chains
+![Klim Job Chains](docs/screenshots/chains.png)
+
+### Report archive
+![Klim Report Archive](docs/screenshots/reports.png)
+
+### Markdown report and worktree summary
+![Klim Markdown Report](docs/screenshots/report-view.png)
+
+</details>
+
 ## Key features
 
 - **Headless CLI (`klim`).** Manage jobs, linear job chains, reusable prompts, headless agents, run history, reports, and schedules without a browser (`run`, `status`, `doctor`, `jobs`, `chains`, `prompts`, `agents`, `history`, `reports`, `schedule`, `ui`, `completion`, `--json`, `--dry-run`).
