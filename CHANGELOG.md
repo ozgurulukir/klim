@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.2.3] - 2026-12-14
+
+### Security
+- Upgraded `puma` from `6.6.1` to `7.2.4` (`~> 7.2, >= 7.2.1`) to resolve four high-severity Dependabot advisories related to PROXY Protocol v1 parsing.
+
+### Added
+- Added repository community health files (`CONTRIBUTING.md`, `SECURITY.md`, GitHub issue and PR templates).
+- Added optimized Dependabot (`.github/dependabot.yml`) and CodeQL (`.github/workflows/codeql.yml`, `.github/codeql/codeql-config.yml`) configurations for Ruby and JavaScript.
+
 ## [0.2.2] - 2026-12-14
 
 ### Added
