@@ -8,6 +8,8 @@ module AuditManager
   # Manages ephemeral Git worktrees for isolated `worktree_write` job runs.
   # Never touches the user's active branch or working tree, and never pushes to remotes.
   class WorktreeManager
+    SAFE_TAG_REGEX = /\A[a-zA-Z0-9_-]{1,64}\z/
+
     def initialize(config)
       @config = config
     end
@@ -17,8 +19,22 @@ module AuditManager
     # on that isolated branch, removes the worktree directory (and deletes the branch
     # if no changes were made), and returns a summary hash.
     def with_isolated_worktree(repo_dir:, job_id:, timestamp_tag:, base_ref: "HEAD")
+      unless job_id.to_s.match?(JobStore::JOB_ID_REGEX)
+        raise ValidationError, "Cannot create worktree because job_id '#{job_id}' is invalid."
+      end
+      unless timestamp_tag.to_s.match?(SAFE_TAG_REGEX)
+        raise ValidationError, "Cannot create worktree because timestamp_tag '#{timestamp_tag}' is invalid."
+      end
       unless Dir.exist?(repo_dir)
         raise ValidationError, "Cannot create worktree because repo_dir does not exist: #{repo_dir}"
+      end
+
+      top_out, top_err, top_st = Open3.capture3("git", "rev-parse", "--show-toplevel", chdir: repo_dir)
+      unless top_st.success?
+        raise ValidationError, "Cannot create worktree because '#{repo_dir}' is not a Git repository: #{top_err.strip}"
+      end
+      if File.realpath(top_out.strip) != File.realpath(repo_dir)
+        raise ValidationError, "Cannot create worktree because '#{repo_dir}' is not the Git repository root (root is '#{top_out.strip}'). To fix, point repo_dir to the repository root."
       end
 
       ref = base_ref.to_s.strip
@@ -36,7 +52,8 @@ module AuditManager
       @config.ensure_directories!
       suffix = SecureRandom.hex(2)
       branch = "klim/#{job_id}/#{timestamp_tag}-#{suffix}"
-      worktree_path = File.join(@config.worktrees_dir, "#{job_id}-#{timestamp_tag}-#{suffix}")
+      worktree_path = File.expand_path(File.join(@config.worktrees_dir, "#{job_id}-#{timestamp_tag}-#{suffix}"))
+      ensure_within_worktrees_dir!(worktree_path)
 
       _out, add_err, add_st = Open3.capture3("git", "worktree", "add", "-b", branch, worktree_path, base_commit, chdir: repo_dir)
       unless add_st.success?
@@ -94,7 +111,16 @@ module AuditManager
       result["diff_stat"] = diff_stat.to_s.strip
     end
 
+    def ensure_within_worktrees_dir!(path)
+      root = File.realpath(@config.worktrees_dir)
+      expanded = File.expand_path(path)
+      return if expanded.start_with?("#{root}#{File::SEPARATOR}")
+
+      raise ValidationError, "Cannot use worktree path outside '#{root}'."
+    end
+
     def cleanup_worktree!(repo_dir, worktree_path, branch, keep_branch:)
+      ensure_within_worktrees_dir!(worktree_path)
       Open3.capture3("git", "worktree", "remove", "--force", worktree_path, chdir: repo_dir)
       FileUtils.rm_rf(worktree_path) if Dir.exist?(worktree_path)
       Open3.capture3("git", "worktree", "prune", chdir: repo_dir)

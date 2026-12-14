@@ -1276,6 +1276,42 @@ class AuditManagerTest < Minitest::Test
     ENV.delete("AUDIT_DRY_RUN")
   end
 
+  def test_security_confinement_for_worktree_chain_and_agent_drafter
+    wm = AuditManager::WorktreeManager.new(@config)
+
+    # 1) WorktreeManager rejects a subdirectory of a Git repo (prevents parent-repo escape)
+    sub_dir = File.join(@repo_dir, "nested-sub")
+    FileUtils.mkdir_p(sub_dir)
+    err = assert_raises(AuditManager::ValidationError) do
+      wm.with_isolated_worktree(repo_dir: sub_dir, job_id: "safe-job", timestamp_tag: "20261214-200000") { |_wt| }
+    end
+    assert_includes err.message, "not the Git repository root"
+
+    # 2) WorktreeManager rejects traversal job_id and invalid timestamp_tag
+    assert_raises(AuditManager::ValidationError) do
+      wm.with_isolated_worktree(repo_dir: @repo_dir, job_id: "../escape", timestamp_tag: "20261214-200000") { |_wt| }
+    end
+    assert_raises(AuditManager::ValidationError) do
+      wm.with_isolated_worktree(repo_dir: @repo_dir, job_id: "safe-job", timestamp_tag: "../bad") { |_wt| }
+    end
+
+    # 3) ChainRunner rejects tampered chains.json with traversal job_id before mkdir_p
+    tampered = [{ "id" => "bad-chain", "name" => "Bad", "enabled" => true, "steps" => ["../../escape"], "handoff_mode" => "best_effort", "stop_on_error" => true }]
+    File.write(@config.chains_file, JSON.pretty_generate(tampered))
+    assert_raises(AuditManager::ValidationError) do
+      AuditManager::ChainRunner.new(config: @config).run_chain("bad-chain")
+    end
+    refute Dir.exist?(File.join(@config.chains_dir, "escape"))
+
+    # 4) AgentDrafter blocks directory-override CLI flags
+    drafter = AuditManager::AgentDrafter.new(config: @config)
+    %w[--dir=/etc -C\ /tmp --cwd=/root --add-dir\ /etc].each do |bad_args|
+      assert_raises(AuditManager::ValidationError) do
+        drafter.request_json(prompt: "hi", agent_type: "agy", agent_args: bad_args)
+      end
+    end
+  end
+
   private
 
   def run_cli(argv)

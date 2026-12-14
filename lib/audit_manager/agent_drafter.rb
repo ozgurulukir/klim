@@ -2,6 +2,7 @@
 
 require "json"
 require "open3"
+require "shellwords"
 require "tmpdir"
 
 module AuditManager
@@ -9,6 +10,7 @@ module AuditManager
   # to draft structured JSON payloads (chains, jobs, prompts, etc.) without touching any repo files.
   class AgentDrafter
     DEFAULT_TIMEOUT_SEC = 60
+    FORBIDDEN_ARG_FLAGS = %w[--dir -C --cwd --workdir --add-dir --project-dir].freeze
 
     def initialize(config: Config.new)
       @config = config
@@ -28,6 +30,7 @@ module AuditManager
     # Returns { ok: true, agent_type:, parsed:, stdout: } or { ok: false, error:, raw_excerpt: }.
     def request_json(prompt:, agent_type:, fence_tag: nil, agent_args: "", timeout_sec: DEFAULT_TIMEOUT_SEC)
       chosen = resolve_agent(agent_type)
+      validate_agent_args!(agent_args)
       default_bin = AgentRegistry.default_bin_for(chosen)
       resolved = AgentRegistry.resolve_binary(default_bin)
       unless resolved
@@ -94,33 +97,48 @@ module AuditManager
 
     private
 
+    def validate_agent_args!(raw_args)
+      tokens = raw_args.to_s.strip.empty? ? [] : Shellwords.split(raw_args.to_s)
+      tokens.each do |tok|
+        flag = tok.split("=", 2).first
+        if FORBIDDEN_ARG_FLAGS.include?(flag)
+          raise ValidationError, "Cannot use directory override flag '#{flag}' in AI draft agent_args."
+        end
+      end
+    rescue ArgumentError => e
+      raise ValidationError, "Invalid agent_args syntax: #{e.message}"
+    end
+
     def execute_readonly(cmd, timeout_sec)
       stdout_str = +""
       stderr_str = +""
       timed_out = false
       exit_code = nil
 
-      spawn_opts = { chdir: Dir.tmpdir }
-      if Platform.windows?
-        spawn_opts[:new_pgroup] = true
-      else
-        spawn_opts[:pgroup] = true
-      end
-
-      Open3.popen3(*cmd, **spawn_opts) do |stdin, stdout, stderr, wait_thr|
-        stdin.close
-        out_reader = Thread.new { stdout.read }
-        err_reader = Thread.new { stderr.read }
-
-        if wait_thr.join(timeout_sec).nil?
-          timed_out = true
-          terminate_group(wait_thr.pid)
-          wait_thr.join(2)
+      Dir.mktmpdir("klim-draft-") do |empty_dir|
+        File.chmod(0o700, empty_dir) unless Platform.windows?
+        spawn_opts = { chdir: empty_dir }
+        if Platform.windows?
+          spawn_opts[:new_pgroup] = true
+        else
+          spawn_opts[:pgroup] = true
         end
 
-        stdout_str = out_reader.value.to_s
-        stderr_str = err_reader.value.to_s
-        exit_code = timed_out ? nil : wait_thr.value.exitstatus
+        Open3.popen3(*cmd, **spawn_opts) do |stdin, stdout, stderr, wait_thr|
+          stdin.close
+          out_reader = Thread.new { stdout.read }
+          err_reader = Thread.new { stderr.read }
+
+          if wait_thr.join(timeout_sec).nil?
+            timed_out = true
+            terminate_group(wait_thr.pid)
+            wait_thr.join(2)
+          end
+
+          stdout_str = out_reader.value.to_s
+          stderr_str = err_reader.value.to_s
+          exit_code = timed_out ? nil : wait_thr.value.exitstatus
+        end
       end
 
       [stdout_str, stderr_str, exit_code, timed_out]

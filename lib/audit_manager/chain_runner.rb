@@ -58,8 +58,14 @@ module AuditManager
 
       steps.each_with_index do |job_id, idx|
         step_index = idx + 1
+        unless job_id.to_s.match?(JobStore::JOB_ID_REGEX)
+          raise ValidationError, "Cannot execute chain step because job_id '#{job_id}' is invalid."
+        end
         step_slug = format("step-%02d-%s", step_index, job_id)
-        step_dir = File.join(run_dir, step_slug)
+        step_dir = File.expand_path(File.join(run_dir, step_slug))
+        unless step_dir.start_with?("#{File.expand_path(run_dir)}#{File::SEPARATOR}")
+          raise ValidationError, "Cannot create chain step directory outside '#{run_dir}'."
+        end
 
         if stopped
           step_records << {
