@@ -110,50 +110,11 @@ module AuditManager
     end
 
     def execute_readonly(cmd, timeout_sec)
-      stdout_str = +""
-      stderr_str = +""
-      timed_out = false
-      exit_code = nil
-
       Dir.mktmpdir("klim-draft-") do |empty_dir|
         File.chmod(0o700, empty_dir) unless Platform.windows?
-        spawn_opts = { chdir: empty_dir }
-        if Platform.windows?
-          spawn_opts[:new_pgroup] = true
-        else
-          spawn_opts[:pgroup] = true
-        end
-
-        Open3.popen3(*cmd, **spawn_opts) do |stdin, stdout, stderr, wait_thr|
-          stdin.close
-          out_reader = Thread.new { stdout.read }
-          err_reader = Thread.new { stderr.read }
-
-          if wait_thr.join(timeout_sec).nil?
-            timed_out = true
-            terminate_group(wait_thr.pid)
-            wait_thr.join(2)
-          end
-
-          stdout_str = out_reader.value.to_s
-          stderr_str = err_reader.value.to_s
-          exit_code = timed_out ? nil : wait_thr.value.exitstatus
-        end
+        res = ProcessRunner.run(cmd, chdir: empty_dir, timeout_sec: timeout_sec)
+        [res[:stdout], res[:stderr], res[:exit_code], res[:timed_out]]
       end
-
-      [stdout_str, stderr_str, exit_code, timed_out]
-    end
-
-    def terminate_group(pid)
-      if Platform.windows?
-        Open3.capture3("taskkill", "/T", "/F", "/PID", pid.to_s)
-      else
-        Process.kill("TERM", -pid)
-        sleep 0.3
-        Process.kill("KILL", -pid)
-      end
-    rescue StandardError
-      nil
     end
   end
 end

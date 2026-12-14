@@ -1446,6 +1446,37 @@ class AuditManagerTest < Minitest::Test
     assert_includes files_out.lines.map(&:strip), "step3.txt"
   end
 
+  def test_process_runner_handles_ok_error_and_timeout
+    ok = AuditManager::ProcessRunner.run(
+      [RbConfig.ruby, "-e", 'puts ENV["KLIM_TEST_VAL"]'],
+      env: { "KLIM_TEST_VAL" => "hello-seam" },
+      chdir: @repo_dir,
+      timeout_sec: 5
+    )
+    assert_equal "ok", ok[:status]
+    assert_equal 0, ok[:exit_code]
+    refute ok[:timed_out]
+    assert_equal "hello-seam", ok[:stdout].strip
+
+    fail_res = AuditManager::ProcessRunner.run(
+      [RbConfig.ruby, "-e", 'warn "boom"; exit 3'],
+      chdir: @repo_dir,
+      timeout_sec: 5
+    )
+    assert_equal "error", fail_res[:status]
+    assert_equal 3, fail_res[:exit_code]
+    assert_includes fail_res[:stderr], "boom"
+
+    timed = AuditManager::ProcessRunner.run(
+      [RbConfig.ruby, "-e", "sleep 10"],
+      chdir: @repo_dir,
+      timeout_sec: 0.3
+    )
+    assert_equal "timeout", timed[:status]
+    assert timed[:timed_out]
+    assert_nil timed[:exit_code]
+  end
+
   private
 
   def run_cli(argv)
