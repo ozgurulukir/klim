@@ -45,7 +45,7 @@ Gem::Specification.new do |spec|
 
   spec.add_dependency "kramdown", "~> 2.5"
   spec.add_dependency "kramdown-parser-gfm", "~> 1.1"
-  spec.add_dependency "puma", "~> 7.2", ">= 7.2.1"
+  spec.add_dependency "puma", ">= 7.2.1", "< 9.0"
   spec.add_dependency "rackup", "~> 2.2"
   spec.add_dependency "sinatra", "~> 4.1"
 end
