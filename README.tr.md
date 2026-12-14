@@ -59,12 +59,12 @@ Dahil edilen skiller:
 
 ## Dokümantasyon
 
-Dokümantasyon Diátaxis yapısını izler:
+Dokümantasyon Diátaxis yapısını izler (kanonik İngilizce ve `*.tr.md` Türkçe çeviriler):
 
-| Tür | Belge | Amaç |
-|---|---|---|
-| Hızlı başlangıç (Tutorial) | [docs/getting-started.md](docs/getting-started.md) | Kurulumdan ilk `inline` ve `file` denetim raporuna adım adım rehber |
-| Mimari (Explanation) | [docs/architecture.md](docs/architecture.md) | Bileşenler, veri akışı, `flock`/timeout modeli, güvenlik sınırları ve ödünleşimler |
-| Kontratlar (Reference) | [docs/api-and-data-contracts.md](docs/api-and-data-contracts.md) | HTTP uç noktaları, CLI komutları, çıkış kodları, JSON/JSONL şemaları ve hatalar |
-| Yapılandırma (Reference) | [docs/config-reference.md](docs/config-reference.md) | Ortam değişkenleri, betiklere aktarılan değişkenler ve `data/` dizin düzeni |
-| Runbook (How-to) | [docs/runbook.md](docs/runbook.md) | Günlük işletim, kullanıcı crontab yönetimi, doğrulama ve sorun giderme |
+| Tür | Türkçe | English | Amaç |
+|---|---|---|---|
+| Hızlı başlangıç (Tutorial) | [docs/getting-started.tr.md](docs/getting-started.tr.md) | [docs/getting-started.md](docs/getting-started.md) | Kurulumdan ilk işe ve rapora adım adım rehber |
+| Mimari (Explanation) | [docs/architecture.tr.md](docs/architecture.tr.md) | [docs/architecture.md](docs/architecture.md) | Bileşenler, çalıştırma modları (`prompt`/`inline`/`file`), `flock`/timeout ve güvenlik |
+| Kontratlar (Reference) | [docs/api-and-data-contracts.tr.md](docs/api-and-data-contracts.tr.md) | [docs/api-and-data-contracts.md](docs/api-and-data-contracts.md) | CLI komutları, çıkış kodları, HTTP uç noktaları ve JSON/JSONL şemaları |
+| Yapılandırma (Reference) | [docs/config-reference.tr.md](docs/config-reference.tr.md) | [docs/config-reference.md](docs/config-reference.md) | Ortam değişkenleri, betik değişkenleri ve kullanıcı veri dizini düzeni |
+| Runbook (How-to) | [docs/runbook.tr.md](docs/runbook.tr.md) | [docs/runbook.md](docs/runbook.md) | Tanılama, kullanıcı zamanlayıcı yönetimi ve sorun giderme |

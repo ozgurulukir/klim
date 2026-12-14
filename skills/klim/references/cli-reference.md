@@ -19,6 +19,15 @@
 | `klim ui` | `--host`, `--port` | Starts local Web UI (default `127.0.0.1:4567`) |
 | `klim completion <bash\|zsh\|fish\|pwsh>` | — | Shell completion script |
 
+## Custom Script Contract (`--source inline` / `--source file`)
+
+Scripts are only needed for custom pre/post processing, conditional logic, or non-agent checks; default `--source prompt` invokes the agent directly in Ruby.
+
+- **Working directory:** `repo_dir`
+- **Outputs:** `stdout` is saved as the Markdown report; non-empty `stderr` is saved to `.err.log`; exit code `0` marks the run `ok`.
+- **Environment variables:** `AUDIT_JOB_ID`, `AUDIT_JOB_NAME`, `AUDIT_REPO_DIR`, `AUDIT_AGENT_TYPE`, `AUDIT_AGENT_BIN`, `AUDIT_AGENT_MODEL`, `AUDIT_AGENT_ARGS`, `AUDIT_AGY_BIN` (legacy alias), `AUDIT_PROMPT`.
+- **Cross-platform dispatch:** On Windows, `.ps1` runs via `pwsh -NoProfile -File`, `.bat`/`.cmd` via `cmd.exe /c`, and `.sh` via `bash`.
+
 ## Environment Variables
 
 - `KLIM_DATA_DIR` (legacy alias `AUDIT_DATA_DIR`): Override user data directory.

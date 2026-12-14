@@ -38,10 +38,23 @@ klim agents --json
 
 ### Create and dry-run a job
 
-Prefer `source_type: "prompt"` (the default) so jobs run directly in Ruby across Linux, macOS, and Windows without requiring Bash:
+Choose `--source` explicitly only when a custom script is needed:
+
+| `--source` | Stored script | When to use |
+|---|---|---|
+| `prompt` *(default, recommended)* | None | Standard agent tasks. Runs directly in Ruby across Linux, macOS, and Windows (no Bash required). |
+| `inline` | `<data_dir>/scripts/<job_id>.sh` | One-off wrapper script for custom pre/post steps or conditional logic (pass `--inline-file <path>`). |
+| `file` | Existing script path | Shared script reused across jobs (`.sh`, `.ps1`, `.bat`, `.cmd`; pass `--script <path>`). |
 
 ```bash
+# Recommended: prompt-only (cross-platform, no script needed)
 klim jobs create --id my-repo-audit --name "My Repo Audit" --repo "<repo_path>" --agent claude --prompt-id repo-audit --cron "0 2 * * *" --json
+
+# Optional: job-specific inline wrapper script
+klim jobs create --id custom-inline --name "Custom Inline" --repo "<repo_path>" --source inline --inline-file "<script_path>" --json
+
+# Optional: shared/external script file (.sh, .ps1, .bat, .cmd)
+klim jobs create --id shared-file --name "Shared Script" --repo "<repo_path>" --source file --script "<script_path>" --json
 
 # Always dry-run first to verify config and report output safely
 klim run my-repo-audit --dry-run --json

@@ -28,9 +28,24 @@ $env:KLIM_DATA_DIR = "$env:LOCALAPPDATA\klim"
 | `AUDIT_DEFAULT_AGENT_BIN` (alias: `AUDIT_DEFAULT_AGY_BIN`) | Provider default | Default agent CLI binary or path. |
 | `AUDIT_DRY_RUN` | `0` | When `1`, generates a safe dry-run report without invoking external AI CLIs. |
 
-## Script Environment Variables
+## Script Environment Variables (`inline` & `file` modes)
 
-When running `inline` or `file` scripts, `Runner` passes: `AUDIT_JOB_ID`, `AUDIT_JOB_NAME`, `AUDIT_REPO_DIR`, `AUDIT_AGENT_TYPE`, `AUDIT_AGENT_BIN`, `AUDIT_AGENT_MODEL`, `AUDIT_AGENT_ARGS`, `AUDIT_AGY_BIN`, and `AUDIT_PROMPT`.
+When executing a job with `source_type: "inline"` or `"file"`, `Runner` sets `cwd` to `repo_dir` and passes these environment variables (not needed for default `source_type: "prompt"` jobs):
+
+| Variable | Source | Meaning |
+|---|---|---|
+| `AUDIT_JOB_ID` | `job["id"]` | Unique job ID |
+| `AUDIT_JOB_NAME` | `job["name"]` | Display name |
+| `AUDIT_REPO_DIR` | `job["repo_dir"]` | Absolute target repository path |
+| `AUDIT_AGENT_TYPE` | `job["agent_type"]` | Configured provider (`agy`, `claude`, `codex`, `opencode`, `gemini`, `custom`) |
+| `AUDIT_AGENT_BIN` | `job["agent_bin"]` | Agent CLI binary or path (legacy alias: `AUDIT_AGY_BIN`) |
+| `AUDIT_AGENT_MODEL` | `job["agent_model"]` | Optional model identifier |
+| `AUDIT_AGENT_ARGS` | `job["agent_args"]` | Optional extra CLI flags |
+| `AUDIT_PROMPT` | `job["audit_prompt"]` | Task prompt text configured on the job |
+
+**Cross-platform script execution (`Runner#resolve_script_command`):**
+- On Linux/macOS: runs directly if executable, otherwise via `/bin/bash <script>`.
+- On Windows: `.ps1` runs via `pwsh -NoProfile -File <script>`, `.bat`/`.cmd` via `cmd.exe /c <script>`, and `.sh` via `bash <script>`.
 
 ## Data Directory Layout
 
