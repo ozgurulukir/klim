@@ -44,24 +44,7 @@ module AuditManager
     alias default_agy_bin default_agent_bin
 
     def default_audit_prompt
-      <<~PROMPT
-        Bu yerel depoda YALNIZCA salt-okunur (read-only) bir denetim yap.
-        KESİNLİKLE dosya silme, dosya değiştirme, git commit/reset/clean veya dış ağ işlemi yapma.
-
-        Aşağıdaki denetim kriterlerini incele:
-        1. Git çalışma ağacı durumu: kirli dosyalar, untracked dosyalar, unutulmuş geçici dosyalar.
-        2. Büyük veya eski artefaktlar (log, arşiv, derleme çıktısı vb.).
-        3. Kod içindeki TODO / FIXME / HACK yığılmaları.
-        4. Dokümantasyon (README), test klasörleri ve proje yapı bütünlüğü.
-
-        Çıktıyı yalnızca aşağıdaki Markdown formatında üret:
-        # Repo Denetim Raporu
-        ## Özet Tablosu
-        | Kategori | Durum | Bulgu Sayısı | Not |
-        |---|---|---|---|
-        ## Detaylı Bulgular
-        ## Öncelikli Aksiyon Önerileri
-      PROMPT
+      I18n.t("defaults.audit_prompt")
     end
 
     def default_inline_script
@@ -82,7 +65,7 @@ module AuditManager
       sample_jobs = [
         {
           "id" => default_job_id,
-          "name" => "Örnek Yerel Depo Denetimi",
+          "name" => I18n.t("defaults.sample_job_name"),
           "enabled" => true,
           "repo_dir" => Dir.pwd,
           "agent_type" => default_agent_type,

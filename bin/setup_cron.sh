@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# User-level crontab helper for AGY Multi-Repo Audit Manager.
+# User-level crontab helper for Klim.
 # Never touches /etc/crontab or any root/system files; operates strictly on the current user's crontab.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -32,8 +32,8 @@ for dir in "$RUBY_DIR" "$BUNDLE_DIR" "$AGY_DIR" "$HOME/.local/bin" "/usr/local/b
   fi
 done
 
-BEGIN_MARKER="# BEGIN AGY-AUDIT-MANAGER ($PROJECT_DIR)"
-END_MARKER="# END AGY-AUDIT-MANAGER ($PROJECT_DIR)"
+BEGIN_MARKER="# BEGIN KLIM MANAGED BLOCK"
+END_MARKER="# END KLIM MANAGED BLOCK"
 
 MODE="preview"
 AUTO_YES="false"
@@ -52,7 +52,7 @@ Secenekler:
   --preview  (varsayilan) Kullanici crontab'ina eklenecek blok satirlarini gosterir.
   --install  Onay alarak mevcut kullanicinin crontab'ina (crontab -) ekler/gunceller.
   --yes, -y  --install sirasinda etkilesimli onay sormadan uygular.
-  --remove   Sadece bu projeye ait AGY-AUDIT-MANAGER blogunu kullanici crontab'indan kaldirir.
+  --remove   Sadece Klim zamanlama blogunu kullanici crontab'indan kaldirir.
 USAGE
       exit 0
       ;;
@@ -130,7 +130,7 @@ CLEANED_CRON="$(printf '%s\n' "$CURRENT_CRON" | strip_existing_block)"
 
 if [ "$MODE" = "remove" ]; then
   printf '%s\n' "$CLEANED_CRON" | sed '/^[[:space:]]*$/N;/^\n$/D' | crontab -
-  echo "AGY-AUDIT-MANAGER blogu kullanici crontab'indan kaldirildi."
+  echo "Klim zamanlama blogu kullanici crontab'indan kaldirildi."
   exit 0
 fi
 

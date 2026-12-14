@@ -1,61 +1,65 @@
 <div class="page-header">
   <div>
-    <h1><%= @creating ? "Yeni Betik Oluştur" : "Betiği Düzenle: #{@script["name"]}.sh" %></h1>
-    <p class="page-subtitle">Kaydetmeden önce <code translate="no">bash -n</code> ile sözdizimi doğrulaması yapın; kayıt sonrası <code translate="no">chmod +x</code> otomatik uygulanır.</p>
+    <h1><%= @creating ? h(t("ui.scripts.new_title")) : h(t("ui.scripts.edit_title", name: "#{@script["name"]}.sh")) %></h1>
+    <p class="page-subtitle"><%= h(t("ui.scripts.form_subtitle")) %></p>
   </div>
   <div class="actions">
-    <a class="btn btn-secondary" href="/scripts">Betik Kütüphanesine Dön</a>
+    <a class="btn btn-secondary" href="/scripts"><%= h(t("ui.scripts.back_to_list")) %></a>
   </div>
 </div>
 
 <% if @error %>
   <div class="alert alert-error" role="alert" aria-live="assertive">
     <span><%= h(@error) %></span>
-    <button type="button" class="alert-close" data-dismiss-alert aria-label="Hata bildirimini kapat">&times;</button>
+    <button type="button" class="alert-close" data-dismiss-alert aria-label="<%= h(t("ui.common.close")) %>">&times;</button>
   </div>
 <% end %>
 
 <section class="panel">
-  <form action="<%= @creating ? "/scripts" : "/scripts/#{h(@script["name"])}" %>" method="post" class="job-form" data-track-dirty data-submitting-label="Kaydediliyor…">
+  <form action="<%= @creating ? "/scripts" : "/scripts/#{h(@script["name"])}" %>" method="post" class="job-form" data-track-dirty data-submitting-label="<%= h(t("ui.common.saving")) %>">
     <div class="form-row">
       <div class="field">
-        <label for="name">Betik Adı</label>
+        <label for="name"><%= h(t("ui.scripts.field_name")) %></label>
         <input id="name" name="name" type="text" required autocomplete="off" spellcheck="false" value="<%= h(@script["name"]) %>" <%= @creating ? "" : "readonly" %> placeholder="custom-repo-audit…">
-        <small class="field-hint"><code translate="no">.sh</code> uzantısı otomatik eklenir; yalnızca harf, rakam, tire (<code translate="no">-</code>) ve alt çizgi (<code translate="no">_</code>) kullanın.</small>
+        <small class="field-hint"><%= h(t("ui.scripts.hint_name")) %></small>
       </div>
       <div class="field">
-        <label for="template-select">Hazır Şablon Yükle <span class="label-optional">(isteğe bağlı)</span></label>
+        <label for="template-select"><%= h(t("ui.scripts.field_template")) %> <span class="label-optional"><%= h(t("ui.common.optional")) %></span></label>
         <div class="input-with-btn">
           <select id="template-select">
-            <option value="agy_readonly">Çoklu Agent Salt-Okunur Repo Denetimi (agy / claude / codex / opencode / gemini)</option>
-            <option value="quick_git_summary">Hızlı Git Özeti (AGY olmadan)</option>
+            <option value="agy_readonly"><%= h(t("ui.scripts.tpl_multi_agent")) %></option>
+            <option value="quick_git_summary"><%= h(t("ui.scripts.tpl_git_summary")) %></option>
           </select>
-          <button type="button" class="btn btn-secondary" onclick="applyScriptTemplate()">Şablonu Yükle</button>
+          <button type="button" class="btn btn-secondary" onclick="applyScriptTemplate()"><%= h(t("ui.scripts.load_template")) %></button>
         </div>
       </div>
     </div>
 
     <div class="field">
       <div class="label-row">
-        <label for="content">Bash Betiği İçeriği</label>
+        <label for="content"><%= h(t("ui.scripts.field_content")) %></label>
         <span id="script-line-count" class="code-meta num"></span>
       </div>
       <textarea id="content" name="content" rows="20" class="code-input" spellcheck="false" autocomplete="off" data-line-counter="script-line-count" required><%= h(@script["content"]) %></textarea>
       <div class="helper-bar">
-        <button type="button" class="btn btn-secondary btn-sm" onclick="checkBashSyntax('content', 'syntax-status')">Sözdizimini Kontrol Et (bash -n)</button>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="checkBashSyntax('content', 'syntax-status')"><%= h(t("ui.scripts.check_syntax")) %></button>
         <span id="syntax-status" class="helper-status subtle" role="status" aria-live="polite"></span>
       </div>
     </div>
 
     <div class="form-actions">
-      <button type="submit" class="btn btn-primary"><%= @creating ? "Betiği Kaydet" : "Değişiklikleri Kaydet" %></button>
-      <a class="btn btn-ghost" href="/scripts">İptal</a>
+      <button type="submit" class="btn btn-primary"><%= @creating ? h(t("ui.scripts.save_btn")) : h(t("ui.jobs.update_btn")) %></button>
+      <a class="btn btn-ghost" href="/scripts"><%= h(t("ui.common.cancel")) %></a>
     </div>
   </form>
 </section>
 
 <script>
   var SCRIPT_TEMPLATES = <%= JSON.generate(@templates).gsub("</", "<\\/") %>;
+  var MSG_CHECKING = <%= JSON.generate(t("ui.scripts.checking_syntax")) %>;
+  var MSG_SYNTAX_OK = <%= JSON.generate(t("ui.scripts.syntax_ok")) %>;
+  var MSG_SYNTAX_ERR = <%= JSON.generate(t("ui.scripts.syntax_err")) %>;
+  var MSG_REQ_FAILED = <%= JSON.generate(t("ui.scripts.syntax_req_failed")) %>;
 
   function applyScriptTemplate() {
     var key = document.getElementById("template-select").value;
@@ -70,7 +74,7 @@
     var content = document.getElementById(textareaId).value;
     var el = document.getElementById(statusId);
     el.className = "helper-status subtle";
-    el.textContent = "Sözdizimi kontrol ediliyor…";
+    el.textContent = MSG_CHECKING;
     var body = new URLSearchParams();
     body.set("content", content);
     fetch("/api/script-check", { method: "POST", body: body })
@@ -78,15 +82,15 @@
       .then(function(data) {
         if (data.ok) {
           el.className = "helper-status text-ok";
-          el.textContent = "Sözdizimi geçerli (bash -n OK).";
+          el.textContent = MSG_SYNTAX_OK;
         } else {
           el.className = "helper-status text-err";
-          el.textContent = "Sözdizimi hatası: " + (data.error || "bilinmeyen hata");
+          el.textContent = MSG_SYNTAX_ERR + (data.error || "unknown error");
         }
       })
       .catch(function() {
         el.className = "helper-status text-err";
-        el.textContent = "Kontrol isteği başarısız oldu.";
+        el.textContent = MSG_REQ_FAILED;
       });
   }
 </script>

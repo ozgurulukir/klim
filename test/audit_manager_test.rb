@@ -193,10 +193,10 @@ class AuditManagerTest < Minitest::Test
   def test_ui_dashboard_crud_reports_and_path_traversal_protection
     get "/"
     assert_equal 200, last_response.status
-    assert_includes last_response.body, "Klim · Çoklu Repo İşleri"
+    assert_includes last_response.body, "Klim · Multi-Repo Jobs"
     assert_includes last_response.body, 'class="skip-link"'
     assert_includes last_response.body, 'aria-current="page"'
-    assert_includes last_response.body, "<h1>Çoklu Repo İş Paneli</h1>"
+    assert_includes last_response.body, "<h1>Multi-Repo Job Dashboard</h1>"
 
     get "/health"
     assert_equal 200, last_response.status
@@ -277,13 +277,13 @@ class AuditManagerTest < Minitest::Test
     # Dashboard shows latest report link, stderr link, and filters work
     get "/", { "job_id" => "filter-job", "status" => "ok" }
     assert_equal 200, last_response.status
-    assert_includes last_response.body, "Son Rapor"
+    assert_includes last_response.body, "Latest Report"
     assert_includes last_response.body, "stderr"
     assert_includes last_response.body, "Filter Test Job"
 
     get "/", { "job_id" => "filter-job", "status" => "timeout" }
     assert_equal 200, last_response.status
-    assert_includes last_response.body, "Seçilen kriterlere uygun koşum kaydı yok"
+    assert_includes last_response.body, "No matching runs found"
 
     # Running indicator when lock is held + /api/status reports running job
     lock_path = File.join(@config.locks_dir, "filter-job.lock")
@@ -291,7 +291,7 @@ class AuditManagerTest < Minitest::Test
       assert f.flock(File::LOCK_EX | File::LOCK_NB)
       get "/"
       assert_equal 200, last_response.status
-      assert_includes last_response.body, "Çalışıyor"
+      assert_includes last_response.body, "Running"
       assert_includes last_response.body, "live-poll-banner"
 
       get "/api/status"
@@ -323,7 +323,7 @@ class AuditManagerTest < Minitest::Test
     # List scripts page (empty initially because default job is prompt-only)
     get "/scripts"
     assert_equal 200, last_response.status
-    assert_includes last_response.body, "Betik Kütüphanesi"
+    assert_includes last_response.body, "Script Library"
 
     # Reject broken bash syntax on create
     post "/scripts", {
@@ -461,7 +461,7 @@ class AuditManagerTest < Minitest::Test
     # Defaults are bootstrapped and listed on /prompts
     get "/prompts"
     assert_equal 200, last_response.status
-    assert_includes last_response.body, "Repo Denetimi"
+    assert_includes last_response.body, "Repository Audit"
     assert_includes last_response.body, "repo-audit"
 
     # Reject empty content
@@ -531,7 +531,7 @@ class AuditManagerTest < Minitest::Test
       rec = AuditManager::Runner.new(config: @config).run_job("prompt-only-job")
       assert_equal "ok", rec["status"]
       assert_equal "prompt", rec["source_type"]
-      assert_includes File.read(rec["report_file"]), "Dry-Run Raporu"
+      assert_includes File.read(rec["report_file"]), "Dry-Run Report"
     ensure
       prev_dry.nil? ? ENV.delete("AUDIT_DRY_RUN") : ENV["AUDIT_DRY_RUN"] = prev_dry
     end
@@ -600,7 +600,7 @@ class AuditManagerTest < Minitest::Test
 
     code, out, _err = run_cli(["reports", "cli-job"])
     assert_equal 0, code
-    assert_includes out, "Dry-Run Raporu"
+    assert_includes out, "Dry-Run Report"
 
     code, out, _err = run_cli(["agents", "--json"])
     assert_equal 0, code
@@ -748,6 +748,47 @@ class AuditManagerTest < Minitest::Test
     assert_equal true, doc["data_dir_writable"]
     assert_includes %w[linux macos windows], doc["platform"]
     assert_includes %w[crontab launchd task_scheduler], doc["scheduler_backend"]
+  end
+
+  def test_i18n_canonical_en_and_tr_switching
+    # Canonical default locale is English
+    assert_equal "en", AuditManager::I18n.locale
+    assert_equal "Multi-Repo Job Dashboard", AuditManager::I18n.t("ui.dashboard.heading")
+    assert_equal "Çoklu Repo İş Paneli", AuditManager::I18n.t("ui.dashboard.heading", locale: "tr")
+    assert_equal "unknown.key", AuditManager::I18n.t("unknown.key")
+
+    # Web UI defaults to English
+    get "/"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, '<html lang="en"'
+    assert_includes last_response.body, "Multi-Repo Job Dashboard"
+
+    # Web UI switches to Turkish via ?lang=tr
+    get "/?lang=tr"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, '<html lang="tr"'
+    assert_includes last_response.body, "Çoklu Repo İş Paneli"
+
+    # Switching back via /lang/en redirects and sets cookie
+    get "/lang/en"
+    assert_equal 302, last_response.status
+    get "/"
+    assert_includes last_response.body, '<html lang="en"'
+
+    # PromptStore seeds English by default and Turkish when locale is tr
+    tr_data = File.join(@tmp_dir, "data_tr")
+    tr_cfg = AuditManager::Config.new(data_dir: tr_data)
+    AuditManager::I18n.with_locale("tr") do
+      prompts = AuditManager::PromptStore.new(tr_cfg).all
+      assert_equal "Repo Denetimi", prompts.find { |p| p["id"] == "repo-audit" }["title"]
+    end
+
+    en_data = File.join(@tmp_dir, "data_en")
+    en_cfg = AuditManager::Config.new(data_dir: en_data)
+    AuditManager::I18n.with_locale("en") do
+      prompts = AuditManager::PromptStore.new(en_cfg).all
+      assert_equal "Repository Audit", prompts.find { |p| p["id"] == "repo-audit" }["title"]
+    end
   end
 
   private

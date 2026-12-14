@@ -273,7 +273,7 @@ main.container {
   display: inline-block;
   border-radius: 999px;
   background: var(--accent);
-  animation: agy-pulse 1.8s ease-in-out infinite;
+  animation: klim-pulse 1.8s ease-in-out infinite;
 }
 
 .pulse-dot {
@@ -289,7 +289,7 @@ main.container {
   vertical-align: middle;
 }
 
-@keyframes agy-pulse {
+@keyframes klim-pulse {
   0%, 100% { opacity: 1; transform: scale(1); }
   50% { opacity: 0.45; transform: scale(0.82); }
 }
@@ -1341,4 +1341,31 @@ textarea.prose-input {
   .markdown-body {
     max-width: none;
   }
+}
+
+/* Language switcher */
+.lang-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--muted);
+  padding: 0 6px;
+}
+
+.lang-link {
+  color: var(--muted);
+  text-decoration: none;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+
+.lang-link:hover {
+  color: var(--text);
+}
+
+.lang-link.is-active {
+  color: var(--accent);
+  background: var(--accent-soft);
 }

@@ -70,7 +70,11 @@ module AuditManager
       PROFILES.values.map do |item|
         bin = item["default_bin"]
         resolved = bin.empty? ? nil : resolve_binary(bin)
+        id = item["id"]
+        localized_label = id == "custom" ? I18n.t("agents.custom_label") : item["label"]
         item.merge(
+          "label" => localized_label,
+          "description" => I18n.t("agents.#{id}"),
           "installed" => !resolved.nil?,
           "resolved_path" => resolved
         )

@@ -1,76 +1,30 @@
-# Mimari ve tasarım açıklaması
+# Architecture
 
-AGY Çoklu Repo Denetim Yöneticisi, tek bir yerel süreçte çalışan minimal bir Ruby uygulamasıdır. Veritabanı veya root yetkisi gerektirmez; tüm iş tanımları, inline betikler, kilitler, raporlar ve koşum geçmişi `data/` dizini altında dosya tabanlı tutulur.
+English | [Türkçe](architecture.tr.md)
 
-Bu belge mimari bileşenleri, çalışma akışını, eşzamanlılık modelini, güvenlik sınırlarını ve tasarım ödünleşimlerini açıklar. İşletim adımları [İşletim runbook'u](runbook.md), alan düzeyinde şemalar [API ve veri kontratları](api-and-data-contracts.md) belgesindedir.
+Klim is a single-user, local-first Ruby application split into a headless core (`lib/audit_manager/`) and an optional Sinatra + Puma Web UI (`bin/ui.rb`).
 
-## Bileşen haritası
+## Core Components
 
-| Bileşen | Dosya | Sorumluluk |
-|---|---|---|
-| Yapılandırma ve bootstrap | `lib/audit_manager/config.rb` | Tüm `data/` alt yolları, varsayılan salt-okunur denetim promptu ve inline betik şablonu, ilk çalışmada otomatik kurulum. |
-| İş deposu | `lib/audit_manager/job_store.rb` | `data/jobs.json` CRUD işlemleri, doğrulama, `data/scripts/<job_id>.sh` yazma/silme ve dosya kilidiyle atomik güncelleme (`tmp` + `rename`). |
-| Betik deposu | `lib/audit_manager/script_store.rb` | `data/scripts/*.sh` bağımsız CRUD işlemleri, hazır şablonlar, `chmod 0755` ve `/bin/bash -n` sözdizimi doğrulaması. |
-| Geçmiş deposu | `lib/audit_manager/history_store.rb` | `data/history.jsonl` dosyasına kilitli satır ekleme (append) ve dashboard özet metriklerinin hesaplanması. |
-| Git denetçisi | `lib/audit_manager/git_inspector.rb` | `Open3.capture3` ile `rev-parse`, `log -1` ve `status --porcelain` çıktılarından `commit` ve `dirty_tree` bilgisini çıkarma. |
-| Markdown dönüştürücü | `lib/audit_manager/markdown_renderer.rb` | GFM Markdown içeriğini Kramdown ile HTML'e çevirme, ham HTML etiketlerini metne indirgeme ve tehlikeli URL şemalarını etkisizleştirme. |
-| Çalıştırıcı | `lib/audit_manager/runner.rb` | `flock` kilidi, process group ile `timeout_sec` sonlandırması, tarihli `.md` rapor, `latest-<job_id>.md` symlink, `.err.log` ve `history.jsonl` kaydı. |
-| CLI giriş noktası | `bin/runner.rb` | Tek iş veya tüm aktif işler için headless çalıştırma ve çıkış kodu bildirimi. |
-| Web dashboard | `bin/ui.rb` | Sinatra + Puma ile `127.0.0.1` arayüzü, form yönetimi, toplu/tekil/dry-run tetikleme, rapor görüntüleme, crontab ve log yönetimi. |
-| Crontab yöneticisi | `lib/audit_manager/cron_manager.rb` | `bin/setup_cron.sh` ve `crontab -l` çağrılarını `Open3.capture3` ile güvenli sarma. |
-| Sistem denetçisi | `lib/audit_manager/system_inspector.rb` | Canlı kilit (`flock`) tespiti, `latest-<job_id>.md` ve `.err.log` çözümlemesi, beyaz listeli log okuma/temizleme. |
-| Crontab yardımcısı | `bin/setup_cron.sh` | Mevcut kullanıcının crontab'ına işaretçili blok önizleme, ekleme ve kaldırma. |
+- **`Platform` (`lib/audit_manager/platform.rb`):** Detects OS (`:linux`, `:macos`, `:windows`) and resolves the user data directory (`KLIM_DATA_DIR` / `AUDIT_DATA_DIR` > XDG / Application Support / LocalAppData).
+- **`I18n` (`lib/audit_manager/i18n.rb`, `locales/*.yml`):** Dependency-free localization with English (`en`) as canonical default and Turkish (`tr`) as secondary locale.
+- **`Config` (`lib/audit_manager/config.rb`):** Single source of truth for data paths and idempotent first-run bootstrap (`sample-local-audit` in `prompt` mode).
+- **`JobStore` & `PromptStore` (`lib/audit_manager/job_store.rb`, `prompt_store.rb`):** Atomic persistence (`tempfile` + `File.rename`) guarded by store locks.
+- **`AgentRegistry` (`lib/audit_manager/agent_registry.rb`):** Canonical command builder and `PATH`/`PATHEXT` binary resolver for `agy`, `claude`, `codex`, `opencode`, `gemini`, and `custom`.
+- **`Runner` (`lib/audit_manager/runner.rb`):** Executes `prompt` jobs directly in Ruby (cross-platform, no Bash required) and `inline`/`file` scripts via argument arrays (`Open3.popen3`), enforcing per-job non-blocking `flock` and process-group timeouts.
+- **`Scheduler` (`lib/audit_manager/scheduler.rb`):** User-level scheduler abstraction targeting `crontab` (Linux), `~/Library/LaunchAgents` `launchd` plists (macOS), and `schtasks.exe` (Windows).
+- **`CLI` & `Completions` (`lib/audit_manager/cli.rb`, `cli_commands.rb`, `completions.rb`):** Headless command router with `--json` output and dynamic shell completions (`bash`, `zsh`, `fish`, `pwsh`).
+- **`DashboardApp` (`bin/ui.rb`):** Optional loopback-only (`127.0.0.1:4567`) web dashboard with `MarkdownRenderer` HTML/URL sanitization and `File.realpath` report path guards.
 
-## Veri akışı
+## Concurrency & Timeout Model
 
-```mermaid
-flowchart LR
-  UI["bin/ui.rb (127.0.0.1:4567)"] -->|Process.spawn| Runner["bin/runner.rb"]
-  Cron["Kullanici crontab"] -->|zamanlanmis| Runner
-  Runner --> Store["JobStore (data/jobs.json)"]
-  Runner --> Lock["flock (data/locks/*.lock)"]
-  Runner --> Git["GitInspector (Open3)"]
-  Runner --> Script["Inline/File Script -> agy -p"]
-  Script --> Reports["data/reports/*.md & .err.log"]
-  Runner --> History["HistoryStore (data/history.jsonl)"]
-  UI --> Reports
-  UI --> History
-  UI --> Store
-```
+1. Before running a job, `Runner#run_job` acquires `File::LOCK_EX | File::LOCK_NB` on `<data_dir>/locks/<job_id>.lock`. If another run holds the lock, it appends a `skipped_locked` record to `history.jsonl` and exits cleanly.
+2. Child processes are spawned without shell interpolation (`Open3.popen3`) in their own process group (`pgroup: true` on POSIX, `new_pgroup: true` on Windows).
+3. On timeout, POSIX sends `SIGTERM` then `SIGKILL` to `-pid`; Windows invokes `taskkill /T /F /PID <pid>`.
 
-Bir denetim koşumu şu sırayla ilerler:
+## Security Boundaries
 
-1. `Runner#run_job`, `JobStore` üzerinden işi okur ve `data/locks/<job_id>.lock` dosyasını `LOCK_EX | LOCK_NB` ile kilitlemeyi dener.
-2. Kilit başka bir süreç tarafından tutuluyorsa koşum atlanır ve `status: "skipped_locked"` kaydı `data/history.jsonl` dosyasına eklenir.
-3. Kilit alınırsa `GitInspector`, hedef depo dizininde kısa commit hash'i, başlığı ve çalışma ağacının temiz/kirli durumunu okur.
-4. `Runner#execute_with_timeout`, betiği argüman dizisiyle (`shell` interpolasyonu olmadan) ve `pgroup: true` ile `repo_dir` dizininde başlatır.
-5. `timeout_sec` aşılırsa tüm süreç grubuna `TERM`, 0.5 saniye sonra hâlâ canlıysa `KILL` gönderilir ve durum `timeout` olarak işaretlenir.
-6. Standart çıktı boşsa durum, exit kodu, süre ve varsa `stderr` bilgisinden oluşan bir fallback Markdown raporu üretilir.
-7. Rapor `audit-<job_id>-YYYYMMDD-HHMMSS.md` olarak kaydedilir, `latest-<job_id>.md` sembolik bağı güncellenir ve `stderr` boş değilse `.err.log` dosyası yazılır.
-8. Koşum özeti tek satır JSON olarak `data/history.jsonl` dosyasına eklenir ve kilit serbest bırakılır.
-
-## Eşzamanlılık ve veri bütünlüğü
-
-- **İş bazlı kilit (`flock`):** Her işin ayrı kilit dosyası vardır. Aynı işin iki koşumu çakışmaz; farklı işler birbirini engellemez.
-- **Süreç grubu sonlandırma (`pgroup: true`):** Betik içinden başlatılan alt süreçler (`agy` veya yardımcı araçlar) timeout anında yetim (orphan) kalmadan birlikte sonlandırılır.
-- **Atomik yapılandırma yazımı:** `JobStore#write_jobs!`, `_jobs_store.lock` altında geçici bir dosyaya (`.tmp.<pid>`) yazar ve `File.rename` ile `data/jobs.json` üzerine taşır.
-- **Kilitli JSONL ekleme:** `HistoryStore#append`, `history.jsonl` dosyasında `LOCK_EX` alarak birden fazla eşzamanlı işin satırlarını birbirine karıştırmaz.
-- **Arayüz bloklamama:** Dashboard'daki "Şimdi Çalıştır" düğmesi `Process.spawn` + `Process.detach` kullanır; HTTP isteği denetim süresince bloklanmaz.
-
-## Güvenlik sınırları
-
-| Tehdit | Önlem | Kaynak |
-|---|---|---|
-| Ağa açık yönetim paneli | Varsayılan `bind` değeri `127.0.0.1` olarak ayarlanır. | `bin/ui.rb` |
-| Komut enjeksiyonu | `Open3.capture3` ve `Open3.popen3` argüman dizisiyle çağrılır; shell string birleştirmesi yoktur. | `lib/audit_manager/git_inspector.rb`, `lib/audit_manager/runner.rb` |
-| Path traversal (rapor okuma) | `File.realpath` ile çözümlenen yolun yalnızca izin verilen `report_dir` kökleri altında ve `.md` / `.err.log` uzantılı olması zorunludur; aksi halde HTTP `403` döner. | `bin/ui.rb` |
-| Path traversal (`job_id`) | `JOB_ID_REGEX` (`\A[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\z`) dışındaki kimlikler reddedilir. | `lib/audit_manager/job_store.rb` |
-| Rapor içinde XSS | `MarkdownRenderer`, `:html_element` düğümlerini düz metne çevirir ve `javascript:`, `vbscript:`, `data:` bağlantılarını `#` ile değiştirir. | `lib/audit_manager/markdown_renderer.rb` |
-| Sistem dizinlerine yazma | Tüm çalışma dosyaları `data/` altında tutulur; `setup_cron.sh` yalnızca mevcut kullanıcının `crontab` girdisini günceller. | `lib/audit_manager/config.rb`, `bin/setup_cron.sh` |
-
-## Bilinen ödünleşimler ve sınırlar
-
-- **Kimlik doğrulama yok:** Panel yalnızca `127.0.0.1` üzerinde çalışmak üzere tasarlanmıştır. `AUDIT_UI_HOST=0.0.0.0` ile ağa açılırsa ek ters vekil (reverse proxy) ve kimlik doğrulama gerekir.
-- **Inline betikler doğrudan yerel kullanıcı yetkisiyle çalışır:** Web formundan girilen veya `script_path` ile bağlanan betikler, uygulamayı çalıştıran kullanıcının izinleriyle yürütülür. Bu nedenle arayüz yalnızca güvenilen yerel kullanıcıya açık tutulmalıdır.
-- **Dosya tabanlı geçmiş:** `HistoryStore#all` tüm `history.jsonl` dosyasını belleğe okur. Çok uzun süreli yüksek frekanslı kullanımda dosya döndürme (rotation) veya arşivleme operatör tarafından yapılmalıdır.
-- **Rapor dosya adı çözünürlüğü saniyedir:** `YYYYMMDD-HHMMSS` etiketi nedeniyle aynı işin aynı saniye içinde iki kez tamamlanması (kilit nedeniyle normalde engellenir; farklı süreçlerde nadiren) aynı rapor dosya adını üretebilir.
+- Strictly user-level: never writes to `/etc`, `/var/log`, `/usr/local/bin`, or system schedulers.
+- Web UI binds to `127.0.0.1` by default (no remote exposure).
+- `GET /reports` enforces `File.realpath` containment within configured report directories and restricts extensions to `.md` and `.err.log`.
+- `MarkdownRenderer` strips raw HTML and blocks unsafe URL schemes (`javascript:`, `data:`, etc.).

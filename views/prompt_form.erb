@@ -1,50 +1,50 @@
 <div class="page-header">
   <div>
-    <h1><%= @creating ? "Yeni Prompt Oluştur" : "Promptu Düzenle: #{@prompt["title"]}" %></h1>
-    <p class="page-subtitle">Headless agent işlerinde tekrar kullanabileceğiniz görev talimatını yazın ve kaydedin.</p>
+    <h1><%= @creating ? h(t("ui.prompts.new_title")) : h(t("ui.prompts.edit_title", title: @prompt["title"])) %></h1>
+    <p class="page-subtitle"><%= h(t("ui.prompts.form_subtitle")) %></p>
   </div>
   <div class="actions">
-    <a class="btn btn-secondary" href="/prompts">Prompt Kütüphanesine Dön</a>
+    <a class="btn btn-secondary" href="/prompts"><%= h(t("ui.prompts.back_to_list")) %></a>
   </div>
 </div>
 
 <% if @error %>
   <div class="alert alert-error" role="alert" aria-live="assertive">
     <span><%= h(@error) %></span>
-    <button type="button" class="alert-close" data-dismiss-alert aria-label="Hata bildirimini kapat">&times;</button>
+    <button type="button" class="alert-close" data-dismiss-alert aria-label="<%= h(t("ui.common.close")) %>">&times;</button>
   </div>
 <% end %>
 
 <section class="panel">
-  <form action="<%= @creating ? "/prompts" : "/prompts/#{h(@prompt["id"])}" %>" method="post" class="job-form" data-track-dirty data-submitting-label="Kaydediliyor…">
+  <form action="<%= @creating ? "/prompts" : "/prompts/#{h(@prompt["id"])}" %>" method="post" class="job-form" data-track-dirty data-submitting-label="<%= h(t("ui.common.saving")) %>">
     <div class="form-row">
       <div class="field">
-        <label for="title">Prompt Başlığı</label>
-        <input id="title" name="title" type="text" required autocomplete="off" value="<%= h(@prompt["title"]) %>" placeholder="Örn: Haftalık Kod Kalitesi Özeti…">
+        <label for="title"><%= h(t("ui.prompts.field_title")) %></label>
+        <input id="title" name="title" type="text" required autocomplete="off" value="<%= h(@prompt["title"]) %>" placeholder="<%= h(t("ui.prompts.placeholder_title")) %>">
       </div>
       <div class="field">
-        <label for="id">Prompt Kimliği</label>
-        <input id="id" name="id" type="text" required autocomplete="off" spellcheck="false" pattern="[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}" data-pattern-msg="Yalnızca İngilizce harf, rakam, tire (-) ve alt çizgi (_) kullanın." value="<%= h(@prompt["id"]) %>" <%= @creating ? "" : "readonly" %> placeholder="haftalik-kod-kalitesi…">
-        <small class="field-hint"><%= @creating ? "Başlıktan otomatik önerilir; harf, rakam, tire (-) ve alt çizgi (_) içerebilir." : "Kayıtlı prompt kimliği değiştirilemez." %></small>
+        <label for="id"><%= h(t("ui.prompts.field_id")) %></label>
+        <input id="id" name="id" type="text" required autocomplete="off" spellcheck="false" pattern="[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}" data-pattern-msg="<%= h(t("ui.jobs.pattern_msg")) %>" value="<%= h(@prompt["id"]) %>" <%= @creating ? "" : "readonly" %> placeholder="<%= h(t("ui.prompts.placeholder_id")) %>">
+        <small class="field-hint"><%= @creating ? h(t("ui.prompts.hint_id_create")) : h(t("ui.prompts.hint_id_edit")) %></small>
       </div>
     </div>
 
     <div class="field">
-      <label for="description">Kısa Açıklama <span class="label-optional">(opsiyonel)</span></label>
-      <input id="description" name="description" type="text" autocomplete="off" value="<%= h(@prompt["description"]) %>" placeholder="Bu promptun hangi amaçla kullanıldığını tek satırda özetleyin…">
+      <label for="description"><%= h(t("ui.prompts.field_desc")) %> <span class="label-optional"><%= h(t("ui.common.optional")) %></span></label>
+      <input id="description" name="description" type="text" autocomplete="off" value="<%= h(@prompt["description"]) %>" placeholder="<%= h(t("ui.prompts.placeholder_desc")) %>">
     </div>
 
     <div class="field">
       <div class="label-row">
-        <label for="content">Prompt İçeriği</label>
+        <label for="content"><%= h(t("ui.prompts.field_content")) %></label>
         <span id="prompt-line-count" class="code-meta num"></span>
       </div>
-      <textarea id="content" name="content" rows="16" class="prose-input" spellcheck="true" data-line-counter="prompt-line-count" required placeholder="Agent’a gönderilecek görev talimatını ve beklenen çıktı formatını yazın…"><%= h(@prompt["content"]) %></textarea>
+      <textarea id="content" name="content" rows="16" class="prose-input" spellcheck="true" data-line-counter="prompt-line-count" required placeholder="<%= h(t("ui.prompts.placeholder_content")) %>"><%= h(@prompt["content"]) %></textarea>
     </div>
 
     <div class="form-actions">
-      <button type="submit" class="btn btn-primary"><%= @creating ? "Promptu Kaydet" : "Değişiklikleri Kaydet" %></button>
-      <a class="btn btn-ghost" href="/prompts">İptal</a>
+      <button type="submit" class="btn btn-primary"><%= @creating ? h(t("ui.prompts.save_btn")) : h(t("ui.jobs.update_btn")) %></button>
+      <a class="btn btn-ghost" href="/prompts"><%= h(t("ui.common.cancel")) %></a>
     </div>
   </form>
 </section>

@@ -1,23 +1,23 @@
 <div class="page-header">
   <div>
-    <h1>Çalışma Logları</h1>
-    <p class="page-subtitle">Web UI üzerinden tetiklenen koşumların (<code translate="no">ui-spawn.log</code>) ve zamanlanmış görevlerin (<code translate="no">cron.log</code>) son 200 satırı.</p>
+    <h1><%= h(t("ui.logs.heading")) %></h1>
+    <p class="page-subtitle"><%= h(t("ui.logs.subtitle")) %></p>
   </div>
   <div class="actions">
-    <a class="btn btn-secondary" href="/logs">Tümünü Yenile</a>
+    <a class="btn btn-secondary" href="/logs">↻</a>
   </div>
 </div>
 
 <% if @notice %>
   <div class="alert alert-success" role="status" aria-live="polite">
     <span><%= h(@notice) %></span>
-    <button type="button" class="alert-close" data-dismiss-alert aria-label="Bildirimi kapat">&times;</button>
+    <button type="button" class="alert-close" data-dismiss-alert aria-label="<%= h(t("ui.common.close")) %>">&times;</button>
   </div>
 <% end %>
 <% if @error %>
   <div class="alert alert-error" role="alert" aria-live="assertive">
     <span><%= h(@error) %></span>
-    <button type="button" class="alert-close" data-dismiss-alert aria-label="Hata bildirimini kapat">&times;</button>
+    <button type="button" class="alert-close" data-dismiss-alert aria-label="<%= h(t("ui.common.close")) %>">&times;</button>
   </div>
 <% end %>
 
@@ -27,17 +27,17 @@
       <div>
         <h2 id="log-heading-<%= h(log[:key]) %>" translate="no"><%= h(log[:filename]) %></h2>
         <small class="panel-subtitle">
-          Son 200 satır gösterilir.<% if log[:exists] %> <span class="num">(Toplam: <%= log[:total_lines] %> satır)</span><% end %>
+          <%= h(t("ui.logs.tail_hint")) %><% if log[:exists] %> <span class="num"><%= h(t("ui.logs.total_lines", count: log[:total_lines])) %></span><% end %>
         </small>
       </div>
       <div class="actions">
         <% if log[:exists] && !log[:content].empty? %>
-          <input type="search" class="log-filter-input" aria-label="<%= h(log[:filename]) %> içinde ara" placeholder="Satırlarda ara…" autocomplete="off" spellcheck="false" data-log-filter="log-pre-<%= h(log[:key]) %>">
-          <button type="button" class="btn btn-secondary btn-sm" data-log-pretty="log-pre-<%= h(log[:key]) %>">JSON Biçimlendir</button>
-          <button type="button" class="btn btn-secondary btn-sm" data-copy-target="#log-pre-<%= h(log[:key]) %>">Kopyala</button>
+          <input type="search" class="log-filter-input" aria-label="<%= h(log[:filename]) %>" placeholder="<%= h(t("ui.logs.search_placeholder")) %>" autocomplete="off" spellcheck="false" data-log-filter="log-pre-<%= h(log[:key]) %>">
+          <button type="button" class="btn btn-secondary btn-sm" data-log-pretty="log-pre-<%= h(log[:key]) %>"><%= h(t("ui.logs.format_json")) %></button>
+          <button type="button" class="btn btn-secondary btn-sm" data-copy-target="#log-pre-<%= h(log[:key]) %>"><%= h(t("ui.common.copy")) %></button>
         <% end %>
-        <form action="/logs/<%= h(log[:key]) %>/clear" method="post" class="inline-form" onsubmit="return confirm('<%= h(log[:filename]) %> içeriği temizlensin mi?');">
-          <button type="submit" class="btn btn-danger-ghost btn-sm">Temizle</button>
+        <form action="/logs/<%= h(log[:key]) %>/clear" method="post" class="inline-form" onsubmit="return confirm('<%= h(t("ui.logs.confirm_clear", file: log[:filename])) %>');">
+          <button type="submit" class="btn btn-danger-ghost btn-sm"><%= h(t("ui.logs.clear")) %></button>
         </form>
       </div>
     </div>
@@ -46,8 +46,8 @@
       <pre id="log-pre-<%= h(log[:key]) %>" class="code-block code-block-scroll log-block" translate="no" data-raw-log><%= h(log[:content]) %></pre>
     <% else %>
       <div class="empty-state">
-        <p class="empty-title">Log dosyası boş</p>
-        <p class="muted">Bu kaynağa ait henüz kayıt yazılmadı.</p>
+        <p class="empty-title"><%= h(t("ui.logs.empty_title")) %></p>
+        <p class="muted"><%= h(t("ui.logs.empty_desc")) %></p>
       </div>
     <% end %>
   </section>
@@ -55,6 +55,10 @@
 
 <script>
   document.addEventListener("DOMContentLoaded", function () {
+    var LABEL_FORMAT = <%= JSON.generate(t("ui.logs.format_json")) %>;
+    var LABEL_RAW = <%= JSON.generate(t("ui.logs.raw_view")) %>;
+    var LABEL_NO_MATCH = <%= JSON.generate(t("ui.logs.no_matches")) %>;
+
     document.querySelectorAll("[data-log-filter]").forEach(function (input) {
       var targetId = input.getAttribute("data-log-filter");
       var pre = document.getElementById(targetId);
@@ -71,7 +75,7 @@
         var matched = lines.filter(function (line) {
           return line.toLowerCase().indexOf(q) !== -1;
         });
-        pre.textContent = matched.length ? matched.join("\n") : "(Eşleşen satır bulunamadı)";
+        pre.textContent = matched.length ? matched.join("\n") : LABEL_NO_MATCH;
       });
     });
 
@@ -85,7 +89,7 @@
       btn.addEventListener("click", function () {
         if (formatted) {
           pre.textContent = raw;
-          btn.textContent = "JSON Biçimlendir";
+          btn.textContent = LABEL_FORMAT;
           formatted = false;
           return;
         }
@@ -99,7 +103,7 @@
           }
         }).join("\n\n");
         pre.textContent = out;
-        btn.textContent = "Ham Görünüm";
+        btn.textContent = LABEL_RAW;
         formatted = true;
       });
     });

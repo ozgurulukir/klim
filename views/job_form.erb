@@ -1,54 +1,54 @@
 <div class="page-header">
   <div>
-    <h1><%= @creating ? "Yeni Repo İşi" : "İşi Düzenle: #{@job["name"]}" %></h1>
-    <p class="page-subtitle">Hedef Git deposunu, kullanılacak headless agent’ı, görev promptunu ve çalıştırılacak betiği yapılandırın.</p>
+    <h1><%= @creating ? h(t("ui.jobs.new_title")) : h(t("ui.jobs.edit_title", name: @job["name"])) %></h1>
+    <p class="page-subtitle"><%= h(t("ui.jobs.subtitle")) %></p>
   </div>
   <div class="actions">
-    <a class="btn btn-secondary" href="/">Dashboard’a Dön</a>
+    <a class="btn btn-secondary" href="/"><%= h(t("ui.common.back_to_dashboard")) %></a>
   </div>
 </div>
 
 <% if @error %>
   <div class="alert alert-error" role="alert" aria-live="assertive">
     <span><%= h(@error) %></span>
-    <button type="button" class="alert-close" data-dismiss-alert aria-label="Hata bildirimini kapat">&times;</button>
+    <button type="button" class="alert-close" data-dismiss-alert aria-label="<%= h(t("ui.common.close")) %>">&times;</button>
   </div>
 <% end %>
 
 <section class="panel">
-  <form action="<%= @creating ? "/jobs" : "/jobs/#{h(@job["id"])}" %>" method="post" class="job-form" data-track-dirty data-submitting-label="Kaydediliyor…">
+  <form action="<%= @creating ? "/jobs" : "/jobs/#{h(@job["id"])}" %>" method="post" class="job-form" data-track-dirty data-submitting-label="<%= h(t("ui.common.saving")) %>">
     <fieldset class="form-section">
-      <legend>Genel Bilgiler</legend>
+      <legend><%= h(t("ui.jobs.section_general")) %></legend>
       <div class="form-row">
         <div class="field">
-          <label for="name">İş Adı</label>
-          <input id="name" name="name" type="text" required autocomplete="off" value="<%= h(@job["name"]) %>" placeholder="Proje A Gece Kontrolü…">
-          <small class="field-hint">Dashboard’da ve rapor başlıklarında görünen ad.</small>
+          <label for="name"><%= h(t("ui.jobs.field_name")) %></label>
+          <input id="name" name="name" type="text" required autocomplete="off" value="<%= h(@job["name"]) %>" placeholder="<%= h(t("ui.jobs.placeholder_name")) %>">
+          <small class="field-hint"><%= h(t("ui.jobs.hint_name")) %></small>
         </div>
         <div class="field">
-          <label for="id">İş Kimliği</label>
-          <input id="id" name="id" type="text" required autocomplete="off" spellcheck="false" pattern="[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}" data-pattern-msg="Yalnızca İngilizce harf, rakam, tire (-) ve alt çizgi (_) kullanın." value="<%= h(@job["id"]) %>" <%= @creating ? "" : "readonly" %> placeholder="proje-a-gece-kontrolu…">
-          <small class="field-hint"><%= @creating ? "İş adından otomatik önerilir; harf, rakam, tire (-) ve alt çizgi (_) içerebilir." : "Kayıtlı iş kimliği değiştirilemez." %></small>
+          <label for="id"><%= h(t("ui.jobs.field_id")) %></label>
+          <input id="id" name="id" type="text" required autocomplete="off" spellcheck="false" pattern="[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}" data-pattern-msg="<%= h(t("ui.jobs.pattern_msg")) %>" value="<%= h(@job["id"]) %>" <%= @creating ? "" : "readonly" %> placeholder="<%= h(t("ui.jobs.placeholder_id")) %>">
+          <small class="field-hint"><%= @creating ? h(t("ui.jobs.hint_id_create")) : h(t("ui.jobs.hint_id_edit")) %></small>
         </div>
       </div>
 
       <div class="field checkbox-field">
         <label class="checkbox-label">
           <input type="checkbox" name="enabled" value="true" <%= (@job["enabled"] == true || @job["enabled"].to_s == "true") ? "checked" : "" %>>
-          <span>Aktif (toplu çalıştırma ve zamanlanmış görevlere dahil edilsin)</span>
+          <span><%= h(t("ui.jobs.field_enabled")) %></span>
         </label>
       </div>
     </fieldset>
 
     <fieldset class="form-section">
-      <legend>Headless Agent Yapılandırması</legend>
+      <legend><%= h(t("ui.jobs.section_agent")) %></legend>
       <div class="form-row">
         <div class="field">
-          <label for="agent_type">Headless Agent Sağlayıcısı</label>
+          <label for="agent_type"><%= h(t("ui.jobs.field_agent_type")) %></label>
           <select id="agent_type" name="agent_type" onchange="onAgentTypeChange(true)">
             <% @agents.each do |ag| %>
               <option value="<%= h(ag["id"]) %>" <%= (@job["agent_type"] || "agy") == ag["id"] ? "selected" : "" %>>
-                <%= h(ag["label"]) %><%= ag["id"] == "custom" ? "" : (ag["installed"] ? " — kurulu" : " — bulunamadı") %>
+                <%= h(ag["label"]) %><%= ag["id"] == "custom" ? "" : (ag["installed"] ? " — #{t("ui.common.installed")}" : " — #{t("ui.common.missing")}") %>
               </option>
             <% end %>
           </select>
@@ -56,45 +56,45 @@
         </div>
 
         <div class="field">
-          <label for="agent_bin">Agent Komutu veya Tam Yolu</label>
+          <label for="agent_bin"><%= h(t("ui.jobs.field_agent_bin")) %></label>
           <input id="agent_bin" name="agent_bin" type="text" autocomplete="off" spellcheck="false" value="<%= h(@job["agent_bin"] || @job["agy_bin"]) %>" placeholder="agy / claude / codex / opencode…" oninput="updateCommandPreview()">
-          <small class="field-hint"><code translate="no">PATH</code> içinde değilse tam yolu yazın; özel agent için zorunludur.</small>
+          <small class="field-hint"><%= h(t("ui.jobs.hint_agent_bin")) %></small>
         </div>
       </div>
 
       <div class="form-row">
         <div class="field">
-          <label for="agent_model">Model <span class="label-optional">(opsiyonel)</span></label>
-          <input id="agent_model" name="agent_model" type="text" autocomplete="off" spellcheck="false" value="<%= h(@job["agent_model"]) %>" placeholder="Varsayılan model için boş bırakın…" oninput="updateCommandPreview()">
-          <small class="field-hint">Örnek: <code translate="no">claude-sonnet-4-5</code>, <code translate="no">o3</code>, <code translate="no">openai/gpt-5</code></small>
+          <label for="agent_model"><%= h(t("ui.jobs.field_model")) %> <span class="label-optional"><%= h(t("ui.common.optional")) %></span></label>
+          <input id="agent_model" name="agent_model" type="text" autocomplete="off" spellcheck="false" value="<%= h(@job["agent_model"]) %>" placeholder="<%= h(t("ui.jobs.placeholder_model")) %>" oninput="updateCommandPreview()">
+          <small class="field-hint"><%= h(t("ui.jobs.hint_model")) %></small>
         </div>
 
         <div class="field">
-          <label for="agent_args">Ek CLI Argümanları <span class="label-optional">(opsiyonel)</span></label>
+          <label for="agent_args"><%= h(t("ui.jobs.field_args")) %> <span class="label-optional"><%= h(t("ui.common.optional")) %></span></label>
           <input id="agent_args" name="agent_args" type="text" autocomplete="off" spellcheck="false" value="<%= h(@job["agent_args"]) %>" placeholder="--effort medium…" oninput="updateCommandPreview()">
-          <small class="field-hint">Agent komutuna eklenecek isteğe bağlı bayraklar (boşlukla ayrılmış).</small>
+          <small class="field-hint"><%= h(t("ui.jobs.hint_args")) %></small>
         </div>
       </div>
 
       <div class="cmd-preview-box" aria-live="polite">
-        <span class="cmd-preview-label">Çalıştırılacak komut önizlemesi</span>
+        <span class="cmd-preview-label"><%= h(t("ui.jobs.cmd_preview")) %></span>
         <code id="agent-cmd-preview" translate="no"></code>
       </div>
     </fieldset>
 
     <fieldset class="form-section">
-      <legend>Hedef Depo ve Zamanlama</legend>
+      <legend><%= h(t("ui.jobs.section_repo")) %></legend>
       <div class="field">
-        <label for="repo_dir">Hedef Yerel Depo Dizini</label>
+        <label for="repo_dir"><%= h(t("ui.jobs.field_repo")) %></label>
         <div class="input-with-btn">
-          <input id="repo_dir" name="repo_dir" type="text" required autocomplete="off" spellcheck="false" value="<%= h(@job["repo_dir"]) %>" placeholder="/home/kullanici/Projects/ornek…">
-          <button type="button" class="btn btn-secondary" onclick="inspectRepo()">Depoyu Doğrula</button>
+          <input id="repo_dir" name="repo_dir" type="text" required autocomplete="off" spellcheck="false" value="<%= h(@job["repo_dir"]) %>" placeholder="<%= h(t("ui.jobs.placeholder_repo")) %>">
+          <button type="button" class="btn btn-secondary" onclick="inspectRepo()"><%= h(t("ui.jobs.verify_repo")) %></button>
         </div>
         <% unless @local_repos.empty? %>
           <div class="helper-bar">
-            <label for="repo-picker" class="inline-picker-label">Hızlı seç:</label>
+            <label for="repo-picker" class="inline-picker-label"><%= h(t("ui.jobs.quick_pick")) %></label>
             <select id="repo-picker" onchange="pickLocalRepo()">
-              <option value="">Yerel Git deposu seçin…</option>
+              <option value=""><%= h(t("ui.jobs.pick_repo_option")) %></option>
               <% @local_repos.each do |rp| %>
                 <option value="<%= h(rp) %>" <%= @job["repo_dir"] == rp ? "selected" : "" %>><%= h(rp) %></option>
               <% end %>
@@ -106,75 +106,75 @@
 
       <div class="form-row form-row-3">
         <div class="field">
-          <label for="timeout_sec">Zaman Aşımı (saniye)</label>
+          <label for="timeout_sec"><%= h(t("ui.jobs.field_timeout")) %></label>
           <input id="timeout_sec" name="timeout_sec" type="number" inputmode="numeric" min="1" max="86400" required value="<%= h(@job["timeout_sec"]) %>">
         </div>
         <div class="field">
-          <label for="cron_expr">Cron İfadesi</label>
+          <label for="cron_expr"><%= h(t("ui.jobs.field_cron")) %></label>
           <input id="cron_expr" name="cron_expr" type="text" autocomplete="off" spellcheck="false" value="<%= h(@job["cron_expr"]) %>" placeholder="0 2 * * *…">
-          <div class="preset-chips" aria-label="Hazır cron şablonları">
-            <button type="button" class="chip-btn" onclick="setCronExpr('0 2 * * *')">Gece 02:00</button>
-            <button type="button" class="chip-btn" onclick="setCronExpr('0 */6 * * *')">6 saatte bir</button>
-            <button type="button" class="chip-btn" onclick="setCronExpr('0 9 * * 1-5')">Hafta içi 09:00</button>
-            <button type="button" class="chip-btn" onclick="setCronExpr('0 3 * * 0')">Pazar 03:00</button>
+          <div class="preset-chips">
+            <button type="button" class="chip-btn" onclick="setCronExpr('0 2 * * *')"><%= h(t("ui.jobs.preset_nightly")) %></button>
+            <button type="button" class="chip-btn" onclick="setCronExpr('0 */6 * * *')"><%= h(t("ui.jobs.preset_6h")) %></button>
+            <button type="button" class="chip-btn" onclick="setCronExpr('0 9 * * 1-5')"><%= h(t("ui.jobs.preset_weekdays")) %></button>
+            <button type="button" class="chip-btn" onclick="setCronExpr('0 3 * * 0')"><%= h(t("ui.jobs.preset_sunday")) %></button>
           </div>
         </div>
         <div class="field">
-          <label for="report_dir">Çıktı / Rapor Dizini</label>
+          <label for="report_dir"><%= h(t("ui.jobs.field_report_dir")) %></label>
           <input id="report_dir" name="report_dir" type="text" autocomplete="off" spellcheck="false" value="<%= h(@job["report_dir"]) %>">
         </div>
       </div>
     </fieldset>
 
     <fieldset class="form-section">
-      <legend>Görev Talimatı (Prompt)</legend>
-      <p class="section-lead">Agent’a bu depoda ne yapacağını söyleyin. Bu metin, aşağıdaki çalıştırma betiğine <code translate="no">$AUDIT_PROMPT</code> olarak aktarılır.</p>
+      <legend><%= h(t("ui.jobs.section_prompt")) %></legend>
+      <p class="section-lead"><%= h(t("ui.jobs.lead_prompt")) %></p>
       <div class="field">
         <div class="label-row">
-          <label for="audit_prompt">Prompt Metni</label>
+          <label for="audit_prompt"><%= h(t("ui.jobs.field_prompt")) %></label>
           <div class="actions">
-            <a id="edit-selected-prompt" class="btn btn-ghost btn-sm" href="/prompts" style="display:none;">Seçili Promptu Düzenle</a>
-            <a class="btn btn-secondary btn-sm" href="/prompts/new">+ Yeni Prompt</a>
+            <a id="edit-selected-prompt" class="btn btn-ghost btn-sm" href="/prompts" style="display:none;"><%= h(t("ui.jobs.edit_selected_prompt")) %></a>
+            <a class="btn btn-secondary btn-sm" href="/prompts/new"><%= h(t("ui.prompts.new_btn")) %></a>
           </div>
         </div>
         <% unless @saved_prompts.empty? %>
-          <div class="preset-chips" role="group" aria-label="Kayıtlı prompt kütüphanesi" style="margin-bottom:10px;">
+          <div class="preset-chips" role="group" style="margin-bottom:10px;">
             <% @saved_prompts.each do |pr| %>
               <button type="button" class="chip-btn" data-prompt-preset="<%= h(pr["id"]) %>" aria-pressed="false" title="<%= h(pr["description"].to_s) %>" onclick="applyPromptPreset('<%= h(pr["id"]) %>')"><%= h(pr["title"]) %></button>
             <% end %>
           </div>
         <% end %>
         <textarea id="audit_prompt" name="audit_prompt" rows="9" spellcheck="true" oninput="syncPromptPresetState()"><%= h(@job["audit_prompt"]) %></textarea>
-        <small class="field-hint"><a href="/prompts">Prompt Kütüphanesi</a>’nden bir şablon seçebilir veya bu işe özel talimat yazabilirsiniz.</small>
+        <small class="field-hint"><%= h(t("ui.jobs.hint_prompt")) %></small>
       </div>
     </fieldset>
 
     <fieldset class="form-section">
-      <legend>Çalıştırma Modu</legend>
-      <p class="section-lead">Çoğu iş için <strong>Standart Çalıştırıcı</strong> yeterlidir; özel ön/son işlem veya saf Bash akışı gerekmedikçe betik yazmanız gerekmez.</p>
+      <legend><%= h(t("ui.jobs.section_mode")) %></legend>
+      <p class="section-lead"><%= h(t("ui.jobs.lead_mode")) %></p>
 
-      <div class="choice-cards choice-cards-3" role="radiogroup" aria-label="Çalıştırma modu seçimi">
+      <div class="choice-cards choice-cards-3" role="radiogroup">
         <label class="choice-card" id="choice-card-prompt">
           <input type="radio" name="source_type" value="prompt" <%= @job["source_type"] == "prompt" ? "checked" : "" %> onchange="toggleSourceType()">
           <div class="choice-card-body">
-            <span class="choice-card-title">Standart Çalıştırıcı <span class="badge badge-ok" style="margin-left:4px;">Önerilen</span></span>
-            <span class="choice-card-desc">Betik yazmadan çalışır. Depo özetini otomatik toplayıp yukarıdaki promptu seçili agent’a iletir.</span>
+            <span class="choice-card-title"><%= h(t("ui.jobs.mode_prompt_title")) %> <span class="badge badge-ok" style="margin-left:4px;"><%= h(t("ui.common.recommended")) %></span></span>
+            <span class="choice-card-desc"><%= h(t("ui.jobs.mode_prompt_desc")) %></span>
           </div>
         </label>
 
         <label class="choice-card" id="choice-card-inline">
           <input type="radio" name="source_type" value="inline" <%= @job["source_type"] == "inline" ? "checked" : "" %> onchange="toggleSourceType()">
           <div class="choice-card-body">
-            <span class="choice-card-title">Bu İşe Özel Betik</span>
-            <span class="choice-card-desc">Özel ön/son işlem veya koşullu mantık için bu işe ait Bash betiği yazın (<code translate="no">data/scripts/&lt;kimlik&gt;.sh</code>).</span>
+            <span class="choice-card-title"><%= h(t("ui.jobs.mode_inline_title")) %></span>
+            <span class="choice-card-desc"><%= h(t("ui.jobs.mode_inline_desc")) %></span>
           </div>
         </label>
 
         <label class="choice-card" id="choice-card-file">
           <input type="radio" name="source_type" value="file" <%= @job["source_type"] == "file" ? "checked" : "" %> onchange="toggleSourceType()">
           <div class="choice-card-body">
-            <span class="choice-card-title">Kütüphaneden / Harici Dosya</span>
-            <span class="choice-card-desc">Birden fazla işte ortak kullanılan mevcut bir <code translate="no">.sh</code> dosyasının yolunu bağlayın.</span>
+            <span class="choice-card-title"><%= h(t("ui.jobs.mode_file_title")) %></span>
+            <span class="choice-card-desc"><%= h(t("ui.jobs.mode_file_desc")) %></span>
           </div>
         </label>
       </div>
@@ -182,12 +182,12 @@
       <div class="source-panel" id="inline-script-group">
         <div class="field" style="margin-bottom:0;">
           <div class="label-row">
-            <label for="inline_script">Özel Çalıştırma Betiği (Bash)</label>
+            <label for="inline_script"><%= h(t("ui.jobs.field_inline_script")) %></label>
             <span id="inline-line-count" class="code-meta num"></span>
           </div>
           <textarea id="inline_script" name="inline_script" rows="16" class="code-input" spellcheck="false" autocomplete="off" data-line-counter="inline-line-count"><%= h(@inline_script) %></textarea>
           <div class="helper-bar">
-            <button type="button" class="btn btn-secondary btn-sm" onclick="checkInlineSyntax()">Sözdizimini Kontrol Et (bash -n)</button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="checkInlineSyntax()"><%= h(t("ui.jobs.check_syntax")) %></button>
             <span id="inline-syntax-status" class="helper-status subtle" role="status" aria-live="polite"></span>
           </div>
         </div>
@@ -195,40 +195,59 @@
 
       <div class="source-panel" id="file-script-group">
         <div class="field" style="margin-bottom:0;">
-          <label for="script_path">Betik Dosyası Yolu</label>
+          <label for="script_path"><%= h(t("ui.jobs.field_script_path")) %></label>
           <div class="input-with-btn">
             <input id="script_path" name="script_path" type="text" autocomplete="off" spellcheck="false" value="<%= h(@job["script_path"]) %>" placeholder="<%= h(@sample_file_script) %>…">
-            <a class="btn btn-secondary" href="/scripts/new">+ Yeni Betik</a>
+            <a class="btn btn-secondary" href="/scripts/new"><%= h(t("ui.scripts.new_btn")) %></a>
           </div>
           <div class="helper-bar">
-            <label for="saved-script-picker" class="inline-picker-label">Kütüphaneden seç:</label>
+            <label for="saved-script-picker" class="inline-picker-label"><%= h(t("ui.jobs.pick_from_lib")) %></label>
             <select id="saved-script-picker" onchange="pickSavedScript()">
-              <option value="">Kayıtlı betik veya örnek seçin…</option>
-              <option value="<%= h(@sample_file_script) %>">Örnek: examples/sample_file_audit.sh</option>
+              <option value=""><%= h(t("ui.jobs.pick_script_option")) %></option>
+              <option value="<%= h(@sample_file_script) %>">examples/sample_file_audit.sh</option>
               <% @saved_scripts.each do |sc| %>
                 <option value="<%= h(sc["path"]) %>" data-edit="/scripts/<%= h(sc["name"]) %>/edit" <%= @job["script_path"] == sc["path"] ? "selected" : "" %>>
-                  data/scripts/<%= h(sc["filename"]) %>
+                  scripts/<%= h(sc["filename"]) %>
                 </option>
               <% end %>
             </select>
-            <a id="edit-selected-script" class="btn btn-secondary btn-sm" href="/scripts" style="display:none;">Seçili Betiği Düzenle</a>
+            <a id="edit-selected-script" class="btn btn-secondary btn-sm" href="/scripts" style="display:none;"><%= h(t("ui.jobs.edit_selected_script")) %></a>
           </div>
         </div>
       </div>
     </fieldset>
 
     <div class="form-actions">
-      <button type="submit" class="btn btn-primary"><%= @creating ? "İşi Oluştur" : "Değişiklikleri Kaydet" %></button>
-      <a class="btn btn-ghost" href="/">İptal</a>
+      <button type="submit" class="btn btn-primary"><%= @creating ? h(t("ui.jobs.create_btn")) : h(t("ui.jobs.update_btn")) %></button>
+      <a class="btn btn-ghost" href="/"><%= h(t("ui.common.cancel")) %></a>
     </div>
   </form>
 </section>
 
 <script>
   var IS_CREATING = <%= @creating ? "true" : "false" %>;
+  var IS_TR = <%= current_locale == "tr" ? "true" : "false" %>;
   var AGENT_PROFILES = <%= JSON.generate(@agents.each_with_object({}) { |a, h| h[a["id"]] = a }).gsub("</", "<\\/") %>;
-
   var PROMPT_PRESETS = <%= JSON.generate(@saved_prompts.each_with_object({}) { |p, h| h[p["id"]] = p["content"] }).gsub("</", "<\\/") %>;
+
+  var I18N = {
+    installedPrefix: IS_TR ? "Kurulu: " : "Installed: ",
+    notInPath: IS_TR ? "PATH içinde bulunamadı. Kuruluysa tam yolunu sağdaki alana yazın." : "Not found in PATH. Enter full path on the right if installed.",
+    enterDir: IS_TR ? "Lütfen bir dizin yolu girin." : "Please enter a directory path.",
+    checkingRepo: IS_TR ? "Depo kontrol ediliyor…" : "Checking repository…",
+    dirMissing: IS_TR ? "Dizin bulunamadı: " : "Directory not found: ",
+    notGitRepo: IS_TR ? "Dizin mevcut ancak Git deposu değil." : "Directory exists but is not a Git repository.",
+    repoOk: IS_TR ? "Git deposu doğrulandı" : "Git repository verified",
+    branch: IS_TR ? "dal" : "branch",
+    tree: IS_TR ? "çalışma ağacı" : "working tree",
+    dirty: IS_TR ? "kirli" : "dirty",
+    clean: IS_TR ? "temiz" : "clean",
+    repoReqFail: IS_TR ? "Depo doğrulama isteği başarısız oldu." : "Repository verification request failed.",
+    checkingSyntax: <%= JSON.generate(t("ui.scripts.checking_syntax")) %>,
+    syntaxOk: <%= JSON.generate(t("ui.scripts.syntax_ok")) %>,
+    syntaxErr: <%= JSON.generate(t("ui.scripts.syntax_err")) %>,
+    syntaxFail: <%= JSON.generate(t("ui.scripts.syntax_req_failed")) %>
+  };
 
   function slugifyTurkish(text) {
     var map = { "ç": "c", "ğ": "g", "ı": "i", "İ": "i", "ö": "o", "ş": "s", "ü": "u", "Ç": "c", "Ğ": "g", "Ö": "o", "Ş": "s", "Ü": "u" };
@@ -251,9 +270,7 @@
       userEditedId = idInput.value.trim().length > 0;
     });
     nameInput.addEventListener("input", function() {
-      if (!userEditedId) {
-        idInput.value = slugifyTurkish(nameInput.value);
-      }
+      if (!userEditedId) idInput.value = slugifyTurkish(nameInput.value);
     });
   })();
 
@@ -313,10 +330,10 @@
       statusEl.textContent = prof.description;
     } else if (prof.installed) {
       statusEl.className = "helper-status text-ok";
-      statusEl.textContent = "Kurulu: " + prof.resolved_path;
+      statusEl.textContent = I18N.installedPrefix + prof.resolved_path;
     } else {
       statusEl.className = "helper-status text-warn";
-      statusEl.textContent = "PATH içinde bulunamadı. Kuruluysa tam yolunu sağdaki alana yazın.";
+      statusEl.textContent = I18N.notInPath;
     }
     updateCommandPreview();
   }
@@ -394,30 +411,30 @@
     var el = document.getElementById("repo-status");
     if (!path) {
       el.className = "helper-status text-err";
-      el.textContent = "Lütfen bir dizin yolu girin.";
+      el.textContent = I18N.enterDir;
       return;
     }
     el.className = "helper-status subtle";
-    el.textContent = "Depo kontrol ediliyor…";
+    el.textContent = I18N.checkingRepo;
     fetch("/api/repo-inspect?path=" + encodeURIComponent(path))
       .then(function(r) { return r.json(); })
       .then(function(data) {
         if (!data.exists) {
           el.className = "helper-status text-err";
-          el.textContent = "Dizin bulunamadı: " + data.path;
+          el.textContent = I18N.dirMissing + data.path;
         } else if (!data.is_git_repo) {
           el.className = "helper-status text-warn";
-          el.textContent = "Dizin mevcut ancak Git deposu değil.";
+          el.textContent = I18N.notGitRepo;
         } else {
-          var tree = data.dirty_tree ? "kirli" : "temiz";
+          var tree = data.dirty_tree ? I18N.dirty : I18N.clean;
           var hash = (data.commit && data.commit.hash) ? data.commit.hash : "—";
           el.className = "helper-status text-ok";
-          el.textContent = "Git deposu doğrulandı — dal: " + (data.branch || "—") + ", commit: " + hash + ", çalışma ağacı: " + tree;
+          el.textContent = I18N.repoOk + " — " + I18N.branch + ": " + (data.branch || "—") + ", commit: " + hash + ", " + I18N.tree + ": " + tree;
         }
       })
       .catch(function() {
         el.className = "helper-status text-err";
-        el.textContent = "Depo doğrulama isteği başarısız oldu. Sunucu bağlantısını kontrol edin.";
+        el.textContent = I18N.repoReqFail;
       });
   }
 
@@ -449,7 +466,7 @@
     var content = document.getElementById("inline_script").value;
     var el = document.getElementById("inline-syntax-status");
     el.className = "helper-status subtle";
-    el.textContent = "Sözdizimi kontrol ediliyor…";
+    el.textContent = I18N.checkingSyntax;
     var body = new URLSearchParams();
     body.set("content", content);
     fetch("/api/script-check", { method: "POST", body: body })
@@ -457,15 +474,15 @@
       .then(function(data) {
         if (data.ok) {
           el.className = "helper-status text-ok";
-          el.textContent = "Sözdizimi geçerli (bash -n OK).";
+          el.textContent = I18N.syntaxOk;
         } else {
           el.className = "helper-status text-err";
-          el.textContent = "Sözdizimi hatası: " + (data.error || "bilinmeyen hata");
+          el.textContent = I18N.syntaxErr + (data.error || "unknown error");
         }
       })
       .catch(function() {
         el.className = "helper-status text-err";
-        el.textContent = "Kontrol isteği başarısız oldu.";
+        el.textContent = I18N.syntaxFail;
       });
   }
 

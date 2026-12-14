@@ -1,18 +1,18 @@
 <div class="page-header">
   <div>
-    <h1>Kullanıcı Crontab Yönetimi</h1>
-    <p class="page-subtitle">Yalnızca mevcut kullanıcının crontab’ını (<code translate="no">crontab -l</code> / <code translate="no">crontab -</code>) yönetir; sistem dosyalarına dokunmaz.</p>
+    <h1><%= h(t("ui.cron.heading")) %></h1>
+    <p class="page-subtitle"><%= h(t("ui.cron.subtitle", backend: cron_manager.backend)) %></p>
   </div>
   <div class="actions">
     <span class="badge <%= @cron_installed ? "badge-ok" : "badge-neutral" %>">
-      <%= @cron_installed ? "AGY Bloğu Kurulu" : "Henüz Kurulmadı" %>
+      <%= @cron_installed ? h(t("ui.cron.installed_badge")) : h(t("ui.cron.not_installed_badge")) %>
     </span>
-    <form action="/cron/install" method="post" class="inline-form" data-submitting-label="Güncelleniyor…" onsubmit="return confirm('Önerilen AGY-AUDIT-MANAGER bloğu mevcut kullanıcının crontab’ına eklensin/güncellensin mi?');">
-      <button type="submit" class="btn btn-primary"><%= @cron_installed ? "Crontab’ı Güncelle" : "Crontab’a Kur" %></button>
+    <form action="/cron/install" method="post" class="inline-form" onsubmit="return confirm('<%= h(t("ui.cron.confirm_install")) %>');">
+      <button type="submit" class="btn btn-primary"><%= h(t("ui.cron.install_btn")) %></button>
     </form>
     <% if @cron_installed %>
-      <form action="/cron/remove" method="post" class="inline-form" data-submitting-label="Kaldırılıyor…" onsubmit="return confirm('AGY-AUDIT-MANAGER bloğu kullanıcı crontab’ından kaldırılsın mı?');">
-        <button type="submit" class="btn btn-danger-ghost">Bloğu Kaldır</button>
+      <form action="/cron/remove" method="post" class="inline-form" onsubmit="return confirm('<%= h(t("ui.cron.confirm_remove")) %>');">
+        <button type="submit" class="btn btn-danger-ghost"><%= h(t("ui.cron.remove_btn")) %></button>
       </form>
     <% end %>
   </div>
@@ -21,31 +21,31 @@
 <% if @notice %>
   <div class="alert alert-success" role="status" aria-live="polite">
     <span><%= h(@notice) %></span>
-    <button type="button" class="alert-close" data-dismiss-alert aria-label="Bildirimi kapat">&times;</button>
+    <button type="button" class="alert-close" data-dismiss-alert aria-label="<%= h(t("ui.common.close")) %>">&times;</button>
   </div>
 <% end %>
 <% if @error %>
   <div class="alert alert-error" role="alert" aria-live="assertive">
     <span><%= h(@error) %></span>
-    <button type="button" class="alert-close" data-dismiss-alert aria-label="Hata bildirimini kapat">&times;</button>
+    <button type="button" class="alert-close" data-dismiss-alert aria-label="<%= h(t("ui.common.close")) %>">&times;</button>
   </div>
 <% end %>
 
 <section class="panel" aria-labelledby="cron-preview-heading">
   <div class="panel-header">
     <div>
-      <h2 id="cron-preview-heading">Önerilen Crontab Bloğu</h2>
-      <small class="panel-subtitle">Aktif işlerinizin <code translate="no">cron_expr</code> değerlerinden otomatik üretilir; kopyalamaya hazırdır.</small>
+      <h2 id="cron-preview-heading"><%= h(t("ui.cron.preview_heading")) %></h2>
+      <small class="panel-subtitle"><%= h(t("ui.cron.preview_subtitle")) %></small>
     </div>
     <% if @preview[:ok] %>
-      <button type="button" class="btn btn-secondary btn-sm" data-copy-target="#cron-preview-code">Bloğu Kopyala</button>
+      <button type="button" class="btn btn-secondary btn-sm" data-copy-target="#cron-preview-code"><%= h(t("ui.cron.copy_block")) %></button>
     <% end %>
   </div>
 
   <% if @preview[:ok] %>
     <%
       raw_preview = @preview[:stdout].to_s
-      block_match = raw_preview[/# BEGIN AGY-AUDIT-MANAGER.*?# END AGY-AUDIT-MANAGER[^\n]*/m]
+      block_match = raw_preview[/# BEGIN KLIM MANAGED BLOCK.*?# END KLIM MANAGED BLOCK[^\n]*/m]
       display_preview = (block_match || raw_preview).strip
     %>
     <pre id="cron-preview-code" class="code-block code-block-scroll" translate="no"><%= h(display_preview) %></pre>
@@ -57,11 +57,11 @@
 <section class="panel" aria-labelledby="cron-current-heading">
   <div class="panel-header">
     <div>
-      <h2 id="cron-current-heading">Mevcut Kullanıcı Crontab’ı</h2>
-      <small class="panel-subtitle"><code translate="no">crontab -l</code> komutuyla okunan etkin görevler.</small>
+      <h2 id="cron-current-heading"><%= h(t("ui.cron.current_heading")) %></h2>
+      <small class="panel-subtitle"><%= h(t("ui.cron.current_subtitle", backend: cron_manager.backend)) %></small>
     </div>
     <% if @current[:ok] && !@current[:content].strip.empty? %>
-      <button type="button" class="btn btn-secondary btn-sm" data-copy-target="#cron-current-code">Kopyala</button>
+      <button type="button" class="btn btn-secondary btn-sm" data-copy-target="#cron-current-code"><%= h(t("ui.common.copy")) %></button>
     <% end %>
   </div>
 
@@ -69,8 +69,8 @@
     <pre id="cron-current-code" class="code-block code-block-scroll" translate="no"><%= h(@current[:content].strip) %></pre>
   <% else %>
     <div class="empty-state">
-      <p class="empty-title">Mevcut kullanıcıda tanımlı crontab yok</p>
-      <p class="muted">Yukarıdaki “Crontab’a Kur” butonuyla yalnızca kendi kullanıcınız için zamanlama bloğunu ekleyebilirsiniz.<% unless @current[:error].to_s.empty? %> (<%= h(@current[:error]) %>)<% end %></p>
+      <p class="empty-title"><%= h(t("ui.cron.empty_title")) %></p>
+      <p class="muted"><%= h(t("ui.cron.empty_desc")) %><% unless @current[:error].to_s.empty? %> (<%= h(@current[:error]) %>)<% end %></p>
     </div>
   <% end %>
 </section>

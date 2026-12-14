@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.2.0] - 2026-12-14
+
+### Added
+- Dependency-free i18n (`AuditManager::I18n` with `locales/en.yml` and `locales/tr.yml`) using English (`en`) as canonical default and Turkish (`tr`) as secondary locale.
+- Web UI language switcher (`EN / TR`) in the topbar backed by `GET /lang/:locale`, `klim_lang` cookie, `?lang=` query parameter, `KLIM_LANG` env var, and `Accept-Language` fallback.
+- Global CLI `--lang <en|tr>` flag and `KLIM_LANG` support while keeping all CLI commands, subcommands, and flags canonical English.
+- Locale-aware first-run seed defaults for `Config#bootstrap!` and `PromptStore#bootstrap!` (English by default, Turkish when `tr` is selected).
+- Bilingual documentation structure: canonical English `README.md` and `docs/*.md` paired with Turkish `README.tr.md` and `docs/*.tr.md` with cross-language links.
+
+### Changed
+- Localized all Web UI views, forms, tables, empty states, inline JavaScript status messages, page titles, and flash notices across Dashboard, Jobs, Prompts, Scripts, Schedule, Logs, and Reports.
+- Removed stale single-agent (`AGY`-only) application branding references from docs, templates, CSS keyframes, and `bin/setup_cron.sh`.
+
 ## [0.1.1] - 2026-12-14
 
 ### Added

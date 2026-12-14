@@ -1,53 +1,35 @@
-# Yapılandırma referansı
+# Configuration Reference
 
-Bu belge, AGY Çoklu Repo Denetim Yöneticisi'nin okuduğu tüm ortam değişkenlerini, betiklere aktarılan değişkenleri ve `data/` dizin düzenini listeler.
+English | [Türkçe](config-reference.tr.md)
 
-## Uygulama ortam değişkenleri
+## Environment Variables
 
-`lib/audit_manager.rb` açılışta `dotenv/load` yükler; proje kökündeki `.env` dosyası otomatik okunur. Başlangıç şablonu [.env.example](../.env.example) dosyasındadır.
+`lib/audit_manager.rb` loads `.env` via `dotenv/load` when present.
 
-| Değişken | Varsayılan | Kaynak | Kullanım |
-|---|---|---|---|
-| `KLIM_DATA_DIR` (veya `AUDIT_DATA_DIR`) | Linux: `$XDG_DATA_HOME/klim` (`~/.local/share/klim`), macOS: `~/Library/Application Support/klim`, Windows: `%LOCALAPPDATA%\klim` | `lib/audit_manager/platform.rb`, `lib/audit_manager/config.rb` | Tüm çalışma verisinin (`jobs.json`, `prompts.json`, `scripts/`, `reports/`, `locks/`, `logs/`, `history.jsonl`) saklandığı kullanıcı veri dizini. |
-| `AUDIT_UI_HOST` | `127.0.0.1` | `bin/ui.rb` | Dashboard Puma sunucusunun dinleyeceği arayüz adresi. |
-| `AUDIT_UI_PORT` | `4567` | `bin/ui.rb` | Dashboard Puma sunucusunun dinleyeceği port (tam sayı). |
-| `AUDIT_DEFAULT_AGY_BIN` | `agy` | `lib/audit_manager/config.rb` | Yeni işlerde veya boş `agy_bin` alanında kullanılan varsayılan AGY CLI yolu. |
-| `AUDIT_DRY_RUN` | `0` | `examples/sample_file_audit.sh` | `1` olduğunda örnek file betiği `agy` çağırmadan hızlı bir özet Markdown raporu üretir. |
-
-## Runner tarafından betiklere aktarılan değişkenler
-
-`Runner#run_script`, her `inline` veya `file` betiğini aşağıdaki ortam değişkenleriyle `repo_dir` dizininde çalıştırır (`lib/audit_manager/runner.rb`):
-
-| Değişken | Kaynak alan | Açıklama |
+| Variable | Default | Purpose |
 |---|---|---|
-| `AUDIT_JOB_ID` | `job["id"]` | Çalıştırılan işin benzersiz kimliği. |
-| `AUDIT_JOB_NAME` | `job["name"]` | İşin okunabilir adı. |
-| `AUDIT_REPO_DIR` | `job["repo_dir"]` | Hedef yerel depo dizininin mutlak yolu. |
-| `AUDIT_AGY_BIN` | `job["agy_bin"]` veya `AUDIT_DEFAULT_AGY_BIN` | Kullanılacak AGY CLI yolu veya adı. |
-| `AUDIT_PROMPT` | `job["audit_prompt"]` | İş için tanımlı denetim prompt metni. |
+| `KLIM_DATA_DIR` (alias: `AUDIT_DATA_DIR`) | Linux: `$XDG_DATA_HOME/klim` (`~/.local/share/klim`), macOS: `~/Library/Application Support/klim`, Windows: `%LOCALAPPDATA%\klim` | Root directory for all runtime state. |
+| `KLIM_LANG` | `en` | Default locale (`en` or `tr`) for CLI seeds and Web UI fallback. |
+| `KLIM_UI_HOST` (alias: `AUDIT_UI_HOST`) | `127.0.0.1` | Bind host for `klim ui`. |
+| `KLIM_UI_PORT` (alias: `AUDIT_UI_PORT`) | `4567` | Listen port for `klim ui`. |
+| `AUDIT_DEFAULT_AGENT_TYPE` | `agy` | Default headless agent provider for new jobs. |
+| `AUDIT_DEFAULT_AGENT_BIN` (alias: `AUDIT_DEFAULT_AGY_BIN`) | Provider default | Default agent CLI binary or path. |
+| `AUDIT_DRY_RUN` | `0` | When `1`, generates a safe dry-run report without invoking external AI CLIs. |
 
-## Sabit varsayılanlar
+## Script Environment Variables
 
-Source: `lib/audit_manager/config.rb`
+When running `inline` or `file` scripts, `Runner` passes: `AUDIT_JOB_ID`, `AUDIT_JOB_NAME`, `AUDIT_REPO_DIR`, `AUDIT_AGENT_TYPE`, `AUDIT_AGENT_BIN`, `AUDIT_AGENT_MODEL`, `AUDIT_AGENT_ARGS`, `AUDIT_AGY_BIN`, and `AUDIT_PROMPT`.
 
-| Sabit | Değer | Açıklama |
-|---|---|---|
-| `DEFAULT_TIMEOUT_SEC` | `300` | Yeni iş formunda varsayılan zaman aşımı (saniye). |
-| `DEFAULT_CRON_EXPR` | `0 2 * * *` | Boş bırakılan `cron_expr` alanının varsayılan zamanlaması. |
+## Data Directory Layout
 
-## `data/` dizin düzeni
-
-Tüm dosya yolları `AuditManager::Config` tarafından tek yerden tanımlanır ve ilk çalıştırmada oluşturulur:
-
-| Yol | Tür | İçerik |
-|---|---|---|
-| `data/jobs.json` | JSON dizisi | Kayıtlı tüm denetim işleri ([Job şeması](api-and-data-contracts.md#job)). |
-| `data/scripts/<job_id>.sh` | Çalıştırılabilir Bash (`0755`) | `source_type: "inline"` işlerin saklanan betikleri. |
-| `data/reports/audit-<job_id>-YYYYMMDD-HHMMSS.md` | Markdown | Tarihli denetim raporu. |
-| `data/reports/audit-<job_id>-YYYYMMDD-HHMMSS.err.log` | Düz metin | Betik `stderr` çıktısı (yalnızca boş değilse oluşturulur). |
-| `data/reports/latest-<job_id>.md` | Symlink | İlgili işin en son üretilen `.md` raporuna işaret eden bağlantı. |
-| `data/locks/<job_id>.lock` | Lock dosyası | İş bazlı `flock` (`LOCK_EX \| LOCK_NB`) çakışma kilidi. |
-| `data/locks/_jobs_store.lock` | Lock dosyası | `data/jobs.json` yazımlarını seri hale getiren kilit. |
-| `data/logs/ui-spawn.log` | Log dosyası | UI üzerinden `Process.spawn` ile tetiklenen koşumların stdout/stderr kaydı. |
-| `data/logs/cron.log` | Log dosyası | `bin/setup_cron.sh` tarafından kurulan cron satırlarının çıktı kaydı. |
-| `data/history.jsonl` | JSON Lines | Her koşum için tek satır [HistoryRecord](api-and-data-contracts.md#historyrecord). |
+| Path | Contents |
+|---|---|
+| `<data_dir>/jobs.json` | Configured job definitions |
+| `<data_dir>/prompts.json` | Reusable prompt library |
+| `<data_dir>/scripts/*.sh` | Saved `inline` / library scripts |
+| `<data_dir>/reports/audit-<id>-YYYYMMDD-HHMMSS.md` | Timestamped Markdown reports |
+| `<data_dir>/reports/audit-<id>-YYYYMMDD-HHMMSS.err.log` | Captured `stderr` (written only when non-empty) |
+| `<data_dir>/reports/latest-<id>.md` | Symlink (or copy fallback on Windows) to latest report |
+| `<data_dir>/locks/<id>.lock` | Per-job non-blocking `flock` lock file |
+| `<data_dir>/logs/ui-spawn.log`, `cron.log` | Background UI and scheduled execution logs |
+| `<data_dir>/history.jsonl` | Append-only run history log |

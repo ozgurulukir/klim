@@ -3,6 +3,7 @@
 require "dotenv/load"
 require_relative "audit_manager/version"
 require_relative "audit_manager/platform"
+require_relative "audit_manager/i18n"
 require_relative "audit_manager/config"
 require_relative "audit_manager/agent_registry"
 require_relative "audit_manager/git_inspector"

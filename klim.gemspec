@@ -21,6 +21,7 @@ Gem::Specification.new do |spec|
 
   spec.files = Dir.glob([
     "lib/**/*.rb",
+    "locales/**/*.yml",
     "exe/klim",
     "bin/klim",
     "bin/runner.rb",
@@ -32,6 +33,7 @@ Gem::Specification.new do |spec|
     "examples/**/*",
     "docs/**/*.md",
     "README.md",
+    "README.tr.md",
     "CHANGELOG.md",
     "LICENSE"
   ]).select { |f| File.file?(f) }

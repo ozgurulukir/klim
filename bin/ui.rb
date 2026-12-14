@@ -22,6 +22,14 @@ module AuditManager
         Rack::Utils.escape_html(text.to_s)
       end
 
+      def current_locale
+        AuditManager::I18n.locale
+      end
+
+      def t(key, **vars)
+        AuditManager::I18n.t(key, locale: current_locale, **vars)
+      end
+
       def config
         @config ||= AuditManager::Config.new
       end
@@ -61,22 +69,15 @@ module AuditManager
       end
 
       def status_label(status)
-        case status.to_s
-        when "ok" then "Başarılı"
-        when "error" then "Hata"
-        when "timeout" then "Zaman Aşımı"
-        when "skipped_locked" then "Kilitli"
-        else status.to_s
-        end
+        key = "status.#{status}"
+        translated = t(key)
+        translated == key ? status.to_s : translated
       end
 
       def source_type_label(source_type)
-        case source_type.to_s
-        when "prompt" then "standart"
-        when "inline" then "özel betik"
-        when "file" then "dosya"
-        else source_type.to_s
-        end
+        key = "source_type.#{source_type}"
+        translated = t(key)
+        translated == key ? source_type.to_s : translated
       end
 
       def nav_active?(prefix)
@@ -87,7 +88,7 @@ module AuditManager
       end
 
       def page_title
-        base = "Klim · Çoklu Repo İşleri"
+        base = "Klim · #{t("brand.subtitle")}"
         @page_title ? "#{@page_title} · #{base}" : base
       end
 
@@ -170,7 +171,37 @@ module AuditManager
     end
 
     before do
+      requested = AuditManager::I18n.normalize_locale(params["lang"])
+      if requested
+        response.set_cookie("klim_lang", value: requested, path: "/", same_site: :lax)
+      end
+      resolved = requested ||
+                 AuditManager::I18n.normalize_locale(request.cookies["klim_lang"]) ||
+                 AuditManager::I18n.normalize_locale(ENV["KLIM_LANG"]) ||
+                 AuditManager::I18n.detect_from_accept_language(request.env["HTTP_ACCEPT_LANGUAGE"]) ||
+                 AuditManager::I18n::DEFAULT_LOCALE
+      AuditManager::I18n.locale = resolved
       config.bootstrap!
+    end
+
+    after do
+      AuditManager::I18n.locale = nil
+    end
+
+    get "/lang/:locale" do
+      loc = AuditManager::I18n.normalize_locale(params["locale"]) || AuditManager::I18n::DEFAULT_LOCALE
+      response.set_cookie("klim_lang", value: loc, path: "/", same_site: :lax)
+      ref = request.referer.to_s
+      target =
+        if !ref.empty?
+          uri = URI.parse(ref)
+          uri.path.to_s.start_with?("/") ? (uri.query ? "#{uri.path}?#{uri.query}" : uri.path) : "/"
+        else
+          "/"
+        end
+      redirect target
+    rescue URI::InvalidURIError
+      redirect "/"
     end
 
     get "/" do
@@ -212,7 +243,7 @@ module AuditManager
     end
 
     get "/jobs/new" do
-      @page_title = "Yeni İş"
+      @page_title = t("ui.jobs.new_title")
       @creating = true
       load_job_form_helpers
       selected_prompt = params["prompt_id"].to_s.strip.empty? ? nil : prompt_store.find(params["prompt_id"].to_s.strip)
@@ -241,9 +272,9 @@ module AuditManager
     post "/jobs" do
       begin
         job = job_store.save(params, inline_script: params["inline_script"], creating: true)
-        redirect "/?notice=#{URI.encode_www_form_component("İş oluşturuldu: #{job["name"]}")}"
+        redirect "/?notice=#{URI.encode_www_form_component(t("ui.jobs.notice_created", name: job["name"]))}"
       rescue AuditManager::ValidationError => e
-        @page_title = "Yeni İş"
+        @page_title = t("ui.jobs.new_title")
         @creating = true
         load_job_form_helpers
         @job = params
@@ -257,20 +288,20 @@ module AuditManager
     post "/jobs/run-all" do
       enabled_count = job_store.enabled_jobs.size
       if enabled_count.zero?
-        redirect "/?error=#{URI.encode_www_form_component("Çalıştırılacak aktif iş bulunamadı. Önce bir işi aktif hale getirin.")}"
+        redirect "/?error=#{URI.encode_www_form_component(t("ui.jobs.error_no_enabled"))}"
       end
 
       dry_run = params["dry_run"] == "1"
       pid = spawn_runner(dry_run: dry_run)
       mode = dry_run ? " (dry-run)" : ""
-      redirect "/?notice=#{URI.encode_www_form_component("Tüm aktif işler (#{enabled_count}) arka planda başlatıldı#{mode} (PID #{pid}).")}"
+      redirect "/?notice=#{URI.encode_www_form_component("#{t("ui.jobs.notice_started_all")} (#{enabled_count}#{mode}, PID #{pid})")}"
     end
 
     get "/jobs/:id/edit" do
       @job = job_store.find(params["id"])
       halt 404, "İş bulunamadı." unless @job
 
-      @page_title = "Düzenle: #{@job["name"]}"
+      @page_title = t("ui.jobs.edit_title", name: @job["name"])
       @creating = false
       load_job_form_helpers
       @inline_script =
@@ -290,9 +321,9 @@ module AuditManager
       begin
         merged = params.merge("id" => existing["id"])
         job = job_store.save(merged, inline_script: params["inline_script"], creating: false)
-        redirect "/?notice=#{URI.encode_www_form_component("İş güncellendi: #{job["name"]}")}"
+        redirect "/?notice=#{URI.encode_www_form_component(t("ui.jobs.notice_updated", name: job["name"]))}"
       rescue AuditManager::ValidationError => e
-        @page_title = "Düzenle: #{existing["name"]}"
+        @page_title = t("ui.jobs.edit_title", name: existing["name"])
         @creating = false
         load_job_form_helpers
         @job = params.merge("id" => existing["id"])
@@ -307,15 +338,15 @@ module AuditManager
       job = job_store.toggle_enabled!(params["id"])
       halt 404, "İş bulunamadı." unless job
 
-      state = job["enabled"] ? "aktif" : "pasif"
-      redirect "/?notice=#{URI.encode_www_form_component("#{job["name"]} #{state} yapıldı.")}"
+      state = job["enabled"] ? t("status.enabled") : t("status.paused")
+      redirect "/?notice=#{URI.encode_www_form_component(t("ui.jobs.notice_toggled", name: job["name"], state: state))}"
     end
 
     post "/jobs/:id/delete" do
       deleted = job_store.delete(params["id"])
       halt 404, "İş bulunamadı." unless deleted
 
-      redirect "/?notice=#{URI.encode_www_form_component("İş silindi: #{params["id"]}")}"
+      redirect "/?notice=#{URI.encode_www_form_component(t("ui.jobs.notice_deleted", id: params["id"]))}"
     end
 
     post "/jobs/:id/run" do
@@ -326,7 +357,7 @@ module AuditManager
       pid = spawn_runner(job["id"], dry_run: dry_run)
       mode = dry_run ? " [dry-run]" : ""
 
-      redirect "/?notice=#{URI.encode_www_form_component("Arka planda başlatıldı: #{job["name"]}#{mode} (PID #{pid}).")}"
+      redirect "/?notice=#{URI.encode_www_form_component("#{t("ui.jobs.notice_started", name: job["name"])}#{mode} (PID #{pid})")}"
     end
 
     get "/reports" do
@@ -352,7 +383,7 @@ module AuditManager
     end
 
     get "/cron" do
-      @page_title = "Zamanlama (#{cron_manager.backend})"
+      @page_title = t("ui.cron.title", backend: cron_manager.backend)
       @preview = cron_manager.preview
       @current = cron_manager.current_user_crontab
       @cron_installed = @current[:ok] && (
@@ -369,7 +400,7 @@ module AuditManager
     post "/cron/install" do
       res = cron_manager.install!
       if res[:ok]
-        redirect "/cron?notice=#{URI.encode_www_form_component("Kullanıcı zamanlayıcısı (#{cron_manager.backend}) güncellendi.")}"
+        redirect "/cron?notice=#{URI.encode_www_form_component(t("ui.cron.notice_installed", backend: cron_manager.backend))}"
       else
         msg = res[:stderr].to_s.strip
         msg = "Zamanlayıcı güncellenemedi (çıkış kodu #{res[:exit_code]})." if msg.empty?
@@ -380,7 +411,7 @@ module AuditManager
     post "/cron/remove" do
       res = cron_manager.remove!
       if res[:ok]
-        redirect "/cron?notice=#{URI.encode_www_form_component("Klim görevleri zamanlayıcıdan kaldırıldı.")}"
+        redirect "/cron?notice=#{URI.encode_www_form_component(t("ui.cron.notice_removed"))}"
       else
         msg = res[:stderr].to_s.strip
         msg = "Klim görevleri kaldırılamadı (çıkış kodu #{res[:exit_code]})." if msg.empty?
@@ -389,7 +420,7 @@ module AuditManager
     end
 
     get "/logs" do
-      @page_title = "Loglar"
+      @page_title = t("ui.logs.title")
       @ui_log = inspector.read_log("ui-spawn")
       @cron_log = inspector.read_log("cron")
       @notice = params["notice"]
@@ -400,11 +431,11 @@ module AuditManager
     post "/logs/:key/clear" do
       halt 404, "Log bulunamadı." unless inspector.clear_log!(params["key"])
 
-      redirect "/logs?notice=#{URI.encode_www_form_component("Log temizlendi: #{params["key"]}")}"
+      redirect "/logs?notice=#{URI.encode_www_form_component(t("ui.logs.notice_cleared", key: params["key"]))}"
     end
 
     get "/prompts" do
-      @page_title = "Promptlar"
+      @page_title = t("ui.prompts.title")
       @prompts = prompt_store.all
       @notice = params["notice"]
       @error = params["error"]
@@ -412,7 +443,7 @@ module AuditManager
     end
 
     get "/prompts/new" do
-      @page_title = "Yeni Prompt"
+      @page_title = t("ui.prompts.new_title")
       @creating = true
       @prompt = { "id" => "", "title" => "", "description" => "", "content" => "" }
       @error = nil
@@ -422,9 +453,9 @@ module AuditManager
     post "/prompts" do
       begin
         saved = prompt_store.save(params, creating: true)
-        redirect "/prompts?notice=#{URI.encode_www_form_component("Prompt oluşturuldu: #{saved["title"]}")}"
+        redirect "/prompts?notice=#{URI.encode_www_form_component(t("ui.prompts.notice_created", title: saved["title"]))}"
       rescue AuditManager::ValidationError => e
-        @page_title = "Yeni Prompt"
+        @page_title = t("ui.prompts.new_title")
         @creating = true
         @prompt = {
           "id" => params["id"].to_s,
@@ -442,7 +473,7 @@ module AuditManager
       @prompt = prompt_store.find(params["id"])
       halt 404, "Prompt bulunamadı." unless @prompt
 
-      @page_title = "Prompt Düzenle: #{@prompt["title"]}"
+      @page_title = t("ui.prompts.edit_title", title: @prompt["title"])
       @creating = false
       @error = nil
       erb :prompt_form
@@ -455,9 +486,9 @@ module AuditManager
       begin
         merged = params.merge("id" => existing["id"])
         saved = prompt_store.save(merged, creating: false)
-        redirect "/prompts?notice=#{URI.encode_www_form_component("Prompt güncellendi: #{saved["title"]}")}"
+        redirect "/prompts?notice=#{URI.encode_www_form_component(t("ui.prompts.notice_updated", title: saved["title"]))}"
       rescue AuditManager::ValidationError => e
-        @page_title = "Prompt Düzenle: #{existing["title"]}"
+        @page_title = t("ui.prompts.edit_title", title: existing["title"])
         @creating = false
         @prompt = {
           "id" => existing["id"],
@@ -479,7 +510,7 @@ module AuditManager
       end
       halt 404, "Prompt bulunamadı." unless deleted
 
-      redirect "/prompts?notice=#{URI.encode_www_form_component("Prompt silindi: #{params["id"]}")}"
+      redirect "/prompts?notice=#{URI.encode_www_form_component(t("ui.prompts.notice_deleted", id: params["id"]))}"
     end
 
     get "/api/prompts" do
@@ -488,7 +519,7 @@ module AuditManager
     end
 
     get "/scripts" do
-      @page_title = "Betikler"
+      @page_title = t("ui.scripts.title")
       @scripts = script_store.all
       @jobs = job_store.all
       @notice = params["notice"]
@@ -497,7 +528,7 @@ module AuditManager
     end
 
     get "/scripts/new" do
-      @page_title = "Yeni Betik"
+      @page_title = t("ui.scripts.new_title")
       @creating = true
       @templates = script_store.templates
       @script = { "name" => "", "content" => @templates["agy_readonly"] }
@@ -508,9 +539,9 @@ module AuditManager
     post "/scripts" do
       begin
         saved = script_store.save(params["name"].to_s.strip, params["content"], creating: true)
-        redirect "/scripts?notice=#{URI.encode_www_form_component("Betik oluşturuldu: #{saved["filename"]}")}"
+        redirect "/scripts?notice=#{URI.encode_www_form_component(t("ui.scripts.notice_created", name: saved["filename"]))}"
       rescue AuditManager::ValidationError => e
-        @page_title = "Yeni Betik"
+        @page_title = t("ui.scripts.new_title")
         @creating = true
         @templates = script_store.templates
         @script = { "name" => params["name"].to_s, "content" => params["content"].to_s }
@@ -528,7 +559,7 @@ module AuditManager
       end
       halt 404, "Betik bulunamadı." unless @script
 
-      @page_title = "Betik Düzenle: #{@script["name"]}.sh"
+      @page_title = t("ui.scripts.edit_title", name: "#{@script["name"]}.sh")
       @creating = false
       @templates = script_store.templates
       @error = nil
@@ -545,9 +576,9 @@ module AuditManager
 
       begin
         saved = script_store.save(existing["name"], params["content"], creating: false)
-        redirect "/scripts?notice=#{URI.encode_www_form_component("Betik güncellendi: #{saved["filename"]}")}"
+        redirect "/scripts?notice=#{URI.encode_www_form_component(t("ui.scripts.notice_updated", name: saved["filename"]))}"
       rescue AuditManager::ValidationError => e
-        @page_title = "Betik Düzenle: #{existing["name"]}.sh"
+        @page_title = t("ui.scripts.edit_title", name: "#{existing["name"]}.sh")
         @creating = false
         @templates = script_store.templates
         @script = { "name" => existing["name"], "content" => params["content"].to_s }
@@ -565,7 +596,7 @@ module AuditManager
       end
       halt 404, "Betik bulunamadı." unless deleted
 
-      redirect "/scripts?notice=#{URI.encode_www_form_component("Betik silindi: #{params["name"]}.sh")}"
+      redirect "/scripts?notice=#{URI.encode_www_form_component(t("ui.scripts.notice_deleted", name: "#{params["name"]}.sh"))}"
     end
 
     get "/api/agents" do

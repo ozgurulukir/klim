@@ -1,11 +1,11 @@
 <div class="page-header">
   <div>
-    <h1>Çoklu Repo İş Paneli</h1>
-    <p class="page-subtitle">Yerel Git depolarındaki periyodik headless agent işlerini, koşum geçmişini ve çıktıları tek ekrandan yönetin.</p>
+    <h1><%= h(t("ui.dashboard.heading")) %></h1>
+    <p class="page-subtitle"><%= h(t("ui.dashboard.subtitle")) %></p>
   </div>
   <div class="actions">
-    <form action="/jobs/run-all" method="post" class="inline-form" data-submitting-label="Başlatılıyor…">
-      <button type="submit" class="btn btn-secondary">Tüm Aktif İşleri Çalıştır</button>
+    <form action="/jobs/run-all" method="post" class="inline-form">
+      <button type="submit" class="btn btn-secondary"><%= h(t("ui.dashboard.run_all")) %></button>
     </form>
   </div>
 </div>
@@ -13,13 +13,13 @@
 <% if @notice %>
   <div class="alert alert-success" role="status" aria-live="polite">
     <span><%= h(@notice) %></span>
-    <button type="button" class="alert-close" data-dismiss-alert aria-label="Bildirimi kapat">&times;</button>
+    <button type="button" class="alert-close" data-dismiss-alert aria-label="Close">&times;</button>
   </div>
 <% end %>
 <% if @error %>
   <div class="alert alert-error" role="alert" aria-live="assertive">
     <span><%= h(@error) %></span>
-    <button type="button" class="alert-close" data-dismiss-alert aria-label="Hata bildirimini kapat">&times;</button>
+    <button type="button" class="alert-close" data-dismiss-alert aria-label="Close">&times;</button>
   </div>
 <% end %>
 
@@ -27,26 +27,26 @@
   <div id="live-poll-banner" class="live-banner" data-total-runs="<%= @summary["total"] %>" role="status" aria-live="polite">
     <div class="live-banner-text">
       <span class="pulse-dot" aria-hidden="true"></span>
-      <span><strong><%= @running_ids.size %></strong> denetim işi arka planda çalışıyor (<code translate="no"><%= h(@running_ids.join(", ")) %></code>). Tamamlandığında sayfa otomatik yenilenir.</span>
+      <span><strong><%= @running_ids.size %></strong> · <code translate="no"><%= h(@running_ids.join(", ")) %></code></span>
     </div>
     <div class="actions">
-      <button type="button" id="live-poll-toggle" class="btn btn-ghost btn-sm">Duraklat</button>
-      <a href="/" class="btn btn-secondary btn-sm">Şimdi Yenile</a>
+      <button type="button" id="live-poll-toggle" class="btn btn-ghost btn-sm"><%= h(t("ui.dashboard.pause")) %></button>
+      <a href="/" class="btn btn-secondary btn-sm">↻</a>
     </div>
   </div>
 <% end %>
 
-<section class="metrics-strip" aria-label="Denetim özeti">
+<section class="metrics-strip" aria-label="<%= h(t("ui.dashboard.title")) %>">
   <div class="metric-item">
-    <div class="metric-label">Toplam Koşum</div>
+    <div class="metric-label"><%= h(t("ui.dashboard.total_runs")) %></div>
     <div class="metric-value num"><%= @summary["total"] %></div>
   </div>
   <div class="metric-item">
-    <div class="metric-label">Başarılı</div>
+    <div class="metric-label"><%= h(t("ui.dashboard.succeeded")) %></div>
     <div class="metric-value num text-ok"><%= @summary["ok"] %></div>
   </div>
   <div class="metric-item">
-    <div class="metric-label">Hata / Zaman Aşımı / Kilitli</div>
+    <div class="metric-label"><%= h(t("ui.dashboard.errors_breakdown")) %></div>
     <div class="metric-value num">
       <span class="<%= @summary["error"].to_i > 0 ? "text-err" : "" %>"><%= @summary["error"] %></span>
       <span class="metric-sep">/</span>
@@ -56,16 +56,16 @@
     </div>
   </div>
   <div class="metric-item">
-    <div class="metric-label">Ortalama Süre</div>
-    <div class="metric-value num"><%= @summary["avg_duration_sec"] %>&nbsp;sn</div>
+    <div class="metric-label"><%= h(t("ui.dashboard.avg_duration")) %></div>
+    <div class="metric-value num"><%= @summary["avg_duration_sec"] %>&nbsp;<%= h(t("ui.common.seconds_short")) %></div>
   </div>
   <div class="metric-item">
-    <div class="metric-label">Son Koşum</div>
+    <div class="metric-label"><%= h(t("ui.dashboard.last_run")) %></div>
     <div class="metric-value metric-time">
       <% if @summary["last_run_at"] %>
         <time data-iso="<%= h(@summary["last_run_at"]) %>" title="<%= h(@summary["last_run_at"]) %>"><%= h(@summary["last_run_at"]) %></time>
       <% else %>
-        <span class="muted">Henüz yok</span>
+        <span class="muted"><%= h(t("ui.common.never")) %></span>
       <% end %>
     </div>
   </div>
@@ -74,33 +74,33 @@
 <section class="panel" aria-labelledby="jobs-heading">
   <div class="panel-header">
     <div>
-      <h2 id="jobs-heading">Repo İşleri <span class="count-pill num"><%= @jobs.size %></span></h2>
+      <h2 id="jobs-heading"><%= h(t("ui.dashboard.jobs_heading")) %> <span class="count-pill num"><%= @jobs.size %></span></h2>
     </div>
     <div class="actions">
-      <a class="btn btn-ghost btn-sm" href="/prompts">Promptlar</a>
-      <a class="btn btn-ghost btn-sm" href="/scripts">Betikler</a>
-      <a class="btn btn-secondary btn-sm" href="/cron">Crontab Ayarları</a>
+      <a class="btn btn-ghost btn-sm" href="/prompts"><%= h(t("nav.prompts")) %></a>
+      <a class="btn btn-ghost btn-sm" href="/scripts"><%= h(t("nav.scripts")) %></a>
+      <a class="btn btn-secondary btn-sm" href="/cron"><%= h(t("ui.dashboard.schedule_settings")) %></a>
     </div>
   </div>
 
   <% if @jobs.empty? %>
     <div class="empty-state">
-      <p class="empty-title">Henüz tanımlı bir iş yok</p>
-      <p class="muted">İlk yerel Git deponuzu bağlayarak headless agent işleri ve raporlar üretmeye başlayın.</p>
-      <a class="btn btn-primary" href="/jobs/new">+ İlk İşi Oluştur</a>
+      <p class="empty-title"><%= h(t("ui.dashboard.no_jobs_title")) %></p>
+      <p class="muted"><%= h(t("ui.dashboard.no_jobs_desc")) %></p>
+      <a class="btn btn-primary" href="/jobs/new"><%= h(t("nav.new_job")) %></a>
     </div>
   <% else %>
     <div class="table-wrap">
       <table>
         <thead>
           <tr>
-            <th>İş</th>
-            <th>Durum</th>
-            <th>Hedef Depo</th>
-            <th>Kaynak Betik</th>
-            <th>Zamanlama</th>
-            <th>Son Çalışma &amp; Rapor</th>
-            <th class="col-actions">İşlemler</th>
+            <th><%= h(t("ui.dashboard.col_job")) %></th>
+            <th><%= h(t("ui.dashboard.col_status")) %></th>
+            <th><%= h(t("ui.dashboard.col_repo")) %></th>
+            <th><%= h(t("ui.dashboard.col_source")) %></th>
+            <th><%= h(t("ui.dashboard.col_schedule")) %></th>
+            <th><%= h(t("ui.dashboard.col_last_run")) %></th>
+            <th class="col-actions"><%= h(t("ui.dashboard.col_actions")) %></th>
           </tr>
         </thead>
         <tbody>
@@ -116,12 +116,12 @@
               <td>
                 <div class="status-stack">
                   <form action="/jobs/<%= h(job["id"]) %>/toggle" method="post" class="inline-form">
-                    <button type="submit" class="badge-btn <%= job["enabled"] ? "badge-ok" : "badge-neutral" %>" title="Aktif/Pasif durumunu değiştir">
-                      <%= job["enabled"] ? "Aktif" : "Pasif" %>
+                    <button type="submit" class="badge-btn <%= job["enabled"] ? "badge-ok" : "badge-neutral" %>">
+                      <%= job["enabled"] ? h(t("status.enabled")) : h(t("status.paused")) %>
                     </button>
                   </form>
                   <% if running %>
-                    <span class="badge badge-running"><span class="pulse-dot-sm" aria-hidden="true"></span>Çalışıyor</span>
+                    <span class="badge badge-running"><span class="pulse-dot-sm" aria-hidden="true"></span><%= h(t("status.running")) %></span>
                   <% end %>
                 </div>
               </td>
@@ -133,15 +133,13 @@
                   <span class="badge badge-running" translate="no"><%= h(job["agent_type"] || "agy") %></span>
                   <span class="badge badge-neutral"><%= h(source_type_label(job["source_type"])) %></span>
                 </div>
-                <% if job["source_type"] == "prompt" || job["script_path"].to_s.empty? %>
-                  <div class="subtle-sm">otomatik çalıştırıcı</div>
-                <% else %>
+                <% unless job["source_type"] == "prompt" || job["script_path"].to_s.empty? %>
                   <div class="path-sub" translate="no" title="<%= h(job["script_path"]) %>"><%= h(File.basename(job["script_path"].to_s)) %></div>
                 <% end %>
               </td>
               <td class="num nowrap">
                 <code class="code-nowrap" translate="no"><%= h(job["cron_expr"]) %></code>
-                <div class="subtle-sm"><%= h(job["timeout_sec"]) %>&nbsp;sn limit</div>
+                <div class="subtle-sm"><%= h(job["timeout_sec"]) %>&nbsp;<%= h(t("ui.common.seconds_short")) %> <%= h(t("ui.common.limit")) %></div>
               </td>
               <td class="nowrap">
                 <% if last_run %>
@@ -150,26 +148,26 @@
                     <time data-iso="<%= h(last_run["timestamp"]) %>" title="<%= h(last_run["timestamp"]) %>"><%= h(last_run["timestamp"]) %></time>
                   </div>
                 <% else %>
-                  <span class="muted">Henüz çalışmadı</span>
+                  <span class="muted"><%= h(t("ui.dashboard.no_runs_yet")) %></span>
                 <% end %>
                 <% if latest_report %>
                   <div class="report-links">
-                    <a href="<%= h(report_url(latest_report)) %>">Son Rapor</a>
+                    <a href="<%= h(report_url(latest_report)) %>"><%= h(t("ui.dashboard.latest_report")) %></a>
                   </div>
                 <% end %>
               </td>
               <td class="col-actions">
                 <div class="actions actions-nowrap">
-                  <form action="/jobs/<%= h(job["id"]) %>/run" method="post" class="inline-form" data-submitting-label="Başlatılıyor…">
-                    <button type="submit" class="btn btn-primary btn-sm">Çalıştır</button>
+                  <form action="/jobs/<%= h(job["id"]) %>/run" method="post" class="inline-form">
+                    <button type="submit" class="btn btn-primary btn-sm"><%= h(t("ui.dashboard.run_now")) %></button>
                   </form>
-                  <form action="/jobs/<%= h(job["id"]) %>/run" method="post" class="inline-form" data-submitting-label="Başlatılıyor…">
+                  <form action="/jobs/<%= h(job["id"]) %>/run" method="post" class="inline-form">
                     <input type="hidden" name="dry_run" value="1">
-                    <button type="submit" class="btn btn-secondary btn-sm" title="AUDIT_DRY_RUN=1 ile güvenli test koşumu">Dry-Run</button>
+                    <button type="submit" class="btn btn-secondary btn-sm"><%= h(t("ui.dashboard.dry_run")) %></button>
                   </form>
-                  <a class="btn btn-secondary btn-sm" href="/jobs/<%= h(job["id"]) %>/edit">Düzenle</a>
-                  <form action="/jobs/<%= h(job["id"]) %>/delete" method="post" class="inline-form" onsubmit="return confirm('«<%= h(job["name"]) %>» işini silmek istediğinize emin misiniz?');">
-                    <button type="submit" class="btn btn-danger-ghost btn-sm">Sil</button>
+                  <a class="btn btn-secondary btn-sm" href="/jobs/<%= h(job["id"]) %>/edit"><%= h(t("ui.common.edit")) %></a>
+                  <form action="/jobs/<%= h(job["id"]) %>/delete" method="post" class="inline-form" onsubmit="return confirm('<%= h(t("ui.dashboard.confirm_delete_job", name: job["name"])) %>');">
+                    <button type="submit" class="btn btn-danger-ghost btn-sm"><%= h(t("ui.common.delete")) %></button>
                   </form>
                 </div>
               </td>
@@ -184,52 +182,43 @@
 <section class="panel" aria-labelledby="history-heading">
   <div class="panel-header">
     <div>
-      <h2 id="history-heading">Son Koşumlar <span class="count-pill num"><%= @runs.size %></span></h2>
+      <h2 id="history-heading"><%= h(t("ui.dashboard.recent_runs")) %> <span class="count-pill num"><%= @runs.size %></span></h2>
     </div>
     <form action="/" method="get" class="filter-form">
-      <select name="job_id" aria-label="İş filtresi">
-        <option value="">Tüm işler</option>
+      <select name="job_id" aria-label="<%= h(t("ui.dashboard.col_job")) %>">
+        <option value=""><%= h(t("ui.common.all_jobs")) %></option>
         <% @jobs.each do |job| %>
           <option value="<%= h(job["id"]) %>" <%= @filter_job_id == job["id"] ? "selected" : "" %>><%= h(job["name"]) %> (<%= h(job["id"]) %>)</option>
         <% end %>
       </select>
-      <select name="status" aria-label="Durum filtresi">
-        <option value="">Tüm durumlar</option>
+      <select name="status" aria-label="<%= h(t("ui.dashboard.col_status")) %>">
+        <option value=""><%= h(t("ui.common.all_statuses")) %></option>
         <% %w[ok error timeout skipped_locked].each do |st| %>
           <option value="<%= st %>" <%= @filter_status == st ? "selected" : "" %>><%= h(status_label(st)) %> (<%= st %>)</option>
         <% end %>
       </select>
-      <button type="submit" class="btn btn-secondary btn-sm">Filtrele</button>
-      <% if !@filter_job_id.empty? || !@filter_status.empty? %>
-        <a class="btn btn-ghost btn-sm" href="/">Filtreleri Temizle</a>
-      <% end %>
+      <button type="submit" class="btn btn-secondary btn-sm"><%= h(t("ui.common.filter")) %></button>
     </form>
   </div>
 
   <% if @runs.empty? %>
     <div class="empty-state">
-      <% if !@filter_job_id.empty? || !@filter_status.empty? %>
-        <p class="empty-title">Seçilen kriterlere uygun koşum kaydı yok</p>
-        <p class="muted">Farklı bir iş veya durum seçin ya da filtreleri sıfırlayın.</p>
-        <a class="btn btn-secondary btn-sm" href="/">Filtreleri Temizle</a>
-      <% else %>
-        <p class="empty-title">Henüz kaydedilmiş bir denetim koşumu yok</p>
-        <p class="muted">Yukarıdaki listeden bir iş için “Çalıştır” veya “Dry-Run” butonuna tıklayarak ilk raporu oluşturun.</p>
-      <% end %>
+      <p class="empty-title"><%= h(t("ui.dashboard.no_runs_title")) %></p>
+      <p class="muted"><%= h(t("ui.dashboard.no_runs_desc")) %></p>
     </div>
   <% else %>
     <div class="table-wrap">
       <table>
         <thead>
           <tr>
-            <th>Zaman</th>
-            <th>İş</th>
-            <th>Hedef Depo</th>
-            <th class="num">Süre</th>
-            <th class="num">Çıkış</th>
-            <th>Durum</th>
-            <th>Commit</th>
-            <th>Rapor</th>
+            <th><%= h(t("ui.dashboard.col_time")) %></th>
+            <th><%= h(t("ui.dashboard.col_job")) %></th>
+            <th><%= h(t("ui.dashboard.col_repo")) %></th>
+            <th class="num"><%= h(t("ui.dashboard.col_duration")) %></th>
+            <th class="num"><%= h(t("ui.dashboard.col_exit")) %></th>
+            <th><%= h(t("ui.dashboard.col_status")) %></th>
+            <th><%= h(t("ui.dashboard.col_commit")) %></th>
+            <th><%= h(t("ui.dashboard.col_report")) %></th>
           </tr>
         </thead>
         <tbody>
@@ -251,13 +240,13 @@
               <td>
                 <code class="path-code" translate="no" title="<%= h(run["repo_dir"]) %>"><%= h(run["repo_dir"]) %></code>
               </td>
-              <td class="num nowrap"><%= h(run["duration_sec"]) %>&nbsp;sn</td>
+              <td class="num nowrap"><%= h(run["duration_sec"]) %>&nbsp;<%= h(t("ui.common.seconds_short")) %></td>
               <td class="num"><code translate="no"><%= run["exit_code"].nil? ? "—" : h(run["exit_code"]) %></code></td>
               <td>
                 <div class="status-stack">
                   <span class="badge <%= status_badge_class(run["status"]) %>"><%= h(status_label(run["status"])) %></span>
                   <% if run["dirty_tree"] %>
-                    <span class="badge badge-warn">kirli ağaç</span>
+                    <span class="badge badge-warn"><%= h(t("status.dirty_tree")) %></span>
                   <% end %>
                 </div>
               </td>
@@ -274,7 +263,7 @@
                   <div class="report-links">
                     <a href="<%= h(report_url(run["report_file"])) %>">HTML</a>
                     <span class="link-sep" aria-hidden="true">·</span>
-                    <a href="<%= h(report_url(run["report_file"], raw: true)) %>">Ham</a>
+                    <a href="<%= h(report_url(run["report_file"], raw: true)) %>"><%= h(t("ui.dashboard.raw")) %></a>
                     <% if err_log %>
                       <span class="link-sep" aria-hidden="true">·</span>
                       <a href="<%= h(report_url(err_log, raw: true)) %>" class="text-err">stderr</a>

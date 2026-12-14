@@ -1,42 +1,64 @@
 # Klim
 
-Yerel Git ve kod depolarında headless coding agent CLI'ları (`agy`, `claude`, `codex`, `opencode`, `gemini`, `custom`) ile periyodik işler ve salt-okunur denetimler çalıştıran, çıktıları `data/` altında saklayan ve sonuçları `127.0.0.1:4567` üzerinde tek bir yerel dashboard'dan izleyen kullanıcı seviyesi Ruby uygulaması. Root yetkisi veya sistem dizinleri (`/etc`, `/var/log`, `/usr/local/bin`) kullanılmaz.
+English | [Türkçe](README.tr.md)
+
+User-level, cross-platform Ruby CLI and optional local dashboard for scheduling and running headless coding-agent jobs (`agy`, `claude`, `codex`, `opencode`, `gemini`, `custom`) across local Git repositories. Never requires root privileges or touches system directories (`/etc`, `/var/log`, `/usr/local/bin`).
 
 > [!NOTE]
-> Tüm çalışma verisi (`jobs.json`, `prompts.json`, `scripts/`, `reports/`, `locks/`, `logs/`, `history.jsonl`) işletim sisteminin standart kullanıcı veri dizininde tutulur (Linux: `$XDG_DATA_HOME/klim` veya `~/.local/share/klim`, macOS: `~/Library/Application Support/klim`, Windows: `%LOCALAPPDATA%\klim`). `KLIM_DATA_DIR` veya `AUDIT_DATA_DIR` ile özelleştirilebilir.
+> All runtime state (`jobs.json`, `prompts.json`, `scripts/`, `reports/`, `locks/`, `logs/`, `history.jsonl`) is stored in your OS user data directory:
+> - **Linux:** `$XDG_DATA_HOME/klim` (default: `~/.local/share/klim`)
+> - **macOS:** `~/Library/Application Support/klim`
+> - **Windows:** `%LOCALAPPDATA%\klim`
+>
+> Override anytime with `KLIM_DATA_DIR` (or legacy `AUDIT_DATA_DIR`).
 
-## Hızlı kurulum ve başlatma
+## Quickstart
 
 ```bash
-# Yerel geliştirme
+# Install from RubyGems
+gem install klim
+klim doctor
+klim --help
+
+# Or run from source
 bundle install
 bundle exec ruby test/audit_manager_test.rb
-bundle exec bin/klim status
-bundle exec bin/klim ui
-
-# Ruby gem olarak derleme ve kurulum
-gem build klim.gemspec
-gem install ./klim-0.1.0.gem
-klim --help
+bundle exec exe/klim status
+bundle exec exe/klim ui
 ```
 
-Dashboard `http://127.0.0.1:4567` adresinde açılır. İlk çalıştırmada `data/jobs.json` ve salt-okunur örnek denetim işi (`sample-local-audit`) otomatik oluşturulur.
+The optional Web UI listens on `http://127.0.0.1:4567`. On first run, Klim seeds a read-only sample job (`sample-local-audit`) and 4 reusable prompts in your user data directory.
 
-## Temel özellikler
+## Key Features
 
-- **Headless CLI ve shell completion (`bin/klim`):** Web arayüzü olmadan tüm iş, prompt, agent, geçmiş, rapor ve crontab yönetimi (`klim run`, `jobs`, `prompts`, `agents`, `status`, `history`, `reports`, `cron`, `--json`, `--dry-run`) ile `bash`, `zsh`, `fish` ve `pwsh` (PowerShell) için dinamik tab tamamlama (`klim completion <shell>`).
-- **Headless çalıştırıcı (`bin/runner.rb`):** İş bazlı `flock` kilidi (`skipped_locked`), süreç grubu tabanlı `timeout_sec` sonlandırması (`timeout`), argüman dizisiyle shell'siz çalıştırma, Git commit ve kirli ağaç tespiti, tarihli `.md` raporları, `latest-<job_id>.md` bağlantısı ve `.err.log`.
-- **Yerel dashboard (`bin/ui.rb`):** Sinatra + Puma tabanlı `127.0.0.1` arayüzü; çoklu headless agent seçimi, yeniden kullanılabilir Prompt Kütüphanesi (`/prompts`), Betik Kütüphanesi (`/scripts`), `prompt` (standart çalıştırıcı), `inline` ve `file` çalıştırma modları, tek tıkla aktif/pasif ve toplu/tekil/dry-run tetikleme, canlı çalışıyor göstergesi, filtrelenebilir koşum geçmişi, güvenli HTML/`?view=raw`/`stderr` rapor görüntüleme, kullanıcı crontab yönetimi (`/cron`) ve log görüntüleme (`/logs`).
-- **Çoklu platform zamanlayıcı (`klim schedule` / `klim cron` / `/cron`):** Yalnızca kullanıcı seviyesinde çalışır: Linux'ta user `crontab`, macOS'ta `~/Library/LaunchAgents` (`launchd`), Windows'ta `schtasks.exe` (Task Scheduler).
+- **Headless CLI (`klim`):** Manage jobs, reusable prompts, headless agents, run history, reports, and schedules without opening a browser (`run`, `status`, `doctor`, `jobs`, `prompts`, `agents`, `history`, `reports`, `schedule`, `ui`, `completion`, `--json`, `--dry-run`).
+- **Dynamic shell completions:** `klim completion <bash|zsh|fish|pwsh>` with live completion of configured job IDs, saved prompt IDs, and agents.
+- **Multi-agent headless execution:** Supports `agy`, `claude`, `codex`, `opencode`, `gemini`, and `custom` CLIs. Default `source_type: "prompt"` runs directly in Ruby without requiring Bash; `inline` and `file` script modes remain supported.
+- **User-level multi-platform scheduler:** Linux user `crontab`, macOS `~/Library/LaunchAgents` (`launchd`), and Windows Task Scheduler (`schtasks.exe`).
+- **Optional local Web UI (`klim ui`):** Sinatra + Puma dashboard on `127.0.0.1:4567` with EN/TR localization (`KLIM_LANG=en|tr` or topbar switcher), Prompt & Script libraries, live running indicator, filterable history, sanitized Markdown/raw/`stderr` report viewer, and log viewer.
+- **Safety & concurrency:** Per-job non-blocking `flock` (`skipped_locked`), process-group timeout termination (`timeout`), shell-free `Open3` argument-array execution, atomic JSON writes, and `File.realpath` report path guards.
 
-## Dokümantasyon
+## Shell Completion
 
-Dokümantasyon Diátaxis yapısını izler:
+```bash
+# Bash
+eval "$(klim completion bash)"
+# Zsh
+eval "$(klim completion zsh)"
+# Fish
+klim completion fish | source
+# PowerShell (pwsh)
+klim completion pwsh | Out-String | Invoke-Expression
+```
 
-| Tür | Belge | Amaç |
-|---|---|---|
-| Hızlı başlangıç (Tutorial) | [docs/getting-started.md](docs/getting-started.md) | Kurulumdan ilk `inline` ve `file` denetim raporuna adım adım rehber |
-| Mimari (Explanation) | [docs/architecture.md](docs/architecture.md) | Bileşenler, veri akışı, `flock`/timeout modeli, güvenlik sınırları ve ödünleşimler |
-| Kontratlar (Reference) | [docs/api-and-data-contracts.md](docs/api-and-data-contracts.md) | HTTP uç noktaları, CLI komutları, çıkış kodları, JSON/JSONL şemaları ve hatalar |
-| Yapılandırma (Reference) | [docs/config-reference.md](docs/config-reference.md) | Ortam değişkenleri, betiklere aktarılan değişkenler ve `data/` dizin düzeni |
-| Runbook (How-to) | [docs/runbook.md](docs/runbook.md) | Günlük işletim, kullanıcı crontab yönetimi, doğrulama ve sorun giderme |
+## Documentation
+
+Documentation follows the Diátaxis framework (canonical English with Turkish `*.tr.md` translations):
+
+| Type | English | Türkçe | Purpose |
+|---|---|---|---|
+| Tutorial | [docs/getting-started.md](docs/getting-started.md) | [docs/getting-started.tr.md](docs/getting-started.tr.md) | Step-by-step setup to your first job and report |
+| Explanation | [docs/architecture.md](docs/architecture.md) | [docs/architecture.tr.md](docs/architecture.tr.md) | Components, locking, timeouts, and security boundaries |
+| Reference | [docs/api-and-data-contracts.md](docs/api-and-data-contracts.md) | [docs/api-and-data-contracts.tr.md](docs/api-and-data-contracts.tr.md) | CLI commands, exit codes, HTTP endpoints, and JSON/JSONL schemas |
+| Reference | [docs/config-reference.md](docs/config-reference.md) | [docs/config-reference.tr.md](docs/config-reference.tr.md) | Environment variables, OS data paths, and directory layout |
+| How-to | [docs/runbook.md](docs/runbook.md) | [docs/runbook.tr.md](docs/runbook.tr.md) | Daily operations, OS scheduler setup, and troubleshooting |

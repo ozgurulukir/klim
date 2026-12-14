@@ -1,49 +1,49 @@
 <div class="page-header">
   <div>
-    <h1>Prompt Kütüphanesi</h1>
-    <p class="page-subtitle">Yeniden kullanılabilir görev promptları oluşturup düzenleyin; yeni iş oluştururken tek tıkla seçin.</p>
+    <h1><%= h(t("ui.prompts.heading")) %></h1>
+    <p class="page-subtitle"><%= h(t("ui.prompts.subtitle")) %></p>
   </div>
   <div class="actions">
-    <a class="btn btn-primary" href="/prompts/new">+ Yeni Prompt Oluştur</a>
+    <a class="btn btn-primary" href="/prompts/new"><%= h(t("ui.prompts.new_btn")) %></a>
   </div>
 </div>
 
 <% if @notice %>
   <div class="alert alert-success" role="status" aria-live="polite">
     <span><%= h(@notice) %></span>
-    <button type="button" class="alert-close" data-dismiss-alert aria-label="Bildirimi kapat">&times;</button>
+    <button type="button" class="alert-close" data-dismiss-alert aria-label="<%= h(t("ui.common.close")) %>">&times;</button>
   </div>
 <% end %>
 <% if @error %>
   <div class="alert alert-error" role="alert" aria-live="assertive">
     <span><%= h(@error) %></span>
-    <button type="button" class="alert-close" data-dismiss-alert aria-label="Hata bildirimini kapat">&times;</button>
+    <button type="button" class="alert-close" data-dismiss-alert aria-label="<%= h(t("ui.common.close")) %>">&times;</button>
   </div>
 <% end %>
 
 <section class="panel" aria-labelledby="prompts-heading">
   <div class="panel-header">
     <div>
-      <h2 id="prompts-heading">Kayıtlı Promptlar <span class="count-pill num"><%= @prompts.size %></span></h2>
-      <small class="panel-subtitle"><code translate="no">data/prompts.json</code> içinde saklanır ve iş oluşturma formunda otomatik listelenir.</small>
+      <h2 id="prompts-heading"><%= h(t("ui.prompts.saved_heading")) %> <span class="count-pill num"><%= @prompts.size %></span></h2>
+      <small class="panel-subtitle"><%= h(t("ui.prompts.saved_subtitle")) %></small>
     </div>
   </div>
 
   <% if @prompts.empty? %>
     <div class="empty-state">
-      <p class="empty-title">Henüz kayıtlı prompt yok</p>
-      <p class="muted">Sık kullandığınız denetim, özet veya inceleme talimatlarını burada saklayarak işler arasında paylaşın.</p>
-      <a class="btn btn-primary" href="/prompts/new">+ İlk Promptu Oluştur</a>
+      <p class="empty-title"><%= h(t("ui.prompts.empty_title")) %></p>
+      <p class="muted"><%= h(t("ui.prompts.empty_desc")) %></p>
+      <a class="btn btn-primary" href="/prompts/new"><%= h(t("ui.prompts.empty_cta")) %></a>
     </div>
   <% else %>
     <div class="table-wrap">
       <table>
         <thead>
           <tr>
-            <th>Prompt</th>
-            <th>Açıklama</th>
-            <th class="num">Boyut &amp; Güncelleme</th>
-            <th class="col-actions">İşlemler</th>
+            <th><%= h(t("ui.prompts.col_prompt")) %></th>
+            <th><%= h(t("ui.prompts.col_desc")) %></th>
+            <th class="num"><%= h(t("ui.prompts.col_size")) %></th>
+            <th class="col-actions"><%= h(t("ui.prompts.col_actions")) %></th>
           </tr>
         </thead>
         <tbody>
@@ -58,14 +58,14 @@
                 <% if !pr["description"].to_s.empty? %>
                   <div><%= h(pr["description"]) %></div>
                 <% else %>
-                  <span class="muted">Açıklama yok</span>
+                  <span class="muted"><%= h(t("ui.prompts.no_desc")) %></span>
                 <% end %>
                 <div class="subtle-sm commit-msg" style="max-width:420px;" title="<%= h(pr["content"].to_s[0, 200]) %>">
                   <%= h(pr["content"].to_s.lines.first.to_s.strip) %>
                 </div>
               </td>
               <td class="num nowrap">
-                <div><%= lines_count %> satır · <%= pr["content"].to_s.length %> krk</div>
+                <div><%= lines_count %> <%= h(t("ui.common.lines_short")) %> · <%= pr["content"].to_s.length %> <%= h(t("ui.common.chars_short")) %></div>
                 <% if pr["updated_at"] %>
                   <div class="subtle-sm">
                     <time data-iso="<%= h(pr["updated_at"]) %>" title="<%= h(pr["updated_at"]) %>"><%= h(pr["updated_at"]) %></time>
@@ -74,11 +74,11 @@
               </td>
               <td class="col-actions">
                 <div class="actions actions-nowrap">
-                  <a class="btn btn-primary btn-sm" href="/jobs/new?prompt_id=<%= h(pr["id"]) %>">İş Oluştur</a>
-                  <button type="button" class="btn btn-secondary btn-sm" data-copy-text="<%= h(pr["content"]) %>">Kopyala</button>
-                  <a class="btn btn-secondary btn-sm" href="/prompts/<%= h(pr["id"]) %>/edit">Düzenle</a>
-                  <form action="/prompts/<%= h(pr["id"]) %>/delete" method="post" class="inline-form" onsubmit="return confirm('«<%= h(pr["title"]) %>» promptunu silmek istediğinize emin misiniz?');">
-                    <button type="submit" class="btn btn-danger-ghost btn-sm">Sil</button>
+                  <a class="btn btn-primary btn-sm" href="/jobs/new?prompt_id=<%= h(pr["id"]) %>"><%= h(t("ui.prompts.create_job")) %></a>
+                  <button type="button" class="btn btn-secondary btn-sm" data-copy-text="<%= h(pr["content"]) %>"><%= h(t("ui.common.copy")) %></button>
+                  <a class="btn btn-secondary btn-sm" href="/prompts/<%= h(pr["id"]) %>/edit"><%= h(t("ui.common.edit")) %></a>
+                  <form action="/prompts/<%= h(pr["id"]) %>/delete" method="post" class="inline-form" onsubmit="return confirm('<%= h(t("ui.prompts.confirm_delete", title: pr["title"])) %>');">
+                    <button type="submit" class="btn btn-danger-ghost btn-sm"><%= h(t("ui.common.delete")) %></button>
                   </form>
                 </div>
               </td>

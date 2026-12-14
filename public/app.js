@@ -6,7 +6,7 @@
     var nodes = document.querySelectorAll("time[data-iso]");
     if (!nodes.length || typeof Intl === "undefined") return;
 
-    var locale = document.documentElement.lang === "tr" ? "tr-TR" : (navigator.language || "tr-TR");
+    var locale = document.documentElement.lang === "tr" ? "tr-TR" : "en-US";
     var formatter = new Intl.DateTimeFormat(locale, {
       year: "numeric",
       month: "short",

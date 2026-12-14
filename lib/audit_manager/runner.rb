@@ -135,12 +135,12 @@ module AuditManager
       if ENV["AUDIT_DRY_RUN"] == "1"
         commit_hash = git_info.dig("commit", "hash") || "N/A"
         body = <<~MD
-          # Dry-Run Raporu (#{job["id"]})
+          # #{I18n.t("defaults.dry_run_title")} (#{job["id"]})
 
-          - **Depo:** `#{repo_dir}`
+          - **Repo:** `#{repo_dir}`
           - **Agent:** `#{agent_type}` (`#{agent_bin}`)
-          - **Commit:** `#{commit_hash}` (#{git_info["dirty_tree"] ? "kirli" : "temiz"})
-          - **Mod:** `AUDIT_DRY_RUN=1` (harici agent çağrılmadı)
+          - **Commit:** `#{commit_hash}` (#{git_info["dirty_tree"] ? "dirty" : "clean"})
+          - **Mode:** `#{I18n.t("defaults.dry_run_mode")}`
         MD
         return [body, "", 0, "ok"]
       end

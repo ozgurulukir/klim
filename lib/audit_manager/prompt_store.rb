@@ -19,7 +19,73 @@ module AuditManager
       return if File.exist?(@config.prompts_file)
 
       now = Time.now.iso8601
-      defaults = [
+      defaults = I18n.locale == "tr" ? default_prompts_tr(now) : default_prompts_en(now)
+
+      with_lock do
+        write_prompts!(defaults) unless File.exist?(@config.prompts_file)
+      end
+    end
+
+    def default_prompts_en(now)
+      [
+        {
+          "id" => "repo-audit",
+          "title" => "Repository Audit",
+          "description" => "Read-only audit covering Git working tree, large files, TODO/FIXMEs, and docs integrity.",
+          "content" => @config.default_audit_prompt,
+          "updated_at" => now
+        },
+        {
+          "id" => "weekly-changes",
+          "title" => "Weekly Change Summary",
+          "description" => "Summarizes the last 7 days of Git commit history and changed files.",
+          "content" => <<~PROMPT,
+            Perform a READ-ONLY review of the last 7 days of Git commits and changed files in this repository.
+            DO NOT modify files or create commits.
+
+            Output in Markdown format:
+            # Weekly Change Summary
+            ## Highlights
+            ## Areas Requiring Review
+            ## Suggested Next Steps
+          PROMPT
+          "updated_at" => now
+        },
+        {
+          "id" => "security-check",
+          "title" => "Security & Dependencies",
+          "description" => "Scans for hardcoded secrets, injection patterns, and lockfile risks.",
+          "content" => <<~PROMPT,
+            Perform a READ-ONLY security and dependency scan on this repository. Do not modify any files.
+
+            Inspect:
+            1. Hardcoded secrets, tokens, or password risks.
+            2. Unsafe command execution, path traversal, or injection patterns.
+            3. Notable outdated or risky dependencies in lockfiles (Gemfile.lock, package-lock.json, go.sum, etc.).
+
+            Produce a Markdown report with a prioritized findings table.
+          PROMPT
+          "updated_at" => now
+        },
+        {
+          "id" => "docs-sync",
+          "title" => "Documentation Sync Check",
+          "description" => "Compares README and docs/ against source code to report drift.",
+          "content" => <<~PROMPT,
+            Perform a READ-ONLY comparison of README, docs/, and configuration guides against the current source code.
+
+            Report:
+            1. Sections that have drifted from the code.
+            2. Missing setup or usage steps.
+            3. Concrete improvement suggestions.
+          PROMPT
+          "updated_at" => now
+        }
+      ]
+    end
+
+    def default_prompts_tr(now)
+      [
         {
           "id" => "repo-audit",
           "title" => "Repo Denetimi",
@@ -74,10 +140,6 @@ module AuditManager
           "updated_at" => now
         }
       ]
-
-      with_lock do
-        write_prompts!(defaults) unless File.exist?(@config.prompts_file)
-      end
     end
 
     def all

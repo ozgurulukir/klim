@@ -24,6 +24,7 @@ module AuditManager
     end
 
     def run
+      extract_global_locale!
       return print_help(0) if @argv.empty?
 
       cmd = @argv.shift
@@ -58,6 +59,15 @@ module AuditManager
     end
 
     private
+
+    def extract_global_locale!
+      if @argv[0] == "--lang" && @argv[1]
+        @argv.shift
+        I18n.locale = @argv.shift
+      elsif @argv[0].to_s.start_with?("--lang=")
+        I18n.locale = @argv.shift.split("=", 2).last
+      end
+    end
 
     def cmd_completion(args)
       shell = args.first
@@ -142,6 +152,7 @@ module AuditManager
           help               Show this help
 
         Environment:
+          KLIM_LANG          UI/seed language: en (default) or tr
           KLIM_DATA_DIR      Override runtime data directory (OS default: XDG / App Support / LocalAppData)
           AUDIT_DATA_DIR     Legacy alias for KLIM_DATA_DIR
           AUDIT_DRY_RUN=1    Skip external agent invocation during runs
