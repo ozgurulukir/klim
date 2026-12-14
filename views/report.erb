@@ -14,6 +14,10 @@
     </p>
   </div>
   <div class="actions">
+    <% followup_chain_intent = t("ui.report.followup_chain_intent", file: @report_path) %>
+    <% followup_job_intent = t("ui.report.followup_job_intent", file: @report_path) %>
+    <a class="btn btn-secondary btn-sm" href="/chains/new?intent=<%= h(URI.encode_www_form_component(followup_chain_intent)) %>"><%= h(t("ui.report.followup_chain")) %></a>
+    <a class="btn btn-secondary btn-sm" href="/jobs/new?intent=<%= h(URI.encode_www_form_component(followup_job_intent)) %>"><%= h(t("ui.report.followup_job")) %></a>
     <a class="btn btn-secondary btn-sm" href="<%= h(@download_url) %>"><%= h(t("ui.report.download")) %></a>
     <button type="button" class="btn btn-secondary btn-sm" data-copy-url="<%= h(@raw_url) %>"><%= h(t("ui.report.copy_markdown")) %></button>
     <a class="btn btn-secondary btn-sm" href="<%= h(@raw_url) %>"><%= h(t("ui.report.raw_view")) %></a>

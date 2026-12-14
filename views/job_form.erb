@@ -15,6 +15,20 @@
   </div>
 <% end %>
 
+<% if @creating %>
+  <%= erb :_ai_draft_card, layout: false, locals: {
+        endpoint: "/api/jobs/draft",
+        badge: "klim-job-draft",
+        heading: t("ui.ai_draft.job_heading"),
+        subtitle: t("ui.ai_draft.job_subtitle"),
+        intent_label: t("ui.ai_draft.job_intent_label"),
+        placeholder: t("ui.ai_draft.job_placeholder"),
+        handler_fn: "klimDraftJobWithAgent",
+        prefill_intent: @prefill_intent,
+        agents: @agents
+      } %>
+<% end %>
+
 <section class="panel">
   <form action="<%= @creating ? "/jobs" : "/jobs/#{h(@job["id"])}" %>" method="post" class="job-form" data-track-dirty data-submitting-label="<%= h(t("ui.common.saving")) %>">
     <fieldset class="form-section">
@@ -484,6 +498,80 @@
         el.className = "helper-status text-err";
         el.textContent = I18N.syntaxFail;
       });
+  }
+
+  async function klimDraftJobWithAgent() {
+    var panel = document.getElementById("ai-draft-panel");
+    var intentEl = document.getElementById("ai_draft_intent");
+    var agentEl = document.getElementById("ai_draft_agent");
+    var argsEl = document.getElementById("ai_draft_args");
+    var btn = document.getElementById("ai-draft-btn");
+    var statusEl = document.getElementById("ai-draft-status");
+    if (!panel || !intentEl || !agentEl || !btn || !statusEl) return;
+
+    var intent = intentEl.value.trim();
+    if (!intent) {
+      statusEl.hidden = false;
+      statusEl.className = "ai-draft-status alert alert-error";
+      statusEl.textContent = panel.getAttribute("data-msg-empty") || "Please enter an intent.";
+      return;
+    }
+
+    var agentType = agentEl.value;
+    var origLabel = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = (panel.getAttribute("data-msg-loading") || "Drafting with %{agent}...").replace("%{agent}", agentType);
+    statusEl.hidden = false;
+    statusEl.className = "ai-draft-status alert alert-notice";
+    statusEl.textContent = (panel.getAttribute("data-msg-waiting") || "Drafting with %{agent}...").replace("%{agent}", agentType);
+
+    try {
+      var res = await fetch(panel.getAttribute("data-endpoint") || "/api/jobs/draft", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          intent: intent,
+          agent_type: agentType,
+          agent_args: argsEl ? argsEl.value.trim() : ""
+        })
+      });
+      var data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || "Draft request failed");
+
+      var d = data.draft || {};
+      var setVal = function(id, val) {
+        var el = document.getElementById(id);
+        if (el && !el.readOnly && val !== undefined && val !== null) el.value = String(val);
+      };
+      setVal("id", d.id);
+      setVal("name", d.name);
+      if (d.agent_type) {
+        setVal("agent_type", d.agent_type);
+        onAgentTypeChange(true);
+      }
+      if (d.agent_bin) setVal("agent_bin", d.agent_bin);
+      setVal("agent_model", d.agent_model || "");
+      setVal("agent_args", d.agent_args || "");
+      setVal("repo_dir", d.repo_dir);
+      setVal("timeout_sec", d.timeout_sec);
+      setVal("cron_expr", d.cron_expr);
+      setVal("audit_prompt", d.audit_prompt);
+      var enabledEl = document.querySelector('input[name="enabled"]');
+      if (enabledEl && typeof d.enabled === "boolean") enabledEl.checked = d.enabled;
+      updateCommandPreview();
+      syncPromptPresetState();
+
+      var msg = (panel.getAttribute("data-msg-success") || "Form filled by %{agent}.").replace("%{agent}", data.agent_type || agentType);
+      if (data.notes) msg += " " + data.notes;
+      statusEl.className = "ai-draft-status alert alert-notice";
+      statusEl.textContent = msg;
+    } catch (err) {
+      statusEl.className = "ai-draft-status alert alert-error";
+      statusEl.textContent = err.message || String(err);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = origLabel;
+    }
   }
 
   onAgentTypeChange(false);

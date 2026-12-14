@@ -32,7 +32,7 @@
     <div class="form-stack">
       <div class="field">
         <label for="ai_draft_intent"><%= h(t("ui.chains.ai_draft_intent_label")) %></label>
-        <textarea id="ai_draft_intent" rows="2" placeholder="<%= h(t("ui.chains.ai_draft_placeholder")) %>"></textarea>
+        <textarea id="ai_draft_intent" rows="2" placeholder="<%= h(t("ui.chains.ai_draft_placeholder")) %>"><%= h(@prefill_intent.to_s) %></textarea>
       </div>
 
       <div class="ai-draft-controls">

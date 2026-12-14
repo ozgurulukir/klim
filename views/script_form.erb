@@ -15,6 +15,20 @@
   </div>
 <% end %>
 
+<% if @creating %>
+  <%= erb :_ai_draft_card, layout: false, locals: {
+        endpoint: "/api/scripts/draft",
+        badge: "klim-script-draft",
+        heading: t("ui.ai_draft.script_heading"),
+        subtitle: t("ui.ai_draft.script_subtitle"),
+        intent_label: t("ui.ai_draft.script_intent_label"),
+        placeholder: t("ui.ai_draft.script_placeholder"),
+        handler_fn: "klimDraftScriptWithAgent",
+        prefill_intent: @prefill_intent,
+        agents: @agents
+      } %>
+<% end %>
+
 <section class="panel">
   <form action="<%= @creating ? "/scripts" : "/scripts/#{h(@script["name"])}" %>" method="post" class="job-form" data-track-dirty data-submitting-label="<%= h(t("ui.common.saving")) %>">
     <div class="form-row">
@@ -92,5 +106,76 @@
         el.className = "helper-status text-err";
         el.textContent = MSG_REQ_FAILED;
       });
+  }
+
+  async function klimDraftScriptWithAgent() {
+    var panel = document.getElementById("ai-draft-panel");
+    var intentEl = document.getElementById("ai_draft_intent");
+    var agentEl = document.getElementById("ai_draft_agent");
+    var argsEl = document.getElementById("ai_draft_args");
+    var btn = document.getElementById("ai-draft-btn");
+    var statusEl = document.getElementById("ai-draft-status");
+    if (!panel || !intentEl || !agentEl || !btn || !statusEl) return;
+
+    var intent = intentEl.value.trim();
+    if (!intent) {
+      statusEl.hidden = false;
+      statusEl.className = "ai-draft-status alert alert-error";
+      statusEl.textContent = panel.getAttribute("data-msg-empty") || "Please enter an intent.";
+      return;
+    }
+
+    var agentType = agentEl.value;
+    var origLabel = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = (panel.getAttribute("data-msg-loading") || "Drafting with %{agent}...").replace("%{agent}", agentType);
+    statusEl.hidden = false;
+    statusEl.className = "ai-draft-status alert alert-notice";
+    statusEl.textContent = (panel.getAttribute("data-msg-waiting") || "Drafting with %{agent}...").replace("%{agent}", agentType);
+
+    try {
+      var res = await fetch(panel.getAttribute("data-endpoint") || "/api/scripts/draft", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          intent: intent,
+          agent_type: agentType,
+          agent_args: argsEl ? argsEl.value.trim() : ""
+        })
+      });
+      var data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || "Draft request failed");
+
+      var d = data.draft || {};
+      var nameEl = document.getElementById("name");
+      var contentEl = document.getElementById("content");
+      if (nameEl && !nameEl.readOnly && d.name) nameEl.value = d.name;
+      if (contentEl && typeof d.content === "string") {
+        contentEl.value = d.content;
+        contentEl.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+
+      var synEl = document.getElementById("syntax-status");
+      if (synEl && data.syntax) {
+        if (data.syntax.ok) {
+          synEl.className = "helper-status text-ok";
+          synEl.textContent = MSG_SYNTAX_OK;
+        } else {
+          synEl.className = "helper-status text-err";
+          synEl.textContent = MSG_SYNTAX_ERR + (data.syntax.error || "syntax error");
+        }
+      }
+
+      var msg = (panel.getAttribute("data-msg-success") || "Form filled by %{agent}.").replace("%{agent}", data.agent_type || agentType);
+      if (data.notes) msg += " " + data.notes;
+      statusEl.className = "ai-draft-status alert alert-notice";
+      statusEl.textContent = msg;
+    } catch (err) {
+      statusEl.className = "ai-draft-status alert alert-error";
+      statusEl.textContent = err.message || String(err);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = origLabel;
+    }
   }
 </script>

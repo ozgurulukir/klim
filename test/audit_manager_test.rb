@@ -1108,6 +1108,39 @@ class AuditManagerTest < Minitest::Test
 
     post "/api/chains/draft", JSON.generate({ "intent" => "", "agent_type" => "agy" }), { "CONTENT_TYPE" => "application/json" }
     assert_equal 422, last_response.status
+
+    # ResourceDrafter APIs (jobs, prompts, scripts) + UI forms & report follow-up links
+    post "/api/jobs/draft", JSON.generate({ "intent" => "Monday 09:00 Ruby dependency audit", "agent_type" => "agy" }), { "CONTENT_TYPE" => "application/json" }
+    assert last_response.ok?
+    job_draft = JSON.parse(last_response.body)
+    assert job_draft["ok"]
+    assert_equal "0 9 * * 1", job_draft.dig("draft", "cron_expr")
+
+    post "/api/prompts/draft", JSON.generate({ "intent" => "Check auth guards and SQL injection", "agent_type" => "agy" }), { "CONTENT_TYPE" => "application/json" }
+    assert last_response.ok?
+    prompt_draft = JSON.parse(last_response.body)
+    assert prompt_draft["ok"]
+    assert_includes prompt_draft.dig("draft", "content"), "READ-ONLY"
+
+    post "/api/scripts/draft", JSON.generate({ "intent" => "Print git branch and summary", "agent_type" => "agy" }), { "CONTENT_TYPE" => "application/json" }
+    assert last_response.ok?
+    script_draft = JSON.parse(last_response.body)
+    assert script_draft["ok"]
+    assert script_draft.dig("syntax", "ok")
+    assert_includes script_draft.dig("draft", "content"), "set -euo pipefail"
+
+    get "/jobs/new?intent=Check+security"
+    assert last_response.ok?
+    assert_includes last_response.body, "klim-job-draft"
+    assert_includes last_response.body, "Check security"
+
+    get "/prompts/new"
+    assert last_response.ok?
+    assert_includes last_response.body, "klim-prompt-draft"
+
+    get "/scripts/new"
+    assert last_response.ok?
+    assert_includes last_response.body, "klim-script-draft"
   ensure
     ENV.delete("AUDIT_DRY_RUN")
   end

@@ -42,6 +42,8 @@ Global option: `--lang <en|tr>` (or `KLIM_LANG=en|tr`). Default is canonical Eng
 | GET | `/api/prompts` | Saved prompts JSON array |
 | GET | `/api/repo-inspect?path=...` | Inspect local directory Git status, branch, and commit |
 | POST | `/api/script-check` | Validate Bash syntax (`bash -n`) |
+| POST | `/api/jobs` | Provision one or more jobs from JSON (human-approved batch creation) |
+| POST | `/api/jobs/draft`, `/api/chains/draft`, `/api/prompts/draft`, `/api/scripts/draft` | Read-only local-agent AI form autofill drafts via `AgentDrafter` |
 | GET/POST | `/jobs`, `/jobs/new`, `/jobs/:id`, `/jobs/:id/toggle`, `/jobs/:id/delete`, `/jobs/:id/run`, `/jobs/run-all` | Job CRUD and background execution |
 | GET/POST | `/chains`, `/chains/new`, `/chains/:id`, `/chains/:id/edit`, `/chains/:id/toggle`, `/chains/:id/delete`, `/chains/:id/run`, `/chains/:id/runs` | Linear chain CRUD, background execution, and step/handoff inspection |
 | GET/POST | `/prompts`, `/prompts/new`, `/prompts/:id`, `/prompts/:id/delete` | Prompt Library CRUD |

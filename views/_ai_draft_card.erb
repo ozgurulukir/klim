@@ -1,0 +1,48 @@
+<section id="ai-draft-panel" class="panel ai-draft-panel" aria-labelledby="ai-draft-heading"
+         data-endpoint="<%= h(endpoint) %>"
+         data-msg-empty="<%= h(t("ui.ai_draft.empty_intent")) %>"
+         data-msg-loading="<%= h(t("ui.ai_draft.loading")) %>"
+         data-msg-waiting="<%= h(t("ui.ai_draft.waiting")) %>"
+         data-msg-success="<%= h(t("ui.ai_draft.success")) %>">
+  <div class="panel-header">
+    <div>
+      <h2 id="ai-draft-heading"><%= h(heading) %></h2>
+      <p class="hint"><%= h(subtitle) %></p>
+    </div>
+    <span class="badge badge-neutral" translate="no"><%= h(badge) %></span>
+  </div>
+
+  <div class="form-stack">
+    <div class="field">
+      <label for="ai_draft_intent"><%= h(intent_label) %></label>
+      <textarea id="ai_draft_intent" rows="2" placeholder="<%= h(placeholder) %>"><%= h(prefill_intent.to_s) %></textarea>
+    </div>
+
+    <div class="ai-draft-controls">
+      <div class="field">
+        <label for="ai_draft_agent"><%= h(t("ui.chains.ai_draft_agent_label")) %></label>
+        <select id="ai_draft_agent">
+          <% Array(agents).each do |ag| %>
+            <% next if ag["id"] == "custom" %>
+            <option value="<%= h(ag["id"]) %>"<%= ag["installed"] ? "" : " disabled" %>>
+              <%= h("#{ag["label"]} (#{ag["id"]})#{ag["installed"] ? "" : " — #{t("ui.system.not_in_path")}"}") %>
+            </option>
+          <% end %>
+        </select>
+      </div>
+
+      <div class="field">
+        <label for="ai_draft_args"><%= h(t("ui.chains.ai_draft_args_label")) %></label>
+        <input id="ai_draft_args" type="text" placeholder="--pure">
+      </div>
+
+      <div class="field ai-draft-btn-wrap">
+        <button type="button" id="ai-draft-btn" class="btn btn-primary" onclick="<%= h(handler_fn) %>()">
+          <%= h(t("ui.chains.ai_draft_button")) %>
+        </button>
+      </div>
+    </div>
+
+    <div id="ai-draft-status" class="ai-draft-status" role="status" aria-live="polite" hidden></div>
+  </div>
+</section>

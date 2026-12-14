@@ -58,6 +58,32 @@ module AuditManager
         @chain_drafter ||= AuditManager::ChainDrafter.new(config: config)
       end
 
+      def resource_drafter
+        @resource_drafter ||= AuditManager::ResourceDrafter.new(config: config)
+      end
+
+      def parse_json_or_params
+        if request.content_type.to_s.include?("application/json")
+          JSON.parse(request.body.read.to_s)
+        else
+          params
+        end
+      end
+
+      def handle_draft_request
+        content_type :json
+        payload = parse_json_or_params
+        result = yield(payload)
+        status(result["ok"] ? 200 : 422)
+        JSON.generate(result)
+      rescue JSON::ParserError
+        status 400
+        JSON.generate({ "ok" => false, "error" => "Invalid JSON request body." })
+      rescue AuditManager::ValidationError => e
+        status 422
+        JSON.generate({ "ok" => false, "error" => e.message })
+      end
+
       def history_store
         @history_store ||= AuditManager::HistoryStore.new(config)
       end
@@ -312,6 +338,7 @@ module AuditManager
     get "/jobs/new" do
       @page_title = t("ui.jobs.new_title")
       @creating = true
+      @prefill_intent = params["intent"].to_s.strip
       load_job_form_helpers
 
       clone_source = params["clone_from"].to_s.strip.empty? ? nil : job_store.find(params["clone_from"].to_s.strip)
@@ -589,6 +616,8 @@ module AuditManager
     get "/prompts/new" do
       @page_title = t("ui.prompts.new_title")
       @creating = true
+      @agents = AgentRegistry.all_with_status
+      @prefill_intent = params["intent"].to_s.strip
       @prompt = { "id" => "", "title" => "", "description" => "", "content" => "" }
       @error = nil
       erb :prompt_form
@@ -674,6 +703,8 @@ module AuditManager
     get "/scripts/new" do
       @page_title = t("ui.scripts.new_title")
       @creating = true
+      @agents = AgentRegistry.all_with_status
+      @prefill_intent = params["intent"].to_s.strip
       @templates = script_store.templates
       @script = { "name" => "", "content" => @templates["agy_readonly"] }
       @error = nil
@@ -757,6 +788,7 @@ module AuditManager
       @creating = true
       @jobs = job_store.all
       @agents = AgentRegistry.all_with_status
+      @prefill_intent = params["intent"].to_s.strip
       @chain = {
         "id" => "",
         "name" => "",
@@ -972,27 +1004,43 @@ module AuditManager
     end
 
     post "/api/chains/draft" do
-      content_type :json
-      payload =
-        if request.content_type.to_s.include?("application/json")
-          JSON.parse(request.body.read.to_s)
-        else
-          params
-        end
+      handle_draft_request do |payload|
+        chain_drafter.draft(
+          intent: payload["intent"],
+          agent_type: payload["agent_type"],
+          agent_args: payload["agent_args"]
+        )
+      end
+    end
 
-      result = chain_drafter.draft(
-        intent: payload["intent"],
-        agent_type: payload["agent_type"],
-        agent_args: payload["agent_args"]
-      )
-      status(result["ok"] ? 200 : 422)
-      JSON.generate(result)
-    rescue JSON::ParserError
-      status 400
-      JSON.generate({ "ok" => false, "error" => "Invalid JSON request body." })
-    rescue AuditManager::ValidationError => e
-      status 422
-      JSON.generate({ "ok" => false, "error" => e.message })
+    post "/api/jobs/draft" do
+      handle_draft_request do |payload|
+        resource_drafter.draft_job(
+          intent: payload["intent"],
+          agent_type: payload["agent_type"],
+          agent_args: payload["agent_args"]
+        )
+      end
+    end
+
+    post "/api/prompts/draft" do
+      handle_draft_request do |payload|
+        resource_drafter.draft_prompt(
+          intent: payload["intent"],
+          agent_type: payload["agent_type"],
+          agent_args: payload["agent_args"]
+        )
+      end
+    end
+
+    post "/api/scripts/draft" do
+      handle_draft_request do |payload|
+        resource_drafter.draft_script(
+          intent: payload["intent"],
+          agent_type: payload["agent_type"],
+          agent_args: payload["agent_args"]
+        )
+      end
     end
 
     get "/api/agents" do
