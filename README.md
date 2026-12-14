@@ -85,6 +85,7 @@ Documentation follows the Diátaxis framework (canonical English with Turkish `*
 | Type | English | Türkçe | Purpose |
 |---|---|---|---|
 | Tutorial | [docs/getting-started.md](docs/getting-started.md) | [docs/getting-started.tr.md](docs/getting-started.tr.md) | Step-by-step setup to your first job and report |
+| How-to | [docs/use-cases.md](docs/use-cases.md) | [docs/use-cases.tr.md](docs/use-cases.tr.md) | Practical workflows for nightly audits, chains, isolated worktree fixes, and Web UI drafting |
 | Explanation | [docs/architecture.md](docs/architecture.md) | [docs/architecture.tr.md](docs/architecture.tr.md) | Components, locking, timeouts, and security boundaries |
 | Reference | [docs/api-and-data-contracts.md](docs/api-and-data-contracts.md) | [docs/api-and-data-contracts.tr.md](docs/api-and-data-contracts.tr.md) | CLI commands, exit codes, HTTP endpoints, and JSON/JSONL schemas |
 | Reference | [docs/config-reference.md](docs/config-reference.md) | [docs/config-reference.tr.md](docs/config-reference.tr.md) | Environment variables, OS data paths, and directory layout |

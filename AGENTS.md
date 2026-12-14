@@ -23,6 +23,7 @@
 | Need | File |
 |------|------|
 | Overview & quickstart | `README.md`, `docs/getting-started.md` |
+| Practical workflows & use cases | `docs/use-cases.md` |
 | Architecture, locking, timeouts, security | `docs/architecture.md` |
 | HTTP endpoints, CLI exit codes, JSON/JSONL schemas | `docs/api-and-data-contracts.md` |
 | Env vars & user data dir layout | `docs/config-reference.md` |

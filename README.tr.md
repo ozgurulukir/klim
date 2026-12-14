@@ -65,6 +65,7 @@ Dokümantasyon Diátaxis yapısını izler (kanonik İngilizce ve `*.tr.md` Tür
 | Tür | Türkçe | English | Amaç |
 |---|---|---|---|
 | Hızlı başlangıç (Tutorial) | [docs/getting-started.tr.md](docs/getting-started.tr.md) | [docs/getting-started.md](docs/getting-started.md) | Kurulumdan ilk işe ve rapora adım adım rehber |
+| Kullanım senaryoları (How-to) | [docs/use-cases.tr.md](docs/use-cases.tr.md) | [docs/use-cases.md](docs/use-cases.md) | Gece denetimleri, çoklu agent zincirleri, izole worktree düzeltmeleri ve Web UI taslak akışları |
 | Mimari (Explanation) | [docs/architecture.tr.md](docs/architecture.tr.md) | [docs/architecture.md](docs/architecture.md) | Bileşenler, çalıştırma modları (`prompt`/`inline`/`file`), `flock`/timeout ve güvenlik |
 | Kontratlar (Reference) | [docs/api-and-data-contracts.tr.md](docs/api-and-data-contracts.tr.md) | [docs/api-and-data-contracts.md](docs/api-and-data-contracts.md) | CLI komutları, çıkış kodları, HTTP uç noktaları ve JSON/JSONL şemaları |
 | Yapılandırma (Reference) | [docs/config-reference.tr.md](docs/config-reference.tr.md) | [docs/config-reference.md](docs/config-reference.md) | Ortam değişkenleri, betik değişkenleri ve kullanıcı veri dizini düzeni |
