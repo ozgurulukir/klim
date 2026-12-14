@@ -2,6 +2,22 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.3.0] - 2026-12-14
+
+### Added
+- **Reports Archive (`GET /reports`):** Browse, search, filter by job, download (`.md` via `?download=1`), and safely delete (`POST /reports/delete`) generated Markdown reports and matching `.err.log` files across all allowed report directories.
+- **System Diagnostics & Agents (`GET /system`):** Web UI equivalent of `klim doctor` and `klim agents` showing Klim version, platform, Ruby version, writable user data directory, Git binary, user scheduler backend, and local headless coding-agent CLI availability with one-click `Create Job` shortcuts (`/jobs/new?agent_type=...`).
+- **Duplicate / Clone Job (`GET /jobs/new?clone_from=<id>`):** Clone any existing job's repository, agent, prompt, schedule, and inline/file script settings into a new job form.
+- **Dashboard `Dry-Run All` & Run History Pagination:** Added a `Dry-Run All` button next to `Run All Enabled` and URL-synchronized pagination (`page`, `per_page`: 25/50/100) for run history.
+
+### Changed
+- Upgraded `puma` requirement to `>= 7.2.1, < 9.0` (`puma 8.2.0`) and bumped GitHub Actions workflow actions.
+- Clarified `prompt` vs. `inline` vs. `file` execution modes and custom script environment contract across English/Turkish docs and Agent Skills (`skills/klim/`).
+
+### Fixed
+- Localized remaining Web UI HTTP `403`/`404` and scheduler fallback error messages into `locales/en.yml` and `locales/tr.yml`.
+- Fixed CSS custom property references (`--ink-muted` / `--ink`) on the topbar language switcher and updated Turkish README doc table links.
+
 ## [0.2.3] - 2026-12-14
 
 ### Security
