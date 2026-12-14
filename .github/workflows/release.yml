@@ -1,0 +1,35 @@
+name: Release to RubyGems
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+
+      - name: Run test suite
+        run: bundle exec ruby test/audit_manager_test.rb
+
+      - name: Configure RubyGems credentials
+        uses: rubygems/configure-rubygems-credentials@v2.2.0
+        with:
+          owner: "253644"
+
+      - name: Build and push gem to RubyGems
+        run: |
+          gem build klim.gemspec
+          gem push klim-*.gem

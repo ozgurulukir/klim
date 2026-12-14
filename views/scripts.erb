@@ -1,0 +1,92 @@
+<div class="page-header">
+  <div>
+    <h1>Betik Kütüphanesi</h1>
+    <p class="page-subtitle"><code translate="no">data/scripts/</code> altında saklanan betikler otomatik <code translate="no">chmod +x</code> ve <code translate="no">bash -n</code> kontrolünden geçer.</p>
+  </div>
+  <div class="actions">
+    <a class="btn btn-primary" href="/scripts/new">+ Yeni Betik Oluştur</a>
+  </div>
+</div>
+
+<% if @notice %>
+  <div class="alert alert-success" role="status" aria-live="polite">
+    <span><%= h(@notice) %></span>
+    <button type="button" class="alert-close" data-dismiss-alert aria-label="Bildirimi kapat">&times;</button>
+  </div>
+<% end %>
+<% if @error %>
+  <div class="alert alert-error" role="alert" aria-live="assertive">
+    <span><%= h(@error) %></span>
+    <button type="button" class="alert-close" data-dismiss-alert aria-label="Hata bildirimini kapat">&times;</button>
+  </div>
+<% end %>
+
+<section class="panel" aria-labelledby="scripts-heading">
+  <div class="panel-header">
+    <h2 id="scripts-heading">Kayıtlı Betikler <span class="count-pill num"><%= @scripts.size %></span></h2>
+  </div>
+
+  <% if @scripts.empty? %>
+    <div class="empty-state">
+      <p class="empty-title">Henüz kayıtlı betik yok</p>
+      <p class="muted">Hazır şablonlardan biriyle yeni bir denetim betiği oluşturup birden fazla işte yeniden kullanın.</p>
+      <a class="btn btn-primary" href="/scripts/new">+ İlk Betiği Oluştur</a>
+    </div>
+  <% else %>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Betik</th>
+            <th>Tam Yol</th>
+            <th>Kullanan İşler</th>
+            <th class="num">Boyut &amp; Güncelleme</th>
+            <th class="col-actions">İşlemler</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @scripts.each do |sc| %>
+            <% used_by = @jobs.select { |j| j["script_path"] == sc["path"] } %>
+            <tr>
+              <td>
+                <div class="cell-title" translate="no"><%= h(sc["filename"]) %></div>
+                <span class="badge <%= sc["executable"] ? "badge-ok" : "badge-warn" %>">
+                  <%= sc["executable"] ? "çalıştırılabilir" : "izin eksik" %>
+                </span>
+              </td>
+              <td>
+                <code class="path-code" translate="no" title="<%= h(sc["path"]) %>"><%= h(sc["path"]) %></code>
+              </td>
+              <td>
+                <% if used_by.empty? %>
+                  <span class="muted">Bağımsız</span>
+                <% else %>
+                  <div class="chip-list">
+                    <% used_by.each do |j| %>
+                      <a class="code-link" href="/jobs/<%= h(j["id"]) %>/edit" translate="no"><%= h(j["id"]) %></a>
+                    <% end %>
+                  </div>
+                <% end %>
+              </td>
+              <td class="num nowrap">
+                <div><%= sc["size"] %>&nbsp;B</div>
+                <div class="subtle-sm">
+                  <time data-iso="<%= h(sc["mtime"]) %>" title="<%= h(sc["mtime"]) %>"><%= h(sc["mtime"]) %></time>
+                </div>
+              </td>
+              <td class="col-actions">
+                <div class="actions actions-nowrap">
+                  <button type="button" class="btn btn-secondary btn-sm" data-copy-text="<%= h(sc["path"]) %>">Yolu Kopyala</button>
+                  <a class="btn btn-secondary btn-sm" href="/scripts/<%= h(sc["name"]) %>/edit">Düzenle</a>
+                  <form action="/scripts/<%= h(sc["name"]) %>/delete" method="post" class="inline-form" onsubmit="return confirm('<%= used_by.empty? ? "Bu betiği silmek istediğinize emin misiniz?" : "Bu betik #{used_by.size} iş tarafından kullanılıyor! Yine de silmek istiyor musunuz?" %>');">
+                    <button type="submit" class="btn btn-danger-ghost btn-sm">Sil</button>
+                  </form>
+                </div>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+  <% end %>
+</section>

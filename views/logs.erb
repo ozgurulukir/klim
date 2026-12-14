@@ -1,0 +1,107 @@
+<div class="page-header">
+  <div>
+    <h1>Çalışma Logları</h1>
+    <p class="page-subtitle">Web UI üzerinden tetiklenen koşumların (<code translate="no">ui-spawn.log</code>) ve zamanlanmış görevlerin (<code translate="no">cron.log</code>) son 200 satırı.</p>
+  </div>
+  <div class="actions">
+    <a class="btn btn-secondary" href="/logs">Tümünü Yenile</a>
+  </div>
+</div>
+
+<% if @notice %>
+  <div class="alert alert-success" role="status" aria-live="polite">
+    <span><%= h(@notice) %></span>
+    <button type="button" class="alert-close" data-dismiss-alert aria-label="Bildirimi kapat">&times;</button>
+  </div>
+<% end %>
+<% if @error %>
+  <div class="alert alert-error" role="alert" aria-live="assertive">
+    <span><%= h(@error) %></span>
+    <button type="button" class="alert-close" data-dismiss-alert aria-label="Hata bildirimini kapat">&times;</button>
+  </div>
+<% end %>
+
+<% [@ui_log, @cron_log].each do |log| %>
+  <section class="panel" aria-labelledby="log-heading-<%= h(log[:key]) %>">
+    <div class="panel-header">
+      <div>
+        <h2 id="log-heading-<%= h(log[:key]) %>" translate="no"><%= h(log[:filename]) %></h2>
+        <small class="panel-subtitle">
+          Son 200 satır gösterilir.<% if log[:exists] %> <span class="num">(Toplam: <%= log[:total_lines] %> satır)</span><% end %>
+        </small>
+      </div>
+      <div class="actions">
+        <% if log[:exists] && !log[:content].empty? %>
+          <input type="search" class="log-filter-input" aria-label="<%= h(log[:filename]) %> içinde ara" placeholder="Satırlarda ara…" autocomplete="off" spellcheck="false" data-log-filter="log-pre-<%= h(log[:key]) %>">
+          <button type="button" class="btn btn-secondary btn-sm" data-log-pretty="log-pre-<%= h(log[:key]) %>">JSON Biçimlendir</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-copy-target="#log-pre-<%= h(log[:key]) %>">Kopyala</button>
+        <% end %>
+        <form action="/logs/<%= h(log[:key]) %>/clear" method="post" class="inline-form" onsubmit="return confirm('<%= h(log[:filename]) %> içeriği temizlensin mi?');">
+          <button type="submit" class="btn btn-danger-ghost btn-sm">Temizle</button>
+        </form>
+      </div>
+    </div>
+
+    <% if log[:exists] && !log[:content].empty? %>
+      <pre id="log-pre-<%= h(log[:key]) %>" class="code-block code-block-scroll log-block" translate="no" data-raw-log><%= h(log[:content]) %></pre>
+    <% else %>
+      <div class="empty-state">
+        <p class="empty-title">Log dosyası boş</p>
+        <p class="muted">Bu kaynağa ait henüz kayıt yazılmadı.</p>
+      </div>
+    <% end %>
+  </section>
+<% end %>
+
+<script>
+  document.addEventListener("DOMContentLoaded", function () {
+    document.querySelectorAll("[data-log-filter]").forEach(function (input) {
+      var targetId = input.getAttribute("data-log-filter");
+      var pre = document.getElementById(targetId);
+      if (!pre) return;
+      var fullText = pre.textContent;
+      var lines = fullText.split("\n");
+
+      input.addEventListener("input", function () {
+        var q = input.value.trim().toLowerCase();
+        if (!q) {
+          pre.textContent = fullText;
+          return;
+        }
+        var matched = lines.filter(function (line) {
+          return line.toLowerCase().indexOf(q) !== -1;
+        });
+        pre.textContent = matched.length ? matched.join("\n") : "(Eşleşen satır bulunamadı)";
+      });
+    });
+
+    document.querySelectorAll("[data-log-pretty]").forEach(function (btn) {
+      var targetId = btn.getAttribute("data-log-pretty");
+      var pre = document.getElementById(targetId);
+      if (!pre) return;
+      var raw = pre.textContent;
+      var formatted = false;
+
+      btn.addEventListener("click", function () {
+        if (formatted) {
+          pre.textContent = raw;
+          btn.textContent = "JSON Biçimlendir";
+          formatted = false;
+          return;
+        }
+        var out = raw.split("\n").map(function (line) {
+          var trimmed = line.trim();
+          if (!trimmed) return "";
+          try {
+            return JSON.stringify(JSON.parse(trimmed), null, 2);
+          } catch (_) {
+            return line;
+          }
+        }).join("\n\n");
+        pre.textContent = out;
+        btn.textContent = "Ham Görünüm";
+        formatted = true;
+      });
+    });
+  });
+</script>

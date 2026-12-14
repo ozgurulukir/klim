@@ -1,0 +1,249 @@
+# frozen_string_literal: true
+
+require "json"
+require "fileutils"
+
+module AuditManager
+  class ValidationError < StandardError; end
+
+  class JobStore
+    JOB_ID_REGEX = /\A[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\z/
+    ALLOWED_SOURCE_TYPES = %w[prompt inline file].freeze
+
+    def initialize(config)
+      @config = config
+      @config.bootstrap!
+    end
+
+    def all
+      return [] unless File.exist?(@config.jobs_file)
+
+      JSON.parse(File.read(@config.jobs_file)).map { |job| hydrate_defaults(job) }
+    rescue JSON::ParserError
+      []
+    end
+
+    def find(job_id)
+      all.find { |j| j["id"] == job_id }
+    end
+
+    def enabled_jobs
+      all.select { |j| j["enabled"] == true }
+    end
+
+    def script_path_for(job_id)
+      validate_job_id!(job_id)
+      File.join(@config.scripts_dir, "#{job_id}.sh")
+    end
+
+    def read_inline_script(job_id)
+      path = script_path_for(job_id)
+      return @config.default_inline_script unless File.exist?(path)
+
+      File.read(path)
+    end
+
+    def save(attrs, inline_script: nil, creating: false)
+      job = normalize_and_validate(attrs, inline_script: inline_script)
+
+      with_lock do
+        jobs = all
+        idx = jobs.index { |j| j["id"] == job["id"] }
+        if creating && idx
+          raise ValidationError, "Cannot create job '#{job["id"]}' because it already exists. To fix, choose a unique job ID."
+        end
+
+        if job["source_type"] == "inline"
+          write_inline_script!(job["id"], inline_script.to_s)
+          job["script_path"] = script_path_for(job["id"])
+        end
+
+        if idx
+          jobs[idx] = job
+        else
+          jobs << job
+        end
+
+        write_jobs!(jobs)
+      end
+
+      job
+    end
+
+    def delete(job_id)
+      validate_job_id!(job_id)
+
+      with_lock do
+        jobs = all
+        target = jobs.find { |j| j["id"] == job_id }
+        return false unless target
+
+        jobs.reject! { |j| j["id"] == job_id }
+        write_jobs!(jobs)
+        if target["source_type"] == "inline"
+          inline_path = script_path_for(job_id)
+          FileUtils.rm_f(inline_path) if File.exist?(inline_path)
+        end
+        true
+      end
+    end
+
+    def toggle_enabled!(job_id)
+      validate_job_id!(job_id)
+
+      with_lock do
+        jobs = all
+        job = jobs.find { |j| j["id"] == job_id }
+        return nil unless job
+
+        job["enabled"] = !job["enabled"]
+        write_jobs!(jobs)
+        job
+      end
+    end
+
+    private
+
+    def normalize_and_validate(attrs, inline_script:)
+      id = attrs["id"].to_s.strip
+      validate_job_id!(id)
+
+      name = attrs["name"].to_s.strip
+      raise ValidationError, "Cannot save job because name is empty. To fix, enter a job name." if name.empty?
+
+      repo_dir = attrs["repo_dir"].to_s.strip
+      raise ValidationError, "Cannot save job because repo_dir is empty. To fix, specify a local directory path." if repo_dir.empty?
+
+      source_type = attrs["source_type"].to_s.strip
+      source_type = "prompt" if source_type.empty?
+      unless ALLOWED_SOURCE_TYPES.include?(source_type)
+        raise ValidationError, "Cannot save job because source_type '#{source_type}' is invalid. To fix, choose 'prompt', 'inline', or 'file'."
+      end
+
+      agent_type = attrs["agent_type"].to_s.strip
+      agent_type = @config.default_agent_type if agent_type.empty?
+      unless AgentRegistry.valid?(agent_type)
+        raise ValidationError, "Cannot save job because agent_type '#{agent_type}' is invalid. To fix, choose one of: #{AgentRegistry::ALLOWED_IDS.join(", ")}."
+      end
+
+      agent_bin = attrs["agent_bin"].to_s.strip
+      agent_bin = attrs["agy_bin"].to_s.strip if agent_bin.empty?
+      agent_bin = AgentRegistry.default_bin_for(agent_type) if agent_bin.empty?
+      if agent_bin.empty?
+        raise ValidationError, "Cannot save custom agent job because agent_bin is empty. To fix, enter a CLI executable name or path."
+      end
+
+      agent_model = attrs["agent_model"].to_s.strip
+      agent_args = attrs["agent_args"].to_s.strip
+
+      audit_prompt = attrs["audit_prompt"].to_s
+      audit_prompt = @config.default_audit_prompt if audit_prompt.strip.empty?
+
+      timeout_sec = Integer(attrs["timeout_sec"].to_s.strip, exception: false)
+      if timeout_sec.nil? || timeout_sec <= 0 || timeout_sec > 86_400
+        raise ValidationError, "Cannot save job because timeout_sec must be between 1 and 86400. To fix, enter a valid number of seconds."
+      end
+
+      report_dir = attrs["report_dir"].to_s.strip
+      report_dir = @config.reports_dir if report_dir.empty?
+      report_dir = File.expand_path(report_dir)
+
+      cron_expr = attrs["cron_expr"].to_s.strip
+      cron_expr = Config::DEFAULT_CRON_EXPR if cron_expr.empty?
+
+      script_path =
+        case source_type
+        when "prompt"
+          nil
+        when "inline"
+          if inline_script.to_s.strip.empty?
+            raise ValidationError, "Cannot save inline job because script content is empty. To fix, provide a bash script."
+          end
+          script_path_for(id)
+        else
+          raw_path = attrs["script_path"].to_s.strip
+          if raw_path.empty?
+            raise ValidationError, "Cannot save file job because script_path is empty. To fix, provide an existing script path."
+          end
+          File.expand_path(raw_path)
+        end
+
+      enabled = parse_bool(attrs["enabled"])
+
+      {
+        "id" => id,
+        "name" => name,
+        "enabled" => enabled,
+        "repo_dir" => File.expand_path(repo_dir),
+        "agent_type" => agent_type,
+        "agent_bin" => agent_bin,
+        "agent_model" => agent_model,
+        "agent_args" => agent_args,
+        "agy_bin" => agent_bin,
+        "audit_prompt" => audit_prompt,
+        "source_type" => source_type,
+        "script_path" => script_path,
+        "timeout_sec" => timeout_sec,
+        "report_dir" => report_dir,
+        "cron_expr" => cron_expr
+      }
+    end
+
+    def hydrate_defaults(job)
+      return job unless job.is_a?(Hash)
+
+      agent_type = job["agent_type"].to_s.strip
+      agent_type = "agy" unless AgentRegistry.valid?(agent_type)
+      agent_bin = job["agent_bin"].to_s.strip
+      agent_bin = job["agy_bin"].to_s.strip if agent_bin.empty?
+      agent_bin = AgentRegistry.default_bin_for(agent_type) if agent_bin.empty?
+
+      job.merge(
+        "agent_type" => agent_type,
+        "agent_bin" => agent_bin,
+        "agent_model" => job["agent_model"].to_s,
+        "agent_args" => job["agent_args"].to_s,
+        "agy_bin" => agent_bin
+      )
+    end
+
+    def validate_job_id!(job_id)
+      return if job_id.is_a?(String) && job_id.match?(JOB_ID_REGEX)
+
+      raise ValidationError, "Cannot use job ID '#{job_id}' because it contains invalid characters. To fix, use only letters, digits, '-' or '_'."
+    end
+
+    def parse_bool(val)
+      return val if val == true || val == false
+
+      %w[true 1 on yes].include?(val.to_s.strip.downcase)
+    end
+
+    def write_inline_script!(job_id, content)
+      @config.ensure_directories!
+      path = script_path_for(job_id)
+      normalized = content.gsub("\r\n", "\n")
+      normalized += "\n" unless normalized.end_with?("\n")
+      File.write(path, normalized)
+      File.chmod(0o755, path)
+    end
+
+    def write_jobs!(jobs)
+      @config.ensure_directories!
+      tmp = "#{@config.jobs_file}.tmp.#{Process.pid}"
+      File.write(tmp, JSON.pretty_generate(jobs) + "\n")
+      File.rename(tmp, @config.jobs_file)
+    end
+
+    def with_lock
+      @config.ensure_directories!
+      lock_path = File.join(@config.locks_dir, "_jobs_store.lock")
+      File.open(lock_path, File::RDWR | File::CREAT, 0o644) do |f|
+        f.flock(File::LOCK_EX)
+        yield
+      ensure
+        f.flock(File::LOCK_UN)
+      end
+    end
+  end
+end

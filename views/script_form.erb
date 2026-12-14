@@ -1,0 +1,92 @@
+<div class="page-header">
+  <div>
+    <h1><%= @creating ? "Yeni Betik Oluştur" : "Betiği Düzenle: #{@script["name"]}.sh" %></h1>
+    <p class="page-subtitle">Kaydetmeden önce <code translate="no">bash -n</code> ile sözdizimi doğrulaması yapın; kayıt sonrası <code translate="no">chmod +x</code> otomatik uygulanır.</p>
+  </div>
+  <div class="actions">
+    <a class="btn btn-secondary" href="/scripts">Betik Kütüphanesine Dön</a>
+  </div>
+</div>
+
+<% if @error %>
+  <div class="alert alert-error" role="alert" aria-live="assertive">
+    <span><%= h(@error) %></span>
+    <button type="button" class="alert-close" data-dismiss-alert aria-label="Hata bildirimini kapat">&times;</button>
+  </div>
+<% end %>
+
+<section class="panel">
+  <form action="<%= @creating ? "/scripts" : "/scripts/#{h(@script["name"])}" %>" method="post" class="job-form" data-track-dirty data-submitting-label="Kaydediliyor…">
+    <div class="form-row">
+      <div class="field">
+        <label for="name">Betik Adı</label>
+        <input id="name" name="name" type="text" required autocomplete="off" spellcheck="false" value="<%= h(@script["name"]) %>" <%= @creating ? "" : "readonly" %> placeholder="custom-repo-audit…">
+        <small class="field-hint"><code translate="no">.sh</code> uzantısı otomatik eklenir; yalnızca harf, rakam, tire (<code translate="no">-</code>) ve alt çizgi (<code translate="no">_</code>) kullanın.</small>
+      </div>
+      <div class="field">
+        <label for="template-select">Hazır Şablon Yükle <span class="label-optional">(isteğe bağlı)</span></label>
+        <div class="input-with-btn">
+          <select id="template-select">
+            <option value="agy_readonly">Çoklu Agent Salt-Okunur Repo Denetimi (agy / claude / codex / opencode / gemini)</option>
+            <option value="quick_git_summary">Hızlı Git Özeti (AGY olmadan)</option>
+          </select>
+          <button type="button" class="btn btn-secondary" onclick="applyScriptTemplate()">Şablonu Yükle</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="field">
+      <div class="label-row">
+        <label for="content">Bash Betiği İçeriği</label>
+        <span id="script-line-count" class="code-meta num"></span>
+      </div>
+      <textarea id="content" name="content" rows="20" class="code-input" spellcheck="false" autocomplete="off" data-line-counter="script-line-count" required><%= h(@script["content"]) %></textarea>
+      <div class="helper-bar">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="checkBashSyntax('content', 'syntax-status')">Sözdizimini Kontrol Et (bash -n)</button>
+        <span id="syntax-status" class="helper-status subtle" role="status" aria-live="polite"></span>
+      </div>
+    </div>
+
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary"><%= @creating ? "Betiği Kaydet" : "Değişiklikleri Kaydet" %></button>
+      <a class="btn btn-ghost" href="/scripts">İptal</a>
+    </div>
+  </form>
+</section>
+
+<script>
+  var SCRIPT_TEMPLATES = <%= JSON.generate(@templates).gsub("</", "<\\/") %>;
+
+  function applyScriptTemplate() {
+    var key = document.getElementById("template-select").value;
+    if (SCRIPT_TEMPLATES[key]) {
+      var ta = document.getElementById("content");
+      ta.value = SCRIPT_TEMPLATES[key];
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+  }
+
+  function checkBashSyntax(textareaId, statusId) {
+    var content = document.getElementById(textareaId).value;
+    var el = document.getElementById(statusId);
+    el.className = "helper-status subtle";
+    el.textContent = "Sözdizimi kontrol ediliyor…";
+    var body = new URLSearchParams();
+    body.set("content", content);
+    fetch("/api/script-check", { method: "POST", body: body })
+      .then(function(r) { return r.json(); })
+      .then(function(data) {
+        if (data.ok) {
+          el.className = "helper-status text-ok";
+          el.textContent = "Sözdizimi geçerli (bash -n OK).";
+        } else {
+          el.className = "helper-status text-err";
+          el.textContent = "Sözdizimi hatası: " + (data.error || "bilinmeyen hata");
+        }
+      })
+      .catch(function() {
+        el.className = "helper-status text-err";
+        el.textContent = "Kontrol isteği başarısız oldu.";
+      });
+  }
+</script>

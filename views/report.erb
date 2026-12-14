@@ -1,0 +1,31 @@
+<div class="page-header no-print">
+  <div>
+    <h1 translate="no"><%= h(@report_name) %></h1>
+    <p class="page-subtitle">
+      <code translate="no"><%= h(@report_path) %></code>
+      <% if @report_size %>
+        <span class="meta-dot" aria-hidden="true">·</span>
+        <span class="num"><%= @report_size %>&nbsp;B</span>
+      <% end %>
+      <% if @report_mtime %>
+        <span class="meta-dot" aria-hidden="true">·</span>
+        <time data-iso="<%= h(@report_mtime) %>" title="<%= h(@report_mtime) %>"><%= h(@report_mtime) %></time>
+      <% end %>
+    </p>
+  </div>
+  <div class="actions">
+    <button type="button" class="btn btn-secondary btn-sm" data-copy-url="<%= h(@raw_url) %>">Markdown Kopyala</button>
+    <a class="btn btn-secondary btn-sm" href="<%= h(@raw_url) %>">Ham Metin</a>
+    <% if @err_url %>
+      <a class="btn btn-danger-ghost btn-sm" href="<%= h(@err_url) %>">stderr (.err.log)</a>
+    <% end %>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="window.print()">Yazdır</button>
+    <a class="btn btn-primary btn-sm" href="/">Dashboard</a>
+  </div>
+</div>
+
+<section class="panel report-panel">
+  <article class="markdown-body">
+    <%= @rendered_html %>
+  </article>
+</section>

@@ -1,0 +1,589 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require "pathname"
+require "rbconfig"
+require "uri"
+require "sinatra/base"
+require_relative "../lib/audit_manager"
+
+module AuditManager
+  class DashboardApp < Sinatra::Base
+    set :root, File.expand_path("..", __dir__)
+    set :views, File.join(settings.root, "views")
+    set :public_folder, File.join(settings.root, "public")
+    set :bind, ENV.fetch("AUDIT_UI_HOST", "127.0.0.1")
+    set :port, Integer(ENV.fetch("AUDIT_UI_PORT", "4567"))
+    set :server, :puma
+    set :protection, except: :json_csrf
+
+    helpers do
+      def h(text)
+        Rack::Utils.escape_html(text.to_s)
+      end
+
+      def config
+        @config ||= AuditManager::Config.new
+      end
+
+      def job_store
+        @job_store ||= AuditManager::JobStore.new(config)
+      end
+
+      def prompt_store
+        @prompt_store ||= AuditManager::PromptStore.new(config)
+      end
+
+      def script_store
+        @script_store ||= AuditManager::ScriptStore.new(config)
+      end
+
+      def history_store
+        @history_store ||= AuditManager::HistoryStore.new(config)
+      end
+
+      def cron_manager
+        @cron_manager ||= AuditManager::CronManager.new(config)
+      end
+
+      def inspector
+        @inspector ||= AuditManager::SystemInspector.new(config)
+      end
+
+      def status_badge_class(status)
+        case status.to_s
+        when "ok" then "badge-ok"
+        when "error" then "badge-error"
+        when "timeout" then "badge-timeout"
+        when "skipped_locked" then "badge-locked"
+        else "badge-neutral"
+        end
+      end
+
+      def status_label(status)
+        case status.to_s
+        when "ok" then "Başarılı"
+        when "error" then "Hata"
+        when "timeout" then "Zaman Aşımı"
+        when "skipped_locked" then "Kilitli"
+        else status.to_s
+        end
+      end
+
+      def source_type_label(source_type)
+        case source_type.to_s
+        when "prompt" then "standart"
+        when "inline" then "özel betik"
+        when "file" then "dosya"
+        else source_type.to_s
+        end
+      end
+
+      def nav_active?(prefix)
+        path = request.path_info
+        return path == "/" if prefix == "/"
+
+        path == prefix || path.start_with?("#{prefix}/")
+      end
+
+      def page_title
+        base = "Klim · Çoklu Repo İşleri"
+        @page_title ? "#{@page_title} · #{base}" : base
+      end
+
+      def running_job_ids(jobs = job_store.all)
+        jobs.each_with_object([]) do |job, list|
+          list << job["id"] if inspector.job_running?(job["id"])
+        end
+      end
+
+      def allowed_report_roots
+        roots = [config.reports_dir] + job_store.all.map { |j| j["report_dir"].to_s }
+        roots.uniq.filter_map do |dir|
+          next if dir.empty? || !Dir.exist?(dir)
+
+          File.realpath(dir)
+        rescue SystemCallError
+          nil
+        end
+      end
+
+      def resolve_safe_report_path(requested_path)
+        return nil if requested_path.to_s.strip.empty?
+
+        candidate =
+          if Pathname.new(requested_path).absolute?
+            requested_path
+          else
+            File.join(config.reports_dir, requested_path)
+          end
+
+        return nil unless File.file?(candidate)
+
+        real = File.realpath(candidate)
+        return nil unless real.end_with?(".md", ".err.log")
+
+        permitted = allowed_report_roots.any? do |root|
+          real.start_with?("#{root}#{File::SEPARATOR}")
+        end
+        permitted ? real : nil
+      rescue SystemCallError, ArgumentError
+        nil
+      end
+
+      def report_url(report_file, raw: false)
+        return nil unless report_file
+
+        query = "file=#{URI.encode_www_form_component(report_file)}"
+        query += "&view=raw" if raw
+        "/reports?#{query}"
+      end
+
+      def load_job_form_helpers
+        @sample_file_script = File.join(settings.root, "examples", "sample_file_audit.sh")
+        @saved_scripts = script_store.all
+        @saved_prompts = prompt_store.all
+        @local_repos = GitInspector.discover_local_repos
+        @agents = AgentRegistry.all_with_status
+      end
+
+      def spawn_runner(*args, dry_run: false)
+        runner_path = File.join(settings.root, "bin", "runner.rb")
+        spawn_log = File.join(config.logs_dir, "ui-spawn.log")
+        config.ensure_directories!
+
+        env = { "AUDIT_DATA_DIR" => config.data_dir }
+        env["AUDIT_DRY_RUN"] = "1" if dry_run
+
+        pid = Process.spawn(
+          env,
+          RbConfig.ruby,
+          runner_path,
+          *args,
+          chdir: settings.root,
+          out: [spawn_log, "a"],
+          err: [spawn_log, "a"]
+        )
+        Process.detach(pid)
+        pid
+      end
+    end
+
+    before do
+      config.bootstrap!
+    end
+
+    get "/" do
+      @page_title = "Dashboard"
+      @jobs = job_store.all
+      @running_ids = running_job_ids(@jobs)
+      all_runs = history_store.all
+      @summary = history_store.summary(all_runs)
+
+      @filter_job_id = params["job_id"].to_s.strip
+      @filter_status = params["status"].to_s.strip
+
+      filtered = all_runs
+      filtered = filtered.select { |r| r["job_id"] == @filter_job_id } unless @filter_job_id.empty?
+      filtered = filtered.select { |r| r["status"] == @filter_status } unless @filter_status.empty?
+      @runs = filtered.first(100)
+
+      @notice = params["notice"]
+      @error = params["error"]
+      erb :dashboard
+    end
+
+    get "/health" do
+      content_type :json
+      JSON.generate({ status: "ok", jobs_count: job_store.all.size })
+    end
+
+    get "/api/status" do
+      content_type :json
+      jobs = job_store.all
+      runs = history_store.all
+      JSON.generate(
+        {
+          running_job_ids: running_job_ids(jobs),
+          total_runs: runs.size,
+          last_run_at: runs.first&.dig("timestamp")
+        }
+      )
+    end
+
+    get "/jobs/new" do
+      @page_title = "Yeni İş"
+      @creating = true
+      load_job_form_helpers
+      selected_prompt = params["prompt_id"].to_s.strip.empty? ? nil : prompt_store.find(params["prompt_id"].to_s.strip)
+      @job = {
+        "id" => "",
+        "name" => "",
+        "enabled" => true,
+        "repo_dir" => config.root_dir,
+        "agent_type" => config.default_agent_type,
+        "agent_bin" => config.default_agent_bin,
+        "agent_model" => "",
+        "agent_args" => "",
+        "agy_bin" => config.default_agent_bin,
+        "audit_prompt" => selected_prompt ? selected_prompt["content"] : config.default_audit_prompt,
+        "source_type" => "prompt",
+        "script_path" => "",
+        "timeout_sec" => Config::DEFAULT_TIMEOUT_SEC,
+        "report_dir" => config.reports_dir,
+        "cron_expr" => Config::DEFAULT_CRON_EXPR
+      }
+      @inline_script = config.default_inline_script
+      @error = nil
+      erb :job_form
+    end
+
+    post "/jobs" do
+      begin
+        job = job_store.save(params, inline_script: params["inline_script"], creating: true)
+        redirect "/?notice=#{URI.encode_www_form_component("İş oluşturuldu: #{job["name"]}")}"
+      rescue AuditManager::ValidationError => e
+        @page_title = "Yeni İş"
+        @creating = true
+        load_job_form_helpers
+        @job = params
+        @inline_script = params["inline_script"].to_s
+        @error = e.message
+        status 422
+        erb :job_form
+      end
+    end
+
+    post "/jobs/run-all" do
+      enabled_count = job_store.enabled_jobs.size
+      if enabled_count.zero?
+        redirect "/?error=#{URI.encode_www_form_component("Çalıştırılacak aktif iş bulunamadı. Önce bir işi aktif hale getirin.")}"
+      end
+
+      dry_run = params["dry_run"] == "1"
+      pid = spawn_runner(dry_run: dry_run)
+      mode = dry_run ? " (dry-run)" : ""
+      redirect "/?notice=#{URI.encode_www_form_component("Tüm aktif işler (#{enabled_count}) arka planda başlatıldı#{mode} (PID #{pid}).")}"
+    end
+
+    get "/jobs/:id/edit" do
+      @job = job_store.find(params["id"])
+      halt 404, "İş bulunamadı." unless @job
+
+      @page_title = "Düzenle: #{@job["name"]}"
+      @creating = false
+      load_job_form_helpers
+      @inline_script =
+        if @job["source_type"] == "inline"
+          job_store.read_inline_script(@job["id"])
+        else
+          config.default_inline_script
+        end
+      @error = nil
+      erb :job_form
+    end
+
+    post "/jobs/:id" do
+      existing = job_store.find(params["id"])
+      halt 404, "Is bulunamadi." unless existing
+
+      begin
+        merged = params.merge("id" => existing["id"])
+        job = job_store.save(merged, inline_script: params["inline_script"], creating: false)
+        redirect "/?notice=#{URI.encode_www_form_component("İş güncellendi: #{job["name"]}")}"
+      rescue AuditManager::ValidationError => e
+        @page_title = "Düzenle: #{existing["name"]}"
+        @creating = false
+        load_job_form_helpers
+        @job = params.merge("id" => existing["id"])
+        @inline_script = params["inline_script"].to_s
+        @error = e.message
+        status 422
+        erb :job_form
+      end
+    end
+
+    post "/jobs/:id/toggle" do
+      job = job_store.toggle_enabled!(params["id"])
+      halt 404, "İş bulunamadı." unless job
+
+      state = job["enabled"] ? "aktif" : "pasif"
+      redirect "/?notice=#{URI.encode_www_form_component("#{job["name"]} #{state} yapıldı.")}"
+    end
+
+    post "/jobs/:id/delete" do
+      deleted = job_store.delete(params["id"])
+      halt 404, "İş bulunamadı." unless deleted
+
+      redirect "/?notice=#{URI.encode_www_form_component("İş silindi: #{params["id"]}")}"
+    end
+
+    post "/jobs/:id/run" do
+      job = job_store.find(params["id"])
+      halt 404, "İş bulunamadı." unless job
+
+      dry_run = params["dry_run"] == "1"
+      pid = spawn_runner(job["id"], dry_run: dry_run)
+      mode = dry_run ? " [dry-run]" : ""
+
+      redirect "/?notice=#{URI.encode_www_form_component("Arka planda başlatıldı: #{job["name"]}#{mode} (PID #{pid}).")}"
+    end
+
+    get "/reports" do
+      safe_path = resolve_safe_report_path(params["file"])
+      halt 403, "Erişim reddedildi veya rapor bulunamadı." unless safe_path
+
+      content = File.read(safe_path)
+      if params["view"] == "raw" || safe_path.end_with?(".err.log")
+        content_type "text/plain; charset=utf-8"
+        return content
+      end
+
+      @report_path = safe_path
+      @report_name = File.basename(safe_path)
+      @page_title = @report_name
+      @report_size = File.size(safe_path)
+      @report_mtime = File.mtime(safe_path).iso8601
+      @raw_url = report_url(safe_path, raw: true)
+      err_candidate = inspector.err_log_for_report(safe_path)
+      @err_url = err_candidate ? report_url(err_candidate, raw: true) : nil
+      @rendered_html = MarkdownRenderer.render(content)
+      erb :report
+    end
+
+    get "/cron" do
+      @page_title = "Zamanlama (#{cron_manager.backend})"
+      @preview = cron_manager.preview
+      @current = cron_manager.current_user_crontab
+      @cron_installed = @current[:ok] && (
+        @current[:content].include?("BEGIN KLIM MANAGED BLOCK") ||
+        @current[:content].include?("BEGIN AGY-AUDIT-MANAGER") ||
+        @current[:content].include?("io.klim.") ||
+        @current[:content].include?("\\Klim\\")
+      )
+      @notice = params["notice"]
+      @error = params["error"]
+      erb :cron
+    end
+
+    post "/cron/install" do
+      res = cron_manager.install!
+      if res[:ok]
+        redirect "/cron?notice=#{URI.encode_www_form_component("Kullanıcı zamanlayıcısı (#{cron_manager.backend}) güncellendi.")}"
+      else
+        msg = res[:stderr].to_s.strip
+        msg = "Zamanlayıcı güncellenemedi (çıkış kodu #{res[:exit_code]})." if msg.empty?
+        redirect "/cron?error=#{URI.encode_www_form_component(msg)}"
+      end
+    end
+
+    post "/cron/remove" do
+      res = cron_manager.remove!
+      if res[:ok]
+        redirect "/cron?notice=#{URI.encode_www_form_component("Klim görevleri zamanlayıcıdan kaldırıldı.")}"
+      else
+        msg = res[:stderr].to_s.strip
+        msg = "Klim görevleri kaldırılamadı (çıkış kodu #{res[:exit_code]})." if msg.empty?
+        redirect "/cron?error=#{URI.encode_www_form_component(msg)}"
+      end
+    end
+
+    get "/logs" do
+      @page_title = "Loglar"
+      @ui_log = inspector.read_log("ui-spawn")
+      @cron_log = inspector.read_log("cron")
+      @notice = params["notice"]
+      @error = params["error"]
+      erb :logs
+    end
+
+    post "/logs/:key/clear" do
+      halt 404, "Log bulunamadı." unless inspector.clear_log!(params["key"])
+
+      redirect "/logs?notice=#{URI.encode_www_form_component("Log temizlendi: #{params["key"]}")}"
+    end
+
+    get "/prompts" do
+      @page_title = "Promptlar"
+      @prompts = prompt_store.all
+      @notice = params["notice"]
+      @error = params["error"]
+      erb :prompts
+    end
+
+    get "/prompts/new" do
+      @page_title = "Yeni Prompt"
+      @creating = true
+      @prompt = { "id" => "", "title" => "", "description" => "", "content" => "" }
+      @error = nil
+      erb :prompt_form
+    end
+
+    post "/prompts" do
+      begin
+        saved = prompt_store.save(params, creating: true)
+        redirect "/prompts?notice=#{URI.encode_www_form_component("Prompt oluşturuldu: #{saved["title"]}")}"
+      rescue AuditManager::ValidationError => e
+        @page_title = "Yeni Prompt"
+        @creating = true
+        @prompt = {
+          "id" => params["id"].to_s,
+          "title" => params["title"].to_s,
+          "description" => params["description"].to_s,
+          "content" => params["content"].to_s
+        }
+        @error = e.message
+        status 422
+        erb :prompt_form
+      end
+    end
+
+    get "/prompts/:id/edit" do
+      @prompt = prompt_store.find(params["id"])
+      halt 404, "Prompt bulunamadı." unless @prompt
+
+      @page_title = "Prompt Düzenle: #{@prompt["title"]}"
+      @creating = false
+      @error = nil
+      erb :prompt_form
+    end
+
+    post "/prompts/:id" do
+      existing = prompt_store.find(params["id"])
+      halt 404, "Prompt bulunamadı." unless existing
+
+      begin
+        merged = params.merge("id" => existing["id"])
+        saved = prompt_store.save(merged, creating: false)
+        redirect "/prompts?notice=#{URI.encode_www_form_component("Prompt güncellendi: #{saved["title"]}")}"
+      rescue AuditManager::ValidationError => e
+        @page_title = "Prompt Düzenle: #{existing["title"]}"
+        @creating = false
+        @prompt = {
+          "id" => existing["id"],
+          "title" => params["title"].to_s,
+          "description" => params["description"].to_s,
+          "content" => params["content"].to_s
+        }
+        @error = e.message
+        status 422
+        erb :prompt_form
+      end
+    end
+
+    post "/prompts/:id/delete" do
+      deleted = begin
+        prompt_store.delete(params["id"])
+      rescue AuditManager::ValidationError
+        false
+      end
+      halt 404, "Prompt bulunamadı." unless deleted
+
+      redirect "/prompts?notice=#{URI.encode_www_form_component("Prompt silindi: #{params["id"]}")}"
+    end
+
+    get "/api/prompts" do
+      content_type :json
+      JSON.generate(prompt_store.all)
+    end
+
+    get "/scripts" do
+      @page_title = "Betikler"
+      @scripts = script_store.all
+      @jobs = job_store.all
+      @notice = params["notice"]
+      @error = params["error"]
+      erb :scripts
+    end
+
+    get "/scripts/new" do
+      @page_title = "Yeni Betik"
+      @creating = true
+      @templates = script_store.templates
+      @script = { "name" => "", "content" => @templates["agy_readonly"] }
+      @error = nil
+      erb :script_form
+    end
+
+    post "/scripts" do
+      begin
+        saved = script_store.save(params["name"].to_s.strip, params["content"], creating: true)
+        redirect "/scripts?notice=#{URI.encode_www_form_component("Betik oluşturuldu: #{saved["filename"]}")}"
+      rescue AuditManager::ValidationError => e
+        @page_title = "Yeni Betik"
+        @creating = true
+        @templates = script_store.templates
+        @script = { "name" => params["name"].to_s, "content" => params["content"].to_s }
+        @error = e.message
+        status 422
+        erb :script_form
+      end
+    end
+
+    get "/scripts/:name/edit" do
+      begin
+        @script = script_store.find(params["name"])
+      rescue AuditManager::ValidationError
+        @script = nil
+      end
+      halt 404, "Betik bulunamadı." unless @script
+
+      @page_title = "Betik Düzenle: #{@script["name"]}.sh"
+      @creating = false
+      @templates = script_store.templates
+      @error = nil
+      erb :script_form
+    end
+
+    post "/scripts/:name" do
+      existing = begin
+        script_store.find(params["name"])
+      rescue AuditManager::ValidationError
+        nil
+      end
+      halt 404, "Betik bulunamadı." unless existing
+
+      begin
+        saved = script_store.save(existing["name"], params["content"], creating: false)
+        redirect "/scripts?notice=#{URI.encode_www_form_component("Betik güncellendi: #{saved["filename"]}")}"
+      rescue AuditManager::ValidationError => e
+        @page_title = "Betik Düzenle: #{existing["name"]}.sh"
+        @creating = false
+        @templates = script_store.templates
+        @script = { "name" => existing["name"], "content" => params["content"].to_s }
+        @error = e.message
+        status 422
+        erb :script_form
+      end
+    end
+
+    post "/scripts/:name/delete" do
+      deleted = begin
+        script_store.delete(params["name"])
+      rescue AuditManager::ValidationError
+        false
+      end
+      halt 404, "Betik bulunamadı." unless deleted
+
+      redirect "/scripts?notice=#{URI.encode_www_form_component("Betik silindi: #{params["name"]}.sh")}"
+    end
+
+    get "/api/agents" do
+      content_type :json
+      JSON.generate(AgentRegistry.all_with_status)
+    end
+
+    get "/api/repo-inspect" do
+      content_type :json
+      JSON.generate(GitInspector.inspect_detailed(params["path"]))
+    end
+
+    post "/api/script-check" do
+      content_type :json
+      res = script_store.check_syntax(params["content"].to_s)
+      JSON.generate(res)
+    end
+  end
+end
+
+AuditManager::DashboardApp.run! if $PROGRAM_NAME == __FILE__

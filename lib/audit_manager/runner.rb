@@ -1,0 +1,288 @@
+# frozen_string_literal: true
+
+require "open3"
+require "securerandom"
+require "fileutils"
+require "time"
+
+module AuditManager
+  class Runner
+    def initialize(config: Config.new)
+      @config = config
+      @config.bootstrap!
+      @job_store = JobStore.new(@config)
+      @history_store = HistoryStore.new(@config)
+    end
+
+    def run_all
+      jobs = @job_store.enabled_jobs
+      jobs.map { |job| run_job(job["id"]) }
+    end
+
+    def run_job(job_id)
+      job = @job_store.find(job_id)
+      unless job
+        raise ValidationError, "Cannot run job '#{job_id}' because it was not found in #{@config.jobs_file}."
+      end
+
+      @config.ensure_directories!
+      lock_path = File.join(@config.locks_dir, "#{job["id"]}.lock")
+      lock_file = File.open(lock_path, File::RDWR | File::CREAT, 0o644)
+
+      unless lock_file.flock(File::LOCK_EX | File::LOCK_NB)
+        lock_file.close
+        return record_skipped_locked(job)
+      end
+
+      begin
+        execute_locked_job(job)
+      ensure
+        lock_file.flock(File::LOCK_UN)
+        lock_file.close
+      end
+    end
+
+    private
+
+    def record_skipped_locked(job)
+      git_info = GitInspector.inspect_repo(job["repo_dir"])
+      record = build_history_record(
+        job: job,
+        duration_sec: 0.0,
+        exit_code: nil,
+        status: "skipped_locked",
+        git_info: git_info,
+        report_file: nil
+      )
+      @history_store.append(record)
+    end
+
+    def execute_locked_job(job)
+      started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      timestamp_tag = Time.now.strftime("%Y%m%d-%H%M%S")
+      report_dir = File.expand_path(job["report_dir"] || @config.reports_dir)
+      FileUtils.mkdir_p(report_dir)
+
+      report_filename = "audit-#{job["id"]}-#{timestamp_tag}.md"
+      report_path = File.join(report_dir, report_filename)
+      err_log_path = File.join(report_dir, "audit-#{job["id"]}-#{timestamp_tag}.err.log")
+      latest_path = File.join(report_dir, "latest-#{job["id"]}.md")
+
+      git_info = GitInspector.inspect_repo(job["repo_dir"])
+
+      stdout, stderr, exit_code, status = run_script(job)
+      duration_sec = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at).round(2)
+
+      report_body = format_report_body(job, stdout, stderr, status, exit_code, duration_sec, git_info)
+      File.write(report_path, report_body)
+      link_latest_report(report_path, latest_path)
+      File.write(err_log_path, stderr) unless stderr.to_s.empty?
+
+      record = build_history_record(
+        job: job,
+        duration_sec: duration_sec,
+        exit_code: exit_code,
+        status: status,
+        git_info: git_info,
+        report_file: report_path
+      )
+      @history_store.append(record)
+    end
+
+    def run_script(job)
+      repo_dir = job["repo_dir"]
+      timeout_sec = (job["timeout_sec"] || Config::DEFAULT_TIMEOUT_SEC).to_i
+
+      unless Dir.exist?(repo_dir)
+        return ["", "Cannot run audit because repo_dir does not exist: #{repo_dir}\n", 127, "error"]
+      end
+
+      agent_type = job["agent_type"].to_s.strip
+      agent_type = @config.default_agent_type if agent_type.empty?
+      agent_bin = job["agent_bin"].to_s.strip
+      agent_bin = job["agy_bin"].to_s.strip if agent_bin.empty?
+      agent_bin = @config.default_agent_bin if agent_bin.empty?
+
+      env = {
+        "AUDIT_JOB_ID" => job["id"].to_s,
+        "AUDIT_JOB_NAME" => job["name"].to_s,
+        "AUDIT_REPO_DIR" => repo_dir.to_s,
+        "AUDIT_AGENT_TYPE" => agent_type,
+        "AUDIT_AGENT_BIN" => agent_bin,
+        "AUDIT_AGENT_MODEL" => job["agent_model"].to_s,
+        "AUDIT_AGENT_ARGS" => job["agent_args"].to_s,
+        "AUDIT_AGY_BIN" => agent_bin,
+        "AUDIT_PROMPT" => job["audit_prompt"].to_s
+      }
+
+      if job["source_type"] == "prompt" || job["script_path"].to_s.strip.empty?
+        return run_prompt_directly(job, env, repo_dir, agent_type, agent_bin, timeout_sec)
+      end
+
+      script_path = job["script_path"]
+      unless script_path && File.file?(script_path)
+        return ["", "Cannot run audit because script_path does not exist: #{script_path}\n", 127, "error"]
+      end
+
+      cmd = resolve_script_command(script_path)
+      execute_with_timeout(env, cmd, repo_dir, timeout_sec)
+    rescue StandardError => e
+      ["", "Runner error: #{e.class}: #{e.message}\n", 1, "error"]
+    end
+
+    def run_prompt_directly(job, env, repo_dir, agent_type, agent_bin, timeout_sec)
+      git_info = GitInspector.inspect_repo(repo_dir)
+      if ENV["AUDIT_DRY_RUN"] == "1"
+        body = <<~MD
+          # Dry-Run Raporu (#{job["id"]})
+
+          - **Depo:** `#{repo_dir}`
+          - **Agent:** `#{agent_type}` (`#{agent_bin}`)
+          - **Commit:** `#{git_info["commit_hash"] || "N/A"}` (#{git_info["dirty_tree"] ? "kirli" : "temiz"})
+          - **Mod:** `AUDIT_DRY_RUN=1` (harici agent çağrılmadı)
+        MD
+        return [body, "", 0, "ok"]
+      end
+
+      resolved = AgentRegistry.resolve_binary(agent_bin)
+      unless resolved
+        return ["", "Cannot run job because agent binary '#{agent_bin}' (#{agent_type}) was not found in PATH.\n", 127, "error"]
+      end
+
+      full_prompt = build_contextual_prompt(job["audit_prompt"].to_s, repo_dir, git_info)
+      cmd = AgentRegistry.build_command(
+        agent_type: agent_type,
+        agent_bin: resolved,
+        agent_model: job["agent_model"],
+        agent_args: job["agent_args"],
+        prompt: full_prompt
+      )
+      execute_with_timeout(env, cmd, repo_dir, timeout_sec)
+    end
+
+    def build_contextual_prompt(prompt, repo_dir, git_info)
+      <<~PROMPT
+        #{prompt}
+
+        ---
+        Yerel Repo Baglami (salt-okunur):
+        - Dizin: #{repo_dir}
+        - Commit: #{git_info["commit_hash"] || "N/A"} #{git_info["commit_message"]}
+        - Calisma agaci: #{git_info["dirty_tree"] ? "kirli" : "temiz"}
+      PROMPT
+    end
+
+    def resolve_script_command(script_path)
+      return [script_path] if File.executable?(script_path) && !Platform.windows?
+
+      if Platform.windows?
+        ext = File.extname(script_path).downcase
+        return ["pwsh", "-NoProfile", "-File", script_path] if ext == ".ps1"
+        return ["cmd.exe", "/c", script_path] if %w[.bat .cmd].include?(ext)
+        return ["bash", script_path]
+      end
+
+      ["/bin/bash", script_path]
+    end
+
+    def link_latest_report(report_path, latest_path)
+      FileUtils.ln_sf(File.basename(report_path), latest_path)
+    rescue Errno::EACCES, Errno::EPERM, NotImplementedError
+      FileUtils.cp(report_path, latest_path)
+    end
+
+    def execute_with_timeout(env, cmd, chdir, timeout_sec)
+      stdout_str = +""
+      stderr_str = +""
+      timed_out = false
+      exit_code = nil
+
+      spawn_opts = { chdir: chdir }
+      if Platform.windows?
+        spawn_opts[:new_pgroup] = true
+      else
+        spawn_opts[:pgroup] = true
+      end
+
+      Open3.popen3(env, *cmd, **spawn_opts) do |stdin, stdout, stderr, wait_thr|
+        stdin.close
+        out_reader = Thread.new { stdout.read }
+        err_reader = Thread.new { stderr.read }
+
+        if wait_thr.join(timeout_sec).nil?
+          timed_out = true
+          terminate_process_group(wait_thr.pid)
+          wait_thr.join(2)
+        end
+
+        stdout_str = out_reader.value.to_s
+        stderr_str = err_reader.value.to_s
+        exit_code = timed_out ? nil : wait_thr.value.exitstatus
+      end
+
+      status =
+        if timed_out
+          "timeout"
+        elsif exit_code == 0
+          "ok"
+        else
+          "error"
+        end
+
+      [stdout_str, stderr_str, exit_code, status]
+    end
+
+    def terminate_process_group(pid)
+      if Platform.windows?
+        Open3.capture3("taskkill", "/T", "/F", "/PID", pid.to_s)
+      else
+        Process.kill("TERM", -pid)
+        sleep 0.5
+        Process.kill("KILL", -pid)
+      end
+    rescue Errno::ESRCH, Errno::EPERM, Errno::ENOENT
+      begin
+        Process.kill("KILL", pid)
+      rescue StandardError
+        nil
+      end
+    end
+
+    def format_report_body(job, stdout, stderr, status, exit_code, duration_sec, git_info)
+      return stdout unless stdout.to_s.strip.empty?
+
+      <<~MD
+        # #{job["name"]} (`#{job["id"]}`)
+
+        - **Durum:** `#{status}`
+        - **Exit Kodu:** `#{exit_code.nil? ? "N/A" : exit_code}`
+        - **Sure:** `#{duration_sec}s`
+        - **Depo:** `#{job["repo_dir"]}`
+        - **Commit:** `#{git_info.dig("commit", "hash") || "N/A"}` #{git_info.dig("commit", "message")}
+
+        ## Cikti
+        Standart cikti uretilmedi.
+
+        #{stderr.to_s.strip.empty? ? "" : "## Hata Gunlugu (stderr)\n```text\n#{stderr.strip}\n```\n"}
+      MD
+    end
+
+    def build_history_record(job:, duration_sec:, exit_code:, status:, git_info:, report_file:)
+      {
+        "run_id" => SecureRandom.uuid,
+        "timestamp" => Time.now.iso8601,
+        "job_id" => job["id"],
+        "job_name" => job["name"],
+        "repo_dir" => job["repo_dir"],
+        "agent_type" => job["agent_type"] || "agy",
+        "source_type" => job["source_type"],
+        "duration_sec" => duration_sec,
+        "exit_code" => exit_code,
+        "status" => status,
+        "dirty_tree" => git_info["dirty_tree"],
+        "commit" => git_info["commit"],
+        "report_file" => report_file
+      }
+    end
+  end
+end

@@ -1,0 +1,425 @@
+# frozen_string_literal: true
+
+require "json"
+require "optparse"
+
+module AuditManager
+  # Subcommand handlers for AuditManager::CLI.
+  module CLICommands
+    private
+
+    def cmd_run(args)
+      opts = { all: false, dry_run: false, json: false }
+      parser = OptionParser.new do |o|
+        o.banner = "Usage: klim run [JOB_ID] [--all] [--dry-run] [--json]"
+        o.on("-a", "--all", "Run all enabled jobs") { opts[:all] = true }
+        o.on("-n", "--dry-run", "Run without invoking the AI agent (AUDIT_DRY_RUN=1)") { opts[:dry_run] = true }
+        o.on("-j", "--json", "Emit JSON output") { opts[:json] = true }
+      end
+      rest = parser.parse(args)
+      job_id = rest.first
+
+      results = with_dry_run(opts[:dry_run]) do
+        if job_id && !opts[:all]
+          [@runner.run_job(job_id)]
+        else
+          @runner.run_all
+        end
+      end
+
+      if opts[:json]
+        results.each { |res| @stdout.puts JSON.generate(res) }
+      elsif results.empty?
+        @stdout.puts "No enabled jobs to run."
+      else
+        results.each do |res|
+          @stdout.puts format(
+            "%-22s %-14s exit=%-3s duration=%ss report=%s",
+            res["job_id"],
+            res["status"],
+            res["exit_code"].nil? ? "-" : res["exit_code"],
+            res["duration_sec"],
+            res["report_file"] || "-"
+          )
+        end
+      end
+
+      failed = results.any? { |r| %w[error timeout].include?(r["status"]) }
+      failed ? 1 : 0
+    end
+
+    def cmd_status(args)
+      json_mode = parse_json_flag(args, "Usage: klim status [--json]")
+      jobs = @job_store.all
+      summary = @history_store.summary
+      payload = {
+        "version" => AuditManager::VERSION,
+        "data_dir" => @config.data_dir,
+        "jobs_total" => jobs.size,
+        "jobs_enabled" => jobs.count { |j| j["enabled"] },
+        "summary" => summary
+      }
+
+      if json_mode
+        @stdout.puts JSON.pretty_generate(payload)
+      else
+        @stdout.puts "Klim v#{AuditManager::VERSION} (data: #{@config.data_dir})"
+        @stdout.puts "Jobs: #{payload["jobs_enabled"]}/#{payload["jobs_total"]} enabled"
+        @stdout.puts format(
+          "Runs: total=%d ok=%d error=%d timeout=%d locked=%d avg=%ss",
+          summary["total"], summary["ok"], summary["error"],
+          summary["timeout"], summary["skipped_locked"], summary["avg_duration_sec"]
+        )
+        @stdout.puts "Last run: #{summary["last_run_at"] || "never"}"
+      end
+      0
+    end
+
+    def cmd_jobs(args)
+      action = args.shift || "list"
+      case action
+      when "list", "ls" then jobs_list(args)
+      when "show"       then jobs_show(args)
+      when "create"     then jobs_create(args)
+      when "delete", "rm" then jobs_delete(args)
+      when "enable"     then jobs_toggle(args, true)
+      when "disable"    then jobs_toggle(args, false)
+      else
+        raise ValidationError, "Unknown jobs subcommand '#{action}'. Expected: list, show, create, delete, enable, disable."
+      end
+    end
+
+    def jobs_list(args)
+      json_mode = parse_json_flag(args, "Usage: klim jobs list [--json]")
+      jobs = @job_store.all
+      if json_mode
+        @stdout.puts JSON.pretty_generate(jobs)
+      elsif jobs.empty?
+        @stdout.puts "No jobs configured."
+      else
+        @stdout.puts format("%-22s %-8s %-10s %-8s %-16s %s", "ID", "STATE", "AGENT", "SOURCE", "CRON", "REPO")
+        jobs.each do |job|
+          @stdout.puts format(
+            "%-22s %-8s %-10s %-8s %-16s %s",
+            job["id"],
+            job["enabled"] ? "enabled" : "paused",
+            job["agent_type"],
+            job["source_type"],
+            job["cron_expr"].to_s.empty? ? "-" : job["cron_expr"],
+            job["repo_dir"]
+          )
+        end
+      end
+      0
+    end
+
+    def jobs_show(args)
+      json_mode = parse_json_flag(args, "Usage: klim jobs show <JOB_ID> [--json]", keep_rest: true)
+      job_id = args.first
+      raise ValidationError, "Cannot show job because JOB_ID is missing. To fix, pass a job ID." if job_id.to_s.empty?
+
+      job = @job_store.find(job_id)
+      raise ValidationError, "Job '#{job_id}' not found." unless job
+
+      if json_mode
+        @stdout.puts JSON.pretty_generate(job)
+      else
+        job.each { |k, v| @stdout.puts "#{k}: #{v}" }
+      end
+      0
+    end
+
+    def jobs_create(args)
+      opts = {
+        "enabled" => true,
+        "agent_type" => "agy",
+        "source_type" => "prompt",
+        "timeout_sec" => 300,
+        "cron_expr" => "0 2 * * *"
+      }
+      prompt_id = nil
+      inline_script = nil
+      json_mode = false
+
+      parser = OptionParser.new do |o|
+        o.banner = "Usage: klim jobs create --id ID --name NAME --repo DIR [options]"
+        o.on("--id ID", "Unique job ID") { |v| opts["id"] = v }
+        o.on("--name NAME", "Display name") { |v| opts["name"] = v }
+        o.on("--repo DIR", "Target repository directory") { |v| opts["repo_dir"] = v }
+        o.on("--agent TYPE", "Headless agent (#{AgentRegistry::ALLOWED_IDS.join(", ")})") { |v| opts["agent_type"] = v }
+        o.on("--bin BIN", "Agent CLI binary or path") { |v| opts["agent_bin"] = v }
+        o.on("--model MODEL", "Optional model identifier") { |v| opts["agent_model"] = v }
+        o.on("--args ARGS", "Optional extra CLI arguments") { |v| opts["agent_args"] = v }
+        o.on("--source TYPE", "Execution source: prompt, inline, file") { |v| opts["source_type"] = v }
+        o.on("--script PATH", "Script file path (for --source file)") { |v| opts["script_path"] = v }
+        o.on("--inline-file PATH", "Read inline script body from file") { |v| inline_script = File.read(v) }
+        o.on("--prompt TEXT", "Task prompt text") { |v| opts["audit_prompt"] = v }
+        o.on("--prompt-id ID", "Load prompt content from PromptStore by ID") { |v| prompt_id = v }
+        o.on("--cron EXPR", "Cron expression") { |v| opts["cron_expr"] = v }
+        o.on("--timeout SEC", Integer, "Timeout in seconds") { |v| opts["timeout_sec"] = v }
+        o.on("--report-dir DIR", "Report output directory") { |v| opts["report_dir"] = v }
+        o.on("--disabled", "Create job in disabled state") { opts["enabled"] = false }
+        o.on("-j", "--json", "Emit JSON output") { json_mode = true }
+      end
+      parser.parse!(args)
+
+      if prompt_id
+        prompt = @prompt_store.find(prompt_id)
+        raise ValidationError, "Prompt '#{prompt_id}' not found." unless prompt
+
+        opts["audit_prompt"] = prompt["content"]
+      end
+
+      opts["audit_prompt"] ||= @config.default_audit_prompt
+      job = @job_store.save(opts, inline_script: inline_script, creating: true)
+
+      if json_mode
+        @stdout.puts JSON.pretty_generate(job)
+      else
+        @stdout.puts "Created job '#{job["id"]}' (#{job["agent_type"]}, #{job["source_type"]})."
+      end
+      0
+    end
+
+    def jobs_delete(args)
+      job_id = args.first
+      raise ValidationError, "Cannot delete job because JOB_ID is missing. To fix, pass a job ID." if job_id.to_s.empty?
+
+      deleted = @job_store.delete(job_id)
+      raise ValidationError, "Job '#{job_id}' not found." unless deleted
+
+      @stdout.puts "Deleted job '#{job_id}'."
+      0
+    end
+
+    def jobs_toggle(args, enabled)
+      job_id = args.first
+      raise ValidationError, "Cannot update job because JOB_ID is missing. To fix, pass a job ID." if job_id.to_s.empty?
+
+      job = @job_store.find(job_id)
+      raise ValidationError, "Job '#{job_id}' not found." unless job
+
+      updated = job.merge("enabled" => enabled)
+      inline = job["source_type"] == "inline" ? @job_store.read_inline_script(job_id) : nil
+      @job_store.save(updated, inline_script: inline, creating: false)
+      @stdout.puts "Job '#{job_id}' #{enabled ? "enabled" : "disabled"}."
+      0
+    end
+
+    def cmd_prompts(args)
+      action = args.shift || "list"
+      case action
+      when "list", "ls" then prompts_list(args)
+      when "show"       then prompts_show(args)
+      when "create"     then prompts_create(args)
+      when "delete", "rm" then prompts_delete(args)
+      else
+        raise ValidationError, "Unknown prompts subcommand '#{action}'. Expected: list, show, create, delete."
+      end
+    end
+
+    def prompts_list(args)
+      json_mode = parse_json_flag(args, "Usage: klim prompts list [--json]")
+      prompts = @prompt_store.all
+      if json_mode
+        @stdout.puts JSON.pretty_generate(prompts)
+      elsif prompts.empty?
+        @stdout.puts "No prompts saved."
+      else
+        @stdout.puts format("%-22s %-28s %s", "ID", "TITLE", "DESCRIPTION")
+        prompts.each do |p|
+          @stdout.puts format("%-22s %-28s %s", p["id"], p["title"], p["description"].to_s)
+        end
+      end
+      0
+    end
+
+    def prompts_show(args)
+      json_mode = parse_json_flag(args, "Usage: klim prompts show <PROMPT_ID> [--json]", keep_rest: true)
+      prompt_id = args.first
+      raise ValidationError, "Cannot show prompt because PROMPT_ID is missing." if prompt_id.to_s.empty?
+
+      prompt = @prompt_store.find(prompt_id)
+      raise ValidationError, "Prompt '#{prompt_id}' not found." unless prompt
+
+      if json_mode
+        @stdout.puts JSON.pretty_generate(prompt)
+      else
+        @stdout.puts "# #{prompt["title"]} (#{prompt["id"]})"
+        @stdout.puts prompt["description"] unless prompt["description"].to_s.empty?
+        @stdout.puts ""
+        @stdout.puts prompt["content"]
+      end
+      0
+    end
+
+    def prompts_create(args)
+      opts = {}
+      json_mode = false
+      parser = OptionParser.new do |o|
+        o.banner = "Usage: klim prompts create --id ID --title TITLE --content TEXT [--description DESC] [--json]"
+        o.on("--id ID", "Unique prompt ID") { |v| opts["id"] = v }
+        o.on("--title TITLE", "Prompt title") { |v| opts["title"] = v }
+        o.on("--description DESC", "Short description") { |v| opts["description"] = v }
+        o.on("--content TEXT", "Prompt body") { |v| opts["content"] = v }
+        o.on("--file PATH", "Read prompt body from file") { |v| opts["content"] = File.read(v) }
+        o.on("-j", "--json", "Emit JSON output") { json_mode = true }
+      end
+      parser.parse!(args)
+
+      prompt = @prompt_store.save(opts, creating: true)
+      if json_mode
+        @stdout.puts JSON.pretty_generate(prompt)
+      else
+        @stdout.puts "Created prompt '#{prompt["id"]}'."
+      end
+      0
+    end
+
+    def prompts_delete(args)
+      prompt_id = args.first
+      raise ValidationError, "Cannot delete prompt because PROMPT_ID is missing." if prompt_id.to_s.empty?
+
+      deleted = @prompt_store.delete(prompt_id)
+      raise ValidationError, "Prompt '#{prompt_id}' not found." unless deleted
+
+      @stdout.puts "Deleted prompt '#{prompt_id}'."
+      0
+    end
+
+    def cmd_agents(args)
+      json_mode = parse_json_flag(args, "Usage: klim agents [--json]")
+      agents = AgentRegistry.all_with_status
+      if json_mode
+        @stdout.puts JSON.pretty_generate(agents)
+      else
+        @stdout.puts format("%-10s %-24s %-10s %s", "ID", "LABEL", "STATUS", "PATH")
+        agents.each do |a|
+          status = a["installed"] ? "installed" : "missing"
+          @stdout.puts format("%-10s %-24s %-10s %s", a["id"], a["label"], status, a["resolved_path"] || "-")
+        end
+      end
+      0
+    end
+
+    def cmd_history(args)
+      opts = { job: nil, status: nil, limit: 20, json: false }
+      parser = OptionParser.new do |o|
+        o.banner = "Usage: klim history [--job ID] [--status STATUS] [--limit N] [--json]"
+        o.on("--job ID", "Filter by job ID") { |v| opts[:job] = v }
+        o.on("--status STATUS", "Filter by status (ok, error, timeout, skipped_locked)") { |v| opts[:status] = v }
+        o.on("-l", "--limit N", Integer, "Maximum records to return (default: 20)") { |v| opts[:limit] = v }
+        o.on("-j", "--json", "Emit JSON output") { opts[:json] = true }
+      end
+      parser.parse!(args)
+
+      records = @history_store.all
+      records = records.select { |r| r["job_id"] == opts[:job] } if opts[:job]
+      records = records.select { |r| r["status"] == opts[:status] } if opts[:status]
+      records = records.first(opts[:limit]) if opts[:limit] && opts[:limit] > 0
+
+      if opts[:json]
+        @stdout.puts JSON.pretty_generate(records)
+      elsif records.empty?
+        @stdout.puts "No matching history records."
+      else
+        @stdout.puts format("%-20s %-20s %-14s %-6s %-8s %s", "TIMESTAMP", "JOB", "STATUS", "EXIT", "SEC", "REPORT")
+        records.each do |r|
+          @stdout.puts format(
+            "%-20s %-20s %-14s %-6s %-8s %s",
+            r["timestamp"].to_s[0, 19],
+            r["job_id"],
+            r["status"],
+            r["exit_code"].nil? ? "-" : r["exit_code"],
+            r["duration_sec"],
+            r["report_file"] ? File.basename(r["report_file"]) : "-"
+          )
+        end
+      end
+      0
+    end
+
+    def cmd_reports(args)
+      path_only = false
+      parser = OptionParser.new do |o|
+        o.banner = "Usage: klim reports [JOB_ID] [--path]"
+        o.on("--path", "Print latest report file path only") { path_only = true }
+      end
+      rest = parser.parse(args)
+      job_id = rest.first
+
+      if job_id
+        job = @job_store.find(job_id)
+        raise ValidationError, "Job '#{job_id}' not found." unless job
+
+        latest = File.join(job["report_dir"], "latest-#{job["id"]}.md")
+        raise ValidationError, "No report found yet for job '#{job_id}'." unless File.exist?(latest)
+
+        if path_only
+          @stdout.puts File.realpath(latest)
+        else
+          @stdout.write File.read(latest)
+        end
+      else
+        jobs = @job_store.all
+        jobs.each do |job|
+          latest = File.join(job["report_dir"], "latest-#{job["id"]}.md")
+          target = File.exist?(latest) ? File.realpath(latest) : "(none)"
+          @stdout.puts format("%-22s %s", job["id"], target)
+        end
+      end
+      0
+    end
+
+    def cmd_cron(args)
+      action = args.shift || "preview"
+      manager = CronManager.new(@config)
+      case action
+      when "preview"
+        res = manager.preview
+        @stdout.write res[:stdout]
+        @stderr.write res[:stderr] unless res[:stderr].empty?
+        res[:ok] ? 0 : 1
+      when "install"
+        res = manager.install!
+        @stdout.write res[:stdout]
+        @stderr.write res[:stderr] unless res[:stderr].empty?
+        res[:ok] ? 0 : 1
+      when "remove"
+        res = manager.remove!
+        @stdout.write res[:stdout]
+        @stderr.write res[:stderr] unless res[:stderr].empty?
+        res[:ok] ? 0 : 1
+      when "status"
+        res = manager.current_user_crontab
+        if res[:ok]
+          @stdout.write res[:content]
+          0
+        else
+          @stderr.puts res[:error]
+          1
+        end
+      else
+        raise ValidationError, "Unknown cron subcommand '#{action}'. Expected: preview, install, remove, status."
+      end
+    end
+
+    def cmd_ui(args)
+      host = ENV.fetch("AUDIT_UI_HOST", "127.0.0.1")
+      port = ENV.fetch("AUDIT_UI_PORT", "4567")
+      parser = OptionParser.new do |o|
+        o.banner = "Usage: klim ui [--host HOST] [--port PORT]"
+        o.on("--host HOST", "Bind address (default: 127.0.0.1)") { |v| host = v }
+        o.on("--port PORT", "Listen port (default: 4567)") { |v| port = v }
+      end
+      parser.parse!(args)
+
+      ui_script = File.join(@config.root_dir, "bin", "ui.rb")
+      exec(
+        { "AUDIT_UI_HOST" => host, "AUDIT_UI_PORT" => port, "AUDIT_DATA_DIR" => @config.data_dir },
+        RbConfig.ruby,
+        ui_script
+      )
+    end
+  end
+end

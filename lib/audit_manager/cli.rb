@@ -1,0 +1,149 @@
+# frozen_string_literal: true
+
+require "rbconfig"
+require_relative "cli_commands"
+
+module AuditManager
+  # Headless CLI entrypoint for Klim (`bin/klim`).
+  class CLI
+    include CLICommands
+
+    TOP_COMMANDS = %w[
+      run status jobs prompts agents history reports cron ui completion version help
+    ].freeze
+
+    def initialize(argv, config: nil, stdout: $stdout, stderr: $stderr)
+      @argv = argv.dup
+      @config = config || AuditManager::Config.new
+      @stdout = stdout
+      @stderr = stderr
+      @job_store = AuditManager::JobStore.new(@config)
+      @prompt_store = AuditManager::PromptStore.new(@config)
+      @history_store = AuditManager::HistoryStore.new(@config)
+      @runner = AuditManager::Runner.new(config: @config)
+    end
+
+    def run
+      return print_help(0) if @argv.empty?
+
+      cmd = @argv.shift
+      case cmd
+      when "run"                   then cmd_run(@argv)
+      when "status"                then cmd_status(@argv)
+      when "jobs"                  then cmd_jobs(@argv)
+      when "prompts"               then cmd_prompts(@argv)
+      when "agents"                then cmd_agents(@argv)
+      when "history"               then cmd_history(@argv)
+      when "reports"               then cmd_reports(@argv)
+      when "cron", "schedule"      then cmd_cron(@argv)
+      when "ui"                    then cmd_ui(@argv)
+      when "completion"            then cmd_completion(@argv)
+      when "__complete"            then cmd_internal_complete(@argv)
+      when "version", "-v", "--version"
+        @stdout.puts "klim #{AuditManager::VERSION}"
+        0
+      when "help", "-h", "--help"
+        print_help(0)
+      else
+        @stderr.puts "Unknown command '#{cmd}'. Run 'klim --help' for usage."
+        2
+      end
+    rescue OptionParser::ParseError => e
+      @stderr.puts "Error: #{e.message}"
+      2
+    rescue AuditManager::ValidationError => e
+      @stderr.puts "Error: #{e.message}"
+      2
+    end
+
+    private
+
+    def cmd_completion(args)
+      shell = args.first
+      if shell.to_s.empty?
+        @stderr.puts "Usage: klim completion <#{Completions::SUPPORTED_SHELLS.join("|")}>"
+        return 2
+      end
+
+      @stdout.write Completions.generate(shell)
+      0
+    end
+
+    def cmd_internal_complete(args)
+      topic = args.first.to_s
+      items =
+        case topic
+        when "jobs"     then @job_store.all.map { |j| j["id"] }
+        when "prompts"  then @prompt_store.all.map { |p| p["id"] }
+        when "agents"   then AgentRegistry::ALLOWED_IDS
+        when "shells"   then Completions::SUPPORTED_SHELLS
+        when "statuses" then %w[ok error timeout skipped_locked]
+        when "sources"  then %w[prompt inline file]
+        else []
+        end
+      items.each { |item| @stdout.puts item }
+      0
+    rescue StandardError
+      0
+    end
+
+    def parse_json_flag(args, banner, keep_rest: false)
+      json_mode = false
+      parser = OptionParser.new do |o|
+        o.banner = banner
+        o.on("-j", "--json", "Emit JSON output") { json_mode = true }
+      end
+      if keep_rest
+        parser.parse!(args)
+      else
+        rest = parser.parse(args)
+        raise ValidationError, "Unexpected arguments: #{rest.join(" ")}" unless rest.empty?
+      end
+      json_mode
+    end
+
+    def with_dry_run(enabled)
+      return yield unless enabled
+
+      previous = ENV["AUDIT_DRY_RUN"]
+      ENV["AUDIT_DRY_RUN"] = "1"
+      yield
+    ensure
+      if enabled
+        if previous.nil?
+          ENV.delete("AUDIT_DRY_RUN")
+        else
+          ENV["AUDIT_DRY_RUN"] = previous
+        end
+      end
+    end
+
+    def print_help(code)
+      @stdout.puts <<~HELP
+        klim #{AuditManager::VERSION} - Headless multi-repo coding-agent job manager
+
+        Usage:
+          klim <command> [subcommand] [options]
+
+        Commands:
+          run [JOB_ID]       Run a single job or all enabled jobs (--all, --dry-run, --json)
+          status             Show summary metrics and data directory (--json)
+          jobs               Manage jobs (list, show, create, delete, enable, disable)
+          prompts            Manage reusable prompts (list, show, create, delete)
+          agents             List supported headless agents and local availability (--json)
+          history            Inspect run history (--job, --status, --limit, --json)
+          reports [JOB_ID]   Show latest report for a job or list report paths (--path)
+          cron               Manage user-level crontab (preview, install, remove, status)
+          ui                 Start optional local Web UI (--host, --port)
+          completion <shell> Print shell completion script (bash, zsh, fish, pwsh)
+          version            Print version
+          help               Show this help
+
+        Environment:
+          AUDIT_DATA_DIR     Override runtime data directory (default: ./data)
+          AUDIT_DRY_RUN=1    Skip external agent invocation during runs
+      HELP
+      code
+    end
+  end
+end

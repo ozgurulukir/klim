@@ -1,0 +1,78 @@
+<div class="page-header">
+  <div>
+    <h1><%= @creating ? "Yeni Prompt Oluştur" : "Promptu Düzenle: #{@prompt["title"]}" %></h1>
+    <p class="page-subtitle">Headless agent işlerinde tekrar kullanabileceğiniz görev talimatını yazın ve kaydedin.</p>
+  </div>
+  <div class="actions">
+    <a class="btn btn-secondary" href="/prompts">Prompt Kütüphanesine Dön</a>
+  </div>
+</div>
+
+<% if @error %>
+  <div class="alert alert-error" role="alert" aria-live="assertive">
+    <span><%= h(@error) %></span>
+    <button type="button" class="alert-close" data-dismiss-alert aria-label="Hata bildirimini kapat">&times;</button>
+  </div>
+<% end %>
+
+<section class="panel">
+  <form action="<%= @creating ? "/prompts" : "/prompts/#{h(@prompt["id"])}" %>" method="post" class="job-form" data-track-dirty data-submitting-label="Kaydediliyor…">
+    <div class="form-row">
+      <div class="field">
+        <label for="title">Prompt Başlığı</label>
+        <input id="title" name="title" type="text" required autocomplete="off" value="<%= h(@prompt["title"]) %>" placeholder="Örn: Haftalık Kod Kalitesi Özeti…">
+      </div>
+      <div class="field">
+        <label for="id">Prompt Kimliği</label>
+        <input id="id" name="id" type="text" required autocomplete="off" spellcheck="false" pattern="[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}" data-pattern-msg="Yalnızca İngilizce harf, rakam, tire (-) ve alt çizgi (_) kullanın." value="<%= h(@prompt["id"]) %>" <%= @creating ? "" : "readonly" %> placeholder="haftalik-kod-kalitesi…">
+        <small class="field-hint"><%= @creating ? "Başlıktan otomatik önerilir; harf, rakam, tire (-) ve alt çizgi (_) içerebilir." : "Kayıtlı prompt kimliği değiştirilemez." %></small>
+      </div>
+    </div>
+
+    <div class="field">
+      <label for="description">Kısa Açıklama <span class="label-optional">(opsiyonel)</span></label>
+      <input id="description" name="description" type="text" autocomplete="off" value="<%= h(@prompt["description"]) %>" placeholder="Bu promptun hangi amaçla kullanıldığını tek satırda özetleyin…">
+    </div>
+
+    <div class="field">
+      <div class="label-row">
+        <label for="content">Prompt İçeriği</label>
+        <span id="prompt-line-count" class="code-meta num"></span>
+      </div>
+      <textarea id="content" name="content" rows="16" class="prose-input" spellcheck="true" data-line-counter="prompt-line-count" required placeholder="Agent’a gönderilecek görev talimatını ve beklenen çıktı formatını yazın…"><%= h(@prompt["content"]) %></textarea>
+    </div>
+
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary"><%= @creating ? "Promptu Kaydet" : "Değişiklikleri Kaydet" %></button>
+      <a class="btn btn-ghost" href="/prompts">İptal</a>
+    </div>
+  </form>
+</section>
+
+<script>
+  (function initPromptSlug() {
+    var isCreating = <%= @creating ? "true" : "false" %>;
+    if (!isCreating) return;
+    var titleInput = document.getElementById("title");
+    var idInput = document.getElementById("id");
+    if (!titleInput || !idInput) return;
+
+    var map = { "ç": "c", "ğ": "g", "ı": "i", "İ": "i", "ö": "o", "ş": "s", "ü": "u", "Ç": "c", "Ğ": "g", "Ö": "o", "Ş": "s", "Ü": "u" };
+    function slugify(text) {
+      return text
+        .replace(/[çğıİöşüÇĞÖŞÜ]/g, function(ch) { return map[ch] || ch; })
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .slice(0, 64);
+    }
+
+    var userEdited = idInput.value.trim().length > 0;
+    idInput.addEventListener("input", function() {
+      userEdited = idInput.value.trim().length > 0;
+    });
+    titleInput.addEventListener("input", function() {
+      if (!userEdited) idInput.value = slugify(titleInput.value);
+    });
+  })();
+</script>

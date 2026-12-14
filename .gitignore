@@ -1,0 +1,12 @@
+# Runtime data (generated locally)
+/data/locks/
+/data/logs/
+/data/reports/
+/data/history.jsonl
+/data/jobs.json
+/data/prompts.json
+/data/scripts/
+/.env
+/vendor/bundle/
+/*.gem
+/pkg/

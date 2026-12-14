@@ -1,0 +1,293 @@
+<div class="page-header">
+  <div>
+    <h1>Çoklu Repo İş Paneli</h1>
+    <p class="page-subtitle">Yerel Git depolarındaki periyodik headless agent işlerini, koşum geçmişini ve çıktıları tek ekrandan yönetin.</p>
+  </div>
+  <div class="actions">
+    <form action="/jobs/run-all" method="post" class="inline-form" data-submitting-label="Başlatılıyor…">
+      <button type="submit" class="btn btn-secondary">Tüm Aktif İşleri Çalıştır</button>
+    </form>
+  </div>
+</div>
+
+<% if @notice %>
+  <div class="alert alert-success" role="status" aria-live="polite">
+    <span><%= h(@notice) %></span>
+    <button type="button" class="alert-close" data-dismiss-alert aria-label="Bildirimi kapat">&times;</button>
+  </div>
+<% end %>
+<% if @error %>
+  <div class="alert alert-error" role="alert" aria-live="assertive">
+    <span><%= h(@error) %></span>
+    <button type="button" class="alert-close" data-dismiss-alert aria-label="Hata bildirimini kapat">&times;</button>
+  </div>
+<% end %>
+
+<% unless @running_ids.empty? %>
+  <div id="live-poll-banner" class="live-banner" data-total-runs="<%= @summary["total"] %>" role="status" aria-live="polite">
+    <div class="live-banner-text">
+      <span class="pulse-dot" aria-hidden="true"></span>
+      <span><strong><%= @running_ids.size %></strong> denetim işi arka planda çalışıyor (<code translate="no"><%= h(@running_ids.join(", ")) %></code>). Tamamlandığında sayfa otomatik yenilenir.</span>
+    </div>
+    <div class="actions">
+      <button type="button" id="live-poll-toggle" class="btn btn-ghost btn-sm">Duraklat</button>
+      <a href="/" class="btn btn-secondary btn-sm">Şimdi Yenile</a>
+    </div>
+  </div>
+<% end %>
+
+<section class="metrics-strip" aria-label="Denetim özeti">
+  <div class="metric-item">
+    <div class="metric-label">Toplam Koşum</div>
+    <div class="metric-value num"><%= @summary["total"] %></div>
+  </div>
+  <div class="metric-item">
+    <div class="metric-label">Başarılı</div>
+    <div class="metric-value num text-ok"><%= @summary["ok"] %></div>
+  </div>
+  <div class="metric-item">
+    <div class="metric-label">Hata / Zaman Aşımı / Kilitli</div>
+    <div class="metric-value num">
+      <span class="<%= @summary["error"].to_i > 0 ? "text-err" : "" %>"><%= @summary["error"] %></span>
+      <span class="metric-sep">/</span>
+      <span class="<%= @summary["timeout"].to_i > 0 ? "text-warn" : "" %>"><%= @summary["timeout"] %></span>
+      <span class="metric-sep">/</span>
+      <span><%= @summary["skipped_locked"] %></span>
+    </div>
+  </div>
+  <div class="metric-item">
+    <div class="metric-label">Ortalama Süre</div>
+    <div class="metric-value num"><%= @summary["avg_duration_sec"] %>&nbsp;sn</div>
+  </div>
+  <div class="metric-item">
+    <div class="metric-label">Son Koşum</div>
+    <div class="metric-value metric-time">
+      <% if @summary["last_run_at"] %>
+        <time data-iso="<%= h(@summary["last_run_at"]) %>" title="<%= h(@summary["last_run_at"]) %>"><%= h(@summary["last_run_at"]) %></time>
+      <% else %>
+        <span class="muted">Henüz yok</span>
+      <% end %>
+    </div>
+  </div>
+</section>
+
+<section class="panel" aria-labelledby="jobs-heading">
+  <div class="panel-header">
+    <div>
+      <h2 id="jobs-heading">Repo İşleri <span class="count-pill num"><%= @jobs.size %></span></h2>
+    </div>
+    <div class="actions">
+      <a class="btn btn-ghost btn-sm" href="/prompts">Promptlar</a>
+      <a class="btn btn-ghost btn-sm" href="/scripts">Betikler</a>
+      <a class="btn btn-secondary btn-sm" href="/cron">Crontab Ayarları</a>
+    </div>
+  </div>
+
+  <% if @jobs.empty? %>
+    <div class="empty-state">
+      <p class="empty-title">Henüz tanımlı bir iş yok</p>
+      <p class="muted">İlk yerel Git deponuzu bağlayarak headless agent işleri ve raporlar üretmeye başlayın.</p>
+      <a class="btn btn-primary" href="/jobs/new">+ İlk İşi Oluştur</a>
+    </div>
+  <% else %>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>İş</th>
+            <th>Durum</th>
+            <th>Hedef Depo</th>
+            <th>Kaynak Betik</th>
+            <th>Zamanlama</th>
+            <th>Son Çalışma &amp; Rapor</th>
+            <th class="col-actions">İşlemler</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @jobs.each do |job| %>
+            <% last_run = @summary["last_by_job"][job["id"]] %>
+            <% running = @running_ids.include?(job["id"]) %>
+            <% latest_report = inspector.latest_report_path(job) %>
+            <tr>
+              <td class="col-job">
+                <div class="cell-title"><%= h(job["name"]) %></div>
+                <code class="subtle code-nowrap" translate="no"><%= h(job["id"]) %></code>
+              </td>
+              <td>
+                <div class="status-stack">
+                  <form action="/jobs/<%= h(job["id"]) %>/toggle" method="post" class="inline-form">
+                    <button type="submit" class="badge-btn <%= job["enabled"] ? "badge-ok" : "badge-neutral" %>" title="Aktif/Pasif durumunu değiştir">
+                      <%= job["enabled"] ? "Aktif" : "Pasif" %>
+                    </button>
+                  </form>
+                  <% if running %>
+                    <span class="badge badge-running"><span class="pulse-dot-sm" aria-hidden="true"></span>Çalışıyor</span>
+                  <% end %>
+                </div>
+              </td>
+              <td>
+                <code class="path-code" translate="no" title="<%= h(job["repo_dir"]) %>"><%= h(job["repo_dir"]) %></code>
+              </td>
+              <td>
+                <div class="chip-list">
+                  <span class="badge badge-running" translate="no"><%= h(job["agent_type"] || "agy") %></span>
+                  <span class="badge badge-neutral"><%= h(source_type_label(job["source_type"])) %></span>
+                </div>
+                <% if job["source_type"] == "prompt" || job["script_path"].to_s.empty? %>
+                  <div class="subtle-sm">otomatik çalıştırıcı</div>
+                <% else %>
+                  <div class="path-sub" translate="no" title="<%= h(job["script_path"]) %>"><%= h(File.basename(job["script_path"].to_s)) %></div>
+                <% end %>
+              </td>
+              <td class="num nowrap">
+                <code class="code-nowrap" translate="no"><%= h(job["cron_expr"]) %></code>
+                <div class="subtle-sm"><%= h(job["timeout_sec"]) %>&nbsp;sn limit</div>
+              </td>
+              <td class="nowrap">
+                <% if last_run %>
+                  <span class="badge <%= status_badge_class(last_run["status"]) %>"><%= h(status_label(last_run["status"])) %></span>
+                  <div class="subtle-sm">
+                    <time data-iso="<%= h(last_run["timestamp"]) %>" title="<%= h(last_run["timestamp"]) %>"><%= h(last_run["timestamp"]) %></time>
+                  </div>
+                <% else %>
+                  <span class="muted">Henüz çalışmadı</span>
+                <% end %>
+                <% if latest_report %>
+                  <div class="report-links">
+                    <a href="<%= h(report_url(latest_report)) %>">Son Rapor</a>
+                  </div>
+                <% end %>
+              </td>
+              <td class="col-actions">
+                <div class="actions actions-nowrap">
+                  <form action="/jobs/<%= h(job["id"]) %>/run" method="post" class="inline-form" data-submitting-label="Başlatılıyor…">
+                    <button type="submit" class="btn btn-primary btn-sm">Çalıştır</button>
+                  </form>
+                  <form action="/jobs/<%= h(job["id"]) %>/run" method="post" class="inline-form" data-submitting-label="Başlatılıyor…">
+                    <input type="hidden" name="dry_run" value="1">
+                    <button type="submit" class="btn btn-secondary btn-sm" title="AUDIT_DRY_RUN=1 ile güvenli test koşumu">Dry-Run</button>
+                  </form>
+                  <a class="btn btn-secondary btn-sm" href="/jobs/<%= h(job["id"]) %>/edit">Düzenle</a>
+                  <form action="/jobs/<%= h(job["id"]) %>/delete" method="post" class="inline-form" onsubmit="return confirm('«<%= h(job["name"]) %>» işini silmek istediğinize emin misiniz?');">
+                    <button type="submit" class="btn btn-danger-ghost btn-sm">Sil</button>
+                  </form>
+                </div>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+  <% end %>
+</section>
+
+<section class="panel" aria-labelledby="history-heading">
+  <div class="panel-header">
+    <div>
+      <h2 id="history-heading">Son Koşumlar <span class="count-pill num"><%= @runs.size %></span></h2>
+    </div>
+    <form action="/" method="get" class="filter-form">
+      <select name="job_id" aria-label="İş filtresi">
+        <option value="">Tüm işler</option>
+        <% @jobs.each do |job| %>
+          <option value="<%= h(job["id"]) %>" <%= @filter_job_id == job["id"] ? "selected" : "" %>><%= h(job["name"]) %> (<%= h(job["id"]) %>)</option>
+        <% end %>
+      </select>
+      <select name="status" aria-label="Durum filtresi">
+        <option value="">Tüm durumlar</option>
+        <% %w[ok error timeout skipped_locked].each do |st| %>
+          <option value="<%= st %>" <%= @filter_status == st ? "selected" : "" %>><%= h(status_label(st)) %> (<%= st %>)</option>
+        <% end %>
+      </select>
+      <button type="submit" class="btn btn-secondary btn-sm">Filtrele</button>
+      <% if !@filter_job_id.empty? || !@filter_status.empty? %>
+        <a class="btn btn-ghost btn-sm" href="/">Filtreleri Temizle</a>
+      <% end %>
+    </form>
+  </div>
+
+  <% if @runs.empty? %>
+    <div class="empty-state">
+      <% if !@filter_job_id.empty? || !@filter_status.empty? %>
+        <p class="empty-title">Seçilen kriterlere uygun koşum kaydı yok</p>
+        <p class="muted">Farklı bir iş veya durum seçin ya da filtreleri sıfırlayın.</p>
+        <a class="btn btn-secondary btn-sm" href="/">Filtreleri Temizle</a>
+      <% else %>
+        <p class="empty-title">Henüz kaydedilmiş bir denetim koşumu yok</p>
+        <p class="muted">Yukarıdaki listeden bir iş için “Çalıştır” veya “Dry-Run” butonuna tıklayarak ilk raporu oluşturun.</p>
+      <% end %>
+    </div>
+  <% else %>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Zaman</th>
+            <th>İş</th>
+            <th>Hedef Depo</th>
+            <th class="num">Süre</th>
+            <th class="num">Çıkış</th>
+            <th>Durum</th>
+            <th>Commit</th>
+            <th>Rapor</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @runs.each do |run| %>
+            <% err_log = inspector.err_log_for_report(run["report_file"]) %>
+            <tr>
+              <td class="num nowrap">
+                <time data-iso="<%= h(run["timestamp"]) %>" title="<%= h(run["timestamp"]) %>"><%= h(run["timestamp"]) %></time>
+              </td>
+              <td class="col-job">
+                <div class="cell-title"><%= h(run["job_name"]) %></div>
+                <div class="chip-list">
+                  <code class="subtle code-nowrap" translate="no"><%= h(run["job_id"]) %></code>
+                  <% if run["agent_type"] %>
+                    <span class="badge badge-neutral" translate="no"><%= h(run["agent_type"]) %></span>
+                  <% end %>
+                </div>
+              </td>
+              <td>
+                <code class="path-code" translate="no" title="<%= h(run["repo_dir"]) %>"><%= h(run["repo_dir"]) %></code>
+              </td>
+              <td class="num nowrap"><%= h(run["duration_sec"]) %>&nbsp;sn</td>
+              <td class="num"><code translate="no"><%= run["exit_code"].nil? ? "—" : h(run["exit_code"]) %></code></td>
+              <td>
+                <div class="status-stack">
+                  <span class="badge <%= status_badge_class(run["status"]) %>"><%= h(status_label(run["status"])) %></span>
+                  <% if run["dirty_tree"] %>
+                    <span class="badge badge-warn">kirli ağaç</span>
+                  <% end %>
+                </div>
+              </td>
+              <td>
+                <% if run.dig("commit", "hash") %>
+                  <code translate="no"><%= h(run.dig("commit", "hash")) %></code>
+                  <div class="commit-msg" title="<%= h(run.dig("commit", "message").to_s) %>"><%= h(run.dig("commit", "message").to_s[0, 56]) %></div>
+                <% else %>
+                  <span class="muted">—</span>
+                <% end %>
+              </td>
+              <td class="nowrap">
+                <% if run["report_file"] %>
+                  <div class="report-links">
+                    <a href="<%= h(report_url(run["report_file"])) %>">HTML</a>
+                    <span class="link-sep" aria-hidden="true">·</span>
+                    <a href="<%= h(report_url(run["report_file"], raw: true)) %>">Ham</a>
+                    <% if err_log %>
+                      <span class="link-sep" aria-hidden="true">·</span>
+                      <a href="<%= h(report_url(err_log, raw: true)) %>" class="text-err">stderr</a>
+                    <% end %>
+                  </div>
+                <% else %>
+                  <span class="muted">—</span>
+                <% end %>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+  <% end %>
+</section>

@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Ornek "file" kaynak tipinde salt-okunur coklu-agent repo denetim betigi.
+# Runner tarafindan saglanan cevre degiskenleri:
+#   AUDIT_JOB_ID, AUDIT_JOB_NAME, AUDIT_REPO_DIR, AUDIT_PROMPT,
+#   AUDIT_AGENT_TYPE, AUDIT_AGENT_BIN, AUDIT_AGENT_MODEL, AUDIT_AGENT_ARGS, AUDIT_AGY_BIN
+
+AGENT_TYPE="${AUDIT_AGENT_TYPE:-agy}"
+AGENT_BIN="${AUDIT_AGENT_BIN:-${AUDIT_AGY_BIN:-agy}}"
+AGENT_MODEL="${AUDIT_AGENT_MODEL:-}"
+AGENT_ARGS_RAW="${AUDIT_AGENT_ARGS:-}"
+REPO_DIR="${AUDIT_REPO_DIR:-$(pwd)}"
+JOB_NAME="${AUDIT_JOB_NAME:-File Script Repo Audit}"
+PROMPT_BODY="${AUDIT_PROMPT:-Bu depoda salt-okunur denetim yap ve Markdown raporu uret.}"
+
+cd "$REPO_DIR"
+
+GIT_BRANCH="(git yok)"
+GIT_STATUS="(git yok)"
+if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  GIT_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo 'detached')"
+  GIT_STATUS="$(git status --short 2>/dev/null | head -n 40 || true)"
+  [ -z "$GIT_STATUS" ] && GIT_STATUS="(temiz)"
+fi
+
+TODO_COUNT="$(grep -rnE 'TODO|FIXME|HACK' --exclude-dir=.git --exclude-dir=vendor --exclude-dir=node_modules --exclude-dir=data . 2>/dev/null | wc -l | tr -d ' ')"
+LARGE_FILES="$(find . -maxdepth 4 -not -path '*/.git/*' -type f -size +1M 2>/dev/null | head -n 15 || true)"
+[ -z "$LARGE_FILES" ] && LARGE_FILES="(yok)"
+
+if [ "${AUDIT_DRY_RUN:-0}" = "1" ]; then
+  cat <<EOF
+# ${JOB_NAME} (Dry-Run Raporu)
+
+## Ozet Tablosu
+| Kategori | Durum | Bulgu Sayisi | Not |
+|---|---|---|---|
+| Agent | Bilgi | 1 | \`${AGENT_TYPE}\` (\`${AGENT_BIN}\`) |
+| Git Branch | Bilgi | 1 | \`${GIT_BRANCH}\` |
+| TODO/FIXME/HACK | Kontrol | ${TODO_COUNT} | Otomatik tarama |
+
+## Git Calisma Agaci
+\`\`\`text
+${GIT_STATUS}
+\`\`\`
+
+## 1MB Uzeri Dosyalar
+\`\`\`text
+${LARGE_FILES}
+\`\`\`
+EOF
+  exit 0
+fi
+
+FULL_PROMPT="$(cat <<EOF
+${PROMPT_BODY}
+
+---
+### Depo Ozeti
+- Is Adi: ${JOB_NAME}
+- Depo: ${REPO_DIR}
+- Branch: ${GIT_BRANCH}
+- TODO/FIXME/HACK Sayisi: ${TODO_COUNT}
+
+#### Git Status
+\`\`\`
+${GIT_STATUS}
+\`\`\`
+
+#### 1MB Uzeri Dosyalar
+\`\`\`
+${LARGE_FILES}
+\`\`\`
+EOF
+)"
+
+EXTRA_ARGS=()
+if [ -n "$AGENT_ARGS_RAW" ]; then
+  read -r -a EXTRA_ARGS <<< "$AGENT_ARGS_RAW"
+fi
+
+case "$AGENT_TYPE" in
+  agy)
+    CMD=("$AGENT_BIN" "--disable-slash-commands")
+    [ -n "$AGENT_MODEL" ] && CMD+=("--model" "$AGENT_MODEL")
+    [ "${#EXTRA_ARGS[@]}" -gt 0 ] && CMD+=("${EXTRA_ARGS[@]}")
+    CMD+=("-p=${FULL_PROMPT}")
+    exec "${CMD[@]}"
+    ;;
+  claude)
+    CMD=("$AGENT_BIN")
+    [ -n "$AGENT_MODEL" ] && CMD+=("--model" "$AGENT_MODEL")
+    [ "${#EXTRA_ARGS[@]}" -gt 0 ] && CMD+=("${EXTRA_ARGS[@]}")
+    CMD+=("-p" "$FULL_PROMPT")
+    exec "${CMD[@]}"
+    ;;
+  codex)
+    CMD=("$AGENT_BIN" "exec" "-s" "read-only")
+    [ -n "$AGENT_MODEL" ] && CMD+=("--model" "$AGENT_MODEL")
+    [ "${#EXTRA_ARGS[@]}" -gt 0 ] && CMD+=("${EXTRA_ARGS[@]}")
+    CMD+=("$FULL_PROMPT")
+    exec "${CMD[@]}"
+    ;;
+  opencode)
+    CMD=("$AGENT_BIN" "run")
+    [ -n "$AGENT_MODEL" ] && CMD+=("--model" "$AGENT_MODEL")
+    [ "${#EXTRA_ARGS[@]}" -gt 0 ] && CMD+=("${EXTRA_ARGS[@]}")
+    CMD+=("$FULL_PROMPT")
+    exec "${CMD[@]}"
+    ;;
+  gemini)
+    CMD=("$AGENT_BIN")
+    [ -n "$AGENT_MODEL" ] && CMD+=("--model" "$AGENT_MODEL")
+    [ "${#EXTRA_ARGS[@]}" -gt 0 ] && CMD+=("${EXTRA_ARGS[@]}")
+    CMD+=("-p" "$FULL_PROMPT")
+    exec "${CMD[@]}"
+    ;;
+  custom)
+    CMD=("$AGENT_BIN")
+    [ "${#EXTRA_ARGS[@]}" -gt 0 ] && CMD+=("${EXTRA_ARGS[@]}")
+    CMD+=("$FULL_PROMPT")
+    exec "${CMD[@]}"
+    ;;
+  *)
+    echo "Desteklenmeyen AUDIT_AGENT_TYPE: ${AGENT_TYPE}" >&2
+    exit 2
+    ;;
+esac

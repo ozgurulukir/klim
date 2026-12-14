@@ -1,0 +1,752 @@
+# frozen_string_literal: true
+
+ENV["RACK_ENV"] = "test"
+
+require "minitest/autorun"
+require "rack/test"
+require "tmpdir"
+require "fileutils"
+require "open3"
+require "stringio"
+require_relative "../lib/audit_manager"
+require_relative "../bin/ui"
+
+class AuditManagerTest < Minitest::Test
+  include Rack::Test::Methods
+
+  def app
+    AuditManager::DashboardApp
+  end
+
+  def setup
+    @tmp_dir = Dir.mktmpdir("kilim-audit-test-")
+    @data_dir = File.join(@tmp_dir, "data")
+    @repo_dir = File.join(@tmp_dir, "sample_repo")
+    FileUtils.mkdir_p(@repo_dir)
+    init_temp_git_repo(@repo_dir)
+
+    @prev_data_dir = ENV["AUDIT_DATA_DIR"]
+    ENV["AUDIT_DATA_DIR"] = @data_dir
+    @config = AuditManager::Config.new(data_dir: @data_dir)
+    @config.bootstrap!
+  end
+
+  def teardown
+    if @prev_data_dir.nil?
+      ENV.delete("AUDIT_DATA_DIR")
+    else
+      ENV["AUDIT_DATA_DIR"] = @prev_data_dir
+    end
+    FileUtils.rm_rf(@tmp_dir)
+  end
+
+  def test_bootstrap_creates_default_job_and_executable_script
+    assert File.exist?(@config.jobs_file)
+    store = AuditManager::JobStore.new(@config)
+    jobs = store.all
+    assert_equal 1, jobs.size
+    assert_equal "sample-local-audit", jobs.first["id"]
+    assert File.executable?(jobs.first["script_path"])
+  end
+
+  def test_job_store_saves_inline_and_file_jobs_with_validation
+    store = AuditManager::JobStore.new(@config)
+
+    inline_job = store.save(
+      {
+        "id" => "proj-inline",
+        "name" => "Inline Test",
+        "enabled" => true,
+        "repo_dir" => @repo_dir,
+        "agy_bin" => "agy",
+        "audit_prompt" => "Check repo",
+        "source_type" => "inline",
+        "timeout_sec" => "60",
+        "cron_expr" => "*/30 * * * *"
+      },
+      inline_script: "#!/usr/bin/env bash\necho '# Inline OK'\n",
+      creating: true
+    )
+
+    assert_equal "inline", inline_job["source_type"]
+    assert File.executable?(inline_job["script_path"])
+    assert_includes store.read_inline_script("proj-inline"), "Inline OK"
+
+    ext_script = File.join(@tmp_dir, "ext.sh")
+    File.write(ext_script, "#!/usr/bin/env bash\necho '# File OK'\n")
+    File.chmod(0o755, ext_script)
+
+    file_job = store.save(
+      {
+        "id" => "proj-file",
+        "name" => "File Test",
+        "enabled" => true,
+        "repo_dir" => @repo_dir,
+        "source_type" => "file",
+        "script_path" => ext_script,
+        "timeout_sec" => "60"
+      },
+      creating: true
+    )
+
+    assert_equal "file", file_job["source_type"]
+    assert_equal ext_script, file_job["script_path"]
+
+    assert_raises(AuditManager::ValidationError) do
+      store.save({ "id" => "../bad", "name" => "Bad", "repo_dir" => @repo_dir, "source_type" => "file", "script_path" => ext_script, "timeout_sec" => "30" }, creating: true)
+    end
+  end
+
+  def test_markdown_renderer_renders_gfm_and_neutralizes_xss
+    md = <<~MD
+      # Baslik
+
+      | Sutun A | Sutun B |
+      |---|---|
+      | 1 | 2 |
+
+      <script>alert("xss")</script>
+      [kotu](javascript:alert(1))
+    MD
+
+    html = AuditManager::MarkdownRenderer.render(md)
+    assert_includes html, "<h1"
+    assert_includes html, "<table>"
+    refute_includes html, "<script>"
+    refute_includes html, "javascript:alert"
+  end
+
+  def test_runner_executes_job_records_history_git_info_and_reports
+    store = AuditManager::JobStore.new(@config)
+    store.save(
+      {
+        "id" => "ok-job",
+        "name" => "OK Job",
+        "enabled" => true,
+        "repo_dir" => @repo_dir,
+        "source_type" => "inline",
+        "timeout_sec" => "30"
+      },
+      inline_script: "#!/usr/bin/env bash\necho '# Audit OK'\necho 'minor warning' >&2\n",
+      creating: true
+    )
+
+    # Make repo dirty with an untracked file
+    File.write(File.join(@repo_dir, "untracked.txt"), "dirty\n")
+
+    runner = AuditManager::Runner.new(config: @config)
+    rec = runner.run_job("ok-job")
+
+    assert_equal "ok", rec["status"]
+    assert_equal 0, rec["exit_code"]
+    assert_equal true, rec["dirty_tree"]
+    refute_nil rec.dig("commit", "hash")
+    assert_equal "Initial commit", rec.dig("commit", "message")
+    assert File.file?(rec["report_file"])
+    assert_includes File.read(rec["report_file"]), "# Audit OK"
+
+    latest = File.join(@config.reports_dir, "latest-ok-job.md")
+    assert File.symlink?(latest)
+
+    err_log = rec["report_file"].sub(/\.md\z/, ".err.log")
+    assert File.file?(err_log)
+    assert_includes File.read(err_log), "minor warning"
+
+    history = AuditManager::HistoryStore.new(@config).all
+    assert_equal 1, history.size
+    assert_equal rec["run_id"], history.first["run_id"]
+  end
+
+  def test_runner_handles_timeout_and_flock_skipped_locked
+    store = AuditManager::JobStore.new(@config)
+    store.save(
+      {
+        "id" => "slow-job",
+        "name" => "Slow Job",
+        "enabled" => true,
+        "repo_dir" => @repo_dir,
+        "source_type" => "inline",
+        "timeout_sec" => "1"
+      },
+      inline_script: "#!/usr/bin/env bash\nsleep 10\necho 'never'\n",
+      creating: true
+    )
+
+    runner = AuditManager::Runner.new(config: @config)
+    timeout_rec = runner.run_job("slow-job")
+    assert_equal "timeout", timeout_rec["status"]
+    assert_nil timeout_rec["exit_code"]
+
+    # Hold exclusive flock to simulate concurrent run
+    lock_path = File.join(@config.locks_dir, "slow-job.lock")
+    File.open(lock_path, File::RDWR | File::CREAT, 0o644) do |f|
+      assert f.flock(File::LOCK_EX | File::LOCK_NB)
+      skipped_rec = runner.run_job("slow-job")
+      assert_equal "skipped_locked", skipped_rec["status"]
+      assert_nil skipped_rec["report_file"]
+      f.flock(File::LOCK_UN)
+    end
+  end
+
+  def test_ui_dashboard_crud_reports_and_path_traversal_protection
+    get "/"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "Klim · Çoklu Repo İşleri"
+    assert_includes last_response.body, 'class="skip-link"'
+    assert_includes last_response.body, 'aria-current="page"'
+    assert_includes last_response.body, "<h1>Çoklu Repo İş Paneli</h1>"
+
+    get "/health"
+    assert_equal 200, last_response.status
+
+    get "/api/status"
+    assert_equal 200, last_response.status
+    status_json = JSON.parse(last_response.body)
+    assert_equal [], status_json["running_job_ids"]
+    assert_equal 0, status_json["total_runs"]
+
+    # Create inline job via form
+    post "/jobs", {
+      "id" => "ui-inline",
+      "name" => "UI Inline Job",
+      "enabled" => "true",
+      "repo_dir" => @repo_dir,
+      "agy_bin" => "agy",
+      "audit_prompt" => "Prompt",
+      "source_type" => "inline",
+      "inline_script" => "#!/usr/bin/env bash\necho '# UI Report'\n",
+      "timeout_sec" => "30",
+      "cron_expr" => "0 3 * * *"
+    }
+    assert_equal 302, last_response.status
+
+    # Edit form reloads inline script
+    get "/jobs/ui-inline/edit"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "# UI Report"
+
+    # Run job via runner and view report HTML & raw
+    rec = AuditManager::Runner.new(config: @config).run_job("ui-inline")
+    get "/reports", { "file" => rec["report_file"] }
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "<h1"
+
+    get "/reports", { "file" => rec["report_file"], "view" => "raw" }
+    assert_equal 200, last_response.status
+    assert_equal "text/plain; charset=utf-8", last_response.content_type
+    assert_includes last_response.body, "# UI Report"
+
+    # Path traversal blocked
+    get "/reports", { "file" => "../../../../etc/passwd" }
+    assert_equal 403, last_response.status
+
+    # Delete job
+    post "/jobs/ui-inline/delete"
+    assert_equal 302, last_response.status
+  end
+
+  def test_ui_toggle_run_all_filters_cron_preview_and_logs
+    # Toggle sample-local-audit off -> run-all should redirect with error
+    post "/jobs/sample-local-audit/toggle"
+    assert_equal 302, last_response.status
+    refute AuditManager::JobStore.new(@config).find("sample-local-audit")["enabled"]
+
+    post "/jobs/run-all"
+    assert_equal 302, last_response.status
+    assert_includes last_response.location, "error="
+
+    # Add a fast inline job with stderr and run it
+    store = AuditManager::JobStore.new(@config)
+    store.save(
+      {
+        "id" => "filter-job",
+        "name" => "Filter Test Job",
+        "enabled" => true,
+        "repo_dir" => @repo_dir,
+        "source_type" => "inline",
+        "timeout_sec" => "30"
+      },
+      inline_script: "#!/usr/bin/env bash\necho '# Filter OK'\necho 'warn line' >&2\n",
+      creating: true
+    )
+
+    AuditManager::Runner.new(config: @config).run_job("filter-job")
+
+    # Dashboard shows latest report link, stderr link, and filters work
+    get "/", { "job_id" => "filter-job", "status" => "ok" }
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "Son Rapor"
+    assert_includes last_response.body, "stderr"
+    assert_includes last_response.body, "Filter Test Job"
+
+    get "/", { "job_id" => "filter-job", "status" => "timeout" }
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "Seçilen kriterlere uygun koşum kaydı yok"
+
+    # Running indicator when lock is held + /api/status reports running job
+    lock_path = File.join(@config.locks_dir, "filter-job.lock")
+    File.open(lock_path, File::RDWR | File::CREAT, 0o644) do |f|
+      assert f.flock(File::LOCK_EX | File::LOCK_NB)
+      get "/"
+      assert_equal 200, last_response.status
+      assert_includes last_response.body, "Çalışıyor"
+      assert_includes last_response.body, "live-poll-banner"
+
+      get "/api/status"
+      assert_equal 200, last_response.status
+      assert_includes JSON.parse(last_response.body)["running_job_ids"], "filter-job"
+      f.flock(File::LOCK_UN)
+    end
+
+    # Cron preview page renders without touching user's crontab
+    get "/cron"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "BEGIN KLIM MANAGED BLOCK"
+
+    # Logs page, clear allowed log, reject unknown/traversal key
+    File.write(File.join(@config.logs_dir, "ui-spawn.log"), "sample spawn output\n")
+    get "/logs"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "sample spawn output"
+
+    post "/logs/ui-spawn/clear"
+    assert_equal 302, last_response.status
+    assert_equal "", File.read(File.join(@config.logs_dir, "ui-spawn.log"))
+
+    post "/logs/..%2Fjobs.json/clear"
+    assert_equal 404, last_response.status
+  end
+
+  def test_ui_script_library_crud_syntax_check_and_repo_inspector
+    # List scripts page
+    get "/scripts"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "sample-local-audit.sh"
+
+    # Reject broken bash syntax on create
+    post "/scripts", {
+      "name" => "broken-script",
+      "content" => "#!/usr/bin/env bash\nif true; then\n  echo missing fi\n"
+    }
+    assert_equal 422, last_response.status
+    assert_includes last_response.body, "syntax check failed"
+
+    # Create valid script via Web UI
+    post "/scripts", {
+      "name" => "my-custom-audit",
+      "content" => "#!/usr/bin/env bash\necho '# Custom Script v1'\n"
+    }
+    assert_equal 302, last_response.status
+    created_path = File.join(@config.scripts_dir, "my-custom-audit.sh")
+    assert File.executable?(created_path)
+
+    # Edit script via Web UI
+    get "/scripts/my-custom-audit/edit"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "Custom Script v1"
+
+    post "/scripts/my-custom-audit", {
+      "content" => "#!/usr/bin/env bash\necho '# Custom Script v2'\n"
+    }
+    assert_equal 302, last_response.status
+    assert_includes File.read(created_path), "Custom Script v2"
+
+    # Job form lists saved scripts for file-mode selection
+    get "/jobs/new"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "my-custom-audit.sh"
+
+    # Syntax check API
+    post "/api/script-check", { "content" => "#!/usr/bin/env bash\necho ok\n" }
+    assert_equal 200, last_response.status
+    assert_equal true, JSON.parse(last_response.body)["ok"]
+
+    post "/api/script-check", { "content" => "#!/usr/bin/env bash\nif [ 1 = 1 ]; then\n" }
+    assert_equal 200, last_response.status
+    assert_equal false, JSON.parse(last_response.body)["ok"]
+
+    # Repo inspector API (existing git repo vs non-existent path)
+    get "/api/repo-inspect", { "path" => @repo_dir }
+    assert_equal 200, last_response.status
+    repo_json = JSON.parse(last_response.body)
+    assert_equal true, repo_json["exists"]
+    assert_equal true, repo_json["is_git_repo"]
+    refute_nil repo_json["branch"]
+
+    get "/api/repo-inspect", { "path" => File.join(@tmp_dir, "does-not-exist") }
+    assert_equal 200, last_response.status
+    missing_json = JSON.parse(last_response.body)
+    assert_equal false, missing_json["exists"]
+
+    # Delete script via Web UI
+    post "/scripts/my-custom-audit/delete"
+    assert_equal 302, last_response.status
+    refute File.exist?(created_path)
+  end
+
+  def test_multi_agent_profiles_agy_flag_fix_and_runner_dispatch
+    refute_includes @config.default_inline_script, "-p --disable-slash-commands"
+    assert_includes @config.default_inline_script, '-p=${FULL_PROMPT}'
+
+    get "/api/agents"
+    assert_equal 200, last_response.status
+    agents = JSON.parse(last_response.body)
+    ids = agents.map { |a| a["id"] }
+    assert_equal %w[agy claude codex opencode gemini custom], ids
+
+    # Create a fake agent binary that echoes received argv lines as Markdown
+    fake_bin = File.join(@tmp_dir, "fake-agent.sh")
+    File.write(fake_bin, <<~'SH')
+      #!/usr/bin/env bash
+      printf '# Fake Agent Output\n'
+      for arg in "$@"; do
+        printf 'ARG:%s\n' "$arg"
+      done
+    SH
+    File.chmod(0o755, fake_bin)
+
+    store = AuditManager::JobStore.new(@config)
+    runner = AuditManager::Runner.new(config: @config)
+
+    {
+      "agy" => ["--disable-slash-commands", "--model", "m1", "-p="],
+      "claude" => ["--model", "m1", "-p"],
+      "codex" => ["exec", "-s", "read-only", "--model", "m1"],
+      "opencode" => ["run", "--model", "m1"],
+      "gemini" => ["--model", "m1", "-p"],
+      "custom" => ["--extra"]
+    }.each do |agent_type, expected_tokens|
+      store.save(
+        {
+          "id" => "agent-#{agent_type}",
+          "name" => "Agent #{agent_type}",
+          "enabled" => true,
+          "repo_dir" => @repo_dir,
+          "agent_type" => agent_type,
+          "agent_bin" => fake_bin,
+          "agent_model" => agent_type == "custom" ? "" : "m1",
+          "agent_args" => agent_type == "custom" ? "--extra" : "",
+          "source_type" => "inline",
+          "timeout_sec" => "30"
+        },
+        inline_script: @config.default_inline_script,
+        creating: true
+      )
+
+      rec = runner.run_job("agent-#{agent_type}")
+      assert_equal "ok", rec["status"], "Expected ok for #{agent_type}"
+      assert_equal agent_type, rec["agent_type"]
+      report = File.read(rec["report_file"])
+      expected_tokens.each do |tok|
+        assert_includes report, "ARG:#{tok}", "Expected #{tok} for #{agent_type}"
+      end
+    end
+
+    # Reject unknown agent_type via Web UI
+    post "/jobs", {
+      "id" => "bad-agent",
+      "name" => "Bad Agent",
+      "repo_dir" => @repo_dir,
+      "agent_type" => "unknown_cli",
+      "source_type" => "inline",
+      "inline_script" => "#!/usr/bin/env bash\necho ok\n",
+      "timeout_sec" => "30"
+    }
+    assert_equal 422, last_response.status
+  end
+
+  def test_ui_prompt_library_crud_and_job_form_integration
+    # Defaults are bootstrapped and listed on /prompts
+    get "/prompts"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "Repo Denetimi"
+    assert_includes last_response.body, "repo-audit"
+
+    # Reject empty content
+    post "/prompts", { "id" => "empty-p", "title" => "Empty", "content" => "   " }
+    assert_equal 422, last_response.status
+
+    # Create a custom prompt
+    post "/prompts", {
+      "id" => "pr-review-checklist",
+      "title" => "PR İnceleme Listesi",
+      "description" => "Değişiklikleri test ve güvenlik açısından gözden geçirir.",
+      "content" => "# PR İnceleme\nSon değişiklikleri salt-okunur incele.\n"
+    }
+    assert_equal 302, last_response.status
+
+    # Edit prompt
+    get "/prompts/pr-review-checklist/edit"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "PR İnceleme Listesi"
+
+    post "/prompts/pr-review-checklist", {
+      "title" => "PR İnceleme Listesi v2",
+      "description" => "Güncellenmiş açıklama",
+      "content" => "# PR İnceleme v2\nDetaylı kontrol yap.\n"
+    }
+    assert_equal 302, last_response.status
+
+    # API returns created prompt
+    get "/api/prompts"
+    assert_equal 200, last_response.status
+    api_ids = JSON.parse(last_response.body).map { |p| p["id"] }
+    assert_includes api_ids, "pr-review-checklist"
+
+    # Job form lists the new prompt and pre-fills via ?prompt_id=
+    get "/jobs/new", { "prompt_id" => "pr-review-checklist" }
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "PR İnceleme Listesi v2"
+    assert_includes last_response.body, "# PR İnceleme v2"
+
+    # Delete prompt
+    post "/prompts/pr-review-checklist/delete"
+    assert_equal 302, last_response.status
+    assert_nil AuditManager::PromptStore.new(@config).find("pr-review-checklist")
+  end
+
+  def test_prompt_only_source_type_uses_default_runner_without_creating_script_file
+    post "/jobs", {
+      "id" => "prompt-only-job",
+      "name" => "Prompt Only Job",
+      "enabled" => "true",
+      "repo_dir" => @repo_dir,
+      "agent_type" => "agy",
+      "audit_prompt" => "Sadece prompt ile calis",
+      "source_type" => "prompt",
+      "timeout_sec" => "30"
+    }
+    assert_equal 302, last_response.status
+
+    job = AuditManager::JobStore.new(@config).find("prompt-only-job")
+    assert_equal "prompt", job["source_type"]
+    assert_nil job["script_path"]
+    refute File.exist?(File.join(@config.scripts_dir, "prompt-only-job.sh"))
+
+    prev_dry = ENV["AUDIT_DRY_RUN"]
+    ENV["AUDIT_DRY_RUN"] = "1"
+    begin
+      rec = AuditManager::Runner.new(config: @config).run_job("prompt-only-job")
+      assert_equal "ok", rec["status"]
+      assert_equal "prompt", rec["source_type"]
+      assert_includes File.read(rec["report_file"]), "Dry-Run Raporu"
+    ensure
+      prev_dry.nil? ? ENV.delete("AUDIT_DRY_RUN") : ENV["AUDIT_DRY_RUN"] = prev_dry
+    end
+  end
+
+  def test_headless_cli_commands_and_json_output
+    # Create a prompt via CLI
+    code, out, err = run_cli(["prompts", "create", "--id", "cli-prompt", "--title", "CLI Prompt", "--content", "Check repo", "--json"])
+    assert_equal 0, code, err
+    assert_equal "cli-prompt", JSON.parse(out)["id"]
+
+    # Create a job using that prompt via CLI
+    code, out, err = run_cli([
+      "jobs", "create",
+      "--id", "cli-job",
+      "--name", "CLI Headless Job",
+      "--repo", @repo_dir,
+      "--agent", "codex",
+      "--prompt-id", "cli-prompt",
+      "--json"
+    ])
+    assert_equal 0, code, err
+    created = JSON.parse(out)
+    assert_equal "cli-job", created["id"]
+    assert_equal "codex", created["agent_type"]
+    assert_equal "prompt", created["source_type"]
+    assert_equal "Check repo\n", created["audit_prompt"]
+
+    # List and show jobs
+    code, out, _err = run_cli(["jobs", "list", "--json"])
+    assert_equal 0, code
+    assert_includes JSON.parse(out).map { |j| j["id"] }, "cli-job"
+
+    code, out, _err = run_cli(["jobs", "show", "cli-job", "--json"])
+    assert_equal 0, code
+    assert_equal "CLI Headless Job", JSON.parse(out)["name"]
+
+    # Disable and re-enable job
+    code, _out, _err = run_cli(["jobs", "disable", "cli-job"])
+    assert_equal 0, code
+    assert_equal false, AuditManager::JobStore.new(@config).find("cli-job")["enabled"]
+
+    code, _out, _err = run_cli(["jobs", "enable", "cli-job"])
+    assert_equal 0, code
+    assert_equal true, AuditManager::JobStore.new(@config).find("cli-job")["enabled"]
+
+    # Dry-run single job via CLI
+    code, out, err = run_cli(["run", "cli-job", "--dry-run", "--json"])
+    assert_equal 0, code, err
+    run_res = JSON.parse(out.lines.first)
+    assert_equal "ok", run_res["status"]
+    assert_equal "cli-job", run_res["job_id"]
+
+    # Status, history, reports, agents
+    code, out, _err = run_cli(["status", "--json"])
+    assert_equal 0, code
+    assert_equal 1, JSON.parse(out)["summary"]["total"]
+
+    code, out, _err = run_cli(["history", "--job", "cli-job", "--json"])
+    assert_equal 0, code
+    assert_equal 1, JSON.parse(out).size
+
+    code, out, _err = run_cli(["reports", "cli-job", "--path"])
+    assert_equal 0, code
+    assert File.exist?(out.strip)
+
+    code, out, _err = run_cli(["reports", "cli-job"])
+    assert_equal 0, code
+    assert_includes out, "Dry-Run Raporu"
+
+    code, out, _err = run_cli(["agents", "--json"])
+    assert_equal 0, code
+    assert_equal %w[agy claude codex opencode gemini custom], JSON.parse(out).map { |a| a["id"] }
+
+    # Delete job & prompt via CLI
+    code, _out, _err = run_cli(["jobs", "delete", "cli-job"])
+    assert_equal 0, code
+    assert_nil AuditManager::JobStore.new(@config).find("cli-job")
+
+    code, _out, _err = run_cli(["prompts", "delete", "cli-prompt"])
+    assert_equal 0, code
+    assert_nil AuditManager::PromptStore.new(@config).find("cli-prompt")
+  end
+
+  def test_shell_completions_and_dynamic_candidates
+    %w[bash zsh fish pwsh powershell].each do |shell|
+      code, out, err = run_cli(["completion", shell])
+      assert_equal 0, code, "completion #{shell} failed: #{err}"
+      refute_empty out
+      assert_includes out, "klim"
+    end
+
+    # Verify generated bash completion syntax with bash -n
+    _code, bash_out, _err = run_cli(["completion", "bash"])
+    _o, bash_err, status = Open3.capture3("bash", "-n", stdin_data: bash_out)
+    assert status.success?, "Generated bash completion has syntax error: #{bash_err}"
+
+    # Verify unsupported shell returns exit code 2
+    code, _out, err = run_cli(["completion", "tcsh"])
+    assert_equal 2, code
+    assert_includes err, "unsupported"
+
+    # Verify dynamic __complete helper
+    code, out, _err = run_cli(["__complete", "agents"])
+    assert_equal 0, code
+    assert_equal %w[agy claude codex opencode gemini custom], out.lines.map(&:strip)
+
+    code, out, _err = run_cli(["__complete", "prompts"])
+    assert_equal 0, code
+    assert_includes out.lines.map(&:strip), "repo-audit"
+
+    code, out, _err = run_cli(["__complete", "jobs"])
+    assert_equal 0, code
+    assert_includes out.lines.map(&:strip), "sample-local-audit"
+  end
+
+  def test_platform_data_dir_resolution
+    # Explicit env overrides take precedence
+    assert_equal "/tmp/custom-klim",
+                 AuditManager::Platform.default_data_dir(
+                   env: { "KLIM_DATA_DIR" => "/tmp/custom-klim", "AUDIT_DATA_DIR" => "/tmp/legacy" },
+                   host_os: "linux-gnu"
+                 )
+    assert_equal "/tmp/legacy",
+                 AuditManager::Platform.default_data_dir(
+                   env: { "AUDIT_DATA_DIR" => "/tmp/legacy" },
+                   host_os: "linux-gnu"
+                 )
+
+    # Linux XDG_DATA_HOME & fallback
+    assert_equal "/xdg/data/klim",
+                 AuditManager::Platform.default_data_dir(
+                   env: { "XDG_DATA_HOME" => "/xdg/data", "HOME" => "/home/u" },
+                   host_os: "x86_64-linux"
+                 )
+    assert_equal "/home/u/.local/share/klim",
+                 AuditManager::Platform.default_data_dir(
+                   env: { "HOME" => "/home/u" },
+                   host_os: "x86_64-linux"
+                 )
+
+    # macOS Application Support
+    assert_equal "/Users/u/Library/Application Support/klim",
+                 AuditManager::Platform.default_data_dir(
+                   env: { "HOME" => "/Users/u" },
+                   host_os: "arm64-darwin23"
+                 )
+
+    # Windows LOCALAPPDATA & APPDATA fallback
+    assert_equal "C:/Users/u/AppData/Local/klim",
+                 AuditManager::Platform.default_data_dir(
+                   env: { "LOCALAPPDATA" => "C:/Users/u/AppData/Local" },
+                   host_os: "x64-mingw-ucrt"
+                 )
+    assert_equal "C:/Users/u/AppData/Roaming/klim",
+                 AuditManager::Platform.default_data_dir(
+                   env: { "APPDATA" => "C:/Users/u/AppData/Roaming" },
+                   host_os: "x64-mingw-ucrt"
+                 )
+  end
+
+  def test_multi_platform_scheduler_previews
+    @config.bootstrap!
+
+    # Linux crontab
+    linux_sched = AuditManager::Scheduler.new(@config, os: :linux)
+    assert_equal :crontab, linux_sched.backend
+    linux_prev = linux_sched.preview
+    assert linux_prev[:ok]
+    assert_includes linux_prev[:stdout], "# BEGIN KLIM MANAGED BLOCK"
+    assert_includes linux_prev[:stdout], "KLIM_DATA_DIR=#{@config.data_dir}"
+    assert_includes linux_prev[:stdout], "sample-local-audit"
+
+    # macOS launchd plist
+    mac_sched = AuditManager::Scheduler.new(@config, os: :macos)
+    assert_equal :launchd, mac_sched.backend
+    mac_prev = mac_sched.preview
+    assert mac_prev[:ok]
+    assert_includes mac_prev[:stdout], "<key>Label</key>"
+    assert_includes mac_prev[:stdout], "io.klim.sample-local-audit"
+    assert_includes mac_prev[:stdout], "<key>StartCalendarInterval</key>"
+    assert_includes mac_prev[:stdout], "<key>Hour</key>"
+
+    # Windows Task Scheduler (schtasks)
+    win_sched = AuditManager::Scheduler.new(@config, os: :windows)
+    assert_equal :task_scheduler, win_sched.backend
+    win_prev = win_sched.preview
+    assert win_prev[:ok]
+    assert_includes win_prev[:stdout], "schtasks /Create /F /TN \\Klim\\sample-local-audit"
+    assert_includes win_prev[:stdout], "/SC DAILY /ST 02:00"
+
+    # Verify cron-to-schtasks mapping for interval and weekday schedules
+    minute_args = win_sched.build_schtasks_create_args("id" => "m15", "cron_expr" => "*/15 * * * *")
+    assert_includes minute_args, "MINUTE"
+    assert_includes minute_args, "15"
+
+    weekly_args = win_sched.build_schtasks_create_args("id" => "wk", "cron_expr" => "0 9 * * 1-5")
+    assert_includes weekly_args, "WEEKLY"
+    assert_includes weekly_args, "MON,TUE,WED,THU,FRI"
+    assert_includes weekly_args, "09:00"
+  end
+
+  private
+
+  def run_cli(argv)
+    out = StringIO.new
+    err = StringIO.new
+    code = AuditManager::CLI.new(argv, config: @config, stdout: out, stderr: err).run
+    [code, out.string, err.string]
+  end
+
+  def init_temp_git_repo(dir)
+    Open3.capture3("git", "init", chdir: dir)
+    Open3.capture3("git", "config", "user.email", "test@example.local", chdir: dir)
+    Open3.capture3("git", "config", "user.name", "Test User", chdir: dir)
+    File.write(File.join(dir, "README.md"), "# Temp Repo\n")
+    Open3.capture3("git", "add", "README.md", chdir: dir)
+    Open3.capture3("git", "commit", "-m", "Initial commit", chdir: dir)
+  end
+end

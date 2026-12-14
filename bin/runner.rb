@@ -1,0 +1,24 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require "json"
+require_relative "../lib/audit_manager"
+
+config = AuditManager::Config.new
+runner = AuditManager::Runner.new(config: config)
+
+job_id = ARGV[0]
+
+begin
+  results = job_id ? [runner.run_job(job_id)] : runner.run_all
+
+  results.each do |res|
+    puts JSON.generate(res)
+  end
+
+  failed = results.any? { |r| %w[error timeout].include?(r["status"]) }
+  exit(failed ? 1 : 0)
+rescue AuditManager::ValidationError => e
+  warn "Hata: #{e.message}"
+  exit 2
+end

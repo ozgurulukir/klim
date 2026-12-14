@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#F6F7F9">
+  <title><%= h(page_title) %></title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Ana içeriğe geç</a>
+
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="/">
+        <svg class="brand-mark" width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <rect x="2" y="2" width="20" height="20" rx="5" stroke="currentColor" stroke-width="2"/>
+          <path d="M7.5 12.5L10.5 15.5L16.5 9" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span><span translate="no">Klim</span> · Çoklu Repo İşleri</span>
+      </a>
+
+      <nav class="nav" aria-label="Ana menü">
+        <a href="/" class="nav-link<%= nav_active?("/") ? " is-active" : "" %>"<%= nav_active?("/") ? ' aria-current="page"' : "" %>>Dashboard</a>
+        <a href="/prompts" class="nav-link<%= nav_active?("/prompts") ? " is-active" : "" %>"<%= nav_active?("/prompts") ? ' aria-current="page"' : "" %>>Promptlar</a>
+        <a href="/scripts" class="nav-link<%= nav_active?("/scripts") ? " is-active" : "" %>"<%= nav_active?("/scripts") ? ' aria-current="page"' : "" %>>Betikler</a>
+        <a href="/cron" class="nav-link<%= nav_active?("/cron") ? " is-active" : "" %>"<%= nav_active?("/cron") ? ' aria-current="page"' : "" %>>Zamanlama</a>
+        <a href="/logs" class="nav-link<%= nav_active?("/logs") ? " is-active" : "" %>"<%= nav_active?("/logs") ? ' aria-current="page"' : "" %>>Loglar</a>
+        <a class="btn btn-primary nav-cta" href="/jobs/new">+ Yeni İş</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main-content" class="container" tabindex="-1">
+    <%= yield %>
+  </main>
+</body>
+</html>
