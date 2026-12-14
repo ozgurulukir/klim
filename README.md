@@ -17,7 +17,7 @@ User-level, cross-platform Ruby CLI and optional local dashboard for scheduling 
 > - **macOS:** `~/Library/Application Support/klim`
 > - **Windows:** `%LOCALAPPDATA%\klim`
 >
-> Override anytime with `KLIM_DATA_DIR` (or legacy `AUDIT_DATA_DIR`).
+> Override anytime with `KLIM_DATA_DIR`.
 
 ## Quickstart
 

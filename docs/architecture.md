@@ -6,7 +6,7 @@ Klim is a single-user, local-first Ruby application split into a headless core (
 
 ## Core components
 
-- **`Platform` (`lib/audit_manager/platform.rb`).** Detects OS (`:linux`, `:macos`, `:windows`) and resolves the user data directory (`KLIM_DATA_DIR`, then `AUDIT_DATA_DIR`, then OS defaults).
+- **`Platform` (`lib/audit_manager/platform.rb`).** Detects OS (`:linux`, `:macos`, `:windows`) and resolves the user data directory (`KLIM_DATA_DIR`, then OS defaults).
 - **`I18n` (`lib/audit_manager/i18n.rb`, `locales/*.yml`).** Provides dependency-free localization with English (`en`) as canonical default and Turkish (`tr`) as secondary locale.
 - **`Config` (`lib/audit_manager/config.rb`).** Defines data paths and runs idempotent first-run bootstrap (`sample-local-audit` in `prompt` mode).
 - **`JobStore`, `PromptStore`, and `ChainStore` (`lib/audit_manager/*_store.rb`).** Persist JSON data atomically (`tempfile` and `File.rename`) under store locks.

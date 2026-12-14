@@ -22,11 +22,11 @@ $env:KLIM_DATA_DIR = "$env:LOCALAPPDATA\klim"
 
 | Değişken | Varsayılan | Kaynak | Kullanım |
 |---|---|---|---|
-| `KLIM_DATA_DIR` (veya `AUDIT_DATA_DIR`) | Linux: `$XDG_DATA_HOME/klim` (`~/.local/share/klim`), macOS: `~/Library/Application Support/klim`, Windows: `%LOCALAPPDATA%\klim` | `lib/audit_manager/platform.rb`, `lib/audit_manager/config.rb` | Tüm çalışma verisinin (`jobs.json`, `prompts.json`, `scripts/`, `reports/`, `locks/`, `logs/`, `history.jsonl`) saklandığı kullanıcı veri dizini. |
+| `KLIM_DATA_DIR` | Linux: `$XDG_DATA_HOME/klim` (`~/.local/share/klim`), macOS: `~/Library/Application Support/klim`, Windows: `%LOCALAPPDATA%\klim` | `lib/audit_manager/platform.rb`, `lib/audit_manager/config.rb` | Tüm çalışma verisinin (`jobs.json`, `prompts.json`, `scripts/`, `reports/`, `locks/`, `logs/`, `history.jsonl`) saklandığı kullanıcı veri dizini. |
 | `AUDIT_UI_HOST` | `127.0.0.1` | `bin/ui.rb` | Dashboard Puma sunucusunun dinleyeceği arayüz adresi. |
 | `AUDIT_UI_PORT` | `4567` | `bin/ui.rb` | Dashboard Puma sunucusunun dinleyeceği port (tam sayı). |
 | `AUDIT_DEFAULT_AGENT_TYPE` | `agy` | `lib/audit_manager/config.rb` | Yeni işlerde varsayılan headless agent sağlayıcısı (`agy`, `claude`, `codex`, `opencode`, `gemini`, `custom`). |
-| `AUDIT_DEFAULT_AGENT_BIN` (eski: `AUDIT_DEFAULT_AGY_BIN`) | sağlayıcı varsayılanı | `lib/audit_manager/config.rb` | Boş `agent_bin` alanında kullanılan varsayılan agent CLI yolu. |
+| `AUDIT_DEFAULT_AGENT_BIN` | sağlayıcı varsayılanı | `lib/audit_manager/config.rb` | Boş `agent_bin` alanında kullanılan varsayılan agent CLI yolu. |
 | `AUDIT_DRY_RUN` | `0` | `lib/audit_manager/runner.rb`, `examples/sample_file_audit.sh` | `1` olduğunda harici agent CLI çağırmadan hızlı bir özet Markdown raporu üretir. |
 
 ## Runner tarafından betiklere aktarılan değişkenler
@@ -39,7 +39,7 @@ $env:KLIM_DATA_DIR = "$env:LOCALAPPDATA\klim"
 | `AUDIT_JOB_NAME` | `job["name"]` | İşin okunabilir adı. |
 | `AUDIT_REPO_DIR` | `job["repo_dir"]` | Hedef yerel depo dizininin mutlak yolu. |
 | `AUDIT_AGENT_TYPE` | `job["agent_type"]` | Kullanılacak headless agent sağlayıcısı. |
-| `AUDIT_AGENT_BIN` (eski: `AUDIT_AGY_BIN`) | `job["agent_bin"]` veya sağlayıcı varsayılanı | Kullanılacak headless agent CLI yolu veya adı. |
+| `AUDIT_AGENT_BIN` | `job["agent_bin"]` veya sağlayıcı varsayılanı | Kullanılacak headless agent CLI yolu veya adı. |
 | `AUDIT_PROMPT` | `job["audit_prompt"]` | İş için tanımlı denetim prompt metni. |
 
 ## Sabit varsayılanlar

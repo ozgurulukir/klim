@@ -41,7 +41,7 @@ gem build klim.gemspec
 - **User-level only:** Keep all runtime state under the platform user data directory (`Platform.default_data_dir`: XDG on Linux, `~/Library/Application Support/klim` on macOS, `%LOCALAPPDATA%\klim` on Windows). Never touch `/etc`, `/var/log`, or `/usr/local/bin`.
 - **Safe command execution:** Invoke external commands with `Open3` argument arrays rather than shell string interpolation.
 - **Atomic writes & locking:** Preserve per-job non-blocking `flock` in `<data_dir>/locks/<job_id>.lock` and atomic tempfile + `File.rename` writes in stores.
-- **Isolated tests:** Add or update Minitest cases in `test/audit_manager_test.rb` using `Dir.mktmpdir` and isolated `AUDIT_DATA_DIR` / `KLIM_DATA_DIR` paths.
+- **Isolated tests:** Add or update Minitest cases in `test/audit_manager_test.rb` using `Dir.mktmpdir` and an isolated `KLIM_DATA_DIR` path.
 - **Canonical language:** Keep code, CLI commands/flags, `README.md`, `docs/*.md`, and `skills/` in English (`en`). Update Turkish counterparts (`locales/tr.yml`, `README.tr.md`, `docs/*.tr.md`) when user-facing text or docs change.
 
 ## Pull request process

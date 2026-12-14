@@ -20,12 +20,12 @@ $env:KLIM_DATA_DIR = "$env:LOCALAPPDATA\klim"
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `KLIM_DATA_DIR` (alias: `AUDIT_DATA_DIR`) | Linux: `$XDG_DATA_HOME/klim` (`~/.local/share/klim`), macOS: `~/Library/Application Support/klim`, Windows: `%LOCALAPPDATA%\klim` | Root directory for all runtime state. |
+| `KLIM_DATA_DIR` | Linux: `$XDG_DATA_HOME/klim` (`~/.local/share/klim`), macOS: `~/Library/Application Support/klim`, Windows: `%LOCALAPPDATA%\klim` | Root directory for all runtime state. |
 | `KLIM_LANG` | `en` | Default locale (`en` or `tr`) for CLI seeds and Web UI fallback. |
 | `KLIM_UI_HOST` (alias: `AUDIT_UI_HOST`) | `127.0.0.1` | Bind host for `klim ui`. |
 | `KLIM_UI_PORT` (alias: `AUDIT_UI_PORT`) | `4567` | Listen port for `klim ui`. |
 | `AUDIT_DEFAULT_AGENT_TYPE` | `agy` | Default headless agent provider for new jobs. |
-| `AUDIT_DEFAULT_AGENT_BIN` (alias: `AUDIT_DEFAULT_AGY_BIN`) | Provider default | Default agent CLI binary or path. |
+| `AUDIT_DEFAULT_AGENT_BIN` | Provider default | Default agent CLI binary or path. |
 | `AUDIT_DRY_RUN` | `0` | When `1`, generates a safe dry-run report without invoking external AI CLIs. |
 
 ## Script environment variables (`inline` and `file` modes)
@@ -38,7 +38,7 @@ When executing a job with `source_type: "inline"` or `"file"`, `Runner` sets `cw
 | `AUDIT_JOB_NAME` | `job["name"]` | Display name |
 | `AUDIT_REPO_DIR` | `job["repo_dir"]` | Absolute target repository path |
 | `AUDIT_AGENT_TYPE` | `job["agent_type"]` | Configured provider (`agy`, `claude`, `codex`, `opencode`, `gemini`, `custom`) |
-| `AUDIT_AGENT_BIN` | `job["agent_bin"]` | Agent CLI binary or path (legacy alias: `AUDIT_AGY_BIN`) |
+| `AUDIT_AGENT_BIN` | `job["agent_bin"]` | Agent CLI binary or path. |
 | `AUDIT_AGENT_MODEL` | `job["agent_model"]` | Optional model identifier |
 | `AUDIT_AGENT_ARGS` | `job["agent_args"]` | Optional extra CLI flags |
 | `AUDIT_PROMPT` | `job["audit_prompt"]` | Task prompt text configured on the job |
