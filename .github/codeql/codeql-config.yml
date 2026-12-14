@@ -1,0 +1,12 @@
+name: "Klim CodeQL Config"
+
+disable-default-queries: false
+
+queries:
+  - uses: security-extended
+
+paths-ignore:
+  - "test/**"
+  - "docs/**"
+  - "skills/**"
+  - "examples/**"
