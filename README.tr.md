@@ -1,8 +1,15 @@
 # Klim
 
+[![Gem Version](https://img.shields.io/gem/v/klim.svg)](https://rubygems.org/gems/klim)
+[![Gem Downloads](https://img.shields.io/gem/dt/klim.svg)](https://rubygems.org/gems/klim)
+[![CI](https://github.com/ozgurulukir/klim/actions/workflows/ci.yml/badge.svg)](https://github.com/ozgurulukir/klim/actions/workflows/ci.yml)
+[![Ruby >= 3.1](https://img.shields.io/badge/Ruby-%3E%3D%203.1-CC342D.svg)](https://www.ruby-lang.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![skills.sh](https://img.shields.io/badge/skills.sh-ozgurulukir%2Fklim-000000.svg)](https://skills.sh/ozgurulukir/klim)
+
 [English](README.md) | Türkçe
 
-Yerel Git ve kod depolarında headless coding agent CLI'ları (`agy`, `claude`, `codex`, `opencode`, `gemini`, `custom`) ile periyodik işler ve salt-okunur denetimler çalıştıran, çıktıları `data/` altında saklayan ve sonuçları `127.0.0.1:4567` üzerinde tek bir yerel dashboard'dan izleyen kullanıcı seviyesi Ruby uygulaması. Root yetkisi veya sistem dizinleri (`/etc`, `/var/log`, `/usr/local/bin`) kullanılmaz.
+Yerel Git ve kod depolarında headless coding agent CLI'ları (`agy`, `claude`, `codex`, `opencode`, `gemini`, `custom`) ile periyodik işler ve salt-okunur denetimler çalıştıran, çıktıları kullanıcı veri dizininde saklayan ve sonuçları `127.0.0.1:4567` üzerinde tek bir yerel dashboard'dan izleyen kullanıcı seviyesi Ruby uygulaması. Root yetkisi veya sistem dizinleri (`/etc`, `/var/log`, `/usr/local/bin`) kullanılmaz.
 
 > [!NOTE]
 > Tüm çalışma verisi (`jobs.json`, `prompts.json`, `scripts/`, `reports/`, `locks/`, `logs/`, `history.jsonl`) işletim sisteminin standart kullanıcı veri dizininde tutulur (Linux: `$XDG_DATA_HOME/klim` veya `~/.local/share/klim`, macOS: `~/Library/Application Support/klim`, Windows: `%LOCALAPPDATA%\klim`). `KLIM_DATA_DIR` veya `AUDIT_DATA_DIR` ile özelleştirilebilir.

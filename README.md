@@ -1,5 +1,12 @@
 # Klim
 
+[![Gem Version](https://img.shields.io/gem/v/klim.svg)](https://rubygems.org/gems/klim)
+[![Gem Downloads](https://img.shields.io/gem/dt/klim.svg)](https://rubygems.org/gems/klim)
+[![CI](https://github.com/ozgurulukir/klim/actions/workflows/ci.yml/badge.svg)](https://github.com/ozgurulukir/klim/actions/workflows/ci.yml)
+[![Ruby >= 3.1](https://img.shields.io/badge/Ruby-%3E%3D%203.1-CC342D.svg)](https://www.ruby-lang.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![skills.sh](https://img.shields.io/badge/skills.sh-ozgurulukir%2Fklim-000000.svg)](https://skills.sh/ozgurulukir/klim)
+
 English | [Türkçe](README.tr.md)
 
 User-level, cross-platform Ruby CLI and optional local dashboard for scheduling and running headless coding-agent jobs (`agy`, `claude`, `codex`, `opencode`, `gemini`, `custom`) across local Git repositories. Never requires root privileges or touches system directories (`/etc`, `/var/log`, `/usr/local/bin`).
