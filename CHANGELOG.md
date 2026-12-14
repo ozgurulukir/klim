@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.2.2] - 2026-12-14
+
+### Added
+- Agent Skills (`skills.sh` / `agentskills.io` compliant) under `skills/klim/` and `skills/klim-scheduling/` installable via `npx skills add ozgurulukir/klim`, written in canonical English and platform-agnostic across Linux, macOS, and Windows.
+- Packaged `skills/**/*` in `klim.gemspec` and documented `npx skills` installation in `README.md` and `README.tr.md`.
+
+### Fixed
+- Prevented protocol-relative open redirect (`//attacker.com`) in `GET /lang/:locale` when parsing `Referer`.
+- Escaped inline `confirm(...)` dialog strings via `JSON.generate` (`js_str` helper) across Dashboard, Prompts, Scripts, Schedule, and Logs views so quotes in job/prompt titles cannot break JS syntax.
+- Standardized fallback empty/error Markdown report headers in `Runner#format_report_body` to canonical English.
+
 ## [0.2.1] - 2026-12-14
 
 ### Removed

@@ -32,6 +32,7 @@ Gem::Specification.new do |spec|
     "public/**/*",
     "examples/**/*",
     "docs/**/*.md",
+    "skills/**/*",
     "README.md",
     "README.tr.md",
     "CHANGELOG.md",

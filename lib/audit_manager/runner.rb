@@ -257,16 +257,16 @@ module AuditManager
       <<~MD
         # #{job["name"]} (`#{job["id"]}`)
 
-        - **Durum:** `#{status}`
-        - **Exit Kodu:** `#{exit_code.nil? ? "N/A" : exit_code}`
-        - **Sure:** `#{duration_sec}s`
-        - **Depo:** `#{job["repo_dir"]}`
+        - **Status:** `#{status}`
+        - **Exit Code:** `#{exit_code.nil? ? "N/A" : exit_code}`
+        - **Duration:** `#{duration_sec}s`
+        - **Repo:** `#{job["repo_dir"]}`
         - **Commit:** `#{git_info.dig("commit", "hash") || "N/A"}` #{git_info.dig("commit", "message")}
 
-        ## Cikti
-        Standart cikti uretilmedi.
+        ## Output
+        No standard output was produced.
 
-        #{stderr.to_s.strip.empty? ? "" : "## Hata Gunlugu (stderr)\n```text\n#{stderr.strip}\n```\n"}
+        #{stderr.to_s.strip.empty? ? "" : "## Error Output (stderr)\n```text\n#{stderr.strip}\n```\n"}
       MD
     end
 

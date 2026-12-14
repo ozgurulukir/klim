@@ -769,9 +769,10 @@ class AuditManagerTest < Minitest::Test
     assert_includes last_response.body, '<html lang="tr"'
     assert_includes last_response.body, "Çoklu Repo İş Paneli"
 
-    # Switching back via /lang/en redirects and sets cookie
-    get "/lang/en"
+    # Switching back via /lang/en redirects and sets cookie; blocks protocol-relative open redirect
+    get "/lang/en", {}, { "HTTP_REFERER" => "https://evil.example//attacker.example/phish" }
     assert_equal 302, last_response.status
+    assert_equal "http://example.org/", last_response.headers["Location"]
     get "/"
     assert_includes last_response.body, '<html lang="en"'
 

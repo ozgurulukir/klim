@@ -1,0 +1,56 @@
+---
+name: klim-scheduling
+description: Sets up and troubleshoots user-level cross-platform scheduled jobs with Klim (`crontab` on Linux, `launchd` LaunchAgents on macOS, and Windows Task Scheduler `schtasks.exe` on Windows). Use when the user asks to schedule recurring repo audits, preview or install Klim cron/launchd/schtasks entries, or debug missed or locked scheduled runs.
+license: MIT
+compatibility: Requires the `klim` gem (`gem install klim`) and an OS user scheduler (`crontab`, `launchctl`, or `schtasks.exe`).
+metadata:
+  author: ozgurulukir
+  version: "0.2.2"
+  homepage: https://github.com/ozgurulukir/klim
+---
+
+# Klim User-Level Scheduling
+
+Configure recurring headless coding-agent jobs strictly at the user level without sudo or system files.
+
+## 1. Detect scheduler backend
+
+```bash
+klim doctor --json
+```
+
+Check `scheduler_backend` and `scheduler_available`:
+- **Linux (`crontab`):** Manages `# BEGIN KLIM MANAGED BLOCK` ... `# END KLIM MANAGED BLOCK` in the current user's crontab.
+- **macOS (`launchd`):** Writes `~/Library/LaunchAgents/io.klim.<job_id>.plist` (`StartCalendarInterval`) and loads via `launchctl`.
+- **Windows (`task_scheduler`):** Registers `\Klim\<job_id>` tasks via `schtasks.exe` (`MINUTE`, `HOURLY`, `DAILY`, `WEEKLY`).
+
+## 2. Safe preview-then-install workflow
+
+Always preview before modifying the user's scheduler:
+
+```bash
+# 1. Verify enabled jobs and their cron expressions
+klim jobs list --json
+
+# 2. Preview generated schedule entries
+klim schedule preview
+
+# 3. Install or update user-level schedules
+klim schedule install
+
+# 4. Confirm active registrations
+klim schedule status
+```
+
+To remove only Klim-managed entries without affecting other user schedules:
+
+```bash
+klim schedule remove
+```
+
+## 3. Troubleshooting scheduled runs
+
+- **Missed run or `skipped_locked`:** Klim enforces per-job non-blocking `flock` in `<data_dir>/locks/<job_id>.lock`. Check `klim history --status skipped_locked --json`.
+- **Timeout (`timeout`):** Increase `--timeout` on the job (default `300` seconds) or narrow the prompt.
+- **Agent binary not found in cron/launchd (`exit_code: 127`):** Scheduled environments have a minimal `PATH`. Run `klim agents --json` to get `resolved_path` and configure `--bin <resolved_path>` on the job.
+- **Inspect scheduler logs:** Read `<data_dir>/logs/cron.log` or run `klim history --status error --limit 5 --json`.

@@ -36,7 +36,7 @@
           <button type="button" class="btn btn-secondary btn-sm" data-log-pretty="log-pre-<%= h(log[:key]) %>"><%= h(t("ui.logs.format_json")) %></button>
           <button type="button" class="btn btn-secondary btn-sm" data-copy-target="#log-pre-<%= h(log[:key]) %>"><%= h(t("ui.common.copy")) %></button>
         <% end %>
-        <form action="/logs/<%= h(log[:key]) %>/clear" method="post" class="inline-form" onsubmit="return confirm('<%= h(t("ui.logs.confirm_clear", file: log[:filename])) %>');">
+        <form action="/logs/<%= h(log[:key]) %>/clear" method="post" class="inline-form" onsubmit="return confirm(<%= js_str(t("ui.logs.confirm_clear", file: log[:filename])) %>);">
           <button type="submit" class="btn btn-danger-ghost btn-sm"><%= h(t("ui.logs.clear")) %></button>
         </form>
       </div>

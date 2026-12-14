@@ -51,6 +51,25 @@ klim completion fish | source
 klim completion pwsh | Out-String | Invoke-Expression
 ```
 
+## Agent Skills (`skills.sh`)
+
+Install Klim's [agentskills.io](https://agentskills.io) skills so coding agents (Claude Code, OpenCode, Codex, Cursor, Antigravity, etc.) can operate `klim` headlessly:
+
+```bash
+# Install into the current project
+npx skills add ozgurulukir/klim
+
+# Or install globally across projects
+npx skills add ozgurulukir/klim -g
+
+# Install a single skill
+npx skills add ozgurulukir/klim --skill klim
+```
+
+Included skills:
+- `klim` (`skills/klim/SKILL.md`): End-to-end headless CLI operations (`doctor`, `jobs`, `prompts`, `run`, `reports`, `history`, `--json`, `--dry-run`).
+- `klim-scheduling` (`skills/klim-scheduling/SKILL.md`): User-level cross-platform scheduling (`crontab`, `launchd`, `schtasks`) and troubleshooting.
+
 ## Documentation
 
 Documentation follows the Diátaxis framework (canonical English with Turkish `*.tr.md` translations):

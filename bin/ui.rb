@@ -22,6 +22,10 @@ module AuditManager
         Rack::Utils.escape_html(text.to_s)
       end
 
+      def js_str(text)
+        Rack::Utils.escape_html(JSON.generate(text.to_s))
+      end
+
       def current_locale
         AuditManager::I18n.locale
       end
@@ -195,7 +199,12 @@ module AuditManager
       target =
         if !ref.empty?
           uri = URI.parse(ref)
-          uri.path.to_s.start_with?("/") ? (uri.query ? "#{uri.path}?#{uri.query}" : uri.path) : "/"
+          safe_path = uri.path.to_s
+          if safe_path.start_with?("/") && !safe_path.start_with?("//")
+            uri.query ? "#{safe_path}?#{uri.query}" : safe_path
+          else
+            "/"
+          end
         else
           "/"
         end

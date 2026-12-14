@@ -31,6 +31,25 @@ Dashboard `http://127.0.0.1:4567` adresinde açılır. İlk çalıştırmada `da
 - **Yerel dashboard (`bin/ui.rb`):** Sinatra + Puma tabanlı `127.0.0.1` arayüzü; çoklu headless agent seçimi, yeniden kullanılabilir Prompt Kütüphanesi (`/prompts`), Betik Kütüphanesi (`/scripts`), `prompt` (standart çalıştırıcı), `inline` ve `file` çalıştırma modları, tek tıkla aktif/pasif ve toplu/tekil/dry-run tetikleme, canlı çalışıyor göstergesi, filtrelenebilir koşum geçmişi, güvenli HTML/`?view=raw`/`stderr` rapor görüntüleme, kullanıcı crontab yönetimi (`/cron`) ve log görüntüleme (`/logs`).
 - **Çoklu platform zamanlayıcı (`klim schedule` / `klim cron` / `/cron`):** Yalnızca kullanıcı seviyesinde çalışır: Linux'ta user `crontab`, macOS'ta `~/Library/LaunchAgents` (`launchd`), Windows'ta `schtasks.exe` (Task Scheduler).
 
+## Agent Skills (`skills.sh`)
+
+Coding agent uygulamalarının (Claude Code, OpenCode, Codex, Cursor, Antigravity vb.) `klim`'i headless olarak kullanabilmesi için [agentskills.io](https://agentskills.io) uyumlu skilleri kurun:
+
+```bash
+# Mevcut projeye kur
+npx skills add ozgurulukir/klim
+
+# Veya tüm projeler için global kur
+npx skills add ozgurulukir/klim -g
+
+# Yalnızca tek bir skill kur
+npx skills add ozgurulukir/klim --skill klim
+```
+
+Dahil edilen skiller:
+- `klim` (`skills/klim/SKILL.md`): Uçtan uca headless CLI kullanımı (`doctor`, `jobs`, `prompts`, `run`, `reports`, `history`, `--json`, `--dry-run`).
+- `klim-scheduling` (`skills/klim-scheduling/SKILL.md`): Kullanıcı seviyesinde çapraz platform zamanlama (`crontab`, `launchd`, `schtasks`) ve sorun giderme.
+
 ## Dokümantasyon
 
 Dokümantasyon Diátaxis yapısını izler:

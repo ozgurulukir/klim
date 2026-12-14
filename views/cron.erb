@@ -7,11 +7,11 @@
     <span class="badge <%= @cron_installed ? "badge-ok" : "badge-neutral" %>">
       <%= @cron_installed ? h(t("ui.cron.installed_badge")) : h(t("ui.cron.not_installed_badge")) %>
     </span>
-    <form action="/cron/install" method="post" class="inline-form" onsubmit="return confirm('<%= h(t("ui.cron.confirm_install")) %>');">
+    <form action="/cron/install" method="post" class="inline-form" onsubmit="return confirm(<%= js_str(t("ui.cron.confirm_install")) %>);">
       <button type="submit" class="btn btn-primary"><%= h(t("ui.cron.install_btn")) %></button>
     </form>
     <% if @cron_installed %>
-      <form action="/cron/remove" method="post" class="inline-form" onsubmit="return confirm('<%= h(t("ui.cron.confirm_remove")) %>');">
+      <form action="/cron/remove" method="post" class="inline-form" onsubmit="return confirm(<%= js_str(t("ui.cron.confirm_remove")) %>);">
         <button type="submit" class="btn btn-danger-ghost"><%= h(t("ui.cron.remove_btn")) %></button>
       </form>
     <% end %>

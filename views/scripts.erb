@@ -78,7 +78,7 @@
                 <div class="actions actions-nowrap">
                   <button type="button" class="btn btn-secondary btn-sm" data-copy-text="<%= h(sc["path"]) %>"><%= h(t("ui.scripts.copy_path")) %></button>
                   <a class="btn btn-secondary btn-sm" href="/scripts/<%= h(sc["name"]) %>/edit"><%= h(t("ui.common.edit")) %></a>
-                  <form action="/scripts/<%= h(sc["name"]) %>/delete" method="post" class="inline-form" onsubmit="return confirm('<%= h(used_by.empty? ? t("ui.scripts.confirm_delete") : t("ui.scripts.confirm_delete_used", count: used_by.size)) %>');">
+                  <form action="/scripts/<%= h(sc["name"]) %>/delete" method="post" class="inline-form" onsubmit="return confirm(<%= js_str(used_by.empty? ? t("ui.scripts.confirm_delete") : t("ui.scripts.confirm_delete_used", count: used_by.size)) %>);">
                     <button type="submit" class="btn btn-danger-ghost btn-sm"><%= h(t("ui.common.delete")) %></button>
                   </form>
                 </div>
