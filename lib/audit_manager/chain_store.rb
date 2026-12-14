@@ -203,20 +203,12 @@ module AuditManager
 
     def write_chains!(chains)
       @config.ensure_directories!
-      tmp_path = "#{@config.chains_file}.tmp.#{Process.pid}.#{Thread.current.object_id}"
-      File.write(tmp_path, JSON.pretty_generate(chains) + "\n")
-      File.rename(tmp_path, @config.chains_file)
+      AtomicFile.write_json(@config.chains_file, chains)
     end
 
     def with_lock(&block)
       @config.ensure_directories!
-      lock_path = File.join(@config.locks_dir, "chains.json.lock")
-      File.open(lock_path, File::RDWR | File::CREAT, 0o644) do |f|
-        f.flock(File::LOCK_EX)
-        block.call
-      ensure
-        f.flock(File::LOCK_UN)
-      end
+      AtomicFile.with_lock(File.join(@config.locks_dir, "chains.json.lock"), &block)
     end
   end
 end

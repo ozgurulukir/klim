@@ -1312,6 +1312,140 @@ class AuditManagerTest < Minitest::Test
     end
   end
 
+  def test_chain_runner_handles_deleted_step_job_gracefully
+    job_store = AuditManager::JobStore.new(@config)
+    chain_store = AuditManager::ChainStore.new(@config)
+
+    ok_script = <<~SH
+      #!/usr/bin/env bash
+      set -euo pipefail
+      echo "# Step 2 OK"
+    SH
+
+    job_store.save({
+      "id" => "step-del",
+      "name" => "To Be Deleted",
+      "enabled" => true,
+      "repo_dir" => @repo_dir,
+      "source_type" => "inline",
+      "timeout_sec" => 15
+    }, inline_script: ok_script, creating: true)
+
+    job_store.save({
+      "id" => "step-keep",
+      "name" => "Keep Running",
+      "enabled" => true,
+      "repo_dir" => @repo_dir,
+      "source_type" => "inline",
+      "timeout_sec" => 15
+    }, inline_script: ok_script, creating: true)
+
+    chain_store.save({
+      "id" => "resilient-chain",
+      "name" => "Resilient Chain",
+      "enabled" => true,
+      "steps" => ["step-del", "step-keep"],
+      "handoff_mode" => "best_effort",
+      "stop_on_error" => false
+    }, creating: true)
+
+    assert job_store.delete("step-del")
+
+    manifest = AuditManager::ChainRunner.new(config: @config).run_chain("resilient-chain")
+    assert_equal "error", manifest["status"]
+    assert_equal 2, manifest["steps"].size
+    assert_equal "error", manifest["steps"][0]["status"]
+    assert_includes manifest["steps"][0]["handoff_error"], "not found"
+    assert_equal "ok", manifest["steps"][1]["status"]
+    assert File.file?(File.join(manifest["run_dir"], "manifest.json"))
+    assert_equal manifest["chain_run_id"], chain_store.latest_run("resilient-chain")["chain_run_id"]
+  end
+
+  def test_chain_runner_preserves_worktree_branch_across_intermediate_read_only_step
+    job_store = AuditManager::JobStore.new(@config)
+    chain_store = AuditManager::ChainStore.new(@config)
+
+    step1_script = <<~SH
+      #!/usr/bin/env bash
+      set -euo pipefail
+      echo "from-step-1" > step1.txt
+      echo "# Step 1 Wrote File"
+    SH
+
+    step2_script = <<~SH
+      #!/usr/bin/env bash
+      set -euo pipefail
+      echo "# Step 2 Read-Only Review"
+      echo "prev_branch=${KLIM_PREV_WORKTREE_BRANCH:-}"
+    SH
+
+    step3_script = <<~SH
+      #!/usr/bin/env bash
+      set -euo pipefail
+      test -f step1.txt
+      echo "from-step-3" > step3.txt
+      echo "# Step 3 Continued Branch"
+    SH
+
+    job_store.save({
+      "id" => "wt-step-1",
+      "name" => "WT Step 1",
+      "enabled" => true,
+      "repo_dir" => @repo_dir,
+      "workspace_mode" => "worktree_write",
+      "source_type" => "inline",
+      "timeout_sec" => 30
+    }, inline_script: step1_script, creating: true)
+
+    job_store.save({
+      "id" => "ro-step-2",
+      "name" => "RO Step 2",
+      "enabled" => true,
+      "repo_dir" => @repo_dir,
+      "workspace_mode" => "read_only",
+      "source_type" => "inline",
+      "timeout_sec" => 30
+    }, inline_script: step2_script, creating: true)
+
+    job_store.save({
+      "id" => "wt-step-3",
+      "name" => "WT Step 3",
+      "enabled" => true,
+      "repo_dir" => @repo_dir,
+      "workspace_mode" => "worktree_write",
+      "source_type" => "inline",
+      "timeout_sec" => 30
+    }, inline_script: step3_script, creating: true)
+
+    chain_store.save({
+      "id" => "wt-ro-wt-chain",
+      "name" => "WT -> RO -> WT",
+      "enabled" => true,
+      "steps" => ["wt-step-1", "ro-step-2", "wt-step-3"],
+      "handoff_mode" => "best_effort",
+      "stop_on_error" => true
+    }, creating: true)
+
+    manifest = AuditManager::ChainRunner.new(config: @config).run_chain("wt-ro-wt-chain")
+    assert_equal "ok", manifest["status"]
+    branch1 = manifest["steps"][0]["worktree_branch"]
+    branch3 = manifest["steps"][2]["worktree_branch"]
+    assert branch1 && !branch1.empty?
+    assert_nil manifest["steps"][1]["worktree_branch"]
+    assert branch3 && !branch3.empty?
+    assert_includes File.read(manifest["steps"][1]["report_file"]), "prev_branch=#{branch1}"
+
+    # Main working tree stays untouched
+    refute File.exist?(File.join(@repo_dir, "step1.txt"))
+    refute File.exist?(File.join(@repo_dir, "step3.txt"))
+
+    # Final worktree branch contains both step1.txt and step3.txt
+    files_out, _err, st = Open3.capture3("git", "ls-tree", "-r", "--name-only", branch3, chdir: @repo_dir)
+    assert st.success?
+    assert_includes files_out.lines.map(&:strip), "step1.txt"
+    assert_includes files_out.lines.map(&:strip), "step3.txt"
+  end
+
   private
 
   def run_cli(argv)

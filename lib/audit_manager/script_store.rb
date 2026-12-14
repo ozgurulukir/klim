@@ -57,10 +57,7 @@ module AuditManager
       end
 
       @config.ensure_directories!
-      tmp = "#{path}.tmp.#{Process.pid}"
-      File.write(tmp, body)
-      File.chmod(0o755, tmp)
-      File.rename(tmp, path)
+      AtomicFile.write_text(path, body, mode: 0o755)
 
       find(name)
     end

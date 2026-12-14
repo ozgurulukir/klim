@@ -221,20 +221,12 @@ module AuditManager
 
     def write_prompts!(prompts)
       @config.ensure_directories!
-      tmp = "#{@config.prompts_file}.tmp.#{Process.pid}"
-      File.write(tmp, JSON.pretty_generate(prompts) + "\n")
-      File.rename(tmp, @config.prompts_file)
+      AtomicFile.write_json(@config.prompts_file, prompts)
     end
 
-    def with_lock
+    def with_lock(&block)
       @config.ensure_directories!
-      lock_path = File.join(@config.locks_dir, "_prompts_store.lock")
-      File.open(lock_path, File::RDWR | File::CREAT, 0o644) do |f|
-        f.flock(File::LOCK_EX)
-        yield
-      ensure
-        f.flock(File::LOCK_UN)
-      end
+      AtomicFile.with_lock(File.join(@config.locks_dir, "_prompts_store.lock"), &block)
     end
   end
 end

@@ -12,6 +12,7 @@ module AuditManager
       @config = config
       @config.bootstrap!
       @chain_store = ChainStore.new(@config)
+      @job_store = JobStore.new(@config)
       @runner = Runner.new(config: @config)
     end
 
@@ -52,6 +53,7 @@ module AuditManager
       total_steps = steps.size
       step_records = []
       prev_step = nil
+      latest_worktree_by_repo = {}
       overall_status = "ok"
       stop_reason = nil
       stopped = false
@@ -86,15 +88,22 @@ module AuditManager
         input_path = File.join(step_dir, "input.json")
         handoff_path = File.join(step_dir, "handoff.json")
 
+        step_job = @job_store.find(job_id)
+        step_repo_key = step_job && !step_job["repo_dir"].to_s.strip.empty? ? File.expand_path(step_job["repo_dir"]) : nil
+        inherited_worktree_branch = step_repo_key ? latest_worktree_by_repo[step_repo_key] : nil
+        effective_prev_branch = inherited_worktree_branch || (prev_step ? prev_step["worktree_branch"] : nil)
+        effective_prev_repo = inherited_worktree_branch ? step_job["repo_dir"] : (prev_step ? prev_step["repo_dir"] : nil)
+
         input_payload = build_input_payload(
           chain: chain,
           chain_run_id: chain_run_id,
           step_index: step_index,
           total_steps: total_steps,
           job_id: job_id,
-          prev_step: prev_step
+          prev_step: prev_step,
+          prev_worktree_branch: effective_prev_branch
         )
-        write_json_atomic(input_path, input_payload)
+        AtomicFile.write_json(input_path, input_payload)
 
         prev_excerpt = read_prev_excerpt(prev_step)
         prompt_suffix = [
@@ -112,14 +121,27 @@ module AuditManager
           prev_status: prev_step ? prev_step["status"] : nil,
           prev_report_file: prev_step ? prev_step["report_file"] : nil,
           prev_handoff_file: prev_step ? prev_step["handoff_file"] : nil,
-          prev_worktree_branch: prev_step ? prev_step["worktree_branch"] : nil,
-          prev_repo_dir: prev_step ? prev_step["repo_dir"] : nil,
+          prev_worktree_branch: effective_prev_branch,
+          prev_repo_dir: effective_prev_repo,
           prompt_suffix: prompt_suffix
         }
 
-        run_record = @runner.run_job(job_id, chain_context: chain_context)
-        report_body = run_record["report_file"] && File.file?(run_record["report_file"]) ? File.read(run_record["report_file"]) : ""
-        extracted = ChainHandoff.extract(report_body)
+        begin
+          run_record = @runner.run_job(job_id, chain_context: chain_context)
+          report_body = run_record["report_file"] && File.file?(run_record["report_file"]) ? File.read(run_record["report_file"]) : ""
+          extracted = ChainHandoff.extract(report_body)
+        rescue ValidationError => e
+          run_record = {
+            "run_id" => nil,
+            "status" => "error",
+            "duration_sec" => 0.0,
+            "exit_code" => nil,
+            "report_file" => nil,
+            "repo_dir" => step_job ? step_job["repo_dir"] : nil,
+            "worktree_branch" => nil
+          }
+          extracted = { found: false, valid: false, error: e.message, data: nil }
+        end
 
         handoff_envelope = {
           "chain_id" => chain["id"],
@@ -133,7 +155,11 @@ module AuditManager
           "error" => extracted[:error],
           "data" => extracted[:data]
         }
-        write_json_atomic(handoff_path, handoff_envelope)
+        AtomicFile.write_json(handoff_path, handoff_envelope)
+
+        if run_record["worktree_branch"] && !run_record["repo_dir"].to_s.strip.empty?
+          latest_worktree_by_repo[File.expand_path(run_record["repo_dir"])] = run_record["worktree_branch"]
+        end
 
         step_status = run_record["status"]
         if step_status == "ok" && chain["handoff_mode"] == "strict" && !extracted[:valid]
@@ -191,15 +217,15 @@ module AuditManager
         "steps" => step_records
       }
 
-      write_json_atomic(File.join(run_dir, "manifest.json"), manifest)
-      write_json_atomic(
+      AtomicFile.write_json(File.join(run_dir, "manifest.json"), manifest)
+      AtomicFile.write_json(
         File.join(@chain_store.chain_dir(chain["id"]), "latest.json"),
         { "chain_id" => chain["id"], "chain_run_id" => chain_run_id, "updated_at" => manifest["finished_at"] }
       )
       manifest
     end
 
-    def build_input_payload(chain:, chain_run_id:, step_index:, total_steps:, job_id:, prev_step:)
+    def build_input_payload(chain:, chain_run_id:, step_index:, total_steps:, job_id:, prev_step:, prev_worktree_branch: nil)
       {
         "chain_id" => chain["id"],
         "chain_run_id" => chain_run_id,
@@ -210,7 +236,7 @@ module AuditManager
         "prev_status" => prev_step ? prev_step["status"] : nil,
         "prev_report_file" => prev_step ? prev_step["report_file"] : nil,
         "prev_handoff_file" => prev_step ? prev_step["handoff_file"] : nil,
-        "prev_worktree_branch" => prev_step ? prev_step["worktree_branch"] : nil,
+        "prev_worktree_branch" => prev_worktree_branch || (prev_step ? prev_step["worktree_branch"] : nil),
         "prev_handoff" => prev_step ? prev_step["handoff"] : nil
       }
     end
@@ -241,13 +267,6 @@ module AuditManager
         "run_dir" => nil,
         "steps" => []
       }
-    end
-
-    def write_json_atomic(path, payload)
-      FileUtils.mkdir_p(File.dirname(path))
-      tmp = "#{path}.tmp.#{Process.pid}.#{Thread.current.object_id}"
-      File.write(tmp, JSON.pretty_generate(payload) + "\n")
-      File.rename(tmp, path)
     end
   end
 end

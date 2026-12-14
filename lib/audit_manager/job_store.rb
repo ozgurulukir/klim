@@ -235,26 +235,17 @@ module AuditManager
       path = script_path_for(job_id)
       normalized = content.gsub("\r\n", "\n")
       normalized += "\n" unless normalized.end_with?("\n")
-      File.write(path, normalized)
-      File.chmod(0o755, path)
+      AtomicFile.write_text(path, normalized, mode: 0o755)
     end
 
     def write_jobs!(jobs)
       @config.ensure_directories!
-      tmp = "#{@config.jobs_file}.tmp.#{Process.pid}"
-      File.write(tmp, JSON.pretty_generate(jobs) + "\n")
-      File.rename(tmp, @config.jobs_file)
+      AtomicFile.write_json(@config.jobs_file, jobs)
     end
 
-    def with_lock
+    def with_lock(&block)
       @config.ensure_directories!
-      lock_path = File.join(@config.locks_dir, "_jobs_store.lock")
-      File.open(lock_path, File::RDWR | File::CREAT, 0o644) do |f|
-        f.flock(File::LOCK_EX)
-        yield
-      ensure
-        f.flock(File::LOCK_UN)
-      end
+      AtomicFile.with_lock(File.join(@config.locks_dir, "_jobs_store.lock"), &block)
     end
   end
 end
