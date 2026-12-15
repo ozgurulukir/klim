@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.5.1] - 2026-12-15
+
+### Fixed
+- **Child process working-directory and environment leakage fixed across all agent and Git invocations:**
+  - Added `AuditManager::ProcessRunner.build_child_env` and `ProcessRunner.capture` to update `PWD` to the target `chdir` (with Windows backslash normalization) and scrub inherited `OLDPWD`, `INIT_CWD`, `GIT_*`, and Bundler variables (`BUNDLE_*`, `BUNDLER_*`, `bundler/setup` in `RUBYOPT`) before spawning child agents, scripts, or Git commands. This prevents agents such as `opencode run` (which prefer `process.env.PWD` over `process.cwd()`) from inspecting the directory where `klim` or `klim ui` was launched instead of the target repository or isolated `AgentDrafter` tempdir.
+  - Routed `GitInspector` and `WorktreeManager` Git commands through `ProcessRunner.capture` so parent `GIT_DIR`/`GIT_WORK_TREE` variables cannot redirect repository inspection or worktree operations.
+  - Passed explicit working-directory flags (`--dir` for `opencode run`, `-C` for `codex exec`) in `AgentRegistry.build_command`, `Runner`, `AgentDrafter`, `bin/default_agent_runner.sh`, and `bin/default_agent_runner.ps1` unless overridden in `agent_args`.
+  - Scrubbed parent context environment variables in Web UI background runner spawns (`Helpers#build_spawn_env`) and added an explicit directory-scoping rule to read-only job prompts.
+
 ## [0.5.0] - 2026-12-15
 
 ### Security
