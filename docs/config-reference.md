@@ -22,8 +22,8 @@ $env:KLIM_DATA_DIR = "$env:LOCALAPPDATA\klim"
 |---|---|---|
 | `KLIM_DATA_DIR` | Linux: `$XDG_DATA_HOME/klim` (`~/.local/share/klim`), macOS: `~/Library/Application Support/klim`, Windows: `%LOCALAPPDATA%\klim` | Root directory for all runtime state. |
 | `KLIM_LANG` | `en` | Default locale (`en` or `tr`) for CLI seeds and Web UI fallback. |
-| `KLIM_UI_HOST` (alias: `AUDIT_UI_HOST`) | `127.0.0.1` | Bind host for `klim ui`. |
-| `KLIM_UI_PORT` (alias: `AUDIT_UI_PORT`) | `4567` | Listen port for `klim ui`. |
+| `KLIM_UI_HOST` (alias: `AUDIT_UI_HOST`) | `127.0.0.1` | Bind host for `klim ui`. Blank/whitespace-only values are treated as unset: resolution falls through `KLIM_UI_HOST` → `AUDIT_UI_HOST` → default, and a blank `--host ""` likewise falls through to the env-resolved value. |
+| `KLIM_UI_PORT` (alias: `AUDIT_UI_PORT`) | `4567` | Listen port for `klim ui`. Blank/whitespace-only values are treated as unset: resolution falls through `KLIM_UI_PORT` → `AUDIT_UI_PORT` → default, and a blank `--port ""` likewise falls through to the env-resolved value. |
 | `AUDIT_DEFAULT_AGENT_TYPE` | `agy` | Default headless agent provider for new jobs. |
 | `AUDIT_DEFAULT_AGENT_BIN` | Provider default | Default agent CLI binary or path. |
 | `AUDIT_DRY_RUN` | `0` | When `1`, generates a safe dry-run report without invoking external AI CLIs. |

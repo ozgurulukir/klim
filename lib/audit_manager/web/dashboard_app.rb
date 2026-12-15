@@ -2,6 +2,7 @@
 
 require "ipaddr"
 require "json"
+require "logger"
 require "socket"
 require "sinatra/base"
 require_relative "../../audit_manager"
@@ -22,6 +23,10 @@ module AuditManager
     set :server, :puma
     set :protection, except: :json_csrf
     set :show_exceptions, false
+    # dump_errors would write the raw multi-line exception and backtrace
+    # to rack.errors outside the test env, defeating the sanitized
+    # single-line log in the error handler below.
+    set :dump_errors, false
 
     SECURITY_HEADERS = {
       "X-Frame-Options" => "DENY",
@@ -91,6 +96,17 @@ module AuditManager
     # and cannot inject fake log entries.
     def self.sanitize_log_message(message)
       message.to_s.scrub(" ").gsub(/[\r\n]+/, " ")
+    end
+
+    # Sinatra::Base defaults :logging to false, which installs a FATAL-level
+    # null logger as rack.logger and silently drops logger.error calls.
+    # Bind a fresh ERROR-level logger to this request's rack.errors instead
+    # (the same device Sinatra's own Logger middleware uses) so unhandled
+    # errors reach the server log, without enabling Sinatra's per-request
+    # CommonLogger access log. A fresh logger per call avoids capturing a
+    # previous request's rack.errors through the dup'd request instance.
+    def logger
+      ::Logger.new(request.env["rack.errors"] || $stderr, level: ::Logger::ERROR)
     end
 
     helpers Web::Helpers
