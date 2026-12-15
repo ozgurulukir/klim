@@ -16,6 +16,26 @@ module AuditManager
     set :port, Integer(ENV["KLIM_UI_PORT"] || ENV.fetch("AUDIT_UI_PORT", "4567"))
     set :server, :puma
     set :protection, except: :json_csrf
+    set :show_exceptions, false
+
+    SAFE_HTTP_METHODS = %w[GET HEAD OPTIONS].freeze
+    LOOPBACK_HOSTS = %w[127.0.0.1 localhost ::1 [::1]].freeze
+    SECURITY_HEADERS = {
+      "X-Frame-Options" => "DENY",
+      "X-Content-Type-Options" => "nosniff",
+      "Referrer-Policy" => "same-origin",
+      "Content-Security-Policy" => [
+        "default-src 'self'",
+        "script-src 'self' 'unsafe-inline'",
+        "style-src 'self' 'unsafe-inline'",
+        "img-src 'self' data:",
+        "font-src 'self'",
+        "connect-src 'self'",
+        "object-src 'none'",
+        "base-uri 'self'",
+        "frame-ancestors 'none'"
+      ].join("; ")
+    }.freeze
 
     helpers do
       def h(text)
@@ -250,9 +270,59 @@ module AuditManager
         Process.detach(pid)
         pid
       end
+
+      def verify_same_origin!
+        return if SAFE_HTTP_METHODS.include?(request.request_method)
+
+        fetch_site = request.env["HTTP_SEC_FETCH_SITE"].to_s.strip.downcase
+        halt_csrf!("Cross-site request blocked.") if %w[cross-site same-site].include?(fetch_site)
+
+        origin = request.env["HTTP_ORIGIN"]
+        if origin
+          halt_csrf!("Cross-origin request blocked.") unless trusted_origin?(origin)
+          return
+        end
+
+        referer = request.env["HTTP_REFERER"]
+        return if referer.nil? || referer.empty?
+
+        halt_csrf!("Cross-origin referer blocked.") unless trusted_origin?(referer)
+      end
+
+      def trusted_origin?(raw_url)
+        cleaned = raw_url.to_s.strip
+        return false if cleaned.empty? || cleaned.downcase == "null"
+
+        uri = URI.parse(cleaned)
+        return false if uri.userinfo
+        return false unless %w[http https].include?(uri.scheme)
+        return false unless uri.scheme.to_s.downcase == request.scheme.to_s.downcase
+
+        req_host = request.host.to_s.downcase
+        uri_host = uri.host.to_s.downcase
+        same_host = (uri_host == req_host) || (loopback_host?(uri_host) && loopback_host?(req_host))
+        same_host && (uri.port == request.port)
+      rescue URI::InvalidURIError
+        false
+      end
+
+      def loopback_host?(host)
+        LOOPBACK_HOSTS.include?(host.to_s.downcase)
+      end
+
+      def halt_csrf!(message)
+        if request.path_info.start_with?("/api/") || request.content_type.to_s.include?("application/json")
+          content_type :json
+          halt 403, JSON.generate({ "ok" => false, "error" => message })
+        else
+          halt 403, message
+        end
+      end
     end
 
     before do
+      headers(SECURITY_HEADERS)
+      verify_same_origin!
       requested = AuditManager::I18n.normalize_locale(params["lang"])
       if requested
         response.set_cookie("klim_lang", value: requested, path: "/", same_site: :lax)
@@ -1059,6 +1129,33 @@ module AuditManager
       content_type :json
       res = script_store.check_syntax(params["content"].to_s)
       JSON.generate(res)
+    end
+
+    not_found do
+      existing = Array(response.body).join
+      next existing unless existing.strip.empty?
+
+      if request.path_info.start_with?("/api/")
+        content_type :json
+        JSON.generate({ "ok" => false, "error" => "Not found." })
+      else
+        content_type :html
+        "<!DOCTYPE html><html lang=\"#{h(current_locale)}\"><head><meta charset=\"utf-8\"><title>404</title></head>" \
+          "<body style=\"font-family:system-ui,sans-serif;padding:2rem\"><h1>404</h1><p>Not found.</p>" \
+          "<p><a href=\"/\">Back to Dashboard</a></p></body></html>"
+      end
+    end
+
+    error do
+      if request.path_info.start_with?("/api/")
+        content_type :json
+        JSON.generate({ "ok" => false, "error" => "Internal server error." })
+      else
+        content_type :html
+        "<!DOCTYPE html><html lang=\"#{h(current_locale)}\"><head><meta charset=\"utf-8\"><title>500</title></head>" \
+          "<body style=\"font-family:system-ui,sans-serif;padding:2rem\"><h1>500</h1><p>Internal server error.</p>" \
+          "<p><a href=\"/\">Back to Dashboard</a></p></body></html>"
+      end
     end
   end
 end
