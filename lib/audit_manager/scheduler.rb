@@ -166,6 +166,19 @@ module AuditManager
 
     # --- Linux (user crontab) ---
 
+    # Stored cron_expr is hand-editable jobs.json data, so it must never
+    # reach the crontab raw: a newline would inject extra cron lines
+    # into the installed block. Emit only the five-field shape parse_cron
+    # enforces on the other platforms, with each field limited to cron
+    # field characters; anything else falls back to the default schedule.
+    def validated_cron_expr(raw)
+      parts = raw.to_s.strip.split(/\s+/)
+      return Config::DEFAULT_CRON_EXPR unless parts.size == 5
+      return Config::DEFAULT_CRON_EXPR unless parts.all? { |field| field.match?(/\A[\d*\/,\-A-Za-z]+\z/) }
+
+      parts.join(" ")
+    end
+
     def render_linux_block
       lines = [
         CRON_BEGIN,
@@ -174,8 +187,7 @@ module AuditManager
       ]
       log_file = File.join(@config.logs_dir, "cron.log")
       scheduled_items.each do |item, kind|
-        expr = item["cron_expr"].to_s.strip
-        expr = Config::DEFAULT_CRON_EXPR if expr.empty?
+        expr = validated_cron_expr(item["cron_expr"])
         argv = kind == :chain ? chain_command_argv(item["id"]) : job_command_argv(item["id"])
         cmd = argv.map { |a| shell_quote_posix(a) }.join(" ")
         lines << "#{expr} #{cmd} >> #{shell_quote_posix(log_file)} 2>&1"
