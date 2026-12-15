@@ -2041,6 +2041,118 @@ class AuditManagerTest < Minitest::Test
     refute_includes invalid_sanitized, "\n"
     refute_includes invalid_sanitized, "\r"
     assert_equal 1, invalid_sanitized.lines.count
+
+    # ANSI/OSC escape sequences are stripped whole, not just the ESC byte.
+    assert_equal "before RED after",
+                 AuditManager::DashboardApp.sanitize_log_message("before \e[31mRED\e[0m after")
+    assert_equal "xLINKy",
+                 AuditManager::DashboardApp.sanitize_log_message("x\e]8;;https://evil.example\aLINK\e]8;;\ay")
+    assert_equal "x", AuditManager::DashboardApp.sanitize_log_message("x\e]8;;https://evil.example")
+    assert_equal "a", AuditManager::DashboardApp.sanitize_log_message("a\e")
+
+    # Remaining C0/C1/DEL controls are removed; tab and Unicode line
+    # separators become a space so words stay separated.
+    assert_equal "abcde", AuditManager::DashboardApp.sanitize_log_message("a\ab\bc\fd\ve")
+    assert_equal "abcd", AuditManager::DashboardApp.sanitize_log_message("a\0b\x7Fc\x01d")
+    assert_equal "a b", AuditManager::DashboardApp.sanitize_log_message("a\tb")
+    assert_equal "a b", AuditManager::DashboardApp.sanitize_log_message("a\u0085b")
+    assert_equal "a b c", AuditManager::DashboardApp.sanitize_log_message("a\u2028b\u2029c")
+
+    # Non-UTF-8 input is normalized without raising, frozen input is
+    # not mutated, and valid non-UTF-8 text is preserved.
+    assert_equal "café",
+                 AuditManager::DashboardApp.sanitize_log_message("caf\xE9".dup.force_encoding("ISO-8859-1"))
+    frozen = "a\x01b".freeze
+    assert_equal "ab", AuditManager::DashboardApp.sanitize_log_message(frozen)
+    unfrozen = "a\x01b".dup
+    assert_equal "ab", AuditManager::DashboardApp.sanitize_log_message(unfrozen)
+    assert_equal "a\x01b", unfrozen
+
+    # Truncated UTF-16 (odd trailing byte) must not raise either: scrub
+    # alone raises CompatibilityError there, encode-first does not.
+    truncated_utf16 = "boom".encode("UTF-16LE").byteslice(0, 5)
+    assert_equal "bo ", AuditManager::DashboardApp.sanitize_log_message(truncated_utf16)
+    assert_equal "a b", AuditManager::DashboardApp.sanitize_log_message("a\xFFb".dup.force_encoding("ASCII-8BIT"))
+
+    # Overlong messages are truncated to the cap with an ellipsis,
+    # counted in characters so multibyte text stays valid.
+    truncated = AuditManager::DashboardApp.sanitize_log_message("x" * 5000)
+    assert_equal AuditManager::DashboardApp::LOG_MESSAGE_MAX_CHARS, truncated.length
+    assert truncated.end_with?("...")
+    assert truncated.valid_encoding?
+    multibyte_truncated = AuditManager::DashboardApp.sanitize_log_message("é" * 3000)
+    assert_equal AuditManager::DashboardApp::LOG_MESSAGE_MAX_CHARS, multibyte_truncated.length
+    assert multibyte_truncated.valid_encoding?
+    assert_equal "y" * AuditManager::DashboardApp::LOG_MESSAGE_MAX_CHARS,
+                 AuditManager::DashboardApp.sanitize_log_message("y" * AuditManager::DashboardApp::LOG_MESSAGE_MAX_CHARS)
+    # Truncation is counted after stripping, so an ANSI sequence on a
+    # message already at the cap does not trigger the ellipsis.
+    assert_equal "y" * AuditManager::DashboardApp::LOG_MESSAGE_MAX_CHARS,
+                 AuditManager::DashboardApp.sanitize_log_message("#{"y" * AuditManager::DashboardApp::LOG_MESSAGE_MAX_CHARS}\e[31m")
+  end
+
+  def test_dashboard_app_logger_falls_back_without_request_or_valid_rack_errors
+    # Outside a request lifecycle @request is unset; logger must fall
+    # back to $stderr instead of raising NoMethodError.
+    app_without_request = AuditManager::DashboardApp.allocate
+    assert_instance_of ::Logger, app_without_request.logger
+    assert_equal ::Logger::ERROR, app_without_request.logger.level
+
+    previous_stderr = $stderr
+    $stderr = StringIO.new
+    begin
+      app_without_request.logger.error("probe fallback")
+      assert_includes $stderr.string, "probe fallback"
+    ensure
+      $stderr = previous_stderr
+    end
+
+    # A rack.errors device without #close is treated by Logger as a
+    # filename (TypeError); fall back to $stderr instead. Prove the
+    # fallback writes to $stderr, not a null logger that would also
+    # pass the instance/level checks.
+    write_only = Object.new
+    def write_only.write(_message); end
+    app_with_exotic = AuditManager::DashboardApp.allocate
+    app_with_exotic.instance_variable_set(:@request, Struct.new(:env).new({ "rack.errors" => write_only }))
+    assert_instance_of ::Logger, app_with_exotic.logger
+    assert_equal ::Logger::ERROR, app_with_exotic.logger.level
+
+    previous_stderr = $stderr
+    $stderr = StringIO.new
+    begin
+      app_with_exotic.logger.error("probe write-only fallback")
+      assert_includes $stderr.string, "probe write-only fallback"
+    ensure
+      $stderr = previous_stderr
+    end
+
+    # A missing rack.errors key also falls back to $stderr.
+    app_without_key = AuditManager::DashboardApp.allocate
+    app_without_key.instance_variable_set(:@request, Struct.new(:env).new({}))
+    assert_instance_of ::Logger, app_without_key.logger
+    assert_equal ::Logger::ERROR, app_without_key.logger.level
+
+    previous_stderr = $stderr
+    $stderr = StringIO.new
+    begin
+      app_without_key.logger.error("probe missing-key fallback")
+      assert_includes $stderr.string, "probe missing-key fallback"
+    ensure
+      $stderr = previous_stderr
+    end
+
+    # Even a $stderr without #close must not make #logger raise: the
+    # last-resort null logger drops the line instead of raising.
+    previous_stderr = $stderr
+    $stderr = write_only
+    begin
+      fallback_logger = app_without_request.logger
+      assert_instance_of ::Logger, fallback_logger
+      fallback_logger.error("probe last-resort fallback")
+    ensure
+      $stderr = previous_stderr
+    end
   end
 
   def test_ui_error_handler_returns_generic_500
@@ -2096,6 +2208,46 @@ class AuditManagerTest < Minitest::Test
       get "/", {}, { "rack.errors" => errors }
       assert_equal 200, last_response.status
       assert_empty errors.string
+
+      # ANSI escapes and overlong messages are stripped/truncated too:
+      # still one line, no ESC byte, "Class: message" prefix intact.
+      unless AuditManager::DashboardApp.instance_variable_get(:@__error_probe_ansi_defined)
+        AuditManager::DashboardApp.get("/__error_probe_ansi__") { raise "bad \e[31mred\e[0m #{'x' * 2000}" }
+        AuditManager::DashboardApp.instance_variable_set(:@__error_probe_ansi_defined, true)
+      end
+      errors = StringIO.new
+      get "/__error_probe_ansi__", {}, { "rack.errors" => errors }
+      assert_equal 500, last_response.status
+      assert_equal 1, errors.string.lines.count
+      assert_includes errors.string, "Unhandled error: RuntimeError: bad red "
+      refute_includes errors.string, "\e"
+      assert_includes errors.string, "..."
+      assert_operator errors.string.length, :<, 1200
+    ensure
+      AuditManager::DashboardApp.set :raise_errors, previous_raise_errors
+    end
+  end
+
+  def test_ui_error_handler_returns_generic_500_when_message_raises
+    # An exception whose #message raises must not mask the generic 500:
+    # evaluating the log line raises before logger.error is even called.
+    unless AuditManager::DashboardApp.instance_variable_get(:@__error_probe_message_raises_defined)
+      exploding_message_error = Class.new(StandardError) do
+        define_method(:message) { raise "message boom" }
+      end
+      AuditManager::DashboardApp.get("/__error_probe_message_raises__") { raise exploding_message_error }
+      AuditManager::DashboardApp.instance_variable_set(:@__error_probe_message_raises_defined, true)
+    end
+
+    # Rack::Test runs with raise_errors=true, which would re-raise instead
+    # of rendering the generic 500; disable it for this test only.
+    previous_raise_errors = AuditManager::DashboardApp.raise_errors
+    AuditManager::DashboardApp.set :raise_errors, false
+    begin
+      get "/__error_probe_message_raises__"
+      assert_equal 500, last_response.status
+      assert_includes last_response.body, "Internal server error."
+      refute_includes last_response.body, "message boom"
     ensure
       AuditManager::DashboardApp.set :raise_errors, previous_raise_errors
     end
