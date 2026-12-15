@@ -462,6 +462,10 @@ class AuditManagerTest < Minitest::Test
       "timeout_sec" => "30"
     }
     assert_equal 422, last_response.status
+    # The 422 re-render preserves the submitted source_type selection:
+    # inline panel visible, file panel hidden server-side (no JS flash).
+    assert_includes last_response.body, 'class="source-panel" id="inline-script-group"'
+    assert_includes last_response.body, 'class="source-panel is-hidden" id="file-script-group"'
   end
 
   def test_ui_prompt_library_crud_and_job_form_integration
@@ -1875,6 +1879,18 @@ class AuditManagerTest < Minitest::Test
     assert_equal 200, last_response.status
     assert_includes last_response.body, 'class="source-panel is-hidden" id="inline-script-group"'
     assert_includes last_response.body, 'class="source-panel" id="file-script-group"'
+
+    # Cloning carries the source job's source_type into the new-job form:
+    # panel visibility follows the cloned job, not the prompt default.
+    get "/jobs/new?clone_from=panel-inline-job"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, 'class="source-panel" id="inline-script-group"'
+    assert_includes last_response.body, 'class="source-panel is-hidden" id="file-script-group"'
+
+    get "/jobs/new?clone_from=panel-file-job"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, 'class="source-panel is-hidden" id="inline-script-group"'
+    assert_includes last_response.body, 'class="source-panel" id="file-script-group"'
   end
 
   def test_ui_host_authorization_allows_all_hosts_for_non_loopback_bind
@@ -1935,6 +1951,43 @@ class AuditManagerTest < Minitest::Test
     assert_equal "192.168.1.5",
                  platform.ui_host(env: { "KLIM_UI_HOST" => "192.168.1.5" }, override: "")
     assert_equal "127.0.0.1", platform.ui_host(env: {}, override: "   ")
+
+    # Alias-only (no primary key) and explicit nil env values resolve the same.
+    assert_equal "192.168.1.5", platform.ui_host(env: { "AUDIT_UI_HOST" => "192.168.1.5" })
+    assert_equal "127.0.0.1", platform.ui_host(env: { "KLIM_UI_HOST" => nil })
+    assert_equal "192.168.1.5",
+                 platform.ui_host(env: { "KLIM_UI_HOST" => nil, "AUDIT_UI_HOST" => "192.168.1.5" })
+    assert_equal "127.0.0.1",
+                 platform.ui_host(env: { "KLIM_UI_HOST" => nil, "AUDIT_UI_HOST" => nil })
+    assert_equal "127.0.0.1", platform.ui_host(env: { "AUDIT_UI_HOST" => nil })
+  end
+
+  def test_dashboard_app_resolves_blank_ui_env_to_loopback_default
+    # DashboardApp resolves bind/port once at load time (set :bind/:port),
+    # so blank-env wiring can only be proven in a fresh subprocess.
+    # A nil env value unsets the variable in the child.
+    ui_rb = File.expand_path("../bin/ui", __dir__)
+    script = "require #{ui_rb.inspect}; " \
+             'puts "#{AuditManager::DashboardApp.bind}:#{AuditManager::DashboardApp.port}"'
+
+    blank_env = {
+      "KLIM_UI_HOST" => "", "KLIM_UI_PORT" => "   ",
+      "AUDIT_UI_HOST" => nil, "AUDIT_UI_PORT" => nil,
+      "KLIM_DATA_DIR" => @data_dir, "AUDIT_DATA_DIR" => @data_dir
+    }
+    out, err, status = Open3.capture3(blank_env, RbConfig.ruby, "-e", script)
+    assert status.success?, err
+    assert_equal "127.0.0.1:4567", out.strip
+
+    # Alias-only wiring: AUDIT_* reaches the bind when KLIM_* is unset.
+    alias_env = {
+      "KLIM_UI_HOST" => nil, "KLIM_UI_PORT" => nil,
+      "AUDIT_UI_HOST" => "192.168.1.5", "AUDIT_UI_PORT" => "4568",
+      "KLIM_DATA_DIR" => @data_dir, "AUDIT_DATA_DIR" => @data_dir
+    }
+    out, err, status = Open3.capture3(alias_env, RbConfig.ruby, "-e", script)
+    assert status.success?, err
+    assert_equal "192.168.1.5:4568", out.strip
   end
 
   def test_platform_ui_port_resolution
@@ -1962,6 +2015,15 @@ class AuditManagerTest < Minitest::Test
     assert_equal "5000", platform.ui_port(env: { "KLIM_UI_PORT" => "4567" }, override: " 5000 ")
     assert_equal "5000", platform.ui_port(env: { "KLIM_UI_PORT" => "5000" }, override: "")
     assert_equal "4567", platform.ui_port(env: {}, override: "   ")
+
+    # Alias-only (no primary key) and explicit nil env values resolve the same.
+    assert_equal "4568", platform.ui_port(env: { "AUDIT_UI_PORT" => "4568" })
+    assert_equal "4567", platform.ui_port(env: { "KLIM_UI_PORT" => nil })
+    assert_equal "4568",
+                 platform.ui_port(env: { "KLIM_UI_PORT" => nil, "AUDIT_UI_PORT" => "4568" })
+    assert_equal "4567",
+                 platform.ui_port(env: { "KLIM_UI_PORT" => nil, "AUDIT_UI_PORT" => nil })
+    assert_equal "4567", platform.ui_port(env: { "AUDIT_UI_PORT" => nil })
   end
 
   def test_dashboard_app_sanitizes_error_log_messages_to_one_line
@@ -2003,6 +2065,37 @@ class AuditManagerTest < Minitest::Test
       assert_equal 500, last_response.status
       assert_equal false, JSON.parse(last_response.body)["ok"]
       assert_equal "Internal server error.", JSON.parse(last_response.body)["error"]
+    ensure
+      AuditManager::DashboardApp.set :raise_errors, previous_raise_errors
+    end
+  end
+
+  def test_ui_error_handler_logs_single_line_to_rack_errors
+    # Sinatra::Base's default FATAL null logger would silently drop the
+    # handler's log line, and dump_errors would bypass sanitization with a
+    # raw multi-line dump; the handler's sanitized line must be the record.
+    refute AuditManager::DashboardApp.dump_errors
+
+    unless AuditManager::DashboardApp.instance_variable_get(:@__error_probe_multiline_defined)
+      AuditManager::DashboardApp.get("/__error_probe_multiline__") { raise "first\nsecond\r\nthird" }
+      AuditManager::DashboardApp.instance_variable_set(:@__error_probe_multiline_defined, true)
+    end
+
+    previous_raise_errors = AuditManager::DashboardApp.raise_errors
+    AuditManager::DashboardApp.set :raise_errors, false
+    begin
+      errors = StringIO.new
+      get "/__error_probe_multiline__", {}, { "rack.errors" => errors }
+      assert_equal 500, last_response.status
+      assert_equal 1, errors.string.lines.count
+      assert_includes errors.string, "Unhandled error: RuntimeError: first second third"
+      refute_includes errors.string, "first\nsecond"
+
+      # Ordinary requests emit no error log (no access-log noise either).
+      errors = StringIO.new
+      get "/", {}, { "rack.errors" => errors }
+      assert_equal 200, last_response.status
+      assert_empty errors.string
     ensure
       AuditManager::DashboardApp.set :raise_errors, previous_raise_errors
     end

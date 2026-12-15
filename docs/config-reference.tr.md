@@ -23,8 +23,9 @@ $env:KLIM_DATA_DIR = "$env:LOCALAPPDATA\klim"
 | Değişken | Varsayılan | Kaynak | Kullanım |
 |---|---|---|---|
 | `KLIM_DATA_DIR` | Linux: `$XDG_DATA_HOME/klim` (`~/.local/share/klim`), macOS: `~/Library/Application Support/klim`, Windows: `%LOCALAPPDATA%\klim` | `lib/audit_manager/platform.rb`, `lib/audit_manager/config.rb` | Tüm çalışma verisinin (`jobs.json`, `prompts.json`, `scripts/`, `reports/`, `locks/`, `logs/`, `history.jsonl`) saklandığı kullanıcı veri dizini. |
-| `AUDIT_UI_HOST` | `127.0.0.1` | `bin/ui.rb` | Dashboard Puma sunucusunun dinleyeceği arayüz adresi. |
-| `AUDIT_UI_PORT` | `4567` | `bin/ui.rb` | Dashboard Puma sunucusunun dinleyeceği port (tam sayı). |
+| `KLIM_LANG` | `en` | `lib/audit_manager/i18n.rb` | Varsayılan dil (UI ve seed dili; `en` veya `tr`). |
+| `KLIM_UI_HOST` (alias: `AUDIT_UI_HOST`) | `127.0.0.1` | `lib/audit_manager/platform.rb` | Dashboard Puma sunucusunun dinleyeceği arayüz adresi. Boş veya yalnızca boşluk içeren değerler ayarlanmamış sayılır: çözümleme `KLIM_UI_HOST` → `AUDIT_UI_HOST` → varsayılan sırasını izler ve boş `--host ""` değeri de ortamdan çözümlenen değere düşer. |
+| `KLIM_UI_PORT` (alias: `AUDIT_UI_PORT`) | `4567` | `lib/audit_manager/platform.rb` | Dashboard Puma sunucusunun dinleyeceği port (tam sayı). Boş veya yalnızca boşluk içeren değerler ayarlanmamış sayılır: çözümleme `KLIM_UI_PORT` → `AUDIT_UI_PORT` → varsayılan sırasını izler ve boş `--port ""` değeri de ortamdan çözümlenen değere düşer. |
 | `AUDIT_DEFAULT_AGENT_TYPE` | `agy` | `lib/audit_manager/config.rb` | Yeni işlerde varsayılan headless agent sağlayıcısı (`agy`, `claude`, `codex`, `opencode`, `gemini`, `custom`). |
 | `AUDIT_DEFAULT_AGENT_BIN` | sağlayıcı varsayılanı | `lib/audit_manager/config.rb` | Boş `agent_bin` alanında kullanılan varsayılan agent CLI yolu. |
 | `AUDIT_DRY_RUN` | `0` | `lib/audit_manager/runner.rb`, `examples/sample_file_audit.sh` | `1` olduğunda harici agent CLI çağırmadan hızlı bir özet Markdown raporu üretir. |
