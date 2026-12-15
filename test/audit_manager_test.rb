@@ -2849,6 +2849,10 @@ class AuditManagerTest < Minitest::Test
       assert_nil observed["git_work_tree"]
       assert_nil observed["bundle_gemfile"]
       assert_equal "kept", observed["custom"]
+
+      win_env = AuditManager::ProcessRunner.build_child_env(target_dir, {}, windows: true)
+      refute_includes win_env["PWD"], "/"
+      assert_equal File.expand_path(target_dir).tr("/", "\\"), win_env["PWD"]
     ensure
       saved.each do |k, v|
         if v == :__missing__

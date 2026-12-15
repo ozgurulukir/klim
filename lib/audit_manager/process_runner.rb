@@ -31,7 +31,7 @@ module AuditManager
 
     module_function
 
-    def build_child_env(chdir, env = {})
+    def build_child_env(chdir, env = {}, windows: Platform.windows?)
       sanitized = {}
       UNSET_ENV_KEYS.each { |key| sanitized[key] = nil }
 
@@ -40,7 +40,10 @@ module AuditManager
         sanitized["RUBYOPT"] = orig_rubyopt.empty? || orig_rubyopt == "BUNDLER_ENVIRONMENT_PRESERVER_INTENTIONALLY_NIL" ? nil : orig_rubyopt
       end
 
-      sanitized["PWD"] = File.expand_path(chdir) if chdir && !chdir.to_s.empty?
+      if chdir && !chdir.to_s.empty?
+        expanded = File.expand_path(chdir)
+        sanitized["PWD"] = windows ? expanded.tr("/", "\\") : expanded
+      end
       sanitized.merge(env || {})
     end
 
