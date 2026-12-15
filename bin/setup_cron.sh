@@ -95,10 +95,22 @@ generate_block() {
         puts "0 2 * * * cd #{project_dir} && #{bundle_bin} exec #{ruby_bin} #{project_dir}/bin/runner.rb >> #{log_file} 2>&1"
       else
         enabled.each do |j|
-          expr = j["cron_expr"].to_s.strip
-          expr = "0 2 * * *" if expr.empty?
+          # Stored cron_expr/name are hand-editable jobs.json data and
+          # must never reach the crontab raw: a newline would inject
+          # extra cron lines. Emit only five validated cron fields
+          # (mirrors Scheduler#validated_cron_expr), else the default.
+          parts = j["cron_expr"].to_s.strip.split(/\s+/)
+          expr = if parts.size == 5 && parts.all? { |f| f.match?(/\A[\d*\/,\-A-Za-z]+\z/) }
+                   parts.join(" ")
+                 else
+                   "0 2 * * *"
+                 end
           id = j["id"].to_s.gsub(/[^a-zA-Z0-9_-]/, "")
-          puts "# #{j["name"]} (#{id})"
+          # Single-line comment: collapse whitespace runs (incl. CR/LF/tab)
+          # to one space, strip remaining controls and bidi controls
+          # (mirrors LogSanitizer::BIDI_CONTROLS).
+          name = j["name"].to_s.gsub(/[\s\p{Cc}]+/, " ").gsub(/[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/, "").strip
+          puts "# #{name} (#{id})"
           puts "#{expr} cd #{project_dir} && #{bundle_bin} exec #{ruby_bin} #{project_dir}/bin/runner.rb #{id} >> #{log_file} 2>&1"
         end
       end
