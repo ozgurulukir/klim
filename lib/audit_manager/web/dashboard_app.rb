@@ -90,7 +90,7 @@ module AuditManager
     # collapse CR/LF runs to a single space so one error stays one log line
     # and cannot inject fake log entries.
     def self.sanitize_log_message(message)
-      message.to_s.gsub(/[\r\n]+/, " ")
+      message.to_s.scrub(" ").gsub(/[\r\n]+/, " ")
     end
 
     helpers Web::Helpers

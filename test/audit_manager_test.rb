@@ -1974,6 +1974,11 @@ class AuditManagerTest < Minitest::Test
     sanitized = AuditManager::DashboardApp.sanitize_log_message("line1\nline2\r\nline3")
     refute_includes sanitized, "\n"
     refute_includes sanitized, "\r"
+
+    invalid_sanitized = AuditManager::DashboardApp.sanitize_log_message("a\xFF\nb".dup.force_encoding("UTF-8"))
+    refute_includes invalid_sanitized, "\n"
+    refute_includes invalid_sanitized, "\r"
+    assert_equal 1, invalid_sanitized.lines.count
   end
 
   def test_ui_error_handler_returns_generic_500
