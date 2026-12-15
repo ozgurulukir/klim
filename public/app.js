@@ -421,18 +421,17 @@
     var form = document.getElementById("job-form");
     if (!form) return;
 
-    var agentProfiles = {};
-    var promptPresets = {};
-    var i18n = {};
-    try {
-      agentProfiles = JSON.parse(form.getAttribute("data-agent-profiles") || "{}");
-      promptPresets = JSON.parse(form.getAttribute("data-prompt-presets") || "{}");
-      i18n = JSON.parse(form.getAttribute("data-i18n") || "{}");
-    } catch (e) {
-      agentProfiles = {};
-      promptPresets = {};
-      i18n = {};
+    function parseJsonAttribute(name) {
+      try {
+        return JSON.parse(form.getAttribute(name) || "{}");
+      } catch (e) {
+        return {};
+      }
     }
+
+    var agentProfiles = parseJsonAttribute("data-agent-profiles");
+    var promptPresets = parseJsonAttribute("data-prompt-presets");
+    var i18n = parseJsonAttribute("data-i18n");
 
     function updateCommandPreview() {
       var type = document.getElementById("agent_type").value;
