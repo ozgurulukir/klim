@@ -47,7 +47,7 @@ module AuditManager
 
     # Cap sanitized log messages so a huge exception message cannot flood
     # the local server log with one unbounded line.
-    LOG_MESSAGE_MAX_CHARS = 1000
+    LOG_MESSAGE_MAX_CHARS = LogSanitizer::MAX_CHARS
 
     # Sinatra serves static files (public/) before `before` filters run, so
     # the filter-set headers never reached /app.js or /style.css. Applying
@@ -95,33 +95,13 @@ module AuditManager
       false
     end
 
-    # Exception messages can embed newlines (e.g. multi-line git stderr)
-    # and other control characters, including ANSI/OSC escape sequences
-    # from attacker-influenced paths or tool output. Normalize to UTF-8
-    # first (the \p{Cc} match below raises on non-UTF-8 encodings), strip
-    # whole escape sequences, then collapse CR/LF and Unicode line
-    # separators to a single space so one error stays one log line and
-    # cannot inject fake log entries. Remaining C0/C1/DEL controls are
-    # removed (tab becomes a space), and overlong messages are truncated
-    # with an ellipsis. The caller-owned "Class: message" prefix shape
-    # is outside this method and therefore unaffected. Escape-sequence
-    # quantifiers are possessive so crafted ESC[000... input cannot
-    # trigger polynomial backtracking.
+    # Delegates to LogSanitizer (lib/audit_manager/log_sanitizer.rb) for
+    # the full rules: UTF-8 normalization, escape-sequence stripping,
+    # CR/LF collapsing, control and bidi stripping, and truncation. The
+    # caller-owned "Class: message" prefix shape is outside this method
+    # and therefore unaffected.
     def self.sanitize_log_message(message)
-      text = message.to_s
-      begin
-        # Encode before scrubbing: scrub raises on truncated UTF-16/32
-        # input, while encode with replacement handles it.
-        sanitized = text.encode(Encoding::UTF_8, invalid: :replace, undef: :replace, replace: " ").scrub(" ")
-      rescue EncodingError
-        sanitized = text.dup.force_encoding(Encoding::UTF_8).scrub(" ")
-      end
-      sanitized = sanitized.gsub(/\x1B(?:\[[0-?]*+[ -\/]*+[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\)?|[ -\/]*+[0-~])/, "")
-      sanitized = sanitized.gsub(/[\r\n\u0085\u2028\u2029]+/, " ")
-      sanitized = sanitized.gsub(/[\p{Cc}]/) { |char| char == "\t" ? " " : "" }
-      return sanitized if sanitized.length <= LOG_MESSAGE_MAX_CHARS
-
-      "#{sanitized[0, LOG_MESSAGE_MAX_CHARS - 3]}..."
+      LogSanitizer.sanitize_message(message)
     end
 
     # Sinatra::Base defaults :logging to false, which installs a FATAL-level
