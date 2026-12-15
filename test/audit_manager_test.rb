@@ -2085,6 +2085,10 @@ class AuditManagerTest < Minitest::Test
     assert multibyte_truncated.valid_encoding?
     assert_equal "y" * AuditManager::DashboardApp::LOG_MESSAGE_MAX_CHARS,
                  AuditManager::DashboardApp.sanitize_log_message("y" * AuditManager::DashboardApp::LOG_MESSAGE_MAX_CHARS)
+    # Truncation is counted after stripping, so an ANSI sequence on a
+    # message already at the cap does not trigger the ellipsis.
+    assert_equal "y" * AuditManager::DashboardApp::LOG_MESSAGE_MAX_CHARS,
+                 AuditManager::DashboardApp.sanitize_log_message("#{"y" * AuditManager::DashboardApp::LOG_MESSAGE_MAX_CHARS}\e[31m")
   end
 
   def test_dashboard_app_logger_falls_back_without_request_or_valid_rack_errors
@@ -2104,7 +2108,9 @@ class AuditManagerTest < Minitest::Test
     end
 
     # A rack.errors device without #close is treated by Logger as a
-    # filename (TypeError); fall back to $stderr instead.
+    # filename (TypeError); fall back to $stderr instead. Prove the
+    # fallback writes to $stderr, not a null logger that would also
+    # pass the instance/level checks.
     write_only = Object.new
     def write_only.write(_message); end
     app_with_exotic = AuditManager::DashboardApp.allocate
@@ -2112,18 +2118,38 @@ class AuditManagerTest < Minitest::Test
     assert_instance_of ::Logger, app_with_exotic.logger
     assert_equal ::Logger::ERROR, app_with_exotic.logger.level
 
+    previous_stderr = $stderr
+    $stderr = StringIO.new
+    begin
+      app_with_exotic.logger.error("probe write-only fallback")
+      assert_includes $stderr.string, "probe write-only fallback"
+    ensure
+      $stderr = previous_stderr
+    end
+
     # A missing rack.errors key also falls back to $stderr.
     app_without_key = AuditManager::DashboardApp.allocate
     app_without_key.instance_variable_set(:@request, Struct.new(:env).new({}))
     assert_instance_of ::Logger, app_without_key.logger
     assert_equal ::Logger::ERROR, app_without_key.logger.level
 
+    previous_stderr = $stderr
+    $stderr = StringIO.new
+    begin
+      app_without_key.logger.error("probe missing-key fallback")
+      assert_includes $stderr.string, "probe missing-key fallback"
+    ensure
+      $stderr = previous_stderr
+    end
+
     # Even a $stderr without #close must not make #logger raise: the
-    # last-resort null logger drops the line instead.
+    # last-resort null logger drops the line instead of raising.
     previous_stderr = $stderr
     $stderr = write_only
     begin
-      assert_instance_of ::Logger, app_without_request.logger
+      fallback_logger = app_without_request.logger
+      assert_instance_of ::Logger, fallback_logger
+      fallback_logger.error("probe last-resort fallback")
     ensure
       $stderr = previous_stderr
     end
@@ -2197,6 +2223,31 @@ class AuditManagerTest < Minitest::Test
       refute_includes errors.string, "\e"
       assert_includes errors.string, "..."
       assert_operator errors.string.length, :<, 1200
+    ensure
+      AuditManager::DashboardApp.set :raise_errors, previous_raise_errors
+    end
+  end
+
+  def test_ui_error_handler_returns_generic_500_when_message_raises
+    # An exception whose #message raises must not mask the generic 500:
+    # evaluating the log line raises before logger.error is even called.
+    unless AuditManager::DashboardApp.instance_variable_get(:@__error_probe_message_raises_defined)
+      exploding_message_error = Class.new(StandardError) do
+        define_method(:message) { raise "message boom" }
+      end
+      AuditManager::DashboardApp.get("/__error_probe_message_raises__") { raise exploding_message_error }
+      AuditManager::DashboardApp.instance_variable_set(:@__error_probe_message_raises_defined, true)
+    end
+
+    # Rack::Test runs with raise_errors=true, which would re-raise instead
+    # of rendering the generic 500; disable it for this test only.
+    previous_raise_errors = AuditManager::DashboardApp.raise_errors
+    AuditManager::DashboardApp.set :raise_errors, false
+    begin
+      get "/__error_probe_message_raises__"
+      assert_equal 500, last_response.status
+      assert_includes last_response.body, "Internal server error."
+      refute_includes last_response.body, "message boom"
     ensure
       AuditManager::DashboardApp.set :raise_errors, previous_raise_errors
     end

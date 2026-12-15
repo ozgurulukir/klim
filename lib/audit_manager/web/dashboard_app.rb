@@ -196,7 +196,13 @@ module AuditManager
     error do
       # Log server-side; the response stays generic so internals never leak.
       handled_error = env["sinatra.error"]
-      logger.error("Unhandled error: #{handled_error.class}: #{DashboardApp.sanitize_log_message(handled_error.message)}") if handled_error
+      begin
+        # Logging must never mask the generic 500: a #message that raises
+        # or a logger whose write raises would otherwise replace it.
+        logger.error("Unhandled error: #{handled_error.class}: #{DashboardApp.sanitize_log_message(handled_error.message)}") if handled_error
+      rescue StandardError
+        # Drop the log line on failure.
+      end
 
       if request.path_info.start_with?("/api/")
         content_type :json
