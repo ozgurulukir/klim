@@ -2,6 +2,29 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.5.0] - 2026-12-15
+
+### Security
+- **Web UI hardened against CSRF, DNS rebinding, and inline script injection.** Added localhost `Origin`/`Referer`/`Sec-Fetch-Site` CSRF validation, strict loopback `Host` header authorization, security response headers, and removed `'unsafe-inline'` from the Content Security Policy by moving inline scripts and styles into `public/app.js` and CSS.
+- **CodeQL ReDoS and DOM XSS alerts resolved.** Replaced polynomial backtracking fenced-JSON and slug regexes in `ChainHandoff`, `AgentDrafter`, `ChainDrafter`, and `ResourceDrafter` with linear `O(n)` scanners, and constructed script edit links in `public/app.js` using `data-script-name` + `encodeURIComponent` instead of assigning raw DOM attributes to `href`.
+- **Path-traversal and scheduler injection guards added across runtime boundaries.** Validated hand-edited job and chain IDs in `Runner`, `ChainRunner`, `SystemInspector`, and macOS `Scheduler` (`launchd` plist paths) before constructing filesystem paths; validated crontab fields before rendering managed blocks; and sanitized diagnostic log lines (stripping CR/LF, control bytes, and bidi controls) via `AuditManager::LogSanitizer`.
+
+### Added
+- **Unified `AuditManager::ReportStore`:** Consolidated report persistence, atomic `.md`/`.err.log` writes, atomic `latest-<id>.md` symlink/copy updates, same-second collision suffixing (`-2`, `-3`, ...), symlink-escape root guards, metacharacter-safe `Dir.children` listing, UTF-8 scrubbing, and `latest-<id>.md` re-pointing/cleanup on report deletion.
+- **Modular Web UI & Core Error Hierarchy:** Extracted `DashboardApp` from `bin/ui.rb` into `lib/audit_manager/web/` (`dashboard_app.rb`, `helpers.rb`, and 5 route modules) and introduced `AuditManager::Error` and `AuditManager::ValidationError`.
+
+### Changed
+- **Aligned headless agent CLI flags across `AgentRegistry`, Bash/PowerShell runners, and Web UI preview:**
+  - Automatically pass write-mode auto-edit flags for `worktree_write` jobs (`--mode accept-edits` for `agy`, `--permission-mode acceptEdits` for `claude`, `--approval-mode auto_edit` for `gemini`) while respecting explicit user overrides in `agent_args`.
+  - Respect explicit sandbox/bypass overrides in `agent_args` for `codex`, and pass `--` before positional prompts for `claude -p`, `codex exec`, and `opencode run` so leading-dash prompts are never misparsed as flags.
+  - Synchronized `workspace_mode` changes into the Web UI live command preview.
+- **Docs & skills cleanup:** Removed legacy environment variable aliases from docs and skills, clarified seeded prompts in getting-started guides, and documented chains and `worktree_write` in the README skills summary.
+
+### Fixed
+- **Empty `KLIM_UI_HOST` binding fixed.** Treating an empty `KLIM_UI_HOST` as unset now keeps the dashboard bound to `127.0.0.1` instead of falling back to `0.0.0.0`.
+- **Report directory and `.err.log` edge cases fixed.** `JobStore` now rejects filesystem roots and regular files as `report_dir`; `Runner`, `SystemInspector`, and `klim reports` fall back safely when `report_dir` is empty or missing; and `.err.log` downloads return `text/plain; charset=utf-8`.
+- **Cross-platform shell script fixes.** Guarded empty `EXTRA_ARGS` expansion in `bin/default_agent_runner.sh` for Bash 3.2 (macOS) under `set -u`, used case-sensitive flag checks in `bin/default_agent_runner.ps1`, and guarded `grep` in `examples/sample_file_audit.sh` so clean repos report `0` under `pipefail`.
+
 ## [0.3.0] - 2026-12-14
 
 ### Added
