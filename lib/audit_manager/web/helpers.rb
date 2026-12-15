@@ -247,8 +247,8 @@ module AuditManager
       def verify_same_origin!
         return if SAFE_HTTP_METHODS.include?(request.request_method)
 
-        fetch_site = request.env["HTTP_SEC_FETCH_SITE"].to_s.downcase
-        halt_csrf!("Cross-site request blocked.") if fetch_site == "cross-site"
+        fetch_site = request.env["HTTP_SEC_FETCH_SITE"].to_s.strip.downcase
+        halt_csrf!("Cross-site request blocked.") if %w[cross-site same-site].include?(fetch_site)
 
         origin = request.env["HTTP_ORIGIN"]
         if origin
@@ -267,7 +267,9 @@ module AuditManager
         return false if cleaned.empty? || cleaned.downcase == "null"
 
         uri = URI.parse(cleaned)
+        return false if uri.userinfo
         return false unless %w[http https].include?(uri.scheme)
+        return false unless uri.scheme.to_s.downcase == request.scheme.to_s.downcase
 
         req_host = request.host.to_s.downcase
         uri_host = uri.host.to_s.downcase
