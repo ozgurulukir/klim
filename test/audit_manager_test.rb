@@ -1567,7 +1567,7 @@ class AuditManagerTest < Minitest::Test
     assert_equal "same-origin", last_response.headers["Referrer-Policy"]
     assert_includes last_response.headers["Content-Security-Policy"].to_s, "frame-ancestors 'none'"
 
-    # Cross-origin POST via Origin, null Origin, Referer, or Sec-Fetch-Site must be blocked
+    # Cross-origin POST via Origin, null Origin, Referer, or Sec-Fetch-Site (cross-site/same-site) must be blocked
     post "/api/script-check", { content: "#!/usr/bin/env bash\necho ok\n" }, { "HTTP_ORIGIN" => "https://evil.example" }
     assert_equal 403, last_response.status
     assert_equal false, JSON.parse(last_response.body)["ok"]
@@ -1581,10 +1581,34 @@ class AuditManagerTest < Minitest::Test
     post "/api/script-check", { content: "#!/usr/bin/env bash\necho ok\n" }, { "HTTP_SEC_FETCH_SITE" => "cross-site" }
     assert_equal 403, last_response.status
 
+    # Same-site (different origin, same site) fetch metadata must also be blocked
+    post "/api/script-check", { content: "#!/usr/bin/env bash\necho ok\n" }, { "HTTP_SEC_FETCH_SITE" => "same-site" }
+    assert_equal 403, last_response.status
+
+    # Same-origin fetch metadata without Origin/Referer must still succeed
+    post "/api/script-check", { content: "#!/usr/bin/env bash\necho ok\n" }, { "HTTP_SEC_FETCH_SITE" => "same-origin" }
+    assert_equal 200, last_response.status
+
+    # No Origin/Referer/Sec-Fetch-Site at all (CLI/test clients) must still succeed
+    post "/api/script-check", { content: "#!/usr/bin/env bash\necho ok\n" }
+    assert_equal 200, last_response.status
+
     # Different port on loopback must also be blocked
     post "/api/script-check", { content: "#!/usr/bin/env bash\necho ok\n" },
          { "HTTP_HOST" => "127.0.0.1:4567", "SERVER_NAME" => "127.0.0.1", "SERVER_PORT" => "4567",
            "HTTP_ORIGIN" => "http://127.0.0.1:9999" }
+    assert_equal 403, last_response.status
+
+    # Origin with userinfo must be blocked even when host/port match
+    post "/api/script-check", { content: "#!/usr/bin/env bash\necho ok\n" },
+         { "HTTP_HOST" => "127.0.0.1:4567", "SERVER_NAME" => "127.0.0.1", "SERVER_PORT" => "4567",
+           "HTTP_ORIGIN" => "http://evil.example@127.0.0.1:4567" }
+    assert_equal 403, last_response.status
+
+    # Origin with mismatched scheme (https vs http) must be blocked even when host/port match
+    post "/api/script-check", { content: "#!/usr/bin/env bash\necho ok\n" },
+         { "HTTP_HOST" => "127.0.0.1:4567", "SERVER_NAME" => "127.0.0.1", "SERVER_PORT" => "4567",
+           "HTTP_ORIGIN" => "https://127.0.0.1:4567" }
     assert_equal 403, last_response.status
 
     # Same-origin loopback (localhost <-> 127.0.0.1 on same port) must succeed
