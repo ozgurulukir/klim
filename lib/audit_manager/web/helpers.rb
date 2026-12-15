@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
 require "json"
-require "pathname"
 require "rbconfig"
 require "uri"
 
@@ -41,6 +40,10 @@ module AuditManager
 
       def chain_store
         @chain_store ||= AuditManager::ChainStore.new(config)
+      end
+
+      def report_store
+        @report_store ||= AuditManager::ReportStore.new(config)
       end
 
       def chain_drafter
@@ -126,37 +129,11 @@ module AuditManager
       end
 
       def allowed_report_roots
-        roots = [config.reports_dir] + job_store.all.map { |j| j["report_dir"].to_s }
-        roots.uniq.filter_map do |dir|
-          next if dir.empty? || !Dir.exist?(dir)
-
-          File.realpath(dir)
-        rescue SystemCallError
-          nil
-        end
+        report_store.allowed_roots(job_store.all)
       end
 
       def resolve_safe_report_path(requested_path)
-        return nil if requested_path.to_s.strip.empty?
-
-        candidate =
-          if Pathname.new(requested_path).absolute?
-            requested_path
-          else
-            File.join(config.reports_dir, requested_path)
-          end
-
-        return nil unless File.file?(candidate)
-
-        real = File.realpath(candidate)
-        return nil unless real.end_with?(".md", ".err.log")
-
-        permitted = allowed_report_roots.any? do |root|
-          real.start_with?("#{root}#{File::SEPARATOR}")
-        end
-        permitted ? real : nil
-      rescue SystemCallError, ArgumentError
-        nil
+        report_store.resolve_safe_path(requested_path, allowed_roots: allowed_report_roots)
       end
 
       def report_url(report_file, raw: false, download: false)

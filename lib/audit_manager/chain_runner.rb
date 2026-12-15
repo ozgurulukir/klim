@@ -13,6 +13,7 @@ module AuditManager
       @config.bootstrap!
       @chain_store = ChainStore.new(@config)
       @job_store = JobStore.new(@config)
+      @report_store = ReportStore.new(@config)
       @runner = Runner.new(config: @config)
     end
 
@@ -227,7 +228,7 @@ module AuditManager
 
     def run_step_job(job_id, step_job, chain_context)
       run_record = @runner.run_job(job_id, chain_context: chain_context)
-      report_body = run_record["report_file"] && File.file?(run_record["report_file"]) ? File.read(run_record["report_file"]) : ""
+      report_body = run_record["report_file"] && File.file?(run_record["report_file"]) ? @report_store.read_safe_text(run_record["report_file"]) : ""
       [run_record, ChainHandoff.extract(report_body)]
     rescue ValidationError => e
       failed_record = {
@@ -321,7 +322,7 @@ module AuditManager
       path = prev_step["report_file"]
       return nil unless path && File.file?(path)
 
-      File.read(path)
+      @report_store.read_safe_text(path)
     rescue StandardError
       nil
     end

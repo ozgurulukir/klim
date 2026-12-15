@@ -2,6 +2,7 @@
 
 require "json"
 require "fileutils"
+require "pathname"
 
 module AuditManager
   class JobStore
@@ -118,8 +119,7 @@ module AuditManager
       audit_prompt = attrs["audit_prompt"].to_s
       audit_prompt = @config.default_audit_prompt if audit_prompt.strip.empty?
 
-      report_dir = attrs["report_dir"].to_s.strip
-      report_dir = @config.reports_dir if report_dir.empty?
+      report_dir = validate_report_dir!(attrs["report_dir"])
 
       cron_expr = attrs["cron_expr"].to_s.strip
       cron_expr = Config::DEFAULT_CRON_EXPR if cron_expr.empty?
@@ -139,7 +139,7 @@ module AuditManager
         "source_type" => source_type,
         "script_path" => script_path,
         "timeout_sec" => timeout_sec,
-        "report_dir" => File.expand_path(report_dir),
+        "report_dir" => report_dir,
         "cron_expr" => cron_expr
       }
     end
@@ -149,6 +149,22 @@ module AuditManager
       raise ValidationError, message if val.empty?
 
       val
+    end
+
+    def validate_report_dir!(raw)
+      report_dir = raw.to_s.strip
+      report_dir = @config.reports_dir if report_dir.empty?
+      expanded = File.expand_path(report_dir)
+
+      if Pathname.new(expanded).root?
+        raise ValidationError, "Cannot save job because report_dir cannot be the filesystem root ('#{expanded}'). To fix, choose a dedicated directory."
+      end
+
+      if File.exist?(expanded) && !File.directory?(expanded)
+        raise ValidationError, "Cannot save job because report_dir '#{expanded}' is a file, not a directory. To fix, choose a directory path."
+      end
+
+      expanded
     end
 
     def validate_source_type!(raw)

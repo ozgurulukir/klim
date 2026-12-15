@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
 require "rbconfig"
-require "set"
 
 module AuditManager
   # Read-only runtime inspection for job locks, reports, diagnostics, and whitelisted logs.
@@ -13,6 +12,7 @@ module AuditManager
 
     def initialize(config)
       @config = config
+      @report_store = ReportStore.new(config)
     end
 
     def job_running?(job_id)
@@ -34,115 +34,19 @@ module AuditManager
     end
 
     def latest_report_path(job)
-      return nil unless job.is_a?(Hash) && job["id"].to_s.match?(JobStore::JOB_ID_REGEX)
-
-      report_dir = File.expand_path(job["report_dir"] || @config.reports_dir)
-      latest = File.join(report_dir, "latest-#{job["id"]}.md")
-      return nil unless File.exist?(latest)
-
-      File.realpath(latest)
-    rescue SystemCallError
-      nil
+      @report_store.latest_report_path(job)
     end
 
     def err_log_for_report(report_file)
-      return nil if report_file.to_s.empty?
-
-      candidate = report_file.sub(/\.md\z/, ".err.log")
-      File.file?(candidate) ? candidate : nil
+      @report_store.err_log_for_report(report_file)
     end
 
     def list_reports(roots, jobs: [], runs: [])
-      jobs_by_id = jobs.each_with_object({}) { |j, h| h[j["id"]] = j }
-      runs_by_path = {}
-      runs.each do |run|
-        rf = run["report_file"].to_s
-        next if rf.empty? || !File.file?(rf)
-
-        real = File.realpath(rf)
-        runs_by_path[real] ||= run
-      rescue SystemCallError
-        next
-      end
-
-      latest_targets = Set.new
-      jobs.each do |job|
-        lp = latest_report_path(job)
-        latest_targets << lp if lp
-      end
-
-      seen = Set.new
-      items = []
-
-      roots.each do |root|
-        next unless Dir.exist?(root)
-
-        Dir.glob(File.join(root, "*.md")).each do |entry|
-          basename = File.basename(entry)
-          if basename.start_with?("latest-")
-            next if File.symlink?(entry)
-
-            inferred = basename.delete_prefix("latest-").delete_suffix(".md")
-            next if Dir.glob(File.join(root, "audit-#{inferred}-*.md")).any?
-          end
-          next unless File.file?(entry)
-
-          real = File.realpath(entry)
-          next if seen.include?(real)
-
-          seen << real
-          run = runs_by_path[real]
-          inferred_job_id = run&.dig("job_id") || infer_job_id_from_filename(basename)
-          job = inferred_job_id ? jobs_by_id[inferred_job_id] : nil
-          stat = File.stat(real)
-          err_path = err_log_for_report(real)
-
-          items << {
-            "path" => real,
-            "filename" => File.basename(real),
-            "size" => stat.size,
-            "mtime" => stat.mtime.iso8601,
-            "mtime_epoch" => stat.mtime.to_f,
-            "job_id" => inferred_job_id,
-            "job_name" => run&.dig("job_name") || job&.dig("name"),
-            "status" => run&.dig("status"),
-            "agent_type" => run&.dig("agent_type") || job&.dig("agent_type"),
-            "err_log" => err_path,
-            "is_latest" => latest_targets.include?(real)
-          }
-        rescue SystemCallError
-          next
-        end
-      end
-
-      items.sort_by { |item| -item["mtime_epoch"] }
+      @report_store.list_reports(roots, jobs: jobs, runs: runs)
     end
 
     def delete_report!(safe_path)
-      return false unless safe_path && File.file?(safe_path)
-      return false unless safe_path.end_with?(".md", ".err.log")
-
-      dir = File.dirname(safe_path)
-      err_path = safe_path.end_with?(".md") ? err_log_for_report(safe_path) : nil
-
-      File.delete(safe_path)
-      File.delete(err_path) if err_path && File.file?(err_path)
-
-      # Clean up broken latest-*.md symlinks pointing to the deleted report
-      if Dir.exist?(dir)
-        Dir.glob(File.join(dir, "latest-*.md")).each do |link|
-          next unless File.symlink?(link)
-
-          target = File.expand_path(File.readlink(link), dir)
-          File.delete(link) if target == safe_path && !File.exist?(link)
-        rescue SystemCallError
-          next
-        end
-      end
-
-      true
-    rescue SystemCallError
-      false
+      @report_store.delete_report!(safe_path)
     end
 
     def doctor_report(scheduler:)
@@ -196,16 +100,6 @@ module AuditManager
       path = File.join(@config.logs_dir, filename)
       File.write(path, "")
       true
-    end
-
-    private
-
-    def infer_job_id_from_filename(filename)
-      if (m = filename.match(/\Aaudit-(.+)-\d{8}-\d{6}\.md\z/))
-        m[1]
-      elsif (m = filename.match(/\Alatest-(.+)\.md\z/))
-        m[1]
-      end
     end
   end
 end

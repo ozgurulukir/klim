@@ -107,10 +107,11 @@ module AuditManager
             safe_path = resolve_safe_report_path(params["file"])
             halt 403, t("ui.errors.report_forbidden") unless safe_path
 
-            content = File.read(safe_path)
+            content = report_store.read_safe_text(safe_path)
             if params["download"] == "1"
               safe_filename = File.basename(safe_path).gsub(/[^A-Za-z0-9._-]/, "_")
-              content_type "text/markdown; charset=utf-8"
+              download_type = safe_path.end_with?(".err.log") ? "text/plain; charset=utf-8" : "text/markdown; charset=utf-8"
+              content_type download_type
               headers "Content-Disposition" => "attachment; filename=\"#{safe_filename}\""
               return content
             end

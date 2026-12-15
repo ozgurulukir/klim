@@ -394,23 +394,24 @@ module AuditManager
       rest = parser.parse(args)
       job_id = rest.first
 
+      report_store = ReportStore.new(@config)
+
       if job_id
         job = @job_store.find(job_id)
         raise ValidationError, "Job '#{job_id}' not found." unless job
 
-        latest = File.join(job["report_dir"], "latest-#{job["id"]}.md")
-        raise ValidationError, "No report found yet for job '#{job_id}'." unless File.exist?(latest)
+        latest = report_store.latest_report_path(job)
+        raise ValidationError, "No report found yet for job '#{job_id}'." unless latest
 
         if path_only
-          @stdout.puts File.realpath(latest)
+          @stdout.puts latest
         else
-          @stdout.write File.read(latest)
+          @stdout.write report_store.read_safe_text(latest)
         end
       else
         jobs = @job_store.all
         jobs.each do |job|
-          latest = File.join(job["report_dir"], "latest-#{job["id"]}.md")
-          target = File.exist?(latest) ? File.realpath(latest) : "(none)"
+          target = report_store.latest_report_path(job) || "(none)"
           @stdout.puts format("%-22s %s", job["id"], target)
         end
       end

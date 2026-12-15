@@ -2579,6 +2579,141 @@ class AuditManagerTest < Minitest::Test
     File.delete(outside_lock) if outside_lock && File.exist?(outside_lock)
   end
 
+  def test_report_store_handles_same_second_collisions_and_repoints_latest_on_delete
+    store = AuditManager::ReportStore.new(@config)
+    job = { "id" => "collision-job", "name" => "Collision Job", "report_dir" => @config.reports_dir }
+    ts = "20261215-120000"
+
+    first = store.write_report(job: job, timestamp_tag: ts, report_body: "# First\n", stderr: "first err\n")
+    second = store.write_report(job: job, timestamp_tag: ts, report_body: "# Second\n", stderr: "")
+
+    refute_equal first[:report_path], second[:report_path]
+    assert_equal "audit-collision-job-#{ts}.md", File.basename(first[:report_path])
+    assert_equal "audit-collision-job-#{ts}-2.md", File.basename(second[:report_path])
+    assert File.file?(first[:err_log_path])
+    assert_nil second[:err_log_path]
+    assert_nil store.err_log_for_report(second[:report_path])
+    assert_equal File.realpath(second[:report_path]), store.latest_report_path(job)
+
+    # list_reports recognizes suffixed report filenames and maps job_id cleanly.
+    listed = store.list_reports([@config.reports_dir], jobs: [job])
+    assert_equal 2, listed.size
+    assert_equal ["collision-job", "collision-job"], listed.map { |r| r["job_id"] }
+
+    # Deleting the latest report must re-point latest-<id>.md to the remaining previous report.
+    assert store.delete_report!(File.realpath(second[:report_path]))
+    assert_equal File.realpath(first[:report_path]), store.latest_report_path(job)
+
+    # Deleting the last remaining report must remove latest-<id>.md (both symlink and copy fallback).
+    assert store.delete_report!(File.realpath(first[:report_path]))
+    assert_nil store.latest_report_path(job)
+    refute File.exist?(first[:latest_path])
+    refute File.symlink?(first[:latest_path])
+
+    # Simulate copy-fallback (regular file latest-<id>.md, e.g. Windows without symlink privilege).
+    third = store.write_report(job: job, timestamp_tag: "20261215-120005", report_body: "# Third\n")
+    FileUtils.rm_f(third[:latest_path])
+    File.write(third[:latest_path], "# Third\n")
+    assert store.delete_report!(File.realpath(third[:report_path]))
+    refute File.exist?(third[:latest_path]), "Copy-fallback latest file must be removed when last report is deleted"
+  end
+
+  def test_report_store_blocks_symlink_escape_handles_glob_chars_and_validates_report_dir
+    store = AuditManager::ReportStore.new(@config)
+
+    # Custom report_dir with glob metacharacters like [2026].
+    glob_dir = File.join(@tmp_dir, "reports[2026]")
+    FileUtils.mkdir_p(glob_dir)
+    outside_secret = File.join(@tmp_dir, "secret.md")
+    File.write(outside_secret, "# Top Secret\n")
+
+    job = { "id" => "glob-job", "name" => "Glob Job", "report_dir" => glob_dir }
+    written = store.write_report(job: job, timestamp_tag: "20261215-130000", report_body: "# Safe\n")
+
+    # Symlink inside report_dir pointing outside must be ignored by list_reports and latest_report_path.
+    escape_link = File.join(glob_dir, "audit-escape-20261215-130001.md")
+    File.symlink(outside_secret, escape_link)
+    listed = store.list_reports([glob_dir], jobs: [job])
+    assert_equal [File.realpath(written[:report_path])], listed.map { |r| r["path"] }
+
+    escape_latest = File.join(glob_dir, "latest-escape.md")
+    File.symlink(outside_secret, escape_latest)
+    assert_nil store.latest_report_path({ "id" => "escape", "report_dir" => glob_dir })
+
+    # Empty or nil report_dir falls back to @config.reports_dir instead of CWD.
+    assert_equal File.expand_path(@config.reports_dir), store.resolve_report_dir({ "id" => "x", "report_dir" => "" })
+    assert_equal File.expand_path(@config.reports_dir), store.resolve_report_dir({ "id" => "x", "report_dir" => nil })
+
+    # JobStore rejects filesystem root and existing regular files as report_dir.
+    job_store = AuditManager::JobStore.new(@config)
+    err_root = assert_raises(AuditManager::ValidationError) do
+      job_store.save({
+        "id" => "bad-root-report-dir",
+        "name" => "Bad Root",
+        "repo_dir" => @repo_dir,
+        "timeout_sec" => 60,
+        "report_dir" => File::SEPARATOR
+      })
+    end
+    assert_includes err_root.message, "filesystem root"
+
+    err_file = assert_raises(AuditManager::ValidationError) do
+      job_store.save({
+        "id" => "bad-file-report-dir",
+        "name" => "Bad File",
+        "repo_dir" => @repo_dir,
+        "timeout_sec" => 60,
+        "report_dir" => outside_secret
+      })
+    end
+    assert_includes err_file.message, "is a file, not a directory"
+  end
+
+  def test_cli_reports_handles_missing_report_dir_and_ui_serves_err_log_download_and_invalid_utf8
+    store = AuditManager::ReportStore.new(@config)
+    job = { "id" => "utf8-job", "name" => "UTF8 Job", "report_dir" => @config.reports_dir }
+    written = store.write_report(
+      job: job,
+      timestamp_tag: "20261215-140000",
+      report_body: "# Report \xFF\xFE Title\n".b,
+      stderr: "stderr \xFF line\n".b
+    )
+
+    # Hand-edit jobs.json with missing report_dir to verify CLI reports falls back safely.
+    File.write(@config.jobs_file, JSON.pretty_generate([
+      {
+        "id" => "utf8-job",
+        "name" => "UTF8 Job",
+        "enabled" => true,
+        "repo_dir" => @repo_dir,
+        "source_type" => "prompt",
+        "agent_type" => "agy",
+        "agent_bin" => "agy",
+        "audit_prompt" => "Read-only",
+        "timeout_sec" => 60,
+        "cron_expr" => "0 2 * * *"
+      }
+    ]))
+
+    code, out, err = run_cli(["reports", "utf8-job", "--path"])
+    assert_equal 0, code, err
+    assert_equal File.realpath(written[:report_path]), out.strip
+
+    code2, out2, err2 = run_cli(["reports", "utf8-job"])
+    assert_equal 0, code2, err2
+    assert_includes out2, "# Report"
+    assert out2.valid_encoding?
+
+    # UI download of .err.log returns text/plain and HTML view handles scrubbed UTF-8 cleanly.
+    get "/reports", { "file" => written[:err_log_path], "download" => "1" }
+    assert_equal 200, last_response.status
+    assert_includes last_response.headers["Content-Type"], "text/plain"
+
+    get "/reports", { "file" => written[:report_path] }
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "Report"
+  end
+
   private
 
   def run_cli(argv)

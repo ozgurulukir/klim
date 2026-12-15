@@ -12,6 +12,7 @@ module AuditManager
       @config.bootstrap!
       @job_store = JobStore.new(@config)
       @history_store = HistoryStore.new(@config)
+      @report_store = ReportStore.new(@config)
     end
 
     def run_all
@@ -72,13 +73,6 @@ module AuditManager
     def execute_locked_job(job, chain_context: nil)
       started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       timestamp_tag = Time.now.strftime("%Y%m%d-%H%M%S")
-      report_dir = File.expand_path(job["report_dir"] || @config.reports_dir)
-      FileUtils.mkdir_p(report_dir)
-
-      report_filename = "audit-#{job["id"]}-#{timestamp_tag}.md"
-      report_path = File.join(report_dir, report_filename)
-      err_log_path = File.join(report_dir, "audit-#{job["id"]}-#{timestamp_tag}.err.log")
-      latest_path = File.join(report_dir, "latest-#{job["id"]}.md")
 
       git_info = GitInspector.inspect_repo(job["repo_dir"])
       worktree_result = nil
@@ -114,9 +108,13 @@ module AuditManager
       duration_sec = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at).round(2)
 
       report_body = format_report_body(job, stdout, stderr, status, exit_code, duration_sec, git_info, worktree_result: worktree_result)
-      File.write(report_path, report_body)
-      link_latest_report(report_path, latest_path)
-      File.write(err_log_path, stderr) unless stderr.to_s.empty?
+      written = @report_store.write_report(
+        job: job,
+        timestamp_tag: timestamp_tag,
+        report_body: report_body,
+        stderr: stderr
+      )
+      report_path = written[:report_path]
 
       record = build_history_record(
         job: job,
@@ -285,12 +283,6 @@ module AuditManager
       return [script_path] if File.executable?(script_path)
 
       ["/bin/bash", script_path]
-    end
-
-    def link_latest_report(report_path, latest_path)
-      FileUtils.ln_sf(File.basename(report_path), latest_path)
-    rescue Errno::EACCES, Errno::EPERM, NotImplementedError
-      FileUtils.cp(report_path, latest_path)
     end
 
     def execute_with_timeout(env, cmd, chdir, timeout_sec)
