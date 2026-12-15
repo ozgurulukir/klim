@@ -122,7 +122,11 @@ case "$AGENT_TYPE" in
     exec "${CMD[@]}"
     ;;
   *)
-    echo "Unsupported AUDIT_AGENT_TYPE: ${AGENT_TYPE}" >&2
+    # Strip control bytes so the value stays one inert diagnostic line.
+    # Bidi controls and invalid bytes pass through (accepted residual:
+    # this standalone sample cannot assume Ruby/LogSanitizer is present,
+    # and AUDIT_AGENT_TYPE is the operator's own env, self-spoofing only).
+    printf 'Unsupported AUDIT_AGENT_TYPE: %s\n' "$(printf %s "$AGENT_TYPE" | tr -d '[:cntrl:]')" >&2
     exit 2
     ;;
 esac
