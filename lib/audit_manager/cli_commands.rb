@@ -451,14 +451,19 @@ module AuditManager
     end
 
     def cmd_ui(args)
-      host = ENV["KLIM_UI_HOST"] || ENV.fetch("AUDIT_UI_HOST", "127.0.0.1")
-      port = ENV["KLIM_UI_PORT"] || ENV.fetch("AUDIT_UI_PORT", "4567")
+      host_override = nil
+      port_override = nil
       parser = OptionParser.new do |o|
         o.banner = "Usage: klim ui [--host HOST] [--port PORT]"
-        o.on("--host HOST", "Bind address (default: 127.0.0.1)") { |v| host = v }
-        o.on("--port PORT", "Listen port (default: 4567)") { |v| port = v }
+        o.on("--host HOST", "Bind address (default: 127.0.0.1)") { |v| host_override = v }
+        o.on("--port PORT", "Listen port (default: 4567)") { |v| port_override = v }
       end
       parser.parse!(args)
+
+      # Blank CLI values (e.g. --host "") fall back to the env-resolved
+      # default instead of propagating "" into the exec env for bin/ui.rb.
+      host = Platform.ui_host(override: host_override)
+      port = Platform.ui_port(override: port_override)
 
       ui_script = File.join(@config.root_dir, "bin", "ui.rb")
       exec(
