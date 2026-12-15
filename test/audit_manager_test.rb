@@ -3,6 +3,7 @@
 ENV["RACK_ENV"] = "test"
 
 require "minitest/autorun"
+require "minitest/mock"
 require "rack/test"
 require "tmpdir"
 require "fileutils"
@@ -2120,6 +2121,29 @@ class AuditManagerTest < Minitest::Test
     assert_equal 1, err.lines.count
     refute_includes err, "\u202E"
     assert_includes err, "badid injected"
+  end
+
+  def test_cli_cron_status_error_line_is_sanitized_to_one_line
+    # Scheduler#status error text comes from a system binary's stderr
+    # (or an exception message) with only the ends stripped, so the CLI
+    # must sanitize it like the other diagnostic lines: one line, no
+    # ANSI escapes, no bidi controls.
+    fake_scheduler = Object.new
+    def fake_scheduler.status
+      { ok: false, content: "", error: "bad\u202Eid\ninjected \e[31mred" }
+    end
+
+    code = nil
+    err = nil
+    AuditManager::Scheduler.stub(:new, ->(*_args) { fake_scheduler }) do
+      code, _out, err = run_cli(["cron", "status"])
+    end
+
+    assert_equal 1, code
+    assert_equal 1, err.lines.count
+    refute_includes err, "\u202E"
+    refute_includes err, "\e"
+    assert_includes err, "badid injected red"
   end
 
   def test_dashboard_app_logger_falls_back_without_request_or_valid_rack_errors

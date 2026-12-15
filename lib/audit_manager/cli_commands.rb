@@ -442,7 +442,7 @@ module AuditManager
           @stdout.write res[:content]
           0
         else
-          @stderr.puts res[:error]
+          @stderr.puts LogSanitizer.sanitize_message(res[:error])
           1
         end
       else

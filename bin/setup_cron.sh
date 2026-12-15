@@ -57,7 +57,7 @@ USAGE
       exit 0
       ;;
     *)
-      echo "Unknown option: $arg" >&2
+      printf 'Unknown option: %s\n' "$(printf %s "$arg" | tr -d '[:cntrl:]')" >&2
       exit 2
       ;;
   esac
