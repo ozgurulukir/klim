@@ -133,7 +133,7 @@
                   <a class="btn btn-primary btn-sm" href="<%= h(report_url(rep["path"])) %>"><%= h(t("ui.reports.html")) %></a>
                   <a class="btn btn-secondary btn-sm" href="<%= h(report_url(rep["path"], raw: true)) %>"><%= h(t("ui.reports.raw")) %></a>
                   <a class="btn btn-secondary btn-sm" href="<%= h(report_url(rep["path"], download: true)) %>"><%= h(t("ui.reports.download")) %></a>
-                  <form action="/reports/delete" method="post" class="inline-form" onsubmit="return confirm(<%= js_str(t("ui.reports.confirm_delete", name: rep["filename"])) %>);">
+                  <form action="/reports/delete" method="post" class="inline-form" data-confirm="<%= h(t("ui.reports.confirm_delete", name: rep["filename"])) %>">
                     <input type="hidden" name="file" value="<%= h(rep["path"]) %>">
                     <button type="submit" class="btn btn-danger-ghost btn-sm"><%= h(t("ui.common.delete")) %></button>
                   </form>

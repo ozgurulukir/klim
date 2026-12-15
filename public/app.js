@@ -1,6 +1,17 @@
 (function () {
   "use strict";
 
+  // Slugify for id fields (Turkish characters folded to ASCII).
+  window.klimSlugify = function (text) {
+    var map = { "ç": "c", "ğ": "g", "ı": "i", "İ": "i", "ö": "o", "ş": "s", "ü": "u", "Ç": "c", "Ğ": "g", "Ö": "o", "Ş": "s", "Ü": "u" };
+    return String(text || "")
+      .replace(/[çğıİöşüÇĞÖŞÜ]/g, function (ch) { return map[ch] || ch; })
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 64);
+  };
+
   // 1. Format <time data-iso="..."> using user's locale via Intl.DateTimeFormat
   function formatTimestamps() {
     var nodes = document.querySelectorAll("time[data-iso]");
@@ -228,6 +239,795 @@
     });
   }
 
+  // 9. Confirm dialogs: forms carrying data-confirm="message". Capture
+  // phase so a declined confirm marks the event prevented before the
+  // per-form submit-feedback handler (section 5) sees it.
+  function initConfirmForms() {
+    document.addEventListener("submit", function (e) {
+      var form = e.target;
+      if (!form || !form.hasAttribute || !form.hasAttribute("data-confirm")) return;
+      if (!window.confirm(form.getAttribute("data-confirm"))) {
+        e.preventDefault();
+      }
+    }, true);
+  }
+
+  // 10. Print buttons (data-print)
+  function initPrintButtons() {
+    document.querySelectorAll("[data-print]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        window.print();
+      });
+    });
+  }
+
+  // 11. Log filter + JSON pretty-print; button labels live on the panel
+  // section as data-label-* attributes.
+  function initLogs() {
+    document.querySelectorAll("[data-log-filter]").forEach(function (input) {
+      var panel = input.closest ? input.closest("section") : null;
+      var labelNoMatch = (panel && panel.getAttribute("data-label-no-match")) || "No matches.";
+      var targetId = input.getAttribute("data-log-filter");
+      var pre = document.getElementById(targetId);
+      if (!pre) return;
+      var fullText = pre.textContent;
+      var lines = fullText.split("\n");
+
+      input.addEventListener("input", function () {
+        var q = input.value.trim().toLowerCase();
+        if (!q) {
+          pre.textContent = fullText;
+          return;
+        }
+        var matched = lines.filter(function (line) {
+          return line.toLowerCase().indexOf(q) !== -1;
+        });
+        pre.textContent = matched.length ? matched.join("\n") : labelNoMatch;
+      });
+    });
+
+    document.querySelectorAll("[data-log-pretty]").forEach(function (btn) {
+      var panel = btn.closest ? btn.closest("section") : null;
+      var labelFormat = (panel && panel.getAttribute("data-label-format")) || btn.textContent;
+      var labelRaw = (panel && panel.getAttribute("data-label-raw")) || "Raw";
+      var targetId = btn.getAttribute("data-log-pretty");
+      var pre = document.getElementById(targetId);
+      if (!pre) return;
+      var raw = pre.textContent;
+      var formatted = false;
+
+      btn.addEventListener("click", function () {
+        if (formatted) {
+          pre.textContent = raw;
+          btn.textContent = labelFormat;
+          formatted = false;
+          return;
+        }
+        var out = raw.split("\n").map(function (line) {
+          var trimmed = line.trim();
+          if (!trimmed) return "";
+          try {
+            return JSON.stringify(JSON.parse(trimmed), null, 2);
+          } catch (_) {
+            return line;
+          }
+        }).join("\n\n");
+        pre.textContent = out;
+        btn.textContent = labelRaw;
+        formatted = true;
+      });
+    });
+  }
+
+  // Shared bash syntax check for the job and script forms.
+  // msgs: { checking, ok, err, fail }
+  function checkScriptSyntax(contentEl, statusEl, msgs) {
+    if (!contentEl || !statusEl) return;
+    statusEl.className = "helper-status subtle";
+    statusEl.textContent = msgs.checking;
+    var body = new URLSearchParams();
+    body.set("content", contentEl.value);
+    fetch("/api/script-check", { method: "POST", body: body })
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        if (data.ok) {
+          statusEl.className = "helper-status text-ok";
+          statusEl.textContent = msgs.ok;
+        } else {
+          statusEl.className = "helper-status text-err";
+          statusEl.textContent = msgs.err + (data.error || "unknown error");
+        }
+      })
+      .catch(function () {
+        statusEl.className = "helper-status text-err";
+        statusEl.textContent = msgs.fail;
+      });
+  }
+
+  // Shared AI-draft flow for the job/prompt/script/chain forms. Each form
+  // supplies a fill(draft, data) callback that copies the draft into its
+  // fields and may return a suffix appended to the success message.
+  function bindAiDraft(fill, defaultEndpoint) {
+    var btn = document.getElementById("ai-draft-btn");
+    if (!btn) return;
+    btn.addEventListener("click", function () {
+      runAiDraft(fill, defaultEndpoint);
+    });
+  }
+
+  function runAiDraft(fill, defaultEndpoint) {
+    var panel = document.getElementById("ai-draft-panel");
+    var intentEl = document.getElementById("ai_draft_intent");
+    var agentEl = document.getElementById("ai_draft_agent");
+    var argsEl = document.getElementById("ai_draft_args");
+    var btn = document.getElementById("ai-draft-btn");
+    var statusEl = document.getElementById("ai-draft-status");
+    if (!panel || !intentEl || !agentEl || !btn || !statusEl) return;
+
+    var intent = intentEl.value.trim();
+    if (!intent) {
+      statusEl.hidden = false;
+      statusEl.className = "ai-draft-status alert alert-error";
+      statusEl.textContent = panel.getAttribute("data-msg-empty") || "Please enter an intent.";
+      return;
+    }
+
+    var agentType = agentEl.value;
+    var origLabel = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = (panel.getAttribute("data-msg-loading") || "Drafting with %{agent}...").replace("%{agent}", agentType);
+    statusEl.hidden = false;
+    statusEl.className = "ai-draft-status alert alert-notice";
+    statusEl.textContent = (panel.getAttribute("data-msg-waiting") || "Drafting with %{agent}...").replace("%{agent}", agentType);
+
+    fetch(panel.getAttribute("data-endpoint") || defaultEndpoint || "/api/jobs/draft", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        intent: intent,
+        agent_type: agentType,
+        agent_args: argsEl ? argsEl.value.trim() : ""
+      })
+    })
+      .then(function (res) {
+        return res.json().then(function (data) {
+          if (!res.ok || !data.ok) throw new Error(data.error || "Draft request failed");
+          return data;
+        });
+      })
+      .then(function (data) {
+        var extra = fill(data.draft || {}, data) || "";
+        var msg = (panel.getAttribute("data-msg-success") || "Form filled by %{agent}.").replace("%{agent}", data.agent_type || agentType);
+        if (data.notes) msg += " " + data.notes;
+        msg += extra;
+        statusEl.className = "ai-draft-status alert alert-notice";
+        statusEl.textContent = msg;
+      })
+      .catch(function (err) {
+        statusEl.className = "ai-draft-status alert alert-error";
+        statusEl.textContent = err.message || String(err);
+      })
+      .then(function () {
+        btn.disabled = false;
+        btn.textContent = origLabel;
+      });
+  }
+
+  // 12. Job form: agent preview, repo inspect, prompt presets, source
+  // mode, cron presets, syntax check, AI draft. Server data (agent
+  // profiles, prompt presets, i18n strings) rides on the form element
+  // as JSON data attributes.
+  function initJobForm() {
+    var form = document.getElementById("job-form");
+    if (!form) return;
+
+    var agentProfiles = {};
+    var promptPresets = {};
+    var i18n = {};
+    try {
+      agentProfiles = JSON.parse(form.getAttribute("data-agent-profiles") || "{}");
+      promptPresets = JSON.parse(form.getAttribute("data-prompt-presets") || "{}");
+      i18n = JSON.parse(form.getAttribute("data-i18n") || "{}");
+    } catch (e) {
+      agentProfiles = {};
+      promptPresets = {};
+      i18n = {};
+    }
+
+    function updateCommandPreview() {
+      var type = document.getElementById("agent_type").value;
+      var bin = document.getElementById("agent_bin").value.trim() || (agentProfiles[type] && agentProfiles[type].default_bin) || "<agent_bin>";
+      var model = document.getElementById("agent_model").value.trim();
+      var args = document.getElementById("agent_args").value.trim();
+      var previewEl = document.getElementById("agent-cmd-preview");
+      if (!previewEl) return;
+
+      var parts = [bin];
+      if (type === "agy") {
+        parts.push("--disable-slash-commands");
+        if (model) parts.push("--model", model);
+        if (args) parts.push(args);
+        parts.push('-p="<prompt>"');
+      } else if (type === "claude" || type === "gemini") {
+        if (model) parts.push("--model", model);
+        if (args) parts.push(args);
+        parts.push("-p", '"<prompt>"');
+      } else if (type === "codex") {
+        parts.push("exec", "-s", "read-only");
+        if (model) parts.push("--model", model);
+        if (args) parts.push(args);
+        parts.push('"<prompt>"');
+      } else if (type === "opencode") {
+        parts.push("run");
+        if (model) parts.push("--model", model);
+        if (args) parts.push(args);
+        parts.push('"<prompt>"');
+      } else {
+        if (args) parts.push(args);
+        parts.push('"<prompt>"');
+      }
+      previewEl.textContent = parts.join(" ");
+    }
+
+    function onAgentTypeChange(updateBin) {
+      var sel = document.getElementById("agent_type");
+      var binInput = document.getElementById("agent_bin");
+      var statusEl = document.getElementById("agent-status");
+      if (!sel || !statusEl) return;
+
+      var prof = agentProfiles[sel.value];
+      if (!prof) return;
+
+      if (updateBin && binInput) {
+        var knownDefaults = Object.keys(agentProfiles).map(function (k) { return agentProfiles[k].default_bin; });
+        if (!binInput.value.trim() || knownDefaults.indexOf(binInput.value.trim()) !== -1) {
+          binInput.value = prof.default_bin || "";
+        }
+      }
+
+      if (prof.id === "custom") {
+        statusEl.className = "helper-status subtle";
+        statusEl.textContent = prof.description;
+      } else if (prof.installed) {
+        statusEl.className = "helper-status text-ok";
+        statusEl.textContent = i18n.installedPrefix + prof.resolved_path;
+      } else {
+        statusEl.className = "helper-status text-warn";
+        statusEl.textContent = i18n.notInPath;
+      }
+      updateCommandPreview();
+    }
+
+    function syncPromptPresetState() {
+      var current = (document.getElementById("audit_prompt").value || "").trim();
+      var matchedKey = null;
+      Object.keys(promptPresets).forEach(function (k) {
+        if ((promptPresets[k] || "").trim() === current) matchedKey = k;
+      });
+
+      document.querySelectorAll("[data-prompt-preset]").forEach(function (btn) {
+        var key = btn.getAttribute("data-prompt-preset");
+        var isActive = matchedKey !== null && key === matchedKey;
+        btn.classList.toggle("is-active", isActive);
+        btn.classList.toggle("is-dimmed", matchedKey !== null && !isActive);
+        btn.setAttribute("aria-pressed", isActive ? "true" : "false");
+      });
+
+      var editLink = document.getElementById("edit-selected-prompt");
+      if (editLink) {
+        if (matchedKey) {
+          editLink.href = "/prompts/" + encodeURIComponent(matchedKey) + "/edit";
+          editLink.classList.remove("is-hidden");
+        } else {
+          editLink.classList.add("is-hidden");
+        }
+      }
+    }
+
+    function applyPromptPreset(key) {
+      if (!promptPresets[key]) return;
+      var ta = document.getElementById("audit_prompt");
+      ta.value = promptPresets[key];
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+      syncPromptPresetState();
+      ta.focus();
+    }
+
+    function toggleSourceType() {
+      var checked = document.querySelector('input[name="source_type"]:checked');
+      var val = checked ? checked.value : "prompt";
+
+      ["prompt", "inline", "file"].forEach(function (mode) {
+        var card = document.getElementById("choice-card-" + mode);
+        if (!card) return;
+        card.classList.toggle("is-active", val === mode);
+        card.classList.toggle("is-dimmed", val !== mode);
+      });
+
+      document.getElementById("inline-script-group").style.display = (val === "inline") ? "block" : "none";
+      document.getElementById("file-script-group").style.display = (val === "file") ? "block" : "none";
+      syncEditScriptLink();
+    }
+
+    function setCronExpr(expr) {
+      var input = document.getElementById("cron_expr");
+      input.value = expr;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.focus();
+    }
+
+    function inspectRepo() {
+      var path = document.getElementById("repo_dir").value.trim();
+      var el = document.getElementById("repo-status");
+      if (!path) {
+        el.className = "helper-status text-err";
+        el.textContent = i18n.enterDir;
+        return;
+      }
+      el.className = "helper-status subtle";
+      el.textContent = i18n.checkingRepo;
+      fetch("/api/repo-inspect?path=" + encodeURIComponent(path))
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          if (!data.exists) {
+            el.className = "helper-status text-err";
+            el.textContent = i18n.dirMissing + data.path;
+          } else if (!data.is_git_repo) {
+            el.className = "helper-status text-warn";
+            el.textContent = i18n.notGitRepo;
+          } else {
+            var tree = data.dirty_tree ? i18n.dirty : i18n.clean;
+            var hash = (data.commit && data.commit.hash) ? data.commit.hash : "—";
+            el.className = "helper-status text-ok";
+            el.textContent = i18n.repoOk + " — " + i18n.branch + ": " + (data.branch || "—") + ", commit: " + hash + ", " + i18n.tree + ": " + tree;
+          }
+        })
+        .catch(function () {
+          el.className = "helper-status text-err";
+          el.textContent = i18n.repoReqFail;
+        });
+    }
+
+    function pickLocalRepo() {
+      var sel = document.getElementById("repo-picker");
+      if (sel && sel.value) {
+        var input = document.getElementById("repo_dir");
+        input.value = sel.value;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        inspectRepo();
+      }
+    }
+
+    function syncEditScriptLink() {
+      var sel = document.getElementById("saved-script-picker");
+      var link = document.getElementById("edit-selected-script");
+      if (!sel || !link) return;
+      var opt = sel.options[sel.selectedIndex];
+      var editHref = opt ? opt.getAttribute("data-edit") : null;
+      if (editHref) {
+        link.href = editHref;
+        link.classList.remove("is-hidden");
+      } else {
+        link.classList.add("is-hidden");
+      }
+    }
+
+    function pickSavedScript() {
+      var sel = document.getElementById("saved-script-picker");
+      if (sel && sel.value) {
+        var input = document.getElementById("script_path");
+        input.value = sel.value;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      syncEditScriptLink();
+    }
+
+    // Auto-slug: name -> id while creating, until the user edits id.
+    if (form.getAttribute("data-creating") === "true") {
+      var nameInput = document.getElementById("name");
+      var idInput = document.getElementById("id");
+      if (nameInput && idInput) {
+        var userEditedId = idInput.value.trim().length > 0;
+        idInput.addEventListener("input", function () {
+          userEditedId = idInput.value.trim().length > 0;
+        });
+        nameInput.addEventListener("input", function () {
+          if (!userEditedId) idInput.value = window.klimSlugify(nameInput.value);
+        });
+      }
+    }
+
+    var agentTypeSel = document.getElementById("agent_type");
+    if (agentTypeSel) {
+      agentTypeSel.addEventListener("change", function () { onAgentTypeChange(true); });
+    }
+    ["agent_bin", "agent_model", "agent_args"].forEach(function (id) {
+      var el = document.getElementById(id);
+      if (el) el.addEventListener("input", updateCommandPreview);
+    });
+
+    var inspectBtn = document.getElementById("inspect-repo-btn");
+    if (inspectBtn) inspectBtn.addEventListener("click", inspectRepo);
+
+    var repoPicker = document.getElementById("repo-picker");
+    if (repoPicker) repoPicker.addEventListener("change", pickLocalRepo);
+
+    document.querySelectorAll("[data-cron-expr]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        setCronExpr(btn.getAttribute("data-cron-expr"));
+      });
+    });
+
+    document.querySelectorAll("[data-prompt-preset]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        applyPromptPreset(btn.getAttribute("data-prompt-preset"));
+      });
+    });
+
+    var auditPromptEl = document.getElementById("audit_prompt");
+    if (auditPromptEl) auditPromptEl.addEventListener("input", syncPromptPresetState);
+
+    document.querySelectorAll('input[name="source_type"]').forEach(function (radio) {
+      radio.addEventListener("change", toggleSourceType);
+    });
+
+    var savedPicker = document.getElementById("saved-script-picker");
+    if (savedPicker) savedPicker.addEventListener("change", pickSavedScript);
+
+    var checkInlineBtn = document.getElementById("check-inline-syntax-btn");
+    if (checkInlineBtn) {
+      checkInlineBtn.addEventListener("click", function () {
+        checkScriptSyntax(document.getElementById("inline_script"), document.getElementById("inline-syntax-status"), {
+          checking: i18n.checkingSyntax,
+          ok: i18n.syntaxOk,
+          err: i18n.syntaxErr,
+          fail: i18n.syntaxFail
+        });
+      });
+    }
+
+    bindAiDraft(function (d) {
+      var setVal = function (id, val) {
+        var el = document.getElementById(id);
+        if (el && !el.readOnly && val !== undefined && val !== null) el.value = String(val);
+      };
+      setVal("id", d.id);
+      setVal("name", d.name);
+      if (d.agent_type) {
+        setVal("agent_type", d.agent_type);
+        onAgentTypeChange(true);
+      }
+      if (d.agent_bin) setVal("agent_bin", d.agent_bin);
+      setVal("agent_model", d.agent_model || "");
+      setVal("agent_args", d.agent_args || "");
+      setVal("repo_dir", d.repo_dir);
+      if (d.workspace_mode) setVal("workspace_mode", d.workspace_mode);
+      setVal("timeout_sec", d.timeout_sec);
+      setVal("cron_expr", d.cron_expr);
+      setVal("audit_prompt", d.audit_prompt);
+      var enabledEl = document.querySelector('input[name="enabled"]');
+      if (enabledEl && typeof d.enabled === "boolean") enabledEl.checked = d.enabled;
+      updateCommandPreview();
+      syncPromptPresetState();
+    });
+
+    onAgentTypeChange(false);
+    syncPromptPresetState();
+    toggleSourceType();
+  }
+
+  // 13. Prompt form: title -> id slug while creating, AI draft fill.
+  function initPromptForm() {
+    var form = document.getElementById("prompt-form");
+    if (!form) return;
+
+    if (form.getAttribute("data-creating") === "true") {
+      var titleInput = document.getElementById("title");
+      var idInput = document.getElementById("id");
+      if (titleInput && idInput) {
+        var userEdited = idInput.value.trim().length > 0;
+        idInput.addEventListener("input", function () {
+          userEdited = idInput.value.trim().length > 0;
+        });
+        titleInput.addEventListener("input", function () {
+          if (!userEdited) idInput.value = window.klimSlugify(titleInput.value);
+        });
+      }
+    }
+
+    bindAiDraft(function (d) {
+      var idEl = document.getElementById("id");
+      var titleEl = document.getElementById("title");
+      var descEl = document.getElementById("description");
+      var contentEl = document.getElementById("content");
+      if (idEl && !idEl.readOnly && d.id) idEl.value = d.id;
+      if (titleEl && d.title) titleEl.value = d.title;
+      if (descEl && typeof d.description === "string") descEl.value = d.description;
+      if (contentEl && typeof d.content === "string") {
+        contentEl.value = d.content;
+        contentEl.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    }, "/api/prompts/draft");
+  }
+
+  // 14. Script form: templates, bash syntax check, AI draft fill.
+  function initScriptForm() {
+    var form = document.getElementById("script-form");
+    if (!form) return;
+
+    var templates = {};
+    try {
+      templates = JSON.parse(form.getAttribute("data-templates") || "{}");
+    } catch (e) {
+      templates = {};
+    }
+    var msgs = {
+      checking: form.getAttribute("data-msg-checking") || "",
+      ok: form.getAttribute("data-msg-syntax-ok") || "",
+      err: form.getAttribute("data-msg-syntax-err") || "",
+      fail: form.getAttribute("data-msg-syntax-fail") || ""
+    };
+
+    var loadBtn = document.getElementById("load-template-btn");
+    if (loadBtn) {
+      loadBtn.addEventListener("click", function () {
+        var key = document.getElementById("template-select").value;
+        if (templates[key]) {
+          var ta = document.getElementById("content");
+          ta.value = templates[key];
+          ta.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+      });
+    }
+
+    var checkBtn = document.getElementById("check-bash-syntax-btn");
+    if (checkBtn) {
+      checkBtn.addEventListener("click", function () {
+        checkScriptSyntax(document.getElementById("content"), document.getElementById("syntax-status"), msgs);
+      });
+    }
+
+    bindAiDraft(function (d, data) {
+      var nameEl = document.getElementById("name");
+      var contentEl = document.getElementById("content");
+      if (nameEl && !nameEl.readOnly && d.name) nameEl.value = d.name;
+      if (contentEl && typeof d.content === "string") {
+        contentEl.value = d.content;
+        contentEl.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      var synEl = document.getElementById("syntax-status");
+      if (synEl && data.syntax) {
+        if (data.syntax.ok) {
+          synEl.className = "helper-status text-ok";
+          synEl.textContent = msgs.ok;
+        } else {
+          synEl.className = "helper-status text-err";
+          synEl.textContent = msgs.err + (data.syntax.error || "syntax error");
+        }
+      }
+    }, "/api/scripts/draft");
+  }
+
+  // 15. Chain form: step builder plus AI draft / suggested jobs.
+  function initChainForm() {
+    var container = document.getElementById("chain-steps-container");
+    if (!container) return;
+
+    var pendingSuggestedJobs = [];
+    var pendingPlannedSteps = [];
+
+    function renumber() {
+      var rows = document.querySelectorAll("#chain-steps-container .chain-step-row");
+      rows.forEach(function (row, idx) {
+        var badge = row.querySelector(".chain-step-num");
+        if (badge) badge.textContent = String(idx + 1);
+      });
+    }
+
+    function addStep() {
+      var tpl = document.getElementById("chain-step-template");
+      if (!tpl) return;
+      var clone = tpl.content.firstElementChild.cloneNode(true);
+      var sel = clone.querySelector("select");
+      if (sel) sel.value = "";
+      container.appendChild(clone);
+      renumber();
+    }
+
+    function removeStep(btn) {
+      var rows = container.querySelectorAll(".chain-step-row");
+      if (rows.length <= 1) return;
+      var row = btn.closest ? btn.closest(".chain-step-row") : null;
+      if (row) row.remove();
+      renumber();
+    }
+
+    function moveStep(btn, dir) {
+      var row = btn.closest ? btn.closest(".chain-step-row") : null;
+      if (!row) return;
+      var parent = row.parentNode;
+      if (dir < 0 && row.previousElementSibling) {
+        parent.insertBefore(row, row.previousElementSibling);
+      } else if (dir > 0 && row.nextElementSibling) {
+        parent.insertBefore(row.nextElementSibling, row);
+      }
+      renumber();
+    }
+
+    function setSteps(stepIds) {
+      var tpl = document.getElementById("chain-step-template");
+      if (!tpl || !Array.isArray(stepIds) || stepIds.length === 0) return;
+      container.innerHTML = "";
+      stepIds.forEach(function (jobId) {
+        var row = tpl.content.firstElementChild.cloneNode(true);
+        var sel = row.querySelector("select");
+        if (sel) sel.value = jobId;
+        container.appendChild(row);
+      });
+      renumber();
+    }
+
+    function appendJobOption(job) {
+      var label = job.name + " (" + job.id + " · " + job.agent_type + ")";
+      var tpl = document.getElementById("chain-step-template");
+      var selects = Array.prototype.slice.call(document.querySelectorAll("#chain-steps-container select.chain-step-select"));
+      if (tpl) {
+        var tplSel = tpl.content.querySelector("select.chain-step-select");
+        if (tplSel) selects.push(tplSel);
+      }
+      selects.forEach(function (sel) {
+        var exists = Array.prototype.some.call(sel.options, function (o) { return o.value === job.id; });
+        if (!exists) {
+          var opt = document.createElement("option");
+          opt.value = job.id;
+          opt.textContent = label;
+          sel.appendChild(opt);
+        }
+      });
+    }
+
+    function renderSuggestedJobs(jobs, plannedSteps) {
+      pendingSuggestedJobs = Array.isArray(jobs) ? jobs : [];
+      pendingPlannedSteps = Array.isArray(plannedSteps) ? plannedSteps : [];
+
+      var box = document.getElementById("ai-draft-suggested");
+      var list = document.getElementById("ai-draft-suggested-list");
+      if (!box || !list) return;
+
+      list.innerHTML = "";
+      if (pendingSuggestedJobs.length === 0) {
+        box.hidden = true;
+        return;
+      }
+
+      pendingSuggestedJobs.forEach(function (job) {
+        var item = document.createElement("div");
+        item.className = "ai-suggested-item";
+
+        var title = document.createElement("div");
+        title.className = "cell-title-row";
+        var strong = document.createElement("strong");
+        strong.textContent = job.name;
+        var idCode = document.createElement("code");
+        idCode.textContent = job.id;
+        var agentBadge = document.createElement("span");
+        agentBadge.className = "badge badge-neutral";
+        agentBadge.textContent = job.agent_type;
+        title.appendChild(strong);
+        title.appendChild(idCode);
+        title.appendChild(agentBadge);
+
+        var promptPrev = document.createElement("div");
+        promptPrev.className = "cell-sub";
+        promptPrev.textContent = (job.audit_prompt || "").slice(0, 140);
+
+        item.appendChild(title);
+        item.appendChild(promptPrev);
+        list.appendChild(item);
+      });
+
+      box.hidden = false;
+    }
+
+    function createSuggestedJobs() {
+      var panel = document.getElementById("ai-draft-panel");
+      var statusEl = document.getElementById("ai-draft-status");
+      var btn = document.getElementById("ai-create-jobs-btn");
+      var box = document.getElementById("ai-draft-suggested");
+      if (!panel || !btn || pendingSuggestedJobs.length === 0) return;
+
+      var origLabel = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = panel.getAttribute("data-msg-creating-jobs") || "Creating jobs...";
+
+      fetch("/api/jobs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jobs: pendingSuggestedJobs })
+      })
+        .then(function (res) {
+          return res.json().then(function (data) {
+            if (!res.ok || !data.ok) {
+              var errMsg = (Array.isArray(data.errors) && data.errors.length > 0) ? data.errors.join("; ") : (data.error || "Failed to create jobs");
+              throw new Error(errMsg);
+            }
+            return data;
+          });
+        })
+        .then(function (data) {
+          (data.created || []).forEach(appendJobOption);
+          if (pendingPlannedSteps.length > 0) {
+            setSteps(pendingPlannedSteps);
+          }
+          if (box) box.hidden = true;
+          pendingSuggestedJobs = [];
+          if (statusEl) {
+            var createdIds = (data.created || []).map(function (j) { return j.id; }).join(", ");
+            var tpl = panel.getAttribute("data-msg-jobs-created") || "Created jobs: %{jobs}";
+            statusEl.hidden = false;
+            statusEl.className = "ai-draft-status alert alert-notice";
+            statusEl.textContent = tpl.replace("%{jobs}", createdIds || "OK");
+          }
+        })
+        .catch(function (err) {
+          if (statusEl) {
+            statusEl.hidden = false;
+            statusEl.className = "ai-draft-status alert alert-error";
+            statusEl.textContent = err.message || String(err);
+          }
+        })
+        .then(function () {
+          btn.disabled = false;
+          btn.textContent = origLabel;
+        });
+    }
+
+    // Delegation covers rows cloned from the template as well.
+    container.addEventListener("click", function (e) {
+      if (!e.target.closest) return;
+      var moveBtn = e.target.closest("[data-chain-move]");
+      if (moveBtn) {
+        moveStep(moveBtn, parseInt(moveBtn.getAttribute("data-chain-move"), 10));
+        return;
+      }
+      var removeBtn = e.target.closest("[data-chain-remove]");
+      if (removeBtn) removeStep(removeBtn);
+    });
+
+    var addBtn = document.getElementById("chain-add-step-btn");
+    if (addBtn) addBtn.addEventListener("click", addStep);
+
+    var createBtn = document.getElementById("ai-create-jobs-btn");
+    if (createBtn) createBtn.addEventListener("click", createSuggestedJobs);
+
+    bindAiDraft(function (d, data) {
+      var idEl = document.getElementById("chain_id");
+      var nameEl = document.getElementById("chain_name");
+      var descEl = document.getElementById("chain_description");
+      var cronEl = document.getElementById("chain_cron");
+      var handoffEl = document.getElementById("chain_handoff_mode");
+      var stopEl = document.querySelector('input[name="stop_on_error"]');
+      var enabledEl = document.querySelector('input[name="enabled"]');
+
+      if (idEl && !idEl.readOnly && d.id) idEl.value = d.id;
+      if (nameEl && d.name) nameEl.value = d.name;
+      if (descEl && typeof d.description === "string") descEl.value = d.description;
+      if (cronEl && typeof d.cron_expr === "string") cronEl.value = d.cron_expr;
+      if (handoffEl && d.handoff_mode) handoffEl.value = d.handoff_mode;
+      if (stopEl && typeof d.stop_on_error === "boolean") stopEl.checked = d.stop_on_error;
+      if (enabledEl && typeof d.enabled === "boolean") enabledEl.checked = d.enabled;
+      if (Array.isArray(d.steps) && d.steps.length > 0) setSteps(d.steps);
+      renderSuggestedJobs(data.suggested_new_jobs || [], d.planned_steps || d.steps || []);
+
+      if (Array.isArray(data.missing_steps) && data.missing_steps.length > 0) {
+        var panel = document.getElementById("ai-draft-panel");
+        var msgMissing = (panel && panel.getAttribute("data-msg-missing")) || "Missing jobs:";
+        return " (" + msgMissing + " " + data.missing_steps.join(", ") + ")";
+      }
+      return "";
+    }, "/api/chains/draft");
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
     formatTimestamps();
     initAlerts();
@@ -237,5 +1037,12 @@
     initCodeTextareas();
     initLivePolling();
     initTurkishValidation();
+    initConfirmForms();
+    initPrintButtons();
+    initLogs();
+    initJobForm();
+    initPromptForm();
+    initScriptForm();
+    initChainForm();
   });
 })();

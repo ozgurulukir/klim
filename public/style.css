@@ -1628,3 +1628,29 @@ textarea.prose-input {
 .chain-handoff-summary {
   margin: 6px 0;
 }
+
+/* Utilities replacing former inline style attributes (strict CSP) */
+.is-hidden {
+  display: none !important;
+}
+
+.preset-chips-spaced {
+  margin-bottom: 10px;
+}
+
+.badge-recommended {
+  margin-left: 4px;
+}
+
+.field-flush {
+  margin-bottom: 0;
+}
+
+.prompt-content-preview {
+  max-width: 420px;
+}
+
+.error-page {
+  font-family: system-ui, sans-serif;
+  padding: 2rem;
+}

@@ -1617,6 +1617,7 @@ class AuditManagerTest < Minitest::Test
     assert_equal "nosniff", last_response.headers["X-Content-Type-Options"]
     assert_equal "same-origin", last_response.headers["Referrer-Policy"]
     assert_includes last_response.headers["Content-Security-Policy"].to_s, "frame-ancestors 'none'"
+    refute_includes last_response.headers["Content-Security-Policy"].to_s, "'unsafe-inline'"
 
     # Cross-origin POST via Origin, null Origin, Referer, or Sec-Fetch-Site (cross-site/same-site) must be blocked
     post "/api/script-check", { content: "#!/usr/bin/env bash\necho ok\n" }, { "HTTP_ORIGIN" => "https://evil.example" }
@@ -1688,7 +1689,32 @@ class AuditManagerTest < Minitest::Test
       assert_equal "nosniff", last_response.headers["X-Content-Type-Options"]
       assert_equal "same-origin", last_response.headers["Referrer-Policy"]
       assert_includes last_response.headers["Content-Security-Policy"].to_s, "frame-ancestors 'none'"
+      refute_includes last_response.headers["Content-Security-Policy"].to_s, "'unsafe-inline'"
     end
+  end
+
+  def test_ui_pages_have_no_inline_scripts_handlers_or_styles
+    ["/", "/jobs/new", "/prompts/new", "/scripts/new", "/chains/new", "/logs", "/cron"].each do |path|
+      get path
+      assert_equal 200, last_response.status, "expected #{path} to render"
+      refute_includes last_response.body, "onclick="
+      refute_includes last_response.body, "onchange="
+      refute_includes last_response.body, "oninput="
+      refute_includes last_response.body, "onsubmit="
+      refute_includes last_response.body, "<script>\n"
+      refute_includes last_response.body, 'style="'
+    end
+
+    # Confirm dialogs ride on data-confirm for the delegated app.js handler
+    get "/cron"
+    assert_includes last_response.body, "data-confirm="
+
+    # Job form server data moved to data attributes parsed by app.js
+    get "/jobs/new"
+    assert_includes last_response.body, 'id="job-form"'
+    assert_includes last_response.body, "data-agent-profiles="
+    assert_includes last_response.body, "data-prompt-presets="
+    assert_includes last_response.body, "data-i18n="
   end
 
   def test_ui_rejects_non_loopback_host_headers

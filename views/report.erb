@@ -24,8 +24,8 @@
     <% if @err_url %>
       <a class="btn btn-danger-ghost btn-sm" href="<%= h(@err_url) %>"><%= h(t("ui.report.stderr_log")) %></a>
     <% end %>
-    <button type="button" class="btn btn-ghost btn-sm" onclick="window.print()"><%= h(t("ui.common.print")) %></button>
-    <form action="/reports/delete" method="post" class="inline-form" onsubmit="return confirm(<%= js_str(t("ui.report.confirm_delete", name: @report_name)) %>);">
+    <button type="button" class="btn btn-ghost btn-sm" data-print><%= h(t("ui.common.print")) %></button>
+    <form action="/reports/delete" method="post" class="inline-form" data-confirm="<%= h(t("ui.report.confirm_delete", name: @report_name)) %>">
       <input type="hidden" name="file" value="<%= h(@report_path) %>">
       <button type="submit" class="btn btn-danger-ghost btn-sm"><%= h(t("ui.common.delete")) %></button>
     </form>

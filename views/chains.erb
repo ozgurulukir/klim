@@ -109,7 +109,7 @@
                   <form method="post" action="/chains/<%= h(chain["id"]) %>/toggle" class="inline-form">
                     <button type="submit" class="btn btn-ghost btn-sm"><%= h(chain["enabled"] ? t("ui.chains.btn_pause") : t("ui.chains.btn_enable")) %></button>
                   </form>
-                  <form method="post" action="/chains/<%= h(chain["id"]) %>/delete" class="inline-form" onsubmit="return confirm(<%= js_str(t("ui.chains.confirm_delete", name: chain["name"])) %>);">
+                  <form method="post" action="/chains/<%= h(chain["id"]) %>/delete" class="inline-form" data-confirm="<%= h(t("ui.chains.confirm_delete", name: chain["name"])) %>">
                     <button type="submit" class="btn btn-danger-ghost btn-sm"><%= h(t("ui.chains.btn_delete")) %></button>
                   </form>
                 </div>
