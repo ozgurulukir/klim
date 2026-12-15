@@ -125,6 +125,33 @@
           <option value="worktree_autonomous"<%= @job["workspace_mode"] == "worktree_autonomous" ? " selected" : "" %>><%= h(t("ui.jobs.workspace_worktree_autonomous")) %></option>
         </select>
         <small class="field-hint"><%= h(t("ui.jobs.hint_workspace_mode")) %></small>
+        <% current_ws = (@job["workspace_mode"] || "read_only").to_s %>
+        <% initial_ws = (@initial_workspace_mode || "read_only").to_s %>
+        <% show_consent = current_ws == "worktree_write" || current_ws == "worktree_autonomous" %>
+        <% consent_class = current_ws == "worktree_autonomous" ? "workspace-consent workspace-consent-autonomous" : "workspace-consent workspace-consent-write" %>
+        <div
+          id="workspace-consent-box"
+          class="<%= consent_class %>"
+          data-initial-mode="<%= h(initial_ws) %>"
+          data-msg-write="<%= h(t("ui.jobs.consent_warn_write")) %>"
+          data-msg-autonomous="<%= h(t("ui.jobs.consent_warn_autonomous")) %>"
+          data-label-write="<%= h(t("ui.jobs.consent_label_write")) %>"
+          data-label-autonomous="<%= h(t("ui.jobs.consent_label_autonomous")) %>"
+          <%= show_consent ? "" : " hidden" %>
+        >
+          <p id="workspace-consent-text" class="workspace-consent-text"><%= h(current_ws == "worktree_autonomous" ? t("ui.jobs.consent_warn_autonomous") : t("ui.jobs.consent_warn_write")) %></p>
+          <label class="checkbox-label workspace-consent-check">
+            <input
+              type="checkbox"
+              id="confirm_workspace_mode"
+              name="confirm_workspace_mode"
+              value="1"
+              <%= @confirm_workspace_mode ? "checked" : "" %>
+              <%= show_consent ? "required" : "" %>
+            >
+            <span id="workspace-consent-label"><%= h(current_ws == "worktree_autonomous" ? t("ui.jobs.consent_label_autonomous") : t("ui.jobs.consent_label_write")) %></span>
+          </label>
+        </div>
       </div>
 
       <div class="form-row form-row-3">

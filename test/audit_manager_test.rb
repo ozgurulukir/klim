@@ -3129,6 +3129,48 @@ class AuditManagerTest < Minitest::Test
     assert_equal 12, extracted.dig(:data, "data", "pr_number")
   end
 
+  def test_ui_workspace_mode_escalation_requires_explicit_consent
+    base_params = {
+      "id" => "consent-job",
+      "name" => "Consent Job",
+      "enabled" => "1",
+      "repo_dir" => @repo_dir,
+      "source_type" => "prompt",
+      "agent_type" => "claude",
+      "audit_prompt" => "Fix issue and open PR",
+      "timeout_sec" => "120",
+      "cron_expr" => "0 2 * * *"
+    }
+
+    # Creating a worktree_autonomous job without consent returns 422
+    post "/jobs", base_params.merge("workspace_mode" => "worktree_autonomous")
+    assert_equal 422, last_response.status
+    assert_includes last_response.body, "confirm the workspace safety acknowledgment"
+
+    # Creating with confirm_workspace_mode=1 succeeds
+    post "/jobs", base_params.merge("workspace_mode" => "worktree_autonomous", "confirm_workspace_mode" => "1")
+    assert_equal 302, last_response.status
+
+    # Editing an existing worktree_autonomous job without changing mode renders pre-checked and succeeds without re-escalating
+    get "/jobs/consent-job/edit"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, 'data-initial-mode="worktree_autonomous"'
+
+    post "/jobs/consent-job", base_params.merge("name" => "Consent Job Updated", "workspace_mode" => "worktree_autonomous")
+    assert_equal 302, last_response.status
+
+    # Downgrading to read_only requires no consent, then escalating back to worktree_write requires consent
+    post "/jobs/consent-job", base_params.merge("workspace_mode" => "read_only")
+    assert_equal 302, last_response.status
+
+    post "/jobs/consent-job", base_params.merge("workspace_mode" => "worktree_write")
+    assert_equal 422, last_response.status
+    assert_includes last_response.body, "confirm the workspace safety acknowledgment"
+
+    post "/jobs/consent-job", base_params.merge("workspace_mode" => "worktree_write", "confirm_workspace_mode" => "1")
+    assert_equal 302, last_response.status
+  end
+
   private
 
   def run_cli(argv)

@@ -6,10 +6,24 @@ module AuditManager
   module Web
     module Routes
       module Jobs
+        WORKSPACE_MODE_RANK = {
+          "read_only" => 0,
+          "worktree_write" => 1,
+          "worktree_autonomous" => 2
+        }.freeze
+
+        def self.requires_workspace_consent?(requested_mode, previous_mode:)
+          requested_rank = WORKSPACE_MODE_RANK.fetch(requested_mode.to_s.strip, 0)
+          previous_rank = WORKSPACE_MODE_RANK.fetch(previous_mode.to_s.strip, 0)
+          requested_rank > 0 && requested_rank > previous_rank
+        end
+
         def self.registered(app)
           app.get "/jobs/new" do
             @page_title = t("ui.jobs.new_title")
             @creating = true
+            @initial_workspace_mode = "read_only"
+            @confirm_workspace_mode = false
             @prefill_intent = params["intent"].to_s.strip
             load_job_form_helpers
 
@@ -58,11 +72,17 @@ module AuditManager
 
           app.post "/jobs" do
             begin
+              if Jobs.requires_workspace_consent?(params["workspace_mode"], previous_mode: "read_only") && params["confirm_workspace_mode"] != "1"
+                raise AuditManager::ValidationError, t("ui.jobs.error_workspace_consent")
+              end
+
               job = job_store.save(params, inline_script: params["inline_script"], creating: true)
               redirect "/?notice=#{URI.encode_www_form_component(t("ui.jobs.notice_created", name: job["name"]))}"
             rescue AuditManager::ValidationError => e
               @page_title = t("ui.jobs.new_title")
               @creating = true
+              @initial_workspace_mode = "read_only"
+              @confirm_workspace_mode = params["confirm_workspace_mode"] == "1"
               load_job_form_helpers
               @job = params
               @inline_script = params["inline_script"].to_s
@@ -90,6 +110,8 @@ module AuditManager
 
             @page_title = t("ui.jobs.edit_title", name: @job["name"])
             @creating = false
+            @initial_workspace_mode = @job["workspace_mode"].to_s.empty? ? "read_only" : @job["workspace_mode"].to_s
+            @confirm_workspace_mode = @initial_workspace_mode != "read_only"
             load_job_form_helpers
             @inline_script =
               if @job["source_type"] == "inline"
@@ -105,13 +127,20 @@ module AuditManager
             existing = job_store.find(params["id"])
             halt 404, t("ui.errors.job_not_found") unless existing
 
+            previous_mode = existing["workspace_mode"].to_s.empty? ? "read_only" : existing["workspace_mode"].to_s
             begin
+              if Jobs.requires_workspace_consent?(params["workspace_mode"], previous_mode: previous_mode) && params["confirm_workspace_mode"] != "1"
+                raise AuditManager::ValidationError, t("ui.jobs.error_workspace_consent")
+              end
+
               merged = params.merge("id" => existing["id"])
               job = job_store.save(merged, inline_script: params["inline_script"], creating: false)
               redirect "/?notice=#{URI.encode_www_form_component(t("ui.jobs.notice_updated", name: job["name"]))}"
             rescue AuditManager::ValidationError => e
               @page_title = t("ui.jobs.edit_title", name: existing["name"])
               @creating = false
+              @initial_workspace_mode = previous_mode
+              @confirm_workspace_mode = params["confirm_workspace_mode"] == "1"
               load_job_form_helpers
               @job = params.merge("id" => existing["id"])
               @inline_script = params["inline_script"].to_s

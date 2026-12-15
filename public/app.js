@@ -505,7 +505,7 @@
       var model = document.getElementById("agent_model").value.trim();
       var args = document.getElementById("agent_args").value.trim();
       var wsEl = document.getElementById("workspace_mode");
-      var writeMode = wsEl && wsEl.value === "worktree_write";
+      var writeMode = wsEl && (wsEl.value === "worktree_write" || wsEl.value === "worktree_autonomous");
       var previewEl = document.getElementById("agent-cmd-preview");
       if (!previewEl) return;
 
@@ -730,8 +730,51 @@
       var el = document.getElementById(id);
       if (el) el.addEventListener("input", updateCommandPreview);
     });
+    var WORKSPACE_RANK = { read_only: 0, worktree_write: 1, worktree_autonomous: 2 };
+
+    function syncWorkspaceConsent(userChanged) {
+      var wsEl = document.getElementById("workspace_mode");
+      var box = document.getElementById("workspace-consent-box");
+      var textEl = document.getElementById("workspace-consent-text");
+      var labelEl = document.getElementById("workspace-consent-label");
+      var checkEl = document.getElementById("confirm_workspace_mode");
+      if (!wsEl || !box || !textEl || !labelEl || !checkEl) return;
+
+      var mode = wsEl.value || "read_only";
+      var initialMode = box.getAttribute("data-initial-mode") || "read_only";
+      var rank = WORKSPACE_RANK[mode] || 0;
+      var initRank = WORKSPACE_RANK[initialMode] || 0;
+
+      if (rank === 0) {
+        box.hidden = true;
+        checkEl.required = false;
+        checkEl.checked = false;
+        return;
+      }
+
+      var isAutonomous = mode === "worktree_autonomous";
+      box.hidden = false;
+      box.classList.toggle("workspace-consent-autonomous", isAutonomous);
+      box.classList.toggle("workspace-consent-write", !isAutonomous);
+      textEl.textContent = box.getAttribute(isAutonomous ? "data-msg-autonomous" : "data-msg-write") || "";
+      labelEl.textContent = box.getAttribute(isAutonomous ? "data-label-autonomous" : "data-label-write") || "";
+
+      if (rank > initRank) {
+        checkEl.required = true;
+        if (userChanged) checkEl.checked = false;
+      } else {
+        checkEl.required = false;
+        checkEl.checked = true;
+      }
+    }
+
     var wsModeSel = document.getElementById("workspace_mode");
-    if (wsModeSel) wsModeSel.addEventListener("change", updateCommandPreview);
+    if (wsModeSel) {
+      wsModeSel.addEventListener("change", function () {
+        updateCommandPreview();
+        syncWorkspaceConsent(true);
+      });
+    }
 
     var inspectBtn = document.getElementById("inspect-repo-btn");
     if (inspectBtn) inspectBtn.addEventListener("click", inspectRepo);
@@ -795,10 +838,12 @@
       var enabledEl = document.querySelector('input[name="enabled"]');
       if (enabledEl && typeof d.enabled === "boolean") enabledEl.checked = d.enabled;
       updateCommandPreview();
+      syncWorkspaceConsent(true);
       syncPromptPresetState();
     });
 
     onAgentTypeChange(false);
+    syncWorkspaceConsent(false);
     syncPromptPresetState();
     toggleSourceType();
   }

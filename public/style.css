@@ -1488,6 +1488,43 @@ textarea.prose-input {
   color: var(--warn);
 }
 
+.workspace-consent {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  display: grid;
+  gap: 8px;
+}
+
+.workspace-consent-write {
+  border-color: rgba(15, 118, 110, 0.28);
+  background: var(--accent-soft);
+}
+
+.workspace-consent-autonomous {
+  border-color: rgba(180, 83, 9, 0.35);
+  background: var(--warn-bg);
+}
+
+.workspace-consent-text {
+  margin: 0;
+  font-size: 0.85rem;
+  line-height: 1.45;
+  color: var(--ink);
+}
+
+.workspace-consent-autonomous .workspace-consent-text {
+  color: var(--warn);
+}
+
+.workspace-consent-check {
+  margin: 0;
+  font-size: 0.86rem;
+  font-weight: 500;
+}
+
 .log-entry-dur {
   font-family: var(--font-mono);
   font-size: 0.78rem;

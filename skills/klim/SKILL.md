@@ -5,7 +5,7 @@ license: MIT
 compatibility: Requires Ruby >= 3.1 and the `klim` gem (`gem install klim`).
 metadata:
   author: ozgurulukir
-  version: "0.3.0"
+  version: "0.6.0"
   homepage: https://github.com/ozgurulukir/klim
 ---
 
@@ -104,10 +104,12 @@ klim chains list --json
 klim chains runs audit-second-opinion --limit 5 --json
 ```
 
-How `klim-handoff` works:
+How `klim-handoff` and worktree chains work:
+- Create resources in order: `klim prompts create` -> `klim jobs create` -> `klim chains create` (use `--disabled` for manual-trigger or test chains so they do not run on cron unexpectedly).
 - Klim appends a compact output contract to chained steps asking the agent to finish its Markdown report with a fenced ```` ```json klim-handoff ```` block (`continue`, `severity`, `summary`, `next_focus`, `data`).
 - Klim parses the block and writes `<data_dir>/chains/<chain_id>/runs/<run_id>/step-NN-<job_id>/{input.json, handoff.json}` plus `manifest.json` and `latest.json` (never touching target repos).
 - Returning `"continue": false` cleanly stops remaining steps (`skipped_by_handoff`), saving tokens.
+- **Worktree branch flow:** On the same repo, `worktree_write` bases new branches on the latest chain branch (local-only, never pushes). `worktree_autonomous` (use ONLY when the user explicitly requests push/PR/merge automation) **reuses the exact same `klim/...` branch** across consecutive steps so follow-up fixes update the same PR; intermediate `read_only` steps receive `KLIM_PREV_WORKTREE_BRANCH`. When using `agy` for autonomous shell commands (`git push`, `gh pr`), pass `--args "--mode auto"`.
 
 ### Manage jobs and reusable prompts
 
