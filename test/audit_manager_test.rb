@@ -764,6 +764,48 @@ class AuditManagerTest < Minitest::Test
     assert_includes block, "*/30 * * * * "
   end
 
+  def test_scheduler_macos_preview_skips_path_traversal_ids
+    # Stored ids are hand-editable jobs.json/chains.json data; the macOS
+    # preview/install path builder must re-apply the save-time id allowlist
+    # so an id like "x/../../evil" cannot escape the LaunchAgents dir.
+    # Invalid items are skipped and reported; valid items still render.
+    jobs = [
+      { "id" => "x/../../evil", "name" => "Evil", "enabled" => true, "cron_expr" => "0 2 * * *", "source_type" => "prompt", "agent_type" => "agy" },
+      { "id" => "good1", "name" => "Good", "enabled" => true, "cron_expr" => "0 2 * * *", "source_type" => "prompt", "agent_type" => "agy" }
+    ]
+    File.write(File.join(@data_dir, "jobs.json"), JSON.generate(jobs))
+    chains = [
+      { "id" => "y/../../evilchain", "name" => "EvilChain", "enabled" => true, "cron_expr" => "0 2 * * *", "steps" => ["good1"] },
+      { "id" => "goodchain", "name" => "GoodChain", "enabled" => true, "cron_expr" => "0 2 * * *", "steps" => ["good1"] }
+    ]
+    File.write(File.join(@data_dir, "chains.json"), JSON.generate(chains))
+
+    scheduler = AuditManager::Scheduler.new(@config, os: :macos)
+    preview = scheduler.preview
+
+    refute preview[:ok]
+    assert_equal 1, preview[:exit_code]
+    refute_includes preview[:stdout], "../../evil"
+    refute_includes preview[:stdout], "io.klim.x"
+    assert_includes preview[:stdout], "io.klim.good1.plist"
+    assert_includes preview[:stdout], "io.klim.chain.goodchain.plist"
+    assert_includes preview[:stderr], "x/../../evil"
+    assert_includes preview[:stderr], "y/../../evilchain"
+
+    launch_agents_dir = File.expand_path(scheduler.send(:launch_agents_dir))
+    preview[:stdout].each_line do |line|
+      next unless line.start_with?("# ")
+
+      path = File.expand_path(line.sub(/\A# /, "").strip)
+      assert path.start_with?("#{launch_agents_dir}#{File::SEPARATOR}"), "plist path escaped LaunchAgents: #{path}"
+    end
+
+    # install_macos! shares this helper, so the write sink is covered too.
+    assert_nil scheduler.send(:launchd_plist_path, { "id" => "x/../../evil" }, :job)
+    assert_nil scheduler.send(:launchd_plist_path, { "id" => "y/../../evilchain" }, :chain)
+    refute_nil scheduler.send(:launchd_plist_path, { "id" => "good1" }, :job)
+  end
+
   def test_doctor_command_and_bootstrap_prompt_defaults
     @config.bootstrap!
     sample = AuditManager::JobStore.new(@config).find("sample-local-audit")

@@ -268,14 +268,43 @@ module AuditManager
       File.join(Platform.resolve_home, "Library", "LaunchAgents")
     end
 
+    # Stored ids are hand-editable jobs.json/chains.json data, so they must
+    # never reach the LaunchAgent plist path raw: an id such as
+    # "x/../../evil" would escape launch_agents_dir on install. Re-apply
+    # the save-time id allowlist at this sink (mirroring validated_cron_expr
+    # for the Linux block); invalid items are skipped and reported instead
+    # of aborting the valid ones.
+    def launchd_plist_path(item, kind)
+      id = item["id"]
+      regex = kind == :chain ? ChainStore::CHAIN_ID_REGEX : JobStore::JOB_ID_REGEX
+      return nil unless id.is_a?(String) && id.match?(regex)
+
+      suffix = kind == :chain ? "chain.#{id}" : id
+      File.join(launch_agents_dir, "#{LAUNCHD_PREFIX}.#{suffix}.plist")
+    end
+
+    def invalid_launchd_id_message(item, kind)
+      LogSanitizer.sanitize_message(
+        "Skipped #{kind} with invalid id '#{item["id"]}': " \
+        "id must start with a letter or digit and contain only letters, digits, '-' or '_'."
+      )
+    end
+
     def preview_macos
-      chunks = scheduled_items.map do |item, kind|
-        suffix = kind == :chain ? "chain.#{item["id"]}" : item["id"]
-        path = File.join(launch_agents_dir, "#{LAUNCHD_PREFIX}.#{suffix}.plist")
-        "# #{path}\n#{build_launchd_plist(item, kind)}"
+      chunks = []
+      skipped = []
+      scheduled_items.each do |item, kind|
+        path = launchd_plist_path(item, kind)
+        if path.nil?
+          skipped << invalid_launchd_id_message(item, kind)
+          next
+        end
+
+        chunks << "# #{path}\n#{build_launchd_plist(item, kind)}"
       end
       out = chunks.empty? ? "# No enabled jobs or chains.\n" : chunks.join("\n")
-      { ok: true, exit_code: 0, stdout: out, stderr: "", backend: :launchd, platform: :macos }
+      ok = skipped.empty?
+      { ok: ok, exit_code: ok ? 0 : 1, stdout: out, stderr: skipped.join("\n"), backend: :launchd, platform: :macos }
     end
 
     def install_macos!
@@ -285,8 +314,11 @@ module AuditManager
       errors = []
 
       scheduled_items.each do |item, kind|
-        suffix = kind == :chain ? "chain.#{item["id"]}" : item["id"]
-        path = File.join(launch_agents_dir, "#{LAUNCHD_PREFIX}.#{suffix}.plist")
+        path = launchd_plist_path(item, kind)
+        if path.nil?
+          errors << invalid_launchd_id_message(item, kind)
+          next
+        end
         File.write(path, build_launchd_plist(item, kind))
         Open3.capture3("launchctl", "unload", path)
         _o, err, st = Open3.capture3("launchctl", "load", "-w", path)
