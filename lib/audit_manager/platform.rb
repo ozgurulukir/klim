@@ -54,6 +54,31 @@ module AuditManager
       end
     end
 
+    # Resolves the Web UI bind host. Empty or whitespace-only values are
+    # treated as unset: "" is truthy in Ruby, but TCPServer/Puma treat an
+    # empty bind as 0.0.0.0, which would silently expose the UI on the LAN
+    # and disable loopback host authorization. An explicit non-blank
+    # override (e.g. a CLI --host argument) wins over the environment.
+    def ui_host(env: ENV, override: nil)
+      candidate = override.to_s.strip
+      return candidate unless candidate.empty?
+
+      host = env["KLIM_UI_HOST"].to_s.strip
+      host = env["AUDIT_UI_HOST"].to_s.strip if host.empty?
+      host.empty? ? "127.0.0.1" : host
+    end
+
+    # Resolves the Web UI listen port with the same blank-as-unset rule;
+    # Integer("") would otherwise crash boot with ArgumentError.
+    def ui_port(env: ENV, override: nil)
+      candidate = override.to_s.strip
+      return candidate unless candidate.empty?
+
+      port = env["KLIM_UI_PORT"].to_s.strip
+      port = env["AUDIT_UI_PORT"].to_s.strip if port.empty?
+      port.empty? ? "4567" : port
+    end
+
     def resolve_home(env = ENV)
       env["HOME"] || env["USERPROFILE"] || Dir.home
     rescue ArgumentError

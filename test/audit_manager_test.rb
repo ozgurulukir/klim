@@ -1849,6 +1849,63 @@ class AuditManagerTest < Minitest::Test
     end
   end
 
+  def test_platform_ui_host_resolution
+    platform = AuditManager::Platform
+
+    # Unset, empty, and whitespace-only values fall back to loopback.
+    assert_equal "127.0.0.1", platform.ui_host(env: {})
+    assert_equal "127.0.0.1", platform.ui_host(env: { "KLIM_UI_HOST" => "" })
+    assert_equal "127.0.0.1", platform.ui_host(env: { "KLIM_UI_HOST" => "   " })
+    assert_equal "127.0.0.1", platform.ui_host(env: { "KLIM_UI_HOST" => "", "AUDIT_UI_HOST" => "  " })
+
+    # A blank primary value falls through to the legacy alias.
+    assert_equal "192.168.1.5",
+                 platform.ui_host(env: { "KLIM_UI_HOST" => "", "AUDIT_UI_HOST" => "192.168.1.5" })
+    assert_equal "192.168.1.5",
+                 platform.ui_host(env: { "KLIM_UI_HOST" => "   ", "AUDIT_UI_HOST" => "192.168.1.5" })
+
+    # The primary variable wins when both are set; intentional
+    # non-loopback binds are preserved verbatim (after stripping).
+    assert_equal "192.168.1.5",
+                 platform.ui_host(env: { "KLIM_UI_HOST" => "192.168.1.5", "AUDIT_UI_HOST" => "10.0.0.1" })
+    assert_equal "0.0.0.0", platform.ui_host(env: { "KLIM_UI_HOST" => "0.0.0.0" })
+    assert_equal "127.0.0.1", platform.ui_host(env: { "KLIM_UI_HOST" => " 127.0.0.1 " })
+
+    # Explicit overrides (CLI --host) win when non-blank; blank overrides
+    # fall back to the env-resolved value instead of propagating "".
+    assert_equal "0.0.0.0", platform.ui_host(env: { "KLIM_UI_HOST" => "127.0.0.1" }, override: " 0.0.0.0 ")
+    assert_equal "192.168.1.5",
+                 platform.ui_host(env: { "KLIM_UI_HOST" => "192.168.1.5" }, override: "")
+    assert_equal "127.0.0.1", platform.ui_host(env: {}, override: "   ")
+  end
+
+  def test_platform_ui_port_resolution
+    platform = AuditManager::Platform
+
+    # Unset, empty, and whitespace-only values fall back to the default.
+    assert_equal "4567", platform.ui_port(env: {})
+    assert_equal "4567", platform.ui_port(env: { "KLIM_UI_PORT" => "" })
+    assert_equal "4567", platform.ui_port(env: { "KLIM_UI_PORT" => "   " })
+    assert_equal "4567", platform.ui_port(env: { "KLIM_UI_PORT" => "", "AUDIT_UI_PORT" => "  " })
+
+    # A blank primary value falls through to the legacy alias.
+    assert_equal "4568",
+                 platform.ui_port(env: { "KLIM_UI_PORT" => "", "AUDIT_UI_PORT" => "4568" })
+    assert_equal "4568",
+                 platform.ui_port(env: { "KLIM_UI_PORT" => "  ", "AUDIT_UI_PORT" => "4568" })
+
+    # The primary variable wins when both are set; padded values strip.
+    assert_equal "5000",
+                 platform.ui_port(env: { "KLIM_UI_PORT" => "5000", "AUDIT_UI_PORT" => "4568" })
+    assert_equal "4567", platform.ui_port(env: { "KLIM_UI_PORT" => " 4567 " })
+
+    # Explicit overrides (CLI --port) win when non-blank; blank overrides
+    # fall back to the env-resolved value instead of propagating "".
+    assert_equal "5000", platform.ui_port(env: { "KLIM_UI_PORT" => "4567" }, override: " 5000 ")
+    assert_equal "5000", platform.ui_port(env: { "KLIM_UI_PORT" => "5000" }, override: "")
+    assert_equal "4567", platform.ui_port(env: {}, override: "   ")
+  end
+
   def test_ui_error_handler_returns_generic_500
     # Sinatra routes cannot be removed, so define the probe routes once.
     unless AuditManager::DashboardApp.instance_variable_get(:@__error_probe_defined)

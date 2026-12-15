@@ -17,8 +17,8 @@ module AuditManager
     set :root, File.expand_path("../../..", __dir__)
     set :views, File.join(settings.root, "views")
     set :public_folder, File.join(settings.root, "public")
-    set :bind, ENV["KLIM_UI_HOST"] || ENV.fetch("AUDIT_UI_HOST", "127.0.0.1")
-    set :port, Integer(ENV["KLIM_UI_PORT"] || ENV.fetch("AUDIT_UI_PORT", "4567"))
+    set :bind, Platform.ui_host
+    set :port, Integer(Platform.ui_port)
     set :server, :puma
     set :protection, except: :json_csrf
     set :show_exceptions, false
