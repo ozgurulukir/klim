@@ -1,0 +1,207 @@
+# frozen_string_literal: true
+
+module AuditManager
+  module Web
+    module Routes
+      module Dashboard
+        def self.registered(app)
+          app.get "/lang/:locale" do
+            loc = AuditManager::I18n.normalize_locale(params["locale"]) || AuditManager::I18n::DEFAULT_LOCALE
+            response.set_cookie("klim_lang", value: loc, path: "/", same_site: :lax)
+            ref = request.referer.to_s
+            target =
+              if !ref.empty?
+                uri = URI.parse(ref)
+                safe_path = uri.path.to_s
+                if safe_path.start_with?("/") && !safe_path.start_with?("//")
+                  uri.query ? "#{safe_path}?#{uri.query}" : safe_path
+                else
+                  "/"
+                end
+              else
+                "/"
+              end
+            redirect target
+          rescue URI::InvalidURIError
+            redirect "/"
+          end
+
+          app.get "/" do
+            @page_title = t("ui.dashboard.title")
+            @jobs = job_store.all
+            @running_ids = running_job_ids(@jobs)
+            all_runs = history_store.all
+            @summary = history_store.summary(all_runs)
+
+            @filter_job_id = params["job_id"].to_s.strip
+            @filter_status = params["status"].to_s.strip
+
+            filtered = all_runs
+            filtered = filtered.select { |r| r["job_id"] == @filter_job_id } unless @filter_job_id.empty?
+            filtered = filtered.select { |r| r["status"] == @filter_status } unless @filter_status.empty?
+
+            @per_page = [25, 50, 100].include?(params["per_page"].to_i) ? params["per_page"].to_i : 25
+            @total_filtered_runs = filtered.size
+            @total_pages = [(@total_filtered_runs.to_f / @per_page).ceil, 1].max
+            @page = [[params["page"].to_i, 1].max, @total_pages].min
+            offset = (@page - 1) * @per_page
+            @runs = filtered.slice(offset, @per_page) || []
+
+            @notice = params["notice"]
+            @error = params["error"]
+            erb :dashboard
+          end
+
+          app.get "/health" do
+            content_type :json
+            JSON.generate({ status: "ok", jobs_count: job_store.all.size })
+          end
+
+          app.get "/api/status" do
+            content_type :json
+            jobs = job_store.all
+            runs = history_store.all
+            JSON.generate(
+              {
+                running_job_ids: running_job_ids(jobs),
+                total_runs: runs.size,
+                last_run_at: runs.first&.dig("timestamp")
+              }
+            )
+          end
+
+          app.get "/reports" do
+            if params["file"].to_s.strip.empty?
+              @page_title = t("ui.reports.title")
+              @jobs = job_store.all
+              all_reports = inspector.list_reports(allowed_report_roots, jobs: @jobs, runs: history_store.all)
+
+              @reports_total = all_reports.size
+              @reports_total_bytes = all_reports.sum { |r| r["size"].to_i }
+              @reports_with_errors = all_reports.count { |r| !r["err_log"].nil? }
+              @latest_report_mtime = all_reports.first&.dig("mtime")
+
+              @filter_job_id = params["job_id"].to_s.strip
+              @filter_query = params["q"].to_s.strip
+
+              filtered = all_reports
+              filtered = filtered.select { |r| r["job_id"] == @filter_job_id } unless @filter_job_id.empty?
+              unless @filter_query.empty?
+                needle = @filter_query.downcase
+                filtered = filtered.select do |r|
+                  r["filename"].to_s.downcase.include?(needle) ||
+                    r["job_id"].to_s.downcase.include?(needle) ||
+                    r["job_name"].to_s.downcase.include?(needle)
+                end
+              end
+
+              @reports = filtered
+              @notice = params["notice"]
+              @error = params["error"]
+              return erb :reports
+            end
+
+            safe_path = resolve_safe_report_path(params["file"])
+            halt 403, t("ui.errors.report_forbidden") unless safe_path
+
+            content = File.read(safe_path)
+            if params["download"] == "1"
+              safe_filename = File.basename(safe_path).gsub(/[^A-Za-z0-9._-]/, "_")
+              content_type "text/markdown; charset=utf-8"
+              headers "Content-Disposition" => "attachment; filename=\"#{safe_filename}\""
+              return content
+            end
+
+            if params["view"] == "raw" || safe_path.end_with?(".err.log")
+              content_type "text/plain; charset=utf-8"
+              return content
+            end
+
+            @report_path = safe_path
+            @report_name = File.basename(safe_path)
+            @page_title = @report_name
+            @report_size = File.size(safe_path)
+            @report_mtime = File.mtime(safe_path).iso8601
+            @raw_url = report_url(safe_path, raw: true)
+            @download_url = report_url(safe_path, download: true)
+            err_candidate = inspector.err_log_for_report(safe_path)
+            @err_url = err_candidate ? report_url(err_candidate, raw: true) : nil
+            @rendered_html = MarkdownRenderer.render(content)
+            erb :report
+          end
+
+          app.post "/reports/delete" do
+            safe_path = resolve_safe_report_path(params["file"])
+            halt 403, t("ui.errors.report_forbidden") unless safe_path
+
+            name = File.basename(safe_path)
+            if inspector.delete_report!(safe_path)
+              redirect "/reports?notice=#{URI.encode_www_form_component(t("ui.reports.notice_deleted", name: name))}"
+            else
+              redirect "/reports?error=#{URI.encode_www_form_component(t("ui.errors.report_delete_failed"))}"
+            end
+          end
+
+          app.get "/system" do
+            @page_title = t("ui.system.title")
+            @doctor = inspector.doctor_report(scheduler: cron_manager)
+            @agents = @doctor["agents"]
+            erb :system
+          end
+
+          app.get "/cron" do
+            @page_title = t("ui.cron.title", backend: cron_manager.backend)
+            @preview = cron_manager.preview
+            @current = cron_manager.status
+            @cron_installed = @current[:ok] && (
+              @current[:content].include?("BEGIN KLIM MANAGED BLOCK") ||
+              @current[:content].include?("BEGIN AGY-AUDIT-MANAGER") ||
+              @current[:content].include?("io.klim.") ||
+              @current[:content].include?("\\Klim\\")
+            )
+            @notice = params["notice"]
+            @error = params["error"]
+            erb :cron
+          end
+
+          app.post "/cron/install" do
+            res = cron_manager.install!
+            if res[:ok]
+              redirect "/cron?notice=#{URI.encode_www_form_component(t("ui.cron.notice_installed", backend: cron_manager.backend))}"
+            else
+              msg = res[:stderr].to_s.strip
+              msg = t("ui.cron.error_install", code: res[:exit_code]) if msg.empty?
+              redirect "/cron?error=#{URI.encode_www_form_component(msg)}"
+            end
+          end
+
+          app.post "/cron/remove" do
+            res = cron_manager.remove!
+            if res[:ok]
+              redirect "/cron?notice=#{URI.encode_www_form_component(t("ui.cron.notice_removed"))}"
+            else
+              msg = res[:stderr].to_s.strip
+              msg = t("ui.cron.error_remove", code: res[:exit_code]) if msg.empty?
+              redirect "/cron?error=#{URI.encode_www_form_component(msg)}"
+            end
+          end
+
+          app.get "/logs" do
+            @page_title = t("ui.logs.title")
+            @ui_log = inspector.read_log("ui-spawn")
+            @cron_log = inspector.read_log("cron")
+            @notice = params["notice"]
+            @error = params["error"]
+            erb :logs
+          end
+
+          app.post "/logs/:key/clear" do
+            halt 404, t("ui.errors.log_not_found") unless inspector.clear_log!(params["key"])
+
+            redirect "/logs?notice=#{URI.encode_www_form_component(t("ui.logs.notice_cleared", key: params["key"]))}"
+          end
+        end
+      end
+    end
+  end
+end

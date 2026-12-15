@@ -1,0 +1,294 @@
+# frozen_string_literal: true
+
+require "json"
+require "pathname"
+require "rbconfig"
+require "uri"
+
+module AuditManager
+  module Web
+    module Helpers
+      SAFE_HTTP_METHODS = %w[GET HEAD OPTIONS].freeze
+      LOOPBACK_HOSTS = %w[127.0.0.1 localhost ::1 [::1]].freeze
+
+      def h(text)
+        Rack::Utils.escape_html(text.to_s)
+      end
+
+      def js_str(text)
+        Rack::Utils.escape_html(JSON.generate(text.to_s))
+      end
+
+      def current_locale
+        AuditManager::I18n.locale
+      end
+
+      def t(key, **vars)
+        AuditManager::I18n.t(key, locale: current_locale, **vars)
+      end
+
+      def config
+        @config ||= AuditManager::Config.new
+      end
+
+      def job_store
+        @job_store ||= AuditManager::JobStore.new(config)
+      end
+
+      def prompt_store
+        @prompt_store ||= AuditManager::PromptStore.new(config)
+      end
+
+      def script_store
+        @script_store ||= AuditManager::ScriptStore.new(config)
+      end
+
+      def chain_store
+        @chain_store ||= AuditManager::ChainStore.new(config)
+      end
+
+      def chain_drafter
+        @chain_drafter ||= AuditManager::ChainDrafter.new(config: config)
+      end
+
+      def resource_drafter
+        @resource_drafter ||= AuditManager::ResourceDrafter.new(config: config)
+      end
+
+      def history_store
+        @history_store ||= AuditManager::HistoryStore.new(config)
+      end
+
+      def cron_manager
+        @cron_manager ||= AuditManager::Scheduler.new(config)
+      end
+
+      def inspector
+        @inspector ||= AuditManager::SystemInspector.new(config)
+      end
+
+      def parse_json_or_params
+        if request.content_type.to_s.include?("application/json")
+          JSON.parse(request.body.read.to_s)
+        else
+          params
+        end
+      end
+
+      def handle_draft_request
+        content_type :json
+        payload = parse_json_or_params
+        result = yield(payload)
+        status(result["ok"] ? 200 : 422)
+        JSON.generate(result)
+      rescue JSON::ParserError
+        status 400
+        JSON.generate({ "ok" => false, "error" => "Invalid JSON request body." })
+      rescue AuditManager::ValidationError => e
+        status 422
+        JSON.generate({ "ok" => false, "error" => e.message })
+      end
+
+      def status_badge_class(status)
+        case status.to_s
+        when "ok" then "badge-ok"
+        when "error", "invalid_output" then "badge-error"
+        when "timeout" then "badge-timeout"
+        when "skipped_locked", "skipped_by_handoff", "skipped" then "badge-locked"
+        else "badge-neutral"
+        end
+      end
+
+      def status_label(status)
+        key = "status.#{status}"
+        translated = t(key)
+        translated == key ? status.to_s : translated
+      end
+
+      def source_type_label(source_type)
+        key = "source_type.#{source_type}"
+        translated = t(key)
+        translated == key ? source_type.to_s : translated
+      end
+
+      def nav_active?(prefix)
+        path = request.path_info
+        return path == "/" if prefix == "/"
+
+        path == prefix || path.start_with?("#{prefix}/")
+      end
+
+      def page_title
+        base = "Klim · #{t("brand.subtitle")}"
+        @page_title ? "#{@page_title} · #{base}" : base
+      end
+
+      def running_job_ids(jobs = job_store.all)
+        jobs.each_with_object([]) do |job, list|
+          list << job["id"] if inspector.job_running?(job["id"])
+        end
+      end
+
+      def allowed_report_roots
+        roots = [config.reports_dir] + job_store.all.map { |j| j["report_dir"].to_s }
+        roots.uniq.filter_map do |dir|
+          next if dir.empty? || !Dir.exist?(dir)
+
+          File.realpath(dir)
+        rescue SystemCallError
+          nil
+        end
+      end
+
+      def resolve_safe_report_path(requested_path)
+        return nil if requested_path.to_s.strip.empty?
+
+        candidate =
+          if Pathname.new(requested_path).absolute?
+            requested_path
+          else
+            File.join(config.reports_dir, requested_path)
+          end
+
+        return nil unless File.file?(candidate)
+
+        real = File.realpath(candidate)
+        return nil unless real.end_with?(".md", ".err.log")
+
+        permitted = allowed_report_roots.any? do |root|
+          real.start_with?("#{root}#{File::SEPARATOR}")
+        end
+        permitted ? real : nil
+      rescue SystemCallError, ArgumentError
+        nil
+      end
+
+      def report_url(report_file, raw: false, download: false)
+        return nil unless report_file
+
+        query = "file=#{URI.encode_www_form_component(report_file)}"
+        query += "&view=raw" if raw
+        query += "&download=1" if download
+        "/reports?#{query}"
+      end
+
+      def format_bytes(bytes)
+        n = bytes.to_i
+        if n < 1024
+          "#{n} B"
+        elsif n < 1024 * 1024
+          format("%.1f KB", n / 1024.0)
+        else
+          format("%.1f MB", n / (1024.0 * 1024.0))
+        end
+      end
+
+      def dashboard_page_url(page_num)
+        q = []
+        q << "job_id=#{URI.encode_www_form_component(@filter_job_id)}" unless @filter_job_id.to_s.empty?
+        q << "status=#{URI.encode_www_form_component(@filter_status)}" unless @filter_status.to_s.empty?
+        q << "per_page=#{@per_page}" unless @per_page == 25
+        q << "page=#{page_num}" if page_num > 1
+        q.empty? ? "/" : "/?#{q.join("&")}"
+      end
+
+      def load_job_form_helpers
+        @sample_file_script = File.join(settings.root, "examples", "sample_file_audit.sh")
+        @saved_scripts = script_store.all
+        @saved_prompts = prompt_store.all
+        @local_repos = GitInspector.discover_local_repos
+        @agents = AgentRegistry.all_with_status
+      end
+
+      def spawn_runner(*args, dry_run: false)
+        runner_path = File.join(settings.root, "bin", "runner.rb")
+        spawn_log = File.join(config.logs_dir, "ui-spawn.log")
+        config.ensure_directories!
+
+        env = { "KLIM_DATA_DIR" => config.data_dir, "AUDIT_DATA_DIR" => config.data_dir }
+        env["AUDIT_DRY_RUN"] = "1" if dry_run
+
+        pid = Process.spawn(
+          env,
+          RbConfig.ruby,
+          runner_path,
+          *args,
+          chdir: settings.root,
+          out: [spawn_log, "a"],
+          err: [spawn_log, "a"]
+        )
+        Process.detach(pid)
+        pid
+      end
+
+      def spawn_chain_runner(chain_id, dry_run: false)
+        cli_path = File.join(settings.root, "exe", "klim")
+        spawn_log = File.join(config.logs_dir, "ui-spawn.log")
+        config.ensure_directories!
+
+        env = { "KLIM_DATA_DIR" => config.data_dir, "AUDIT_DATA_DIR" => config.data_dir }
+        env["AUDIT_DRY_RUN"] = "1" if dry_run
+
+        pid = Process.spawn(
+          env,
+          RbConfig.ruby,
+          cli_path,
+          "chains",
+          "run",
+          chain_id.to_s,
+          chdir: settings.root,
+          out: [spawn_log, "a"],
+          err: [spawn_log, "a"]
+        )
+        Process.detach(pid)
+        pid
+      end
+
+      def verify_same_origin!
+        return if SAFE_HTTP_METHODS.include?(request.request_method)
+
+        fetch_site = request.env["HTTP_SEC_FETCH_SITE"].to_s.downcase
+        halt_csrf!("Cross-site request blocked.") if fetch_site == "cross-site"
+
+        origin = request.env["HTTP_ORIGIN"]
+        if origin
+          halt_csrf!("Cross-origin request blocked.") unless trusted_origin?(origin)
+          return
+        end
+
+        referer = request.env["HTTP_REFERER"]
+        return if referer.nil? || referer.empty?
+
+        halt_csrf!("Cross-origin referer blocked.") unless trusted_origin?(referer)
+      end
+
+      def trusted_origin?(raw_url)
+        cleaned = raw_url.to_s.strip
+        return false if cleaned.empty? || cleaned.downcase == "null"
+
+        uri = URI.parse(cleaned)
+        return false unless %w[http https].include?(uri.scheme)
+
+        req_host = request.host.to_s.downcase
+        uri_host = uri.host.to_s.downcase
+        same_host = (uri_host == req_host) || (loopback_host?(uri_host) && loopback_host?(req_host))
+        same_host && (uri.port == request.port)
+      rescue URI::InvalidURIError
+        false
+      end
+
+      def loopback_host?(host)
+        LOOPBACK_HOSTS.include?(host.to_s.downcase)
+      end
+
+      def halt_csrf!(message)
+        if request.path_info.start_with?("/api/") || request.content_type.to_s.include?("application/json")
+          content_type :json
+          halt 403, JSON.generate({ "ok" => false, "error" => message })
+        else
+          halt 403, message
+        end
+      end
+    end
+  end
+end
