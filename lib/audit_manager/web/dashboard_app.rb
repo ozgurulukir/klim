@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "json"
 require "sinatra/base"
 require_relative "../../audit_manager"
 require_relative "helpers"

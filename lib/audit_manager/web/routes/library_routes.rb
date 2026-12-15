@@ -1,5 +1,8 @@
 # frozen_string_literal: true
 
+require "json"
+require "uri"
+
 module AuditManager
   module Web
     module Routes
