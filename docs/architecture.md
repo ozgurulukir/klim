@@ -8,7 +8,7 @@ Klim is a single-user, local-first Ruby application split into a headless core (
 
 - **`Platform` (`lib/audit_manager/platform.rb`).** Detects OS (`:linux`, `:macos`, `:windows`) and resolves the user data directory (`KLIM_DATA_DIR`, then OS defaults).
 - **`I18n` (`lib/audit_manager/i18n.rb`, `locales/*.yml`).** Provides dependency-free localization with English (`en`) as canonical default and Turkish (`tr`) as secondary locale.
-- **`Config` (`lib/audit_manager/config.rb`).** Defines data paths and runs idempotent first-run bootstrap (`sample-local-audit` in `prompt` mode).
+- **`Config` (`lib/audit_manager/config.rb`).** Defines data paths and runs idempotent first-run directory and empty-store bootstrap (`jobs.json`).
 - **`JobStore`, `PromptStore`, and `ChainStore` (`lib/audit_manager/*_store.rb`).** Persist JSON data atomically (`tempfile` and `File.rename`) under store locks.
 - **`AgentRegistry` (`lib/audit_manager/agent_registry.rb`).** Builds CLI commands and resolves binaries via `PATH`/`PATHEXT` for `agy`, `claude`, `codex`, `opencode`, `gemini`, and `custom`.
 - **`Runner`, `WorktreeManager`, and `ChainRunner` (`lib/audit_manager/`).** Execute `prompt` jobs directly in Ruby and `inline`/`file` scripts via `Open3.popen3` argument arrays, enforce per-job/chain non-blocking `flock` and process-group timeouts, isolate `worktree_write` changes on `klim/<job>/<ts>` branches, and pass `klim-handoff` envelopes across chain steps.

@@ -216,7 +216,6 @@ module AuditManager
         opts["audit_prompt"] = prompt["content"]
       end
 
-      opts["audit_prompt"] ||= @config.default_audit_prompt
       job = @job_store.save(opts, inline_script: inline_script, creating: true)
 
       if json_mode

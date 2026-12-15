@@ -29,7 +29,7 @@ bundle exec exe/klim status
 bundle exec exe/klim ui
 ```
 
-Dashboard `http://127.0.0.1:4567` adresinde açılır (varsayılan dil İngilizce `en`; topbar'daki `EN / TR` seçicisi veya `KLIM_LANG=tr` ile Türkçe açılır). İlk çalıştırmada kullanıcı veri dizininde salt-okunur örnek iş (`sample-local-audit`, `source_type: "prompt"`) ve 4 yeniden kullanılabilir prompt otomatik oluşturulur.
+Dashboard `http://127.0.0.1:4567` adresinde açılır (varsayılan dil İngilizce `en`; topbar'daki `EN / TR` seçicisi veya `KLIM_LANG=tr` ile Türkçe açılır). İlk çalıştırmada kullanıcı veri dizininde boş kullanıcı seviyesi depolar (`jobs.json`, `prompts.json`, `chains.json`) oluşturulur; böylece yalnızca açıkça tanımladığınız promptlar ve işler çalışır.
 
 ## Temel özellikler
 

@@ -48,15 +48,26 @@ class AuditManagerTest < Minitest::Test
     FileUtils.rm_rf(@tmp_dir)
   end
 
-  def test_bootstrap_creates_default_prompt_job
+  def test_bootstrap_initializes_empty_stores_and_requires_explicit_prompt
     assert File.exist?(@config.jobs_file)
-    store = AuditManager::JobStore.new(@config)
-    jobs = store.all
-    assert_equal 1, jobs.size
-    assert_equal "sample-local-audit", jobs.first["id"]
-    assert_equal "prompt", jobs.first["source_type"]
-    assert_nil jobs.first["script_path"]
-    assert_equal Dir.pwd, jobs.first["repo_dir"]
+    job_store = AuditManager::JobStore.new(@config)
+    assert_empty job_store.all
+
+    prompt_store = AuditManager::PromptStore.new(@config)
+    assert File.exist?(@config.prompts_file)
+    assert_empty prompt_store.all
+
+    err = assert_raises(AuditManager::ValidationError) do
+      job_store.save({
+        "id" => "missing-prompt-job",
+        "name" => "Missing Prompt Job",
+        "repo_dir" => @repo_dir,
+        "source_type" => "prompt",
+        "audit_prompt" => "   ",
+        "timeout_sec" => 60
+      })
+    end
+    assert_includes err.message, "audit_prompt is empty"
   end
 
   def test_job_store_saves_inline_and_file_jobs_with_validation
@@ -79,6 +90,8 @@ class AuditManagerTest < Minitest::Test
     )
 
     assert_equal "inline", inline_job["source_type"]
+    assert_equal "agy", inline_job["agent_bin"]
+    refute inline_job.key?("agy_bin"), "saved jobs must not emit legacy agy_bin key"
     assert File.executable?(inline_job["script_path"])
     assert_includes store.read_inline_script("proj-inline"), "Inline OK"
 
@@ -256,6 +269,8 @@ class AuditManagerTest < Minitest::Test
   end
 
   def test_ui_toggle_run_all_filters_cron_preview_and_logs
+    create_sample_job("sample-local-audit")
+
     # Toggle sample-local-audit off -> run-all should redirect with error
     post "/jobs/sample-local-audit/toggle"
     assert_equal 302, last_response.status
@@ -470,11 +485,10 @@ class AuditManagerTest < Minitest::Test
   end
 
   def test_ui_prompt_library_crud_and_job_form_integration
-    # Defaults are bootstrapped and listed on /prompts
+    # Prompt library starts empty (no built-in prompts seeded)
     get "/prompts"
     assert_equal 200, last_response.status
-    assert_includes last_response.body, "Repository Audit"
-    assert_includes last_response.body, "repo-audit"
+    assert_includes last_response.body, "No prompts saved yet"
 
     # Reject empty content
     post "/prompts", { "id" => "empty-p", "title" => "Empty", "content" => "   " }
@@ -647,6 +661,13 @@ class AuditManagerTest < Minitest::Test
     assert_includes err, "unsupported"
 
     # Verify dynamic __complete helper
+    AuditManager::PromptStore.new(@config).save({
+      "id" => "repo-audit",
+      "title" => "Repo Audit",
+      "content" => "Perform a read-only repository audit."
+    })
+    create_sample_job("sample-local-audit")
+
     code, out, _err = run_cli(["__complete", "agents"])
     assert_equal 0, code
     assert_equal %w[agy claude codex opencode gemini custom], out.lines.map(&:strip)
@@ -707,6 +728,7 @@ class AuditManagerTest < Minitest::Test
 
   def test_multi_platform_scheduler_previews
     @config.bootstrap!
+    create_sample_job("sample-local-audit")
 
     # Linux crontab
     linux_sched = AuditManager::Scheduler.new(@config, os: :linux)
@@ -832,10 +854,8 @@ class AuditManagerTest < Minitest::Test
 
   def test_doctor_command_and_bootstrap_prompt_defaults
     @config.bootstrap!
-    sample = AuditManager::JobStore.new(@config).find("sample-local-audit")
-    assert_equal "prompt", sample["source_type"]
-    assert_nil sample["script_path"]
-    assert_equal Dir.pwd, sample["repo_dir"]
+    assert_empty AuditManager::JobStore.new(@config).all
+    assert_empty AuditManager::PromptStore.new(@config).all
 
     code, out, err = run_cli(["doctor", "--json"])
     assert_equal 0, code, err
@@ -872,23 +892,22 @@ class AuditManagerTest < Minitest::Test
     get "/"
     assert_includes last_response.body, '<html lang="en"'
 
-    # PromptStore seeds English by default and Turkish when locale is tr
+    # PromptStore starts empty regardless of locale (no built-in prompts seeded)
     tr_data = File.join(@tmp_dir, "data_tr")
     tr_cfg = AuditManager::Config.new(data_dir: tr_data)
     AuditManager::I18n.with_locale("tr") do
-      prompts = AuditManager::PromptStore.new(tr_cfg).all
-      assert_equal "Repo Denetimi", prompts.find { |p| p["id"] == "repo-audit" }["title"]
+      assert_empty AuditManager::PromptStore.new(tr_cfg).all
     end
 
     en_data = File.join(@tmp_dir, "data_en")
     en_cfg = AuditManager::Config.new(data_dir: en_data)
     AuditManager::I18n.with_locale("en") do
-      prompts = AuditManager::PromptStore.new(en_cfg).all
-      assert_equal "Repository Audit", prompts.find { |p| p["id"] == "repo-audit" }["title"]
+      assert_empty AuditManager::PromptStore.new(en_cfg).all
     end
   end
 
   def test_ui_reports_archive_download_delete_and_traversal_guard
+    create_sample_job("sample-local-audit")
     ENV["AUDIT_DRY_RUN"] = "1"
     runner = AuditManager::Runner.new(config: @config)
     result = runner.run_job("sample-local-audit")
@@ -950,6 +969,7 @@ class AuditManagerTest < Minitest::Test
     end
 
     # Clone job form prefill
+    create_sample_job("sample-local-audit")
     get "/jobs/new?clone_from=sample-local-audit"
     assert last_response.ok?
     assert_includes last_response.body, "(Copy)"
@@ -1134,6 +1154,8 @@ class AuditManagerTest < Minitest::Test
   end
 
   def test_cli_and_ui_chains_workflow
+    create_sample_job("sample-local-audit")
+
     code, out, err = run_cli([
       "chains", "create",
       "--id", "cli-chain",
@@ -2657,6 +2679,7 @@ class AuditManagerTest < Minitest::Test
         "id" => "bad-root-report-dir",
         "name" => "Bad Root",
         "repo_dir" => @repo_dir,
+        "audit_prompt" => "Check repo",
         "timeout_sec" => 60,
         "report_dir" => File::SEPARATOR
       })
@@ -2668,6 +2691,7 @@ class AuditManagerTest < Minitest::Test
         "id" => "bad-file-report-dir",
         "name" => "Bad File",
         "repo_dir" => @repo_dir,
+        "audit_prompt" => "Check repo",
         "timeout_sec" => 60,
         "report_dir" => outside_secret
       })
@@ -3235,6 +3259,20 @@ class AuditManagerTest < Minitest::Test
   end
 
   private
+
+  def create_sample_job(id = "sample-local-audit")
+    AuditManager::JobStore.new(@config).save({
+      "id" => id,
+      "name" => "Sample Local Repo Audit",
+      "enabled" => true,
+      "repo_dir" => @repo_dir,
+      "source_type" => "prompt",
+      "agent_type" => "agy",
+      "audit_prompt" => "Perform a read-only audit on this repository.",
+      "timeout_sec" => 300,
+      "cron_expr" => "0 2 * * *"
+    })
+  end
 
   def run_cli(argv)
     out = StringIO.new

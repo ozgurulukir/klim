@@ -8,9 +8,19 @@ Bu rehber Klim ile en sık kullanılan beş pratik iş akışını gösterir: pe
 
 Depolarınızda hiçbir dosya değişikliği yapmadan düzenli rapor almak için varsayılan `read_only` modunu kullanın.
 
-1. Prompt kütüphanesindeki hazır şablonlardan (`repo-audit`, `security-check`, `weekly-changes`, `docs-sync`) biriyle her repo için bir iş oluşturun:
+1. Önce `klim prompts create` ile kendi yeniden kullanılabilir promptlarınızı oluşturun (veya doğrudan `--prompt "..."` verin), ardından her repo için bir iş tanımlayın:
 
 ```bash
+klim prompts create \
+  --id security-check \
+  --title "Güvenlik & Bağımlılık" \
+  --content "Bu depoda salt-okunur güvenlik ve bağımlılık incelemesi yapıp öncelikli bulguları Markdown olarak raporla."
+
+klim prompts create \
+  --id docs-sync \
+  --title "Doküman Kontrolü" \
+  --content "README ve docs/ belgelerini kaynak kodla salt-okunur karşılaştırıp sapmaları raporla."
+
 klim jobs create \
   --id api-security-audit \
   --name "API Güvenlik Denetimi" \
@@ -54,7 +64,7 @@ klim jobs create \
   --name "Birincil Repo Denetimi" \
   --repo /path/to/project \
   --agent agy \
-  --prompt-id repo-audit
+  --prompt "Bu depoda salt-okunur denetim yap ve klim-handoff JSON özeti üret."
 
 klim jobs create \
   --id second-opinion-step \

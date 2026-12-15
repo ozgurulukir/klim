@@ -29,7 +29,7 @@ Supported providers: `agy`, `claude`, `codex`, `opencode`, `gemini`, and `custom
 
 ## 3. Create and run your first job (headless)
 
-`--prompt-id repo-audit` uses one of the four built-in prompts seeded on first run (`repo-audit`, `weekly-changes`, `security-check`, `docs-sync`). Run `klim prompts list` to inspect them, or pass custom instructions directly with `--prompt "..."`.
+Klim does not ship built-in prompts or sample jobs. Pass instructions directly with `--prompt "..."`, or save reusable prompts first with `klim prompts create` and reference them via `--prompt-id <id>`.
 
 ```bash
 klim jobs create \
@@ -37,7 +37,7 @@ klim jobs create \
   --name "My Repo Nightly Audit" \
   --repo /path/to/your/repo \
   --agent claude \
-  --prompt-id repo-audit
+  --prompt "Perform a read-only audit of this repository and summarize key findings in Markdown."
 
 # Safe dry-run (does not invoke external AI CLI)
 klim run my-repo-audit --dry-run

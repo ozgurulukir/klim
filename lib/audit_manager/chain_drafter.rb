@@ -172,7 +172,7 @@ module AuditManager
         timeout = item["timeout_sec"].to_i
         timeout = Config::DEFAULT_TIMEOUT_SEC unless timeout.between?(1, 86_400)
         prompt = item["audit_prompt"].to_s.strip
-        prompt = @config.default_audit_prompt if prompt.empty?
+        next if prompt.empty?
 
         workspace_mode = item["workspace_mode"].to_s.strip
         workspace_mode = "read_only" unless JobStore::ALLOWED_WORKSPACE_MODES.include?(workspace_mode)

@@ -34,7 +34,7 @@ bundle exec exe/klim status
 bundle exec exe/klim ui
 ```
 
-The optional Web UI listens on `http://127.0.0.1:4567`. On first run, Klim seeds a read-only sample job (`sample-local-audit`) and 4 reusable prompts in your user data directory.
+The optional Web UI listens on `http://127.0.0.1:4567`. On first run, Klim initializes empty user-level stores (`jobs.json`, `prompts.json`, `chains.json`) in your user data directory so you author only the prompts and jobs you explicitly want.
 
 ## Screenshots
 

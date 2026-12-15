@@ -29,7 +29,7 @@ Desteklenen sağlayıcılar: `agy`, `claude`, `codex`, `opencode`, `gemini` ve `
 
 ## 3. İlk İşi Oluştur ve Çalıştır (Headless)
 
-`--prompt-id repo-audit`, ilk çalıştırmada otomatik oluşturulan 4 hazır prompttan birini kullanır (`repo-audit`, `weekly-changes`, `security-check`, `docs-sync`). Hazır promptları görmek için `klim prompts list` çalıştırabilir veya kendi talimatınızı doğrudan `--prompt "..."` ile verebilirsiniz.
+Klim yerleşik prompt veya örnek iş dağıtmaz. Talimatınızı doğrudan `--prompt "..."` ile verebilir ya da önce `klim prompts create` ile yeniden kullanılabilir prompt oluşturup `--prompt-id <id>` ile bağlayabilirsiniz.
 
 ```bash
 klim jobs create \
@@ -37,7 +37,7 @@ klim jobs create \
   --name "My Repo Nightly Audit" \
   --repo /path/to/your/repo \
   --agent claude \
-  --prompt-id repo-audit
+  --prompt "Bu depoda salt-okunur bir denetim yap ve temel bulguları Markdown olarak özetle."
 
 # Güvenli dry-run (harici AI CLI çağrılmaz)
 klim run my-repo-audit --dry-run

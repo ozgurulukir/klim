@@ -39,24 +39,6 @@ agents:
   custom_label: "Custom Headless Agent"
   custom: "Any custom CLI command (binary + extra arguments + prompt)."
 defaults:
-  sample_job_name: "Sample Local Repo Audit"
-  audit_prompt: |
-    Perform a READ-ONLY audit on this local repository.
-    DO NOT delete or modify files, run git commit/reset/clean, or make external network calls.
-
-    Inspect the following criteria:
-    1. Git working tree status: modified, untracked, or leftover temporary files.
-    2. Large or stale artifacts (logs, archives, build outputs, etc.).
-    3. Accumulated TODO / FIXME / HACK comments in source code.
-    4. Documentation (README), test directories, and overall project structure integrity.
-
-    Output ONLY in the following Markdown format:
-    # Repository Audit Report
-    ## Summary Table
-    | Category | Status | Findings | Notes |
-    |---|---|---|---|
-    ## Detailed Findings
-    ## Priority Action Items
   dry_run_title: "Dry-Run Report"
   dry_run_mode: "AUDIT_DRY_RUN=1 (external agent not invoked)"
 ui:

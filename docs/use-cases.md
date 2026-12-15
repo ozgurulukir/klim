@@ -8,9 +8,19 @@ This guide shows five practical workflows with Klim: recurring read-only audits,
 
 Use `read_only` mode (the default) when you want scheduled reports without any file changes in your repositories.
 
-1. Create one job per repository using a reusable prompt from the prompt library (`repo-audit`, `security-check`, `weekly-changes`, or `docs-sync`):
+1. Author your own reusable prompts with `klim prompts create` (or pass `--prompt "..."` directly), then create one job per repository:
 
 ```bash
+klim prompts create \
+  --id security-check \
+  --title "Security & Dependencies" \
+  --content "Perform a read-only security and dependency review of this repository and output prioritized Markdown findings."
+
+klim prompts create \
+  --id docs-sync \
+  --title "Docs Sync Check" \
+  --content "Compare README and docs/ against the source code (read-only) and report any drift."
+
 klim jobs create \
   --id api-security-audit \
   --name "API Security Audit" \
@@ -54,7 +64,7 @@ klim jobs create \
   --name "Primary Repo Audit" \
   --repo /path/to/project \
   --agent agy \
-  --prompt-id repo-audit
+  --prompt "Perform a read-only repository audit and emit a klim-handoff JSON summary."
 
 klim jobs create \
   --id second-opinion-step \

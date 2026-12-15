@@ -70,7 +70,7 @@
 
         <div class="field">
           <label for="agent_bin"><%= h(t("ui.jobs.field_agent_bin")) %></label>
-          <input id="agent_bin" name="agent_bin" type="text" autocomplete="off" spellcheck="false" value="<%= h(@job["agent_bin"] || @job["agy_bin"]) %>" placeholder="agy / claude / codex / opencode…">
+          <input id="agent_bin" name="agent_bin" type="text" autocomplete="off" spellcheck="false" value="<%= h(@job["agent_bin"]) %>" placeholder="agy / claude / codex / opencode…">
           <small class="field-hint"><%= h(t("ui.jobs.hint_agent_bin")) %></small>
         </div>
       </div>

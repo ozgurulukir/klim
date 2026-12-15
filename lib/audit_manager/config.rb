@@ -51,12 +51,6 @@ module AuditManager
       env_bin && !env_bin.strip.empty? ? env_bin.strip : AgentRegistry.default_bin_for(default_agent_type)
     end
 
-    alias default_agy_bin default_agent_bin
-
-    def default_audit_prompt
-      I18n.t("defaults.audit_prompt")
-    end
-
     def default_inline_script(windows: Platform.windows?)
       File.read(default_runner_script_path(windows: windows))
     end
@@ -71,28 +65,7 @@ module AuditManager
       ensure_directories!
       return if File.exist?(jobs_file)
 
-      default_job_id = "sample-local-audit"
-      sample_jobs = [
-        {
-          "id" => default_job_id,
-          "name" => I18n.t("defaults.sample_job_name"),
-          "enabled" => true,
-          "repo_dir" => Dir.pwd,
-          "agent_type" => default_agent_type,
-          "agent_bin" => default_agent_bin,
-          "agent_model" => "",
-          "agent_args" => "",
-          "agy_bin" => default_agent_bin,
-          "audit_prompt" => default_audit_prompt,
-          "source_type" => "prompt",
-          "script_path" => nil,
-          "timeout_sec" => DEFAULT_TIMEOUT_SEC,
-          "report_dir" => reports_dir,
-          "cron_expr" => DEFAULT_CRON_EXPR
-        }
-      ]
-
-      File.write(jobs_file, JSON.pretty_generate(sample_jobs) + "\n")
+      File.write(jobs_file, "[]\n")
     end
   end
 end

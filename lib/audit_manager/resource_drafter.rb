@@ -151,7 +151,7 @@ module AuditManager
           "cron_expr" => p["cron_expr"].to_s.strip.empty? ? Config::DEFAULT_CRON_EXPR : p["cron_expr"].to_s.strip,
           "timeout_sec" => timeout,
           "enabled" => p.key?("enabled") ? (p["enabled"] != false) : true,
-          "audit_prompt" => p["audit_prompt"].to_s.strip.empty? ? @config.default_audit_prompt : p["audit_prompt"].to_s.strip
+          "audit_prompt" => p["audit_prompt"].to_s.strip
         },
         "notes" => p["notes"].to_s.strip
       }

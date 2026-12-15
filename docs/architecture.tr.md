@@ -8,7 +8,7 @@ Klim, headless bir çekirdek (`lib/audit_manager/`) ve isteğe bağlı Sinatra +
 
 - **`Platform` (`lib/audit_manager/platform.rb`):** İşletim sistemini (`:linux`, `:macos`, `:windows`) algılar ve kullanıcı veri dizinini çözer (`KLIM_DATA_DIR` > XDG / Application Support / LocalAppData).
 - **`I18n` (`lib/audit_manager/i18n.rb`, `locales/*.yml`):** Bağımlılıksız yerelleştirme; İngilizce (`en`) kanonik varsayılan, Türkçe (`tr`) ikincil dildir.
-- **`Config` (`lib/audit_manager/config.rb`):** Veri dizini yolları ve idempotent ilk çalıştırma bootstrap'ı (`source_type: "prompt"` modunda `sample-local-audit`) için tek kaynak.
+- **`Config` (`lib/audit_manager/config.rb`):** Veri dizini yolları ve idempotent ilk çalıştırma dizin / boş depo bootstrap'ı (`jobs.json`) için tek kaynak.
 - **`JobStore` ve `PromptStore` (`lib/audit_manager/job_store.rb`, `prompt_store.rb`):** Depo kilitleriyle korunan atomik yazma (`tempfile` + `File.rename`).
 - **`AgentRegistry` (`lib/audit_manager/agent_registry.rb`):** `agy`, `claude`, `codex`, `opencode`, `gemini` ve `custom` için kanonik komut oluşturucu ve `PATH`/`PATHEXT` binary çözücüsü.
 - **`Runner` (`lib/audit_manager/runner.rb`):** `prompt` işlerini doğrudan Ruby içinde (çapraz platform, Bash gerektirmeden), `inline`/`file` betiklerini ise argüman dizisiyle (`Open3.popen3`) çalıştırır; iş bazlı non-blocking `flock` ve süreç grubu zaman aşımı uygular.

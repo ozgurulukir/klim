@@ -117,7 +117,9 @@ module AuditManager
       workspace_mode = validate_workspace_mode!(attrs["workspace_mode"])
 
       audit_prompt = attrs["audit_prompt"].to_s
-      audit_prompt = @config.default_audit_prompt if audit_prompt.strip.empty?
+      if source_type == "prompt" && audit_prompt.strip.empty?
+        raise ValidationError, "Cannot save job because audit_prompt is empty. To fix, enter a prompt or pass --prompt / --prompt-id."
+      end
 
       report_dir = validate_report_dir!(attrs["report_dir"])
 
@@ -134,7 +136,6 @@ module AuditManager
         "agent_bin" => agent_bin,
         "agent_model" => attrs["agent_model"].to_s.strip,
         "agent_args" => attrs["agent_args"].to_s.strip,
-        "agy_bin" => agent_bin,
         "audit_prompt" => audit_prompt,
         "source_type" => source_type,
         "script_path" => script_path,
@@ -237,13 +238,12 @@ module AuditManager
       workspace_mode = job["workspace_mode"].to_s.strip
       workspace_mode = "read_only" unless ALLOWED_WORKSPACE_MODES.include?(workspace_mode)
 
-      job.merge(
+      job.reject { |k, _| k == "agy_bin" }.merge(
         "workspace_mode" => workspace_mode,
         "agent_type" => agent_type,
         "agent_bin" => agent_bin,
         "agent_model" => job["agent_model"].to_s,
-        "agent_args" => job["agent_args"].to_s,
-        "agy_bin" => agent_bin
+        "agent_args" => job["agent_args"].to_s
       )
     end
 
