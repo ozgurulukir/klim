@@ -227,16 +227,25 @@ module AuditManager
           entries.reverse
         end
 
+        CHAIN_SUMMARY_LOG_REGEX = /\AChain\s+(\S+)\s+run=(\S+)\s+status=(\S+)\s+duration=([0-9.]+)s\z/
+        CHAIN_STEP_LOG_REGEX = /\A\[(\d+)\]\s+(\S+)\s+status=(\S+)\s+duration=([0-9.]+)s\s+handoff=(\S+)(?:\s+report=(.+))?\z/
+
         def self.build_log_entry(trimmed, raw_line, line_number)
-          return build_text_entry(raw_line, line_number) unless trimmed.start_with?("{") && trimmed.end_with?("}")
+          if trimmed.start_with?("{") && trimmed.end_with?("}")
+            parsed = JSON.parse(trimmed)
+            return build_json_entry(parsed, raw_line, line_number) if parsed.is_a?(Hash)
+          end
 
-          parsed = JSON.parse(trimmed)
-          return build_text_entry(raw_line, line_number) unless parsed.is_a?(Hash)
+          chain_entry = build_chain_log_entry(trimmed, raw_line, line_number)
+          return chain_entry if chain_entry
 
+          build_text_entry(raw_line, line_number)
+        rescue JSON::ParserError
+          build_text_entry(raw_line, line_number)
+        end
+
+        def self.build_json_entry(parsed, raw_line, line_number)
           report_file = parsed["report_file"].to_s
-          valid_report = !report_file.empty? &&
-            (report_file.end_with?(".md") || report_file.end_with?(".err.log")) &&
-            File.file?(report_file)
           {
             kind: :json,
             line_number: line_number,
@@ -249,13 +258,72 @@ module AuditManager
             duration_sec: parsed["duration_sec"],
             exit_code: parsed["exit_code"],
             repo_dir: parsed["repo_dir"]&.to_s,
-            report_file: valid_report ? report_file : nil,
+            report_file: valid_report_path?(report_file) ? report_file : nil,
             error: parsed["error"]&.to_s,
             pretty_json: JSON.pretty_generate(parsed),
             raw: raw_line
           }
-        rescue JSON::ParserError
-          build_text_entry(raw_line, line_number)
+        end
+
+        def self.build_chain_log_entry(trimmed, raw_line, line_number)
+          if (m = CHAIN_SUMMARY_LOG_REGEX.match(trimmed))
+            payload = { "type" => "chain_run", "chain_id" => m[1], "run_id" => m[2], "status" => m[3], "duration_sec" => m[4].to_f }
+            return {
+              kind: :json,
+              line_number: line_number,
+              status: m[3],
+              timestamp: nil,
+              title: m[1],
+              subtitle: m[2],
+              agent: "chain",
+              workspace_mode: nil,
+              duration_sec: m[4].to_f,
+              exit_code: nil,
+              repo_dir: nil,
+              report_file: nil,
+              error: nil,
+              pretty_json: JSON.pretty_generate(payload),
+              raw: raw_line
+            }
+          end
+
+          if (m = CHAIN_STEP_LOG_REGEX.match(trimmed))
+            report_file = m[6].to_s.strip
+            payload = {
+              "type" => "chain_step",
+              "step_index" => m[1].to_i,
+              "job_id" => m[2],
+              "status" => m[3],
+              "duration_sec" => m[4].to_f,
+              "handoff" => m[5],
+              "report_file" => report_file.empty? ? nil : report_file
+            }.compact
+            return {
+              kind: :json,
+              line_number: line_number,
+              status: m[3],
+              timestamp: nil,
+              title: "[#{m[1]}] #{m[2]}",
+              subtitle: "handoff=#{m[5]}",
+              agent: "chain step",
+              workspace_mode: nil,
+              duration_sec: m[4].to_f,
+              exit_code: nil,
+              repo_dir: nil,
+              report_file: valid_report_path?(report_file) ? report_file : nil,
+              error: nil,
+              pretty_json: JSON.pretty_generate(payload),
+              raw: raw_line
+            }
+          end
+
+          nil
+        end
+
+        def self.valid_report_path?(report_file)
+          !report_file.empty? &&
+            (report_file.end_with?(".md") || report_file.end_with?(".err.log")) &&
+            File.file?(report_file)
         end
 
         def self.build_text_entry(raw_line, line_number)

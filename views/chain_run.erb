@@ -1,7 +1,7 @@
 <div class="page-header">
   <div>
     <h1><%= h(@chain["name"]) %> · <%= h(t("ui.chains.runs_heading")) %></h1>
-    <p class="page-subtitle"><code translate="no"><%= h(@chain["id"]) %></code> · <%= h(@chain["steps"].join(" → ")) %></p>
+    <p class="page-subtitle"><code translate="no"><%= h(@chain["id"]) %></code> · <span translate="no"><%= h(@chain["steps"].join(" → ")) %></span></p>
   </div>
   <div class="actions">
     <form method="post" action="/chains/<%= h(@chain["id"]) %>/run" class="inline-form">
@@ -14,22 +14,22 @@
 <% if @runs.empty? %>
   <section class="panel">
     <div class="empty-state">
-      <h3><%= h(t("ui.chains.no_runs_title")) %></h3>
-      <p><%= h(t("ui.chains.no_runs_body")) %></p>
+      <p class="empty-title"><%= h(t("ui.chains.no_runs_title")) %></p>
+      <p class="muted"><%= h(t("ui.chains.no_runs_body")) %></p>
     </div>
   </section>
 <% else %>
-  <section class="panel">
+  <section class="panel" aria-labelledby="chain-runs-heading">
     <div class="panel-header">
-      <h2><%= h(t("ui.chains.run_history_heading")) %> <span class="count-pill"><%= @runs.size %></span></h2>
+      <h2 id="chain-runs-heading"><%= h(t("ui.chains.run_history_heading")) %> <span class="count-pill num"><%= @runs.size %></span></h2>
     </div>
     <div class="table-wrap">
-      <table class="data-table">
+      <table>
         <thead>
           <tr>
             <th><%= h(t("ui.chains.col_run_id")) %></th>
             <th><%= h(t("ui.chains.col_status")) %></th>
-            <th><%= h(t("ui.chains.col_duration")) %></th>
+            <th class="num"><%= h(t("ui.chains.col_duration")) %></th>
             <th><%= h(t("ui.chains.col_stop_reason")) %></th>
             <th><%= h(t("ui.chains.col_started")) %></th>
           </tr>
@@ -40,13 +40,13 @@
             <tr class="<%= active ? "is-selected-row" : "" %>">
               <td>
                 <a class="inline-link" href="/chains/<%= h(@chain["id"]) %>/runs?run_id=<%= h(run["chain_run_id"]) %>">
-                  <code><%= h(run["chain_run_id"]) %></code>
+                  <code translate="no"><%= h(run["chain_run_id"]) %></code>
                 </a>
               </td>
-              <td><span class="badge <%= status_badge_class(run["status"]) %>"><%= h(status_label(run["status"])) %></span></td>
-              <td class="mono-num"><%= h("#{run["duration_sec"]}s") %></td>
-              <td><code><%= h(run["stop_reason"] || "-") %></code></td>
-              <td><time data-iso="<%= h(run["started_at"]) %>" title="<%= h(run["started_at"]) %>"><%= h(run["started_at"]) %></time></td>
+              <td class="nowrap"><span class="badge <%= status_badge_class(run["status"]) %>"><%= h(status_label(run["status"])) %></span></td>
+              <td class="num nowrap"><%= h("#{run["duration_sec"]}s") %></td>
+              <td><code translate="no"><%= h(run["stop_reason"] || "—") %></code></td>
+              <td class="nowrap"><time data-iso="<%= h(run["started_at"]) %>" title="<%= h(run["started_at"]) %>"><%= h(run["started_at"]) %></time></td>
             </tr>
           <% end %>
         </tbody>
@@ -55,9 +55,9 @@
   </section>
 
   <% if @selected_run %>
-    <section class="panel">
+    <section class="panel" aria-labelledby="selected-run-heading">
       <div class="panel-header">
-        <h2><%= h(t("ui.chains.selected_run_heading")) %> <code><%= h(@selected_run["chain_run_id"]) %></code></h2>
+        <h2 id="selected-run-heading"><%= h(t("ui.chains.selected_run_heading")) %> <code translate="no"><%= h(@selected_run["chain_run_id"]) %></code></h2>
         <span class="badge <%= status_badge_class(@selected_run["status"]) %>"><%= h(status_label(@selected_run["status"])) %></span>
       </div>
 
@@ -65,15 +65,15 @@
         <% Array(@selected_run["steps"]).each do |step| %>
           <div class="chain-step-card">
             <div class="chain-step-card-head">
-              <div>
-                <span class="chain-step-num"><%= step["step_index"] %></span>
-                <strong><code><%= h(step["job_id"]) %></code></strong>
+              <div class="chip-list">
+                <span class="chain-step-num num"><%= step["step_index"] %></span>
+                <strong><code translate="no"><%= h(step["job_id"]) %></code></strong>
                 <span class="badge <%= status_badge_class(step["status"]) %>"><%= h(status_label(step["status"])) %></span>
-                <span class="mono-num muted"><%= h("#{step["duration_sec"]}s") %></span>
+                <span class="subtle-sm num"><%= h("#{step["duration_sec"]}s") %></span>
               </div>
-              <div class="actions">
+              <div class="actions actions-nowrap">
                 <% if step["report_file"] %>
-                  <a class="btn btn-secondary btn-sm" href="<%= h(report_url(step["report_file"])) %>">HTML</a>
+                  <a class="btn btn-primary btn-sm" href="<%= h(report_url(step["report_file"])) %>">HTML</a>
                   <a class="btn btn-secondary btn-sm" href="<%= h(report_url(step["report_file"], raw: true)) %>"><%= h(t("ui.dashboard.raw")) %></a>
                 <% end %>
               </div>
@@ -81,10 +81,10 @@
 
             <% if step["handoff"].is_a?(Hash) %>
               <div class="chain-handoff-box">
-                <div class="cell-title-row">
+                <div class="chip-list">
                   <span class="badge badge-ok" translate="no">klim-handoff</span>
-                  <span class="badge badge-neutral">severity: <%= h(step["handoff"]["severity"]) %></span>
-                  <span class="badge badge-neutral">continue: <%= h(step["handoff"]["continue"]) %></span>
+                  <span class="badge badge-neutral" translate="no">severity: <%= h(step["handoff"]["severity"]) %></span>
+                  <span class="badge badge-neutral" translate="no">continue: <%= h(step["handoff"]["continue"]) %></span>
                 </div>
                 <% unless step["handoff"]["summary"].to_s.empty? %>
                   <p class="chain-handoff-summary"><%= h(step["handoff"]["summary"]) %></p>
@@ -95,9 +95,9 @@
                 </details>
               </div>
             <% elsif step["handoff_error"] %>
-              <p class="cell-sub text-err"><%= h(step["handoff_error"]) %></p>
+              <p class="subtle-sm text-err"><%= h(step["handoff_error"]) %></p>
             <% else %>
-              <p class="cell-sub muted"><%= h(t("ui.chains.no_handoff_block")) %></p>
+              <p class="subtle-sm muted"><%= h(t("ui.chains.no_handoff_block")) %></p>
             <% end %>
           </div>
         <% end %>

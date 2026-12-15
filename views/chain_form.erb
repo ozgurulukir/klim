@@ -110,7 +110,7 @@
       <small class="field-hint"><%= h(t("ui.chains.hint_steps")) %></small>
 
       <% if @jobs.empty? %>
-        <div class="alert alert-notice"><%= h(t("ui.chains.no_jobs_warning")) %></div>
+        <div class="alert alert-warn" role="status"><%= h(t("ui.chains.no_jobs_warning")) %></div>
       <% end %>
       <template id="chain-step-template">
         <div class="chain-step-row">

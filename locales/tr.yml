@@ -22,6 +22,8 @@ status:
   invalid_output: "Geçersiz Handoff"
   enabled: "Aktif"
   paused: "Pasif"
+  click_to_pause: "Pasif yapmak için tıklayın"
+  click_to_enable: "Aktif yapmak için tıklayın"
   running: "Çalışıyor"
   dirty_tree: "kirli ağaç"
 source_type:

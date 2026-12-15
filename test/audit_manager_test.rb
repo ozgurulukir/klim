@@ -3171,6 +3171,69 @@ class AuditManagerTest < Minitest::Test
     assert_equal 302, last_response.status
   end
 
+  def test_ui_chains_renders_resolved_i18n_and_interactive_status_toggle
+    job_store = AuditManager::JobStore.new(@config)
+    job_store.save({
+      "id" => "chain-ui-step",
+      "name" => "Chain UI Step",
+      "repo_dir" => @repo_dir,
+      "source_type" => "prompt",
+      "agent_type" => "agy",
+      "audit_prompt" => "Check repo",
+      "timeout_sec" => 120,
+      "cron_expr" => "0 2 * * *",
+      "enabled" => false
+    })
+
+    chain_store = AuditManager::ChainStore.new(@config)
+    chain_store.save({
+      "id" => "paused-ui-chain",
+      "name" => "Paused UI Chain",
+      "steps" => ["chain-ui-step"],
+      "enabled" => false
+    })
+
+    get "/chains"
+    assert_equal 200, last_response.status
+    refute_includes last_response.body, "ui.dashboard.not_run_yet"
+    assert_includes last_response.body, "No runs yet"
+    assert_includes last_response.body, 'class="is-paused"'
+    assert_includes last_response.body, 'action="/chains/paused-ui-chain/toggle"'
+    assert_includes last_response.body, 'aria-pressed="false"'
+    assert_includes last_response.body, 'class="status-dot"'
+  end
+
+  def test_logs_parses_chain_summary_and_step_lines_as_structured_entries
+    report_path = File.join(@config.reports_dir, "audit-chain-step-20261215-120000.md")
+    File.write(report_path, "# Step Report\n")
+
+    entries = AuditManager::Web::Routes::Dashboard.parse_log_entries(
+      total_lines: 2,
+      lines: [
+        "Chain demo-chain run=20261215-120000-abc123 status=ok         duration=42.50s",
+        "  [1] step-one         status=ok         duration=12.34s handoff=ok report=#{report_path}"
+      ]
+    )
+
+    assert_equal 2, entries.size
+    step_entry = entries[0]
+    summary_entry = entries[1]
+
+    assert_equal :json, step_entry[:kind]
+    assert_equal "[1] step-one", step_entry[:title]
+    assert_equal "handoff=ok", step_entry[:subtitle]
+    assert_equal "chain step", step_entry[:agent]
+    assert_equal "ok", step_entry[:status]
+    assert_equal report_path, step_entry[:report_file]
+
+    assert_equal :json, summary_entry[:kind]
+    assert_equal "demo-chain", summary_entry[:title]
+    assert_equal "20261215-120000-abc123", summary_entry[:subtitle]
+    assert_equal "chain", summary_entry[:agent]
+    assert_equal "ok", summary_entry[:status]
+    assert_in_delta 42.5, summary_entry[:duration_sec], 0.01
+  end
+
   private
 
   def run_cli(argv)

@@ -22,6 +22,8 @@ status:
   invalid_output: "Invalid Handoff"
   enabled: "Enabled"
   paused: "Paused"
+  click_to_pause: "Click to pause"
+  click_to_enable: "Click to enable"
   running: "Running"
   dirty_tree: "dirty tree"
 source_type:

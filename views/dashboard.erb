@@ -107,7 +107,7 @@
             <% last_run = @summary["last_by_job"][job["id"]] %>
             <% running = @running_ids.include?(job["id"]) %>
             <% latest_report = inspector.latest_report_path(job) %>
-            <tr>
+            <tr class="<%= job["enabled"] ? "" : "is-paused" %>">
               <td class="col-job">
                 <div class="cell-title"><%= h(job["name"]) %></div>
                 <code class="subtle code-nowrap" translate="no"><%= h(job["id"]) %></code>
@@ -115,7 +115,12 @@
               <td>
                 <div class="status-stack">
                   <form action="/jobs/<%= h(job["id"]) %>/toggle" method="post" class="inline-form">
-                    <button type="submit" class="badge-btn <%= job["enabled"] ? "badge-ok" : "badge-neutral" %>">
+                    <button
+                      type="submit"
+                      class="badge-btn <%= job["enabled"] ? "badge-ok" : "badge-neutral" %>"
+                      aria-pressed="<%= job["enabled"] ? "true" : "false" %>"
+                      title="<%= h(job["enabled"] ? t("status.click_to_pause") : t("status.click_to_enable")) %>">
+                      <span class="status-dot" aria-hidden="true"></span>
                       <%= job["enabled"] ? h(t("status.enabled")) : h(t("status.paused")) %>
                     </button>
                   </form>
