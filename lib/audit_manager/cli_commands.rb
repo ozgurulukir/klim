@@ -437,7 +437,7 @@ module AuditManager
         @stderr.write res[:stderr] unless res[:stderr].empty?
         res[:ok] ? 0 : 1
       when "status"
-        res = manager.current_user_crontab
+        res = manager.status
         if res[:ok]
           @stdout.write res[:content]
           0

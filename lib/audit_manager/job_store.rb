@@ -112,8 +112,8 @@ module AuditManager
       source_type = validate_source_type!(attrs["source_type"])
       agent_type, agent_bin = resolve_agent_fields(attrs)
       timeout_sec = validate_timeout!(attrs["timeout_sec"])
-      workspace_mode = validate_workspace_mode!(attrs["workspace_mode"])
       script_path = resolve_script_path(source_type, id: id, attrs: attrs, inline_script: inline_script)
+      workspace_mode = validate_workspace_mode!(attrs["workspace_mode"])
 
       audit_prompt = attrs["audit_prompt"].to_s
       audit_prompt = @config.default_audit_prompt if audit_prompt.strip.empty?

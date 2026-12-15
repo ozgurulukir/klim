@@ -17,7 +17,6 @@ module AuditManager
     end
 
     def draft_job(intent:, agent_type: nil, agent_args: nil, timeout_sec: DEFAULT_TIMEOUT_SEC)
-      default_repo = @job_store.all.first&.dig("repo_dir") || Dir.pwd
       execute_draft(
         kind: "job",
         intent: intent,
@@ -25,9 +24,10 @@ module AuditManager
         agent_args: agent_args,
         timeout_sec: timeout_sec,
         fence_tag: "klim-job-draft",
-        dry_run: ->(clean, chosen) { dry_run_job(clean, chosen, default_repo) },
-        build_prompt: ->(clean, chosen) { build_job_prompt(clean, chosen, default_repo) },
-        normalize: ->(parsed, chosen) { normalize_job_draft(parsed, chosen, default_repo) }
+        default_repo: -> { @job_store.all.first&.dig("repo_dir") || Dir.pwd },
+        dry_run: ->(clean, chosen, repo) { dry_run_job(clean, chosen, repo) },
+        build_prompt: ->(clean, chosen, repo) { build_job_prompt(clean, chosen, repo) },
+        normalize: ->(parsed, chosen, repo) { normalize_job_draft(parsed, chosen, repo) }
       )
     end
 
@@ -39,9 +39,9 @@ module AuditManager
         agent_args: agent_args,
         timeout_sec: timeout_sec,
         fence_tag: "klim-prompt-draft",
-        dry_run: ->(clean, chosen) { dry_run_prompt(clean, chosen) },
-        build_prompt: ->(clean, _chosen) { build_prompt_template_prompt(clean) },
-        normalize: ->(parsed, chosen) { normalize_prompt_draft(parsed, chosen) }
+        dry_run: ->(clean, chosen, _repo) { dry_run_prompt(clean, chosen) },
+        build_prompt: ->(clean, _chosen, _repo) { build_prompt_template_prompt(clean) },
+        normalize: ->(parsed, chosen, _repo) { normalize_prompt_draft(parsed, chosen) }
       )
     end
 
@@ -53,21 +53,22 @@ module AuditManager
         agent_args: agent_args,
         timeout_sec: timeout_sec,
         fence_tag: "klim-script-draft",
-        dry_run: ->(clean, chosen) { dry_run_script(clean, chosen) },
-        build_prompt: ->(clean, _chosen) { build_script_prompt(clean) },
-        normalize: ->(parsed, chosen) { normalize_script_draft(parsed, chosen) }
+        dry_run: ->(clean, chosen, _repo) { dry_run_script(clean, chosen) },
+        build_prompt: ->(clean, _chosen, _repo) { build_script_prompt(clean) },
+        normalize: ->(parsed, chosen, _repo) { normalize_script_draft(parsed, chosen) }
       )
     end
 
     private
 
-    def execute_draft(kind:, intent:, agent_type:, agent_args:, timeout_sec:, fence_tag:, dry_run:, build_prompt:, normalize:)
+    def execute_draft(kind:, intent:, agent_type:, agent_args:, timeout_sec:, fence_tag:, dry_run:, build_prompt:, normalize:, default_repo: nil)
       clean = require_intent!(intent, kind)
       chosen = @agent_drafter.resolve_agent(agent_type)
-      return dry_run.call(clean, chosen) if ENV["AUDIT_DRY_RUN"] == "1"
+      repo = default_repo&.call
+      return dry_run.call(clean, chosen, repo) if ENV["AUDIT_DRY_RUN"] == "1"
 
       res = @agent_drafter.request_json(
-        prompt: build_prompt.call(clean, chosen),
+        prompt: build_prompt.call(clean, chosen, repo),
         agent_type: chosen,
         fence_tag: fence_tag,
         agent_args: agent_args.to_s.strip,
@@ -75,7 +76,7 @@ module AuditManager
       )
       return error_response(res) unless res[:ok]
 
-      normalize.call(res[:parsed], chosen)
+      normalize.call(res[:parsed], chosen, repo)
     end
 
     def build_job_prompt(clean, chosen, default_repo)
