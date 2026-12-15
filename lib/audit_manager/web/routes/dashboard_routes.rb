@@ -194,6 +194,10 @@ module AuditManager
             @page_title = t("ui.logs.title")
             @ui_log = inspector.read_log("ui-spawn")
             @cron_log = inspector.read_log("cron")
+            @logs = [@ui_log, @cron_log]
+            requested_source = params["source"].to_s
+            @active_log = @logs.find { |l| l[:key] == requested_source } || @ui_log
+            @log_entries = Dashboard.parse_log_entries(@active_log)
             @notice = params["notice"]
             @error = params["error"]
             erb :logs
@@ -202,8 +206,73 @@ module AuditManager
           app.post "/logs/:key/clear" do
             halt 404, t("ui.errors.log_not_found") unless inspector.clear_log!(params["key"])
 
-            redirect "/logs?notice=#{URI.encode_www_form_component(t("ui.logs.notice_cleared", key: params["key"]))}"
+            source = URI.encode_www_form_component(params["key"].to_s)
+            notice = URI.encode_www_form_component(t("ui.logs.notice_cleared", key: params["key"]))
+            redirect "/logs?source=#{source}&notice=#{notice}"
           end
+        end
+
+        def self.parse_log_entries(log)
+          lines = Array(log[:lines])
+          return [] if lines.empty?
+
+          offset = [log[:total_lines].to_i - lines.size, 0].max
+          entries = []
+          lines.each_with_index do |line, idx|
+            trimmed = line.to_s.strip
+            next if trimmed.empty?
+
+            entries << build_log_entry(trimmed, line, offset + idx + 1)
+          end
+          entries.reverse
+        end
+
+        def self.build_log_entry(trimmed, raw_line, line_number)
+          return build_text_entry(raw_line, line_number) unless trimmed.start_with?("{") && trimmed.end_with?("}")
+
+          parsed = JSON.parse(trimmed)
+          return build_text_entry(raw_line, line_number) unless parsed.is_a?(Hash)
+
+          report_file = parsed["report_file"].to_s
+          valid_report = !report_file.empty? &&
+            (report_file.end_with?(".md") || report_file.end_with?(".err.log")) &&
+            File.file?(report_file)
+          {
+            kind: :json,
+            line_number: line_number,
+            status: parsed["status"]&.to_s,
+            timestamp: parsed["timestamp"]&.to_s,
+            title: (parsed["job_name"] || parsed["job_id"] || parsed["chain_name"] || parsed["chain_id"] || parsed["event"] || "JSON").to_s,
+            subtitle: (parsed["job_id"] && parsed["job_name"] && parsed["job_id"] != parsed["job_name"] ? parsed["job_id"] : parsed["chain_id"])&.to_s,
+            agent: parsed["agent_type"]&.to_s,
+            workspace_mode: parsed["workspace_mode"]&.to_s,
+            duration_sec: parsed["duration_sec"],
+            exit_code: parsed["exit_code"],
+            repo_dir: parsed["repo_dir"]&.to_s,
+            report_file: valid_report ? report_file : nil,
+            error: parsed["error"]&.to_s,
+            pretty_json: JSON.pretty_generate(parsed),
+            raw: raw_line
+          }
+        rescue JSON::ParserError
+          build_text_entry(raw_line, line_number)
+        end
+
+        def self.build_text_entry(raw_line, line_number)
+          level =
+            if raw_line.match?(/\b(error|fatal|exception|failed|traceback)\b/i)
+              "error"
+            elsif raw_line.match?(/\b(warn|warning|timeout)\b/i)
+              "warn"
+            else
+              "info"
+            end
+          {
+            kind: :text,
+            line_number: line_number,
+            level: level,
+            raw: raw_line
+          }
         end
       end
     end

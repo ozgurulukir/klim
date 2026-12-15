@@ -80,15 +80,33 @@ module AuditManager
       return nil unless filename
 
       path = File.join(@config.logs_dir, filename)
-      return { key: key, filename: filename, exists: false, content: "" } unless File.file?(path)
+      unless File.file?(path)
+        return {
+          key: key,
+          filename: filename,
+          exists: false,
+          total_lines: 0,
+          shown_lines: 0,
+          size_bytes: 0,
+          updated_at: nil,
+          lines: [],
+          content: ""
+        }
+      end
 
-      lines = File.readlines(path, chomp: true)
+      stat = File.stat(path)
+      lines = File.binread(path).force_encoding("UTF-8").scrub.lines(chomp: true)
+      tail = lines.last(tail_lines)
       {
         key: key,
         filename: filename,
         exists: true,
         total_lines: lines.size,
-        content: lines.last(tail_lines).join("\n")
+        shown_lines: tail.size,
+        size_bytes: stat.size,
+        updated_at: stat.mtime,
+        lines: tail,
+        content: tail.join("\n")
       }
     end
 

@@ -1,10 +1,23 @@
+<%
+  active = @active_log
+  has_entries = active[:exists] && !@log_entries.empty?
+  refresh_href = "/logs?source=#{URI.encode_www_form_component(active[:key])}"
+  source_labels = {
+    "ui-spawn" => t("ui.logs.source_ui_spawn"),
+    "cron" => t("ui.logs.source_cron")
+  }
+%>
+
 <div class="page-header">
   <div>
     <h1><%= h(t("ui.logs.heading")) %></h1>
     <p class="page-subtitle"><%= h(t("ui.logs.subtitle")) %></p>
   </div>
   <div class="actions">
-    <a class="btn btn-secondary" href="/logs">↻</a>
+    <a class="btn btn-secondary" href="<%= h(refresh_href) %>" aria-label="<%= h(t("ui.logs.refresh")) %>">
+      <span aria-hidden="true">↻</span>
+      <span><%= h(t("ui.logs.refresh")) %></span>
+    </a>
   </div>
 </div>
 
@@ -21,36 +34,168 @@
   </div>
 <% end %>
 
-<% [@ui_log, @cron_log].each do |log| %>
-  <section class="panel" aria-labelledby="log-heading-<%= h(log[:key]) %>" data-label-format="<%= h(t("ui.logs.format_json")) %>" data-label-raw="<%= h(t("ui.logs.raw_view")) %>" data-label-no-match="<%= h(t("ui.logs.no_matches")) %>">
-    <div class="panel-header">
-      <div>
-        <h2 id="log-heading-<%= h(log[:key]) %>" translate="no"><%= h(log[:filename]) %></h2>
-        <small class="panel-subtitle">
-          <%= h(t("ui.logs.tail_hint")) %><% if log[:exists] %> <span class="num"><%= h(t("ui.logs.total_lines", count: log[:total_lines])) %></span><% end %>
-        </small>
-      </div>
-      <div class="actions">
-        <% if log[:exists] && !log[:content].empty? %>
-          <input type="search" class="log-filter-input" aria-label="<%= h(log[:filename]) %>" placeholder="<%= h(t("ui.logs.search_placeholder")) %>" autocomplete="off" spellcheck="false" data-log-filter="log-pre-<%= h(log[:key]) %>">
-          <button type="button" class="btn btn-secondary btn-sm" data-log-pretty="log-pre-<%= h(log[:key]) %>"><%= h(t("ui.logs.format_json")) %></button>
-          <button type="button" class="btn btn-secondary btn-sm" data-copy-target="#log-pre-<%= h(log[:key]) %>"><%= h(t("ui.common.copy")) %></button>
+<section class="panel log-workbench" aria-labelledby="log-heading-<%= h(active[:key]) %>" data-log-workbench data-label-no-match="<%= h(t("ui.logs.no_matches")) %>">
+  <div class="log-workbench-head">
+    <nav class="log-tabs" aria-label="<%= h(t("ui.logs.title")) %>">
+      <% @logs.each do |log| %>
+        <% is_active = log[:key] == active[:key] %>
+        <a
+          href="/logs?source=<%= h(URI.encode_www_form_component(log[:key])) %>"
+          class="log-tab<%= is_active ? " is-active" : "" %>"
+          <%= is_active ? 'aria-current="page"' : "" %>>
+          <span class="log-tab-label"><%= h(source_labels[log[:key]] || log[:key]) %></span>
+          <code class="log-tab-file" translate="no"><%= h(log[:filename]) %></code>
+          <span class="log-tab-count num"><%= log[:total_lines].to_i %></span>
+        </a>
+      <% end %>
+    </nav>
+
+    <div class="log-meta-strip">
+      <h2 id="log-heading-<%= h(active[:key]) %>" class="sr-only" translate="no"><%= h(active[:filename]) %></h2>
+      <% if has_entries %>
+        <span class="num">
+          <% if active[:total_lines].to_i > active[:shown_lines].to_i %>
+            <%= h(t("ui.logs.showing_tail", shown: active[:shown_lines], total: active[:total_lines])) %>
+          <% else %>
+            <%= h(t("ui.logs.lines_count", count: active[:total_lines])) %>
+          <% end %>
+        </span>
+        <span class="log-meta-sep" aria-hidden="true">/</span>
+        <span class="num"><%= h(format_bytes(active[:size_bytes])) %></span>
+        <% if active[:updated_at] %>
+          <span class="log-meta-sep" aria-hidden="true">/</span>
+          <span class="num"><%= h(t("ui.logs.updated_at", time: active[:updated_at].strftime("%Y-%m-%d %H:%M:%S"))) %></span>
         <% end %>
-        <form action="/logs/<%= h(log[:key]) %>/clear" method="post" class="inline-form" data-confirm="<%= h(t("ui.logs.confirm_clear", file: log[:filename])) %>">
+      <% else %>
+        <span class="muted" translate="no"><%= h(active[:filename]) %></span>
+      <% end %>
+    </div>
+  </div>
+
+  <% if has_entries %>
+    <div class="log-toolbar">
+      <div class="log-search-group">
+        <input
+          type="search"
+          name="log_filter"
+          class="log-filter-input"
+          aria-label="<%= h(t("ui.logs.search_label")) %>"
+          placeholder="<%= h(t("ui.logs.search_placeholder")) %>"
+          autocomplete="off"
+          spellcheck="false"
+          data-log-search>
+        <span class="log-match-count num" role="status" aria-live="polite" data-log-count data-total="<%= @log_entries.size %>"><%= @log_entries.size %> / <%= @log_entries.size %></span>
+      </div>
+
+      <div class="log-toolbar-actions">
+        <div class="log-segmented" role="group" aria-label="View mode">
+          <button type="button" class="log-seg-btn is-active" data-log-mode="structured" aria-pressed="true"><%= h(t("ui.logs.view_structured")) %></button>
+          <button type="button" class="log-seg-btn" data-log-mode="raw" aria-pressed="false"><%= h(t("ui.logs.view_raw")) %></button>
+        </div>
+
+        <button type="button" class="btn btn-secondary btn-sm" data-log-wrap aria-pressed="true" hidden><%= h(t("ui.logs.wrap_lines")) %></button>
+        <button type="button" class="btn btn-secondary btn-sm" data-copy-target="#log-pre-<%= h(active[:key]) %>"><%= h(t("ui.common.copy")) %></button>
+
+        <form action="/logs/<%= h(active[:key]) %>/clear" method="post" class="inline-form" data-confirm="<%= h(t("ui.logs.confirm_clear", file: active[:filename])) %>">
           <button type="submit" class="btn btn-danger-ghost btn-sm"><%= h(t("ui.logs.clear")) %></button>
         </form>
       </div>
     </div>
 
-    <% if log[:exists] && !log[:content].empty? %>
-      <pre id="log-pre-<%= h(log[:key]) %>" class="code-block code-block-scroll log-block" translate="no" data-raw-log><%= h(log[:content]) %></pre>
-    <% else %>
-      <div class="empty-state">
-        <p class="empty-title"><%= h(t("ui.logs.empty_title")) %></p>
-        <p class="muted"><%= h(t("ui.logs.empty_desc")) %></p>
+    <div class="log-stream" data-log-structured>
+      <div class="log-stream-caption">
+        <span><%= h(t("ui.logs.newest_first")) %></span>
       </div>
-    <% end %>
-  </section>
-<% end %>
 
+      <% @log_entries.each do |entry| %>
+        <% if entry[:kind] == :json %>
+          <%
+            short_time = entry[:timestamp].to_s.sub(/\A\d{4}-(\d{2}-\d{2})T(\d{2}:\d{2}:\d{2}).*\z/, '\1 \2')
+            duration_str = entry[:duration_sec] ? format("%.1fs", entry[:duration_sec].to_f) : nil
+          %>
+          <details class="log-entry log-entry-json" data-log-item data-search-text="<%= h(entry[:raw].downcase) %>">
+            <summary class="log-entry-summary">
+              <span class="log-entry-caret" aria-hidden="true">▸</span>
+              <span class="log-entry-status">
+                <% if entry[:status] %>
+                  <span class="badge <%= h(status_badge_class(entry[:status])) %>"><%= h(status_label(entry[:status])) %></span>
+                <% else %>
+                  <span class="badge badge-neutral">JSON</span>
+                <% end %>
+              </span>
+              <span class="log-entry-time num" translate="no">
+                <% if entry[:timestamp] && !entry[:timestamp].empty? %>
+                  <time data-iso="<%= h(entry[:timestamp]) %>" title="<%= h(entry[:timestamp]) %>"><%= h(short_time.empty? ? entry[:timestamp] : short_time) %></time>
+                <% else %>
+                  #<%= entry[:line_number] %>
+                <% end %>
+              </span>
+              <span class="log-entry-main">
+                <strong class="log-entry-title"><%= h(entry[:title]) %></strong>
+                <% if entry[:subtitle] && !entry[:subtitle].empty? %>
+                  <code class="log-entry-id" translate="no"><%= h(entry[:subtitle]) %></code>
+                <% end %>
+                <% if entry[:error] && !entry[:error].empty? %>
+                  <span class="log-entry-error"><%= h(entry[:error]) %></span>
+                <% end %>
+              </span>
+              <span class="log-entry-meta">
+                <% if entry[:agent] && !entry[:agent].empty? %>
+                  <span class="log-pill" translate="no"><%= h(entry[:agent]) %></span>
+                <% end %>
+                <% if entry[:workspace_mode] && entry[:workspace_mode] != "read_only" %>
+                  <span class="log-pill log-pill-accent" translate="no"><%= h(entry[:workspace_mode]) %></span>
+                <% end %>
+                <% if duration_str %>
+                  <span class="log-entry-dur num"><%= h(duration_str) %></span>
+                <% end %>
+                <% if entry[:exit_code] && entry[:exit_code].to_i != 0 %>
+                  <span class="badge badge-error num"><%= h(t("ui.logs.exit_code", code: entry[:exit_code])) %></span>
+                <% end %>
+              </span>
+              <% if entry[:report_file] %>
+                <a class="btn btn-secondary btn-xs log-entry-report" href="<%= h(report_url(entry[:report_file])) %>" data-stop-summary><%= h(t("ui.logs.open_report")) %></a>
+              <% end %>
+            </summary>
+            <div class="log-entry-detail">
+              <% if entry[:repo_dir] && !entry[:repo_dir].empty? %>
+                <div class="log-entry-path">
+                  <span class="muted">Repo:</span>
+                  <code translate="no"><%= h(entry[:repo_dir]) %></code>
+                </div>
+              <% end %>
+              <pre class="code-block log-json-payload" translate="no"><%= h(entry[:pretty_json]) %></pre>
+            </div>
+          </details>
+        <% else %>
+          <div class="log-entry log-entry-text log-level-<%= h(entry[:level]) %>" data-log-item data-search-text="<%= h(entry[:raw].downcase) %>">
+            <span class="log-line-no num" aria-hidden="true"><%= entry[:line_number] %></span>
+            <code class="log-line-text" translate="no"><%= h(entry[:raw]) %></code>
+          </div>
+        <% end %>
+      <% end %>
 
+      <div class="log-no-match" data-log-empty-filter hidden>
+        <p class="muted"><%= h(t("ui.logs.no_matches")) %></p>
+      </div>
+    </div>
+
+    <div class="log-raw-wrap" data-log-raw hidden>
+      <pre id="log-pre-<%= h(active[:key]) %>" class="code-block log-block is-wrapped" translate="no" data-raw-log><%= h(active[:content]) %></pre>
+    </div>
+  <% else %>
+    <div class="empty-state log-empty-state">
+      <p class="empty-title"><%= h(t("ui.logs.empty_title")) %></p>
+      <p class="muted">
+        <%= h(active[:key] == "cron" ? t("ui.logs.empty_cron_desc") : t("ui.logs.empty_ui_desc")) %>
+      </p>
+      <div class="log-empty-actions">
+        <% if active[:key] == "cron" %>
+          <a class="btn btn-secondary btn-sm" href="/cron"><%= h(t("ui.logs.empty_cron_cta")) %></a>
+        <% else %>
+          <a class="btn btn-secondary btn-sm" href="/"><%= h(t("ui.logs.empty_ui_cta")) %></a>
+        <% end %>
+      </div>
+    </div>
+  <% end %>
+</section>

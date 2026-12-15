@@ -942,6 +942,12 @@ class AuditManagerTest < Minitest::Test
     assert_includes last_response.body, RUBY_VERSION
     assert_includes last_response.body, "claude"
     assert_includes last_response.body, "codex"
+    assert_includes last_response.body, "codex exec -s read-only"
+    assert_includes last_response.body, "opencode run"
+    assert_includes last_response.body, 'href="/jobs/new?agent_type=custom"'
+    if AuditManager::AgentRegistry.all_with_status.any? { |a| !a["installed"] && a["id"] != "custom" }
+      assert_includes last_response.body, 'disabled aria-disabled="true"'
+    end
 
     # Clone job form prefill
     get "/jobs/new?clone_from=sample-local-audit"
@@ -2862,6 +2868,41 @@ class AuditManagerTest < Minitest::Test
         end
       end
     end
+  end
+
+  def test_ui_logs_workbench_renders_structured_jsonl_and_source_tabs
+    report_path = File.join(@config.reports_dir, "audit-sample-20261215-160000.md")
+    File.write(report_path, "# Sample Report\n")
+    json_line = JSON.generate(
+      "timestamp" => "2026-12-15T16:00:00+03:00",
+      "job_id" => "repo-audit-demo",
+      "job_name" => "Repo Audit Demo",
+      "agent_type" => "opencode",
+      "workspace_mode" => "worktree_write",
+      "duration_sec" => 12.4,
+      "exit_code" => 0,
+      "status" => "ok",
+      "report_file" => report_path
+    )
+    File.write(File.join(@config.logs_dir, "ui-spawn.log"), "#{json_line}\nplain error line\n")
+
+    get "/logs"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "Repo Audit Demo"
+    assert_includes last_response.body, "repo-audit-demo"
+    assert_includes last_response.body, "worktree_write"
+    assert_includes last_response.body, "12.4s"
+    assert_includes last_response.body, "/reports?file=#{URI.encode_www_form_component(report_path)}"
+    assert_includes last_response.body, "plain error line"
+    assert_includes last_response.body, "log-level-error"
+    assert_includes last_response.body, "/logs/ui-spawn/clear"
+
+    # Switching to empty cron.log hides Clear action and shows actionable CTA
+    get "/logs?source=cron"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "Log file is empty"
+    assert_includes last_response.body, "href=\"/cron\""
+    refute_includes last_response.body, "/logs/cron/clear"
   end
 
   private

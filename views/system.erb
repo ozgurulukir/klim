@@ -4,7 +4,10 @@
     <p class="page-subtitle"><%= h(t("ui.system.subtitle")) %></p>
   </div>
   <div class="actions">
-    <a class="btn btn-secondary" href="/system" aria-label="Refresh">↻</a>
+    <a class="btn btn-secondary" href="/system" aria-label="<%= h(t("ui.logs.refresh")) %>">
+      <span aria-hidden="true">↻</span>
+      <span><%= h(t("ui.logs.refresh")) %></span>
+    </a>
   </div>
 </div>
 
@@ -119,18 +122,28 @@
               <% end %>
             </td>
             <td>
-              <% if agent["resolved_bin"] %>
-                <code class="path-code" translate="no"><%= h(agent["resolved_bin"]) %></code>
+              <% if agent["resolved_path"] %>
+                <code class="path-code" translate="no" title="<%= h(agent["resolved_path"]) %>"><%= h(agent["resolved_path"]) %></code>
+              <% elsif agent["id"] == "custom" %>
+                <span class="muted">—</span>
               <% else %>
                 <span class="muted"><%= h(t("ui.system.not_in_path")) %></span>
               <% end %>
             </td>
             <td>
-              <code class="path-code" translate="no"><%= h(agent["example"]) %></code>
+              <% if agent["command_preview"] %>
+                <code class="agent-cmd-code" translate="no"><%= h(agent["command_preview"]) %></code>
+              <% else %>
+                <span class="muted">—</span>
+              <% end %>
             </td>
             <td class="col-actions">
               <div class="actions actions-nowrap">
-                <a class="btn <%= agent["installed"] ? "btn-primary" : "btn-secondary" %> btn-sm" href="/jobs/new?agent_type=<%= URI.encode_www_form_component(agent["id"]) %>"><%= h(t("ui.system.use_in_job")) %></a>
+                <% if agent["installed"] || agent["id"] == "custom" %>
+                  <a class="btn <%= agent["installed"] ? "btn-primary" : "btn-secondary" %> btn-sm" href="/jobs/new?agent_type=<%= URI.encode_www_form_component(agent["id"]) %>"><%= h(t("ui.system.use_in_job")) %></a>
+                <% else %>
+                  <button type="button" class="btn btn-secondary btn-sm is-disabled" disabled aria-disabled="true" title="<%= h(t("ui.system.not_in_path")) %>"><%= h(t("ui.system.use_in_job")) %></button>
+                <% end %>
               </div>
             </td>
           </tr>

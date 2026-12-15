@@ -17,13 +17,13 @@
 <% if @notice %>
   <div class="alert alert-success" role="status" aria-live="polite">
     <span><%= h(@notice) %></span>
-    <button type="button" class="alert-close" data-dismiss-alert aria-label="Close">&times;</button>
+    <button type="button" class="alert-close" data-dismiss-alert aria-label="<%= h(t("ui.common.close")) %>">&times;</button>
   </div>
 <% end %>
 <% if @error %>
   <div class="alert alert-error" role="alert" aria-live="assertive">
     <span><%= h(@error) %></span>
-    <button type="button" class="alert-close" data-dismiss-alert aria-label="Close">&times;</button>
+    <button type="button" class="alert-close" data-dismiss-alert aria-label="<%= h(t("ui.common.close")) %>">&times;</button>
   </div>
 <% end %>
 
@@ -35,7 +35,7 @@
     </div>
     <div class="actions">
       <button type="button" id="live-poll-toggle" class="btn btn-ghost btn-sm"><%= h(t("ui.dashboard.pause")) %></button>
-      <a href="/" class="btn btn-secondary btn-sm">↻</a>
+      <a href="/" class="btn btn-secondary btn-sm" aria-label="<%= h(t("ui.logs.refresh")) %>"><span aria-hidden="true">↻</span></a>
     </div>
   </div>
 <% end %>
@@ -79,12 +79,6 @@
   <div class="panel-header">
     <div>
       <h2 id="jobs-heading"><%= h(t("ui.dashboard.jobs_heading")) %> <span class="count-pill num"><%= @jobs.size %></span></h2>
-    </div>
-    <div class="actions">
-      <a class="btn btn-ghost btn-sm" href="/reports"><%= h(t("nav.reports")) %></a>
-      <a class="btn btn-ghost btn-sm" href="/prompts"><%= h(t("nav.prompts")) %></a>
-      <a class="btn btn-ghost btn-sm" href="/scripts"><%= h(t("nav.scripts")) %></a>
-      <a class="btn btn-secondary btn-sm" href="/cron"><%= h(t("ui.dashboard.schedule_settings")) %></a>
     </div>
   </div>
 
@@ -131,7 +125,8 @@
                 </div>
               </td>
               <td>
-                <code class="path-code" translate="no" title="<%= h(job["repo_dir"]) %>"><%= h(job["repo_dir"]) %></code>
+                <% repo_label = job["repo_dir"].to_s.empty? ? "—" : File.basename(job["repo_dir"].to_s) %>
+                <code class="path-code" translate="no" title="<%= h(job["repo_dir"]) %>"><%= h(repo_label) %></code>
               </td>
               <td>
                 <div class="chip-list">
@@ -182,28 +177,6 @@
         </tbody>
       </table>
     </div>
-    <% if @total_filtered_runs > 0 %>
-      <% from_idx = ((@page - 1) * @per_page) + 1 %>
-      <% to_idx = [(@page * @per_page), @total_filtered_runs].min %>
-      <nav class="pagination-bar" aria-label="Pagination">
-        <span class="subtle-sm num"><%= h(t("ui.dashboard.showing_range", from: from_idx, to: to_idx, total: @total_filtered_runs)) %></span>
-        <% if @total_pages > 1 %>
-          <div class="actions">
-            <% if @page > 1 %>
-              <a class="btn btn-secondary btn-sm" href="<%= h(dashboard_page_url(@page - 1)) %>"><%= h(t("ui.dashboard.prev_page")) %></a>
-            <% else %>
-              <span class="btn btn-secondary btn-sm is-disabled" aria-disabled="true"><%= h(t("ui.dashboard.prev_page")) %></span>
-            <% end %>
-            <span class="subtle-sm num"><%= h(t("ui.dashboard.page_of", page: @page, total: @total_pages)) %></span>
-            <% if @page < @total_pages %>
-              <a class="btn btn-secondary btn-sm" href="<%= h(dashboard_page_url(@page + 1)) %>"><%= h(t("ui.dashboard.next_page")) %></a>
-            <% else %>
-              <span class="btn btn-secondary btn-sm is-disabled" aria-disabled="true"><%= h(t("ui.dashboard.next_page")) %></span>
-            <% end %>
-          </div>
-        <% end %>
-      </nav>
-    <% end %>
   <% end %>
 </section>
 
@@ -274,7 +247,8 @@
                 </div>
               </td>
               <td>
-                <code class="path-code" translate="no" title="<%= h(run["repo_dir"]) %>"><%= h(run["repo_dir"]) %></code>
+                <% run_repo_label = run["repo_dir"].to_s.empty? ? "—" : File.basename(run["repo_dir"].to_s) %>
+                <code class="path-code" translate="no" title="<%= h(run["repo_dir"]) %>"><%= h(run_repo_label) %></code>
               </td>
               <td class="num nowrap"><%= h(run["duration_sec"]) %>&nbsp;<%= h(t("ui.common.seconds_short")) %></td>
               <td class="num"><code translate="no"><%= run["exit_code"].nil? ? "—" : h(run["exit_code"]) %></code></td>
