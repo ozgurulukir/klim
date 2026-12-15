@@ -2250,6 +2250,27 @@ class AuditManagerTest < Minitest::Test
     assert_equal "Unsupported AUDIT_AGENT_TYPE: bad[31mREDFAKE\n", err
   end
 
+  def test_sample_file_audit_dry_run_succeeds_without_todos
+    # Under `set -euo pipefail`, grep exits 1 when a clean repo has no
+    # TODO/FIXME/HACK markers; the count pipeline must still report 0
+    # instead of killing the script before the dry-run report.
+    path_dirs = ENV.fetch("PATH", "").split(File::PATH_SEPARATOR)
+    skip "bash is required to test sample_file_audit.sh" unless path_dirs.any? { |dir| File.executable?(File.join(dir, "bash")) }
+
+    script = File.expand_path("../examples/sample_file_audit.sh", __dir__)
+    env = { "AUDIT_REPO_DIR" => @repo_dir, "AUDIT_DRY_RUN" => "1" }
+
+    out, _err, status = Open3.capture3(env, "bash", script)
+    assert status.success?, "expected clean-repo dry run to exit 0"
+    assert_includes out, "Dry-Run Report"
+    assert_includes out, "| TODO/FIXME/HACK | Check | 0 |"
+
+    File.write(File.join(@repo_dir, "todo.txt"), "# TODO fix this\n# FIXME later\n")
+    out, _err, status = Open3.capture3(env, "bash", script)
+    assert status.success?
+    assert_includes out, "| TODO/FIXME/HACK | Check | 2 |"
+  end
+
   def test_dashboard_app_logger_falls_back_without_request_or_valid_rack_errors
     # Outside a request lifecycle @request is unset; logger must fall
     # back to $stderr instead of raising NoMethodError.

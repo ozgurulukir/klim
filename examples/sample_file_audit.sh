@@ -24,7 +24,7 @@ if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   [ -z "$GIT_STATUS" ] && GIT_STATUS="(clean)"
 fi
 
-TODO_COUNT="$(grep -rnE 'TODO|FIXME|HACK' --exclude-dir=.git --exclude-dir=vendor --exclude-dir=node_modules --exclude-dir=data . 2>/dev/null | wc -l | tr -d ' ')"
+TODO_COUNT="$(grep -rnE 'TODO|FIXME|HACK' --exclude-dir=.git --exclude-dir=vendor --exclude-dir=node_modules --exclude-dir=data . 2>/dev/null | wc -l | tr -d ' ' || true)"
 LARGE_FILES="$(find . -maxdepth 4 -not -path '*/.git/*' -type f -size +1M 2>/dev/null | head -n 15 || true)"
 [ -z "$LARGE_FILES" ] && LARGE_FILES="(none)"
 
