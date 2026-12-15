@@ -7,10 +7,12 @@ require "kramdown-parser-gfm"
 module AuditManager
   # Renders Markdown to safe HTML (headings, tables, lists, code blocks)
   # while neutralizing raw HTML elements and unsafe URL schemes (XSS protection).
-  class MarkdownRenderer
+  module MarkdownRenderer
     UNSAFE_URL_SCHEME = /\A\s*(?:javascript|vbscript|data):/i
 
-    def self.render(markdown_text)
+    module_function
+
+    def render(markdown_text)
       doc = Kramdown::Document.new(
         markdown_text.to_s,
         input: "GFM",
@@ -23,7 +25,7 @@ module AuditManager
       doc.to_html
     end
 
-    def self.sanitize_tree!(element)
+    def sanitize_tree!(element)
       return unless element.respond_to?(:children) && element.children
 
       element.children.map! do |child|

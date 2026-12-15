@@ -1559,6 +1559,50 @@ class AuditManagerTest < Minitest::Test
     assert_operator elapsed, :<, 1.0
   end
 
+  def test_error_hierarchy_and_module_utilities
+    assert_operator AuditManager::ValidationError, :<, AuditManager::Error
+    assert_operator AuditManager::Error, :<, StandardError
+
+    assert_instance_of Module, AuditManager::GitInspector
+    assert_instance_of Module, AuditManager::MarkdownRenderer
+    refute_respond_to AuditManager::MarkdownRenderer, :sanitize_tree!
+  end
+
+  def test_cli_cron_status_does_not_raise
+    code, _out, _err = run_cli(["cron", "status"])
+    assert_includes [0, 1], code
+  end
+
+  def test_git_inspector_smoke_on_temp_repo
+    info = AuditManager::GitInspector.inspect_detailed(@repo_dir)
+    assert_equal true, info["exists"]
+    assert_equal true, info["is_git_repo"]
+    assert_equal File.expand_path(@repo_dir), info["path"]
+    refute_empty info["branch"].to_s
+    assert_equal "Initial commit", info["commit"]["message"]
+
+    assert_includes AuditManager::GitInspector.discover_local_repos(roots: [@tmp_dir]), File.expand_path(@repo_dir)
+  end
+
+  def test_job_store_script_validation_precedes_workspace_mode
+    store = AuditManager::JobStore.new(@config)
+    err = assert_raises(AuditManager::ValidationError) do
+      store.save(
+        {
+          "id" => "multi-fault",
+          "name" => "Multi Fault",
+          "repo_dir" => @repo_dir,
+          "source_type" => "inline",
+          "workspace_mode" => "bogus",
+          "timeout_sec" => "60"
+        },
+        inline_script: "",
+        creating: true
+      )
+    end
+    assert_includes err.message, "script content is empty"
+  end
+
   def test_ui_security_headers_csrf_protection_and_not_found
     get "/"
     assert_equal 200, last_response.status

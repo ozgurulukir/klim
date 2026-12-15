@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "audit_manager/version"
+require_relative "audit_manager/errors"
 require_relative "audit_manager/platform"
 require_relative "audit_manager/i18n"
 require_relative "audit_manager/config"

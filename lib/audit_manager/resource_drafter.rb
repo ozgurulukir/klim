@@ -17,16 +17,71 @@ module AuditManager
     end
 
     def draft_job(intent:, agent_type: nil, agent_args: nil, timeout_sec: DEFAULT_TIMEOUT_SEC)
-      clean = require_intent!(intent, "job")
+      execute_draft(
+        kind: "job",
+        intent: intent,
+        agent_type: agent_type,
+        agent_args: agent_args,
+        timeout_sec: timeout_sec,
+        fence_tag: "klim-job-draft",
+        default_repo: -> { @job_store.all.first&.dig("repo_dir") || Dir.pwd },
+        dry_run: ->(clean, chosen, repo) { dry_run_job(clean, chosen, repo) },
+        build_prompt: ->(clean, chosen, repo) { build_job_prompt(clean, chosen, repo) },
+        normalize: ->(parsed, chosen, repo) { normalize_job_draft(parsed, chosen, repo) }
+      )
+    end
+
+    def draft_prompt(intent:, agent_type: nil, agent_args: nil, timeout_sec: DEFAULT_TIMEOUT_SEC)
+      execute_draft(
+        kind: "prompt",
+        intent: intent,
+        agent_type: agent_type,
+        agent_args: agent_args,
+        timeout_sec: timeout_sec,
+        fence_tag: "klim-prompt-draft",
+        dry_run: ->(clean, chosen, _repo) { dry_run_prompt(clean, chosen) },
+        build_prompt: ->(clean, _chosen, _repo) { build_prompt_template_prompt(clean) },
+        normalize: ->(parsed, chosen, _repo) { normalize_prompt_draft(parsed, chosen) }
+      )
+    end
+
+    def draft_script(intent:, agent_type: nil, agent_args: nil, timeout_sec: DEFAULT_TIMEOUT_SEC)
+      execute_draft(
+        kind: "script",
+        intent: intent,
+        agent_type: agent_type,
+        agent_args: agent_args,
+        timeout_sec: timeout_sec,
+        fence_tag: "klim-script-draft",
+        dry_run: ->(clean, chosen, _repo) { dry_run_script(clean, chosen) },
+        build_prompt: ->(clean, _chosen, _repo) { build_script_prompt(clean) },
+        normalize: ->(parsed, chosen, _repo) { normalize_script_draft(parsed, chosen) }
+      )
+    end
+
+    private
+
+    def execute_draft(kind:, intent:, agent_type:, agent_args:, timeout_sec:, fence_tag:, dry_run:, build_prompt:, normalize:, default_repo: nil)
+      clean = require_intent!(intent, kind)
       chosen = @agent_drafter.resolve_agent(agent_type)
-      default_repo = @job_store.all.first&.dig("repo_dir") || Dir.pwd
+      repo = default_repo&.call
+      return dry_run.call(clean, chosen, repo) if ENV["AUDIT_DRY_RUN"] == "1"
 
-      if ENV["AUDIT_DRY_RUN"] == "1"
-        return dry_run_job(clean, chosen, default_repo)
-      end
+      res = @agent_drafter.request_json(
+        prompt: build_prompt.call(clean, chosen, repo),
+        agent_type: chosen,
+        fence_tag: fence_tag,
+        agent_args: agent_args.to_s.strip,
+        timeout_sec: timeout_sec
+      )
+      return error_response(res) unless res[:ok]
 
+      normalize.call(res[:parsed], chosen, repo)
+    end
+
+    def build_job_prompt(clean, chosen, default_repo)
       installed = AgentRegistry.all_with_status.select { |a| a["installed"] }.map { |a| a["id"] }
-      prompt = <<~PROMPT
+      <<~PROMPT
         You are helping configure a Klim coding-agent job (following the `klim` skill and `jobs.json` contract).
         DO NOT read, modify, or create any files. Respond ONLY with a single fenced `json klim-job-draft` block.
 
@@ -67,17 +122,9 @@ module AuditManager
         }
         ```
       PROMPT
+    end
 
-      res = @agent_drafter.request_json(
-        prompt: prompt,
-        agent_type: chosen,
-        fence_tag: "klim-job-draft",
-        agent_args: agent_args.to_s.strip,
-        timeout_sec: timeout_sec
-      )
-      return error_response(res) unless res[:ok]
-
-      p = res[:parsed]
+    def normalize_job_draft(p, chosen, default_repo)
       slug = @agent_drafter.slugify(p["id"].to_s)
       slug = "ai-draft-job" if slug.empty?
       target_agent = p["agent_type"].to_s.strip
@@ -110,15 +157,8 @@ module AuditManager
       }
     end
 
-    def draft_prompt(intent:, agent_type: nil, agent_args: nil, timeout_sec: DEFAULT_TIMEOUT_SEC)
-      clean = require_intent!(intent, "prompt")
-      chosen = @agent_drafter.resolve_agent(agent_type)
-
-      if ENV["AUDIT_DRY_RUN"] == "1"
-        return dry_run_prompt(clean, chosen)
-      end
-
-      prompt = <<~PROMPT
+    def build_prompt_template_prompt(clean)
+      <<~PROMPT
         You are helping author a reusable prompt template for Klim's Prompt Library (`prompts.json`).
         DO NOT read, modify, or create any files. Respond ONLY with a single fenced `json klim-prompt-draft` block.
 
@@ -142,17 +182,9 @@ module AuditManager
         }
         ```
       PROMPT
+    end
 
-      res = @agent_drafter.request_json(
-        prompt: prompt,
-        agent_type: chosen,
-        fence_tag: "klim-prompt-draft",
-        agent_args: agent_args.to_s.strip,
-        timeout_sec: timeout_sec
-      )
-      return error_response(res) unless res[:ok]
-
-      p = res[:parsed]
+    def normalize_prompt_draft(p, chosen)
       slug = @agent_drafter.slugify(p["id"].to_s)
       slug = "ai-draft-prompt" if slug.empty?
 
@@ -169,14 +201,7 @@ module AuditManager
       }
     end
 
-    def draft_script(intent:, agent_type: nil, agent_args: nil, timeout_sec: DEFAULT_TIMEOUT_SEC)
-      clean = require_intent!(intent, "script")
-      chosen = @agent_drafter.resolve_agent(agent_type)
-
-      if ENV["AUDIT_DRY_RUN"] == "1"
-        return dry_run_script(clean, chosen)
-      end
-
+    def build_script_prompt(clean)
       ext = @config.default_script_ext
       is_ps1 = ext == ".ps1"
       shell_rule =
@@ -187,7 +212,7 @@ module AuditManager
         end
       example_content = is_ps1 ? "$ErrorActionPreference = \"Stop\"\\n..." : "#!/usr/bin/env bash\\nset -euo pipefail\\n..."
 
-      prompt = <<~PROMPT
+      <<~PROMPT
         You are helping author a safe, READ-ONLY #{is_ps1 ? "PowerShell" : "Bash"} wrapper script for Klim's Script Library.
         DO NOT read, modify, or create any files. Respond ONLY with a single fenced `json klim-script-draft` block.
 
@@ -214,21 +239,12 @@ module AuditManager
         }
         ```
       PROMPT
+    end
 
-      res = @agent_drafter.request_json(
-        prompt: prompt,
-        agent_type: chosen,
-        fence_tag: "klim-script-draft",
-        agent_args: agent_args.to_s.strip,
-        timeout_sec: timeout_sec
-      )
-      return error_response(res) unless res[:ok]
-
-      p = res[:parsed]
+    def normalize_script_draft(p, chosen)
       slug = @agent_drafter.slugify(p["name"].to_s.sub(/\.(sh|ps1)\z/i, ""))
       slug = "ai-draft-script" if slug.empty?
       content = p["content"].to_s
-      syntax = @script_store.check_syntax(content)
 
       {
         "ok" => true,
@@ -237,12 +253,10 @@ module AuditManager
           "name" => slug,
           "content" => content
         },
-        "syntax" => syntax,
+        "syntax" => @script_store.check_syntax(content),
         "notes" => p["notes"].to_s.strip
       }
     end
-
-    private
 
     def require_intent!(intent, kind)
       clean = intent.to_s.strip
