@@ -1559,6 +1559,15 @@ class AuditManagerTest < Minitest::Test
     assert_operator elapsed, :<, 1.0
   end
 
+  def test_error_hierarchy_and_module_utilities
+    assert_operator AuditManager::ValidationError, :<, AuditManager::Error
+    assert_operator AuditManager::Error, :<, StandardError
+
+    assert_instance_of Module, AuditManager::GitInspector
+    assert_instance_of Module, AuditManager::MarkdownRenderer
+    refute_respond_to AuditManager::MarkdownRenderer, :sanitize_tree!
+  end
+
   private
 
   def run_cli(argv)

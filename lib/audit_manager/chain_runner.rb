@@ -50,171 +50,236 @@ module AuditManager
       FileUtils.mkdir_p(run_dir)
 
       steps = chain["steps"]
-      total_steps = steps.size
-      step_records = []
-      prev_step = nil
-      latest_worktree_by_repo = {}
-      overall_status = "ok"
-      stop_reason = nil
-      stopped = false
+      state = {
+        step_records: [],
+        prev_step: nil,
+        latest_worktree_by_repo: {},
+        overall_status: "ok",
+        stop_reason: nil,
+        stopped: false
+      }
 
       steps.each_with_index do |job_id, idx|
         step_index = idx + 1
-        unless job_id.to_s.match?(JobStore::JOB_ID_REGEX)
-          raise ValidationError, "Cannot execute chain step because job_id '#{job_id}' is invalid."
-        end
-        step_slug = format("step-%02d-%s", step_index, job_id)
-        step_dir = File.expand_path(File.join(run_dir, step_slug))
-        unless step_dir.start_with?("#{File.expand_path(run_dir)}#{File::SEPARATOR}")
-          raise ValidationError, "Cannot create chain step directory outside '#{run_dir}'."
-        end
+        step_dir = resolve_step_dir!(run_dir, step_index, job_id)
 
-        if stopped
-          step_records << {
-            "step_index" => step_index,
-            "job_id" => job_id,
-            "status" => (stop_reason == "stopped_by_handoff" ? "skipped_by_handoff" : "skipped"),
-            "duration_sec" => 0.0,
-            "exit_code" => nil,
-            "report_file" => nil,
-            "input_file" => nil,
-            "handoff_file" => nil,
-            "handoff" => nil
-          }
+        if state[:stopped]
+          state[:step_records] << build_skipped_step(step_index, job_id, state[:stop_reason])
           next
         end
 
-        FileUtils.mkdir_p(step_dir)
-        input_path = File.join(step_dir, "input.json")
-        handoff_path = File.join(step_dir, "handoff.json")
-
-        step_job = @job_store.find(job_id)
-        step_repo_key = step_job && !step_job["repo_dir"].to_s.strip.empty? ? File.expand_path(step_job["repo_dir"]) : nil
-        inherited_worktree_branch = step_repo_key ? latest_worktree_by_repo[step_repo_key] : nil
-        effective_prev_branch = inherited_worktree_branch || (prev_step ? prev_step["worktree_branch"] : nil)
-        effective_prev_repo = inherited_worktree_branch ? step_job["repo_dir"] : (prev_step ? prev_step["repo_dir"] : nil)
-
-        input_payload = build_input_payload(
+        step_entry, extracted = execute_step(
           chain: chain,
           chain_run_id: chain_run_id,
           step_index: step_index,
-          total_steps: total_steps,
+          total_steps: steps.size,
           job_id: job_id,
-          prev_step: prev_step,
-          prev_worktree_branch: effective_prev_branch
+          step_dir: step_dir,
+          prev_step: state[:prev_step],
+          latest_worktree_by_repo: state[:latest_worktree_by_repo]
         )
-        AtomicFile.write_json(input_path, input_payload)
 
-        prev_excerpt = read_prev_excerpt(prev_step)
-        prompt_suffix = [
-          ChainHandoff.build_previous_context(input_payload, prev_report_excerpt: prev_excerpt),
-          ChainHandoff.build_output_instructions(step_index: step_index, total_steps: total_steps)
-        ].reject(&:empty?).join("\n")
-
-        chain_context = {
-          chain_id: chain["id"],
-          chain_run_id: chain_run_id,
-          step_index: step_index,
-          total_steps: total_steps,
-          input_file: input_path,
-          prev_job_id: prev_step ? prev_step["job_id"] : nil,
-          prev_status: prev_step ? prev_step["status"] : nil,
-          prev_report_file: prev_step ? prev_step["report_file"] : nil,
-          prev_handoff_file: prev_step ? prev_step["handoff_file"] : nil,
-          prev_worktree_branch: effective_prev_branch,
-          prev_repo_dir: effective_prev_repo,
-          prompt_suffix: prompt_suffix
-        }
-
-        begin
-          run_record = @runner.run_job(job_id, chain_context: chain_context)
-          report_body = run_record["report_file"] && File.file?(run_record["report_file"]) ? File.read(run_record["report_file"]) : ""
-          extracted = ChainHandoff.extract(report_body)
-        rescue ValidationError => e
-          run_record = {
-            "run_id" => nil,
-            "status" => "error",
-            "duration_sec" => 0.0,
-            "exit_code" => nil,
-            "report_file" => nil,
-            "repo_dir" => step_job ? step_job["repo_dir"] : nil,
-            "worktree_branch" => nil
-          }
-          extracted = { found: false, valid: false, error: e.message, data: nil }
-        end
-
-        handoff_envelope = {
-          "chain_id" => chain["id"],
-          "chain_run_id" => chain_run_id,
-          "step_index" => step_index,
-          "job_id" => job_id,
-          "status" => run_record["status"],
-          "report_file" => run_record["report_file"],
-          "found" => extracted[:found],
-          "valid" => extracted[:valid],
-          "error" => extracted[:error],
-          "data" => extracted[:data]
-        }
-        AtomicFile.write_json(handoff_path, handoff_envelope)
-
-        if run_record["worktree_branch"] && !run_record["repo_dir"].to_s.strip.empty?
-          latest_worktree_by_repo[File.expand_path(run_record["repo_dir"])] = run_record["worktree_branch"]
-        end
-
-        step_status = run_record["status"]
-        if step_status == "ok" && chain["handoff_mode"] == "strict" && !extracted[:valid]
-          step_status = "invalid_output"
-        end
-
-        step_entry = {
-          "step_index" => step_index,
-          "job_id" => job_id,
-          "run_id" => run_record["run_id"],
-          "status" => step_status,
-          "duration_sec" => run_record["duration_sec"],
-          "exit_code" => run_record["exit_code"],
-          "report_file" => run_record["report_file"],
-          "repo_dir" => run_record["repo_dir"],
-          "worktree_branch" => run_record["worktree_branch"],
-          "input_file" => input_path,
-          "handoff_file" => handoff_path,
-          "handoff_valid" => extracted[:valid],
-          "handoff_error" => extracted[:error],
-          "handoff" => extracted[:data]
-        }
-        step_records << step_entry
-        prev_step = step_entry
-
-        if step_status == "invalid_output"
-          overall_status = "error"
-          stop_reason = "invalid_handoff"
-          stopped = true
-        elsif %w[error timeout skipped_locked].include?(step_status)
-          overall_status = step_status == "timeout" ? "timeout" : "error"
-          if chain["stop_on_error"]
-            stop_reason = "step_failed"
-            stopped = true
-          end
-        elsif extracted[:valid] && extracted[:data]["continue"] == false && step_index < total_steps
-          stop_reason = "stopped_by_handoff"
-          stopped = true
-        end
+        state[:step_records] << step_entry
+        state[:prev_step] = step_entry
+        apply_step_outcome!(state, chain: chain, step_entry: step_entry, extracted: extracted, total_steps: steps.size)
       end
 
+      persist_manifest(
+        chain: chain,
+        chain_run_id: chain_run_id,
+        run_dir: run_dir,
+        started_at: started_at,
+        started_mono: started_mono,
+        state: state
+      )
+    end
+
+    def resolve_step_dir!(run_dir, step_index, job_id)
+      unless job_id.to_s.match?(JobStore::JOB_ID_REGEX)
+        raise ValidationError, "Cannot execute chain step because job_id '#{job_id}' is invalid."
+      end
+
+      step_slug = format("step-%02d-%s", step_index, job_id)
+      step_dir = File.expand_path(File.join(run_dir, step_slug))
+      unless step_dir.start_with?("#{File.expand_path(run_dir)}#{File::SEPARATOR}")
+        raise ValidationError, "Cannot create chain step directory outside '#{run_dir}'."
+      end
+
+      step_dir
+    end
+
+    def build_skipped_step(step_index, job_id, stop_reason)
+      {
+        "step_index" => step_index,
+        "job_id" => job_id,
+        "status" => (stop_reason == "stopped_by_handoff" ? "skipped_by_handoff" : "skipped"),
+        "duration_sec" => 0.0,
+        "exit_code" => nil,
+        "report_file" => nil,
+        "input_file" => nil,
+        "handoff_file" => nil,
+        "handoff" => nil
+      }
+    end
+
+    def execute_step(chain:, chain_run_id:, step_index:, total_steps:, job_id:, step_dir:, prev_step:, latest_worktree_by_repo:)
+      FileUtils.mkdir_p(step_dir)
+      input_path = File.join(step_dir, "input.json")
+      handoff_path = File.join(step_dir, "handoff.json")
+
+      step_job = @job_store.find(job_id)
+      effective_prev_branch, effective_prev_repo = resolve_prev_worktree(step_job, prev_step, latest_worktree_by_repo)
+
+      input_payload = build_input_payload(
+        chain: chain,
+        chain_run_id: chain_run_id,
+        step_index: step_index,
+        total_steps: total_steps,
+        job_id: job_id,
+        prev_step: prev_step,
+        prev_worktree_branch: effective_prev_branch
+      )
+      AtomicFile.write_json(input_path, input_payload)
+
+      chain_context = build_chain_context(
+        chain: chain,
+        chain_run_id: chain_run_id,
+        step_index: step_index,
+        total_steps: total_steps,
+        input_path: input_path,
+        input_payload: input_payload,
+        prev_step: prev_step,
+        prev_worktree_branch: effective_prev_branch,
+        prev_repo_dir: effective_prev_repo
+      )
+
+      run_record, extracted = run_step_job(job_id, step_job, chain_context)
+      write_handoff_envelope(handoff_path, chain: chain, chain_run_id: chain_run_id, step_index: step_index, job_id: job_id, run_record: run_record, extracted: extracted)
+
+      if run_record["worktree_branch"] && !run_record["repo_dir"].to_s.strip.empty?
+        latest_worktree_by_repo[File.expand_path(run_record["repo_dir"])] = run_record["worktree_branch"]
+      end
+
+      step_status = run_record["status"]
+      if step_status == "ok" && chain["handoff_mode"] == "strict" && !extracted[:valid]
+        step_status = "invalid_output"
+      end
+
+      step_entry = {
+        "step_index" => step_index,
+        "job_id" => job_id,
+        "run_id" => run_record["run_id"],
+        "status" => step_status,
+        "duration_sec" => run_record["duration_sec"],
+        "exit_code" => run_record["exit_code"],
+        "report_file" => run_record["report_file"],
+        "repo_dir" => run_record["repo_dir"],
+        "worktree_branch" => run_record["worktree_branch"],
+        "input_file" => input_path,
+        "handoff_file" => handoff_path,
+        "handoff_valid" => extracted[:valid],
+        "handoff_error" => extracted[:error],
+        "handoff" => extracted[:data]
+      }
+      [step_entry, extracted]
+    end
+
+    def resolve_prev_worktree(step_job, prev_step, latest_worktree_by_repo)
+      step_repo_key = step_job && !step_job["repo_dir"].to_s.strip.empty? ? File.expand_path(step_job["repo_dir"]) : nil
+      inherited_branch = step_repo_key ? latest_worktree_by_repo[step_repo_key] : nil
+      branch = inherited_branch || (prev_step ? prev_step["worktree_branch"] : nil)
+      repo = inherited_branch ? step_job["repo_dir"] : (prev_step ? prev_step["repo_dir"] : nil)
+      [branch, repo]
+    end
+
+    def build_chain_context(chain:, chain_run_id:, step_index:, total_steps:, input_path:, input_payload:, prev_step:, prev_worktree_branch:, prev_repo_dir:)
+      prev_excerpt = read_prev_excerpt(prev_step)
+      prompt_suffix = [
+        ChainHandoff.build_previous_context(input_payload, prev_report_excerpt: prev_excerpt),
+        ChainHandoff.build_output_instructions(step_index: step_index, total_steps: total_steps)
+      ].reject(&:empty?).join("\n")
+
+      {
+        chain_id: chain["id"],
+        chain_run_id: chain_run_id,
+        step_index: step_index,
+        total_steps: total_steps,
+        input_file: input_path,
+        prev_job_id: prev_step ? prev_step["job_id"] : nil,
+        prev_status: prev_step ? prev_step["status"] : nil,
+        prev_report_file: prev_step ? prev_step["report_file"] : nil,
+        prev_handoff_file: prev_step ? prev_step["handoff_file"] : nil,
+        prev_worktree_branch: prev_worktree_branch,
+        prev_repo_dir: prev_repo_dir,
+        prompt_suffix: prompt_suffix
+      }
+    end
+
+    def run_step_job(job_id, step_job, chain_context)
+      run_record = @runner.run_job(job_id, chain_context: chain_context)
+      report_body = run_record["report_file"] && File.file?(run_record["report_file"]) ? File.read(run_record["report_file"]) : ""
+      [run_record, ChainHandoff.extract(report_body)]
+    rescue ValidationError => e
+      failed_record = {
+        "run_id" => nil,
+        "status" => "error",
+        "duration_sec" => 0.0,
+        "exit_code" => nil,
+        "report_file" => nil,
+        "repo_dir" => step_job ? step_job["repo_dir"] : nil,
+        "worktree_branch" => nil
+      }
+      [failed_record, { found: false, valid: false, error: e.message, data: nil }]
+    end
+
+    def write_handoff_envelope(handoff_path, chain:, chain_run_id:, step_index:, job_id:, run_record:, extracted:)
+      AtomicFile.write_json(handoff_path, {
+        "chain_id" => chain["id"],
+        "chain_run_id" => chain_run_id,
+        "step_index" => step_index,
+        "job_id" => job_id,
+        "status" => run_record["status"],
+        "report_file" => run_record["report_file"],
+        "found" => extracted[:found],
+        "valid" => extracted[:valid],
+        "error" => extracted[:error],
+        "data" => extracted[:data]
+      })
+    end
+
+    def apply_step_outcome!(state, chain:, step_entry:, extracted:, total_steps:)
+      step_status = step_entry["status"]
+      if step_status == "invalid_output"
+        state[:overall_status] = "error"
+        state[:stop_reason] = "invalid_handoff"
+        state[:stopped] = true
+      elsif %w[error timeout skipped_locked].include?(step_status)
+        state[:overall_status] = step_status == "timeout" ? "timeout" : "error"
+        if chain["stop_on_error"]
+          state[:stop_reason] = "step_failed"
+          state[:stopped] = true
+        end
+      elsif extracted[:valid] && extracted[:data]["continue"] == false && step_entry["step_index"] < total_steps
+        state[:stop_reason] = "stopped_by_handoff"
+        state[:stopped] = true
+      end
+    end
+
+    def persist_manifest(chain:, chain_run_id:, run_dir:, started_at:, started_mono:, state:)
       duration_sec = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_mono).round(2)
       manifest = {
         "chain_id" => chain["id"],
         "chain_name" => chain["name"],
         "chain_run_id" => chain_run_id,
-        "status" => overall_status,
-        "stop_reason" => stop_reason,
+        "status" => state[:overall_status],
+        "stop_reason" => state[:stop_reason],
         "handoff_mode" => chain["handoff_mode"],
         "stop_on_error" => chain["stop_on_error"],
         "started_at" => started_at,
         "finished_at" => Time.now.utc.iso8601,
         "duration_sec" => duration_sec,
         "run_dir" => run_dir,
-        "steps" => step_records
+        "steps" => state[:step_records]
       }
 
       AtomicFile.write_json(File.join(run_dir, "manifest.json"), manifest)

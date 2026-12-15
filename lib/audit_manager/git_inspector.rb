@@ -3,8 +3,10 @@
 require "open3"
 
 module AuditManager
-  class GitInspector
-    def self.inspect_repo(repo_dir)
+  module GitInspector
+    module_function
+
+    def inspect_repo(repo_dir)
       return default_info unless Dir.exist?(repo_dir)
 
       inside, _err, status = Open3.capture3("git", "rev-parse", "--is-inside-work-tree", chdir: repo_dir)
@@ -29,7 +31,7 @@ module AuditManager
       default_info
     end
 
-    def self.inspect_detailed(repo_dir)
+    def inspect_detailed(repo_dir)
       raw = repo_dir.to_s.strip
       return { "exists" => false, "is_git_repo" => false, "path" => raw, "branch" => nil }.merge(default_info) if raw.empty?
 
@@ -53,7 +55,7 @@ module AuditManager
       { "exists" => Dir.exist?(expanded), "is_git_repo" => false, "path" => expanded, "branch" => nil }.merge(default_info)
     end
 
-    def self.discover_local_repos(roots: nil, limit: 100)
+    def discover_local_repos(roots: nil, limit: 100)
       search_roots = roots || default_discovery_roots
       found = []
 
@@ -78,7 +80,7 @@ module AuditManager
       found.uniq.sort
     end
 
-    def self.default_discovery_roots
+    def default_discovery_roots
       home = Platform.resolve_home
       candidates = [
         File.join(home, "Projects"),
@@ -94,7 +96,7 @@ module AuditManager
       []
     end
 
-    def self.default_info
+    def default_info
       {
         "dirty_tree" => false,
         "commit" => {

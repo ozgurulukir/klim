@@ -419,7 +419,7 @@ module AuditManager
 
     def cmd_cron(args)
       action = args.shift || "preview"
-      manager = CronManager.new(@config)
+      manager = Scheduler.new(@config)
       case action
       when "preview"
         res = manager.preview

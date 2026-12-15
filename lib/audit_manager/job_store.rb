@@ -4,8 +4,6 @@ require "json"
 require "fileutils"
 
 module AuditManager
-  class ValidationError < StandardError; end
-
   class JobStore
     JOB_ID_REGEX = /\A[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\z/
     ALLOWED_SOURCE_TYPES = %w[prompt inline file].freeze
@@ -109,18 +107,59 @@ module AuditManager
       id = attrs["id"].to_s.strip
       validate_job_id!(id)
 
-      name = attrs["name"].to_s.strip
-      raise ValidationError, "Cannot save job because name is empty. To fix, enter a job name." if name.empty?
+      name = require_present!(attrs["name"], "Cannot save job because name is empty. To fix, enter a job name.")
+      repo_dir = require_present!(attrs["repo_dir"], "Cannot save job because repo_dir is empty. To fix, specify a local directory path.")
+      source_type = validate_source_type!(attrs["source_type"])
+      agent_type, agent_bin = resolve_agent_fields(attrs)
+      timeout_sec = validate_timeout!(attrs["timeout_sec"])
+      workspace_mode = validate_workspace_mode!(attrs["workspace_mode"])
+      script_path = resolve_script_path(source_type, id: id, attrs: attrs, inline_script: inline_script)
 
-      repo_dir = attrs["repo_dir"].to_s.strip
-      raise ValidationError, "Cannot save job because repo_dir is empty. To fix, specify a local directory path." if repo_dir.empty?
+      audit_prompt = attrs["audit_prompt"].to_s
+      audit_prompt = @config.default_audit_prompt if audit_prompt.strip.empty?
 
-      source_type = attrs["source_type"].to_s.strip
+      report_dir = attrs["report_dir"].to_s.strip
+      report_dir = @config.reports_dir if report_dir.empty?
+
+      cron_expr = attrs["cron_expr"].to_s.strip
+      cron_expr = Config::DEFAULT_CRON_EXPR if cron_expr.empty?
+
+      {
+        "id" => id,
+        "name" => name,
+        "enabled" => parse_bool(attrs["enabled"]),
+        "repo_dir" => File.expand_path(repo_dir),
+        "workspace_mode" => workspace_mode,
+        "agent_type" => agent_type,
+        "agent_bin" => agent_bin,
+        "agent_model" => attrs["agent_model"].to_s.strip,
+        "agent_args" => attrs["agent_args"].to_s.strip,
+        "agy_bin" => agent_bin,
+        "audit_prompt" => audit_prompt,
+        "source_type" => source_type,
+        "script_path" => script_path,
+        "timeout_sec" => timeout_sec,
+        "report_dir" => File.expand_path(report_dir),
+        "cron_expr" => cron_expr
+      }
+    end
+
+    def require_present!(raw, message)
+      val = raw.to_s.strip
+      raise ValidationError, message if val.empty?
+
+      val
+    end
+
+    def validate_source_type!(raw)
+      source_type = raw.to_s.strip
       source_type = "prompt" if source_type.empty?
-      unless ALLOWED_SOURCE_TYPES.include?(source_type)
-        raise ValidationError, "Cannot save job because source_type '#{source_type}' is invalid. To fix, choose 'prompt', 'inline', or 'file'."
-      end
+      return source_type if ALLOWED_SOURCE_TYPES.include?(source_type)
 
+      raise ValidationError, "Cannot save job because source_type '#{source_type}' is invalid. To fix, choose 'prompt', 'inline', or 'file'."
+    end
+
+    def resolve_agent_fields(attrs)
       agent_type = attrs["agent_type"].to_s.strip
       agent_type = @config.default_agent_type if agent_type.empty?
       unless AgentRegistry.valid?(agent_type)
@@ -134,66 +173,40 @@ module AuditManager
         raise ValidationError, "Cannot save custom agent job because agent_bin is empty. To fix, enter a CLI executable name or path."
       end
 
-      agent_model = attrs["agent_model"].to_s.strip
-      agent_args = attrs["agent_args"].to_s.strip
+      [agent_type, agent_bin]
+    end
 
-      audit_prompt = attrs["audit_prompt"].to_s
-      audit_prompt = @config.default_audit_prompt if audit_prompt.strip.empty?
+    def validate_timeout!(raw)
+      timeout_sec = Integer(raw.to_s.strip, exception: false)
+      return timeout_sec if timeout_sec && timeout_sec.positive? && timeout_sec <= 86_400
 
-      timeout_sec = Integer(attrs["timeout_sec"].to_s.strip, exception: false)
-      if timeout_sec.nil? || timeout_sec <= 0 || timeout_sec > 86_400
-        raise ValidationError, "Cannot save job because timeout_sec must be between 1 and 86400. To fix, enter a valid number of seconds."
-      end
+      raise ValidationError, "Cannot save job because timeout_sec must be between 1 and 86400. To fix, enter a valid number of seconds."
+    end
 
-      report_dir = attrs["report_dir"].to_s.strip
-      report_dir = @config.reports_dir if report_dir.empty?
-      report_dir = File.expand_path(report_dir)
-
-      cron_expr = attrs["cron_expr"].to_s.strip
-      cron_expr = Config::DEFAULT_CRON_EXPR if cron_expr.empty?
-
-      script_path =
-        case source_type
-        when "prompt"
-          nil
-        when "inline"
-          if inline_script.to_s.strip.empty?
-            raise ValidationError, "Cannot save inline job because script content is empty. To fix, provide a bash script."
-          end
-          script_path_for(id)
-        else
-          raw_path = attrs["script_path"].to_s.strip
-          if raw_path.empty?
-            raise ValidationError, "Cannot save file job because script_path is empty. To fix, provide an existing script path."
-          end
-          File.expand_path(raw_path)
-        end
-
-      enabled = parse_bool(attrs["enabled"])
-      workspace_mode = attrs["workspace_mode"].to_s.strip
+    def validate_workspace_mode!(raw)
+      workspace_mode = raw.to_s.strip
       workspace_mode = "read_only" if workspace_mode.empty?
-      unless ALLOWED_WORKSPACE_MODES.include?(workspace_mode)
-        raise ValidationError, "Cannot save job because workspace_mode '#{workspace_mode}' is invalid. To fix, choose 'read_only' or 'worktree_write'."
-      end
+      return workspace_mode if ALLOWED_WORKSPACE_MODES.include?(workspace_mode)
 
-      {
-        "id" => id,
-        "name" => name,
-        "enabled" => enabled,
-        "repo_dir" => File.expand_path(repo_dir),
-        "workspace_mode" => workspace_mode,
-        "agent_type" => agent_type,
-        "agent_bin" => agent_bin,
-        "agent_model" => agent_model,
-        "agent_args" => agent_args,
-        "agy_bin" => agent_bin,
-        "audit_prompt" => audit_prompt,
-        "source_type" => source_type,
-        "script_path" => script_path,
-        "timeout_sec" => timeout_sec,
-        "report_dir" => report_dir,
-        "cron_expr" => cron_expr
-      }
+      raise ValidationError, "Cannot save job because workspace_mode '#{workspace_mode}' is invalid. To fix, choose 'read_only' or 'worktree_write'."
+    end
+
+    def resolve_script_path(source_type, id:, attrs:, inline_script:)
+      case source_type
+      when "prompt"
+        nil
+      when "inline"
+        if inline_script.to_s.strip.empty?
+          raise ValidationError, "Cannot save inline job because script content is empty. To fix, provide a bash script."
+        end
+        script_path_for(id)
+      else
+        raw_path = attrs["script_path"].to_s.strip
+        if raw_path.empty?
+          raise ValidationError, "Cannot save file job because script_path is empty. To fix, provide an existing script path."
+        end
+        File.expand_path(raw_path)
+      end
     end
 
     def hydrate_defaults(job)
