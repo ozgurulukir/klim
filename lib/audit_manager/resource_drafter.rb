@@ -98,11 +98,11 @@ module AuditManager
         - `agent_model`: optional model string or "".
         - `agent_args`: optional extra CLI flags or "".
         - `repo_dir`: local repository path if mentioned, otherwise "#{default_repo}".
-        - `workspace_mode`: "worktree_write" ONLY if the user explicitly asks to fix, implement, edit, refactor, or write code; otherwise "read_only".
+        - `workspace_mode`: "worktree_autonomous" ONLY if the user explicitly asks to push to a remote or open/update/merge PRs; "worktree_write" if the user asks to fix, implement, edit, refactor, or write code locally; otherwise "read_only".
         - `cron_expr`: 5-field cron expression (default "0 2 * * *" if schedule not mentioned).
         - `timeout_sec`: integer between 30 and 3600 (default 300).
         - `enabled`: true unless user wants it paused/disabled.
-        - `audit_prompt`: well-structured Markdown-producing prompt matching the user's intent. If `workspace_mode` is "worktree_write", instruct the agent to implement fixes and run tests inside the isolated Git worktree (never `git push`). If `workspace_mode` is "read_only", keep it strictly READ-ONLY.
+        - `audit_prompt`: well-structured Markdown-producing prompt matching the user's intent. If `workspace_mode` is "worktree_autonomous", instruct the agent to work in the isolated `klim/...` branch and push/manage PRs only on that branch (never force-push or push directly to `main`/`master`). If `workspace_mode` is "worktree_write", instruct the agent to implement fixes and run tests inside the isolated Git worktree (never `git push`). If `workspace_mode` is "read_only", keep it strictly READ-ONLY.
         - `notes`: 1 short sentence for the user in the same language as User Intent (mention isolated `klim/...` worktree branch when `worktree_write` is selected).
 
         ```json klim-job-draft

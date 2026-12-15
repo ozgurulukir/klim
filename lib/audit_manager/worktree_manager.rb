@@ -4,20 +4,35 @@ require "fileutils"
 require "securerandom"
 
 module AuditManager
-  # Manages ephemeral Git worktrees for isolated `worktree_write` job runs.
-  # Never touches the user's active branch or working tree, and never pushes to remotes.
+  # Manages ephemeral Git worktrees for isolated `worktree_write` and
+  # `worktree_autonomous` job runs. Never touches the user's active branch or working tree.
   class WorktreeManager
     SAFE_TAG_REGEX = /\A[a-zA-Z0-9_-]{1,64}\z/
+    KLIM_BRANCH_REGEX = /\Aklim\/[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\/[a-zA-Z0-9_-]{1,64}\z/
+    WORKTREE_MODES = %w[worktree_write worktree_autonomous].freeze
+
+    def self.worktree_mode?(mode)
+      WORKTREE_MODES.include?(mode.to_s)
+    end
+
+    def self.autonomous_mode?(mode)
+      mode.to_s == "worktree_autonomous"
+    end
+
+    def self.klim_branch?(branch)
+      branch.to_s.match?(KLIM_BRANCH_REGEX)
+    end
 
     def initialize(config)
       @config = config
     end
 
-    # Creates an isolated git worktree on a new branch `klim/<job_id>/<tag>`,
-    # yields { path:, branch:, base_commit: }, commits any resulting changes locally
-    # on that isolated branch, removes the worktree directory (and deletes the branch
-    # if no changes were made), and returns a summary hash.
-    def with_isolated_worktree(repo_dir:, job_id:, timestamp_tag:, base_ref: "HEAD")
+    # Creates an isolated git worktree on a new branch `klim/<job_id>/<tag>`
+    # (or attaches an existing `klim/...` branch when `continue_branch` is given),
+    # yields { path:, branch:, base_commit:, reused_branch: }, commits any resulting
+    # changes locally on that isolated branch, removes the worktree directory (and
+    # deletes newly created branches if no changes were made), and returns a summary hash.
+    def with_isolated_worktree(repo_dir:, job_id:, timestamp_tag:, base_ref: "HEAD", continue_branch: nil)
       unless job_id.to_s.match?(JobStore::JOB_ID_REGEX)
         raise ValidationError, "Cannot create worktree because job_id '#{job_id}' is invalid."
       end
@@ -36,6 +51,61 @@ module AuditManager
         raise ValidationError, "Cannot create worktree because '#{repo_dir}' is not the Git repository root (root is '#{top_out.strip}'). To fix, point repo_dir to the repository root."
       end
 
+      @config.ensure_directories!
+      suffix = SecureRandom.hex(2)
+      worktree_path = File.expand_path(File.join(@config.worktrees_dir, "#{job_id}-#{timestamp_tag}-#{suffix}"))
+      ensure_within_worktrees_dir!(worktree_path)
+
+      reused_branch = !continue_branch.to_s.strip.empty?
+      if reused_branch
+        branch = continue_branch.to_s.strip
+        base_commit = attach_existing_branch!(repo_dir, worktree_path, branch)
+      else
+        branch = "klim/#{job_id}/#{timestamp_tag}-#{suffix}"
+        base_commit = create_new_branch!(repo_dir, worktree_path, branch, base_ref)
+      end
+
+      result = {
+        "branch" => branch,
+        "kept_branch" => reused_branch,
+        "reused_branch" => reused_branch,
+        "base_commit" => base_commit[0, 7],
+        "head_commit" => base_commit[0, 7],
+        "changed_files" => [],
+        "diff_stat" => ""
+      }
+
+      begin
+        yield({ path: worktree_path, branch: branch, base_commit: base_commit, reused_branch: reused_branch })
+        finalize_changes!(worktree_path, base_commit, job_id, timestamp_tag, result)
+      ensure
+        cleanup_worktree!(repo_dir, worktree_path, branch, keep_branch: result["kept_branch"])
+      end
+
+      result
+    end
+
+    private
+
+    def attach_existing_branch!(repo_dir, worktree_path, branch)
+      unless self.class.klim_branch?(branch)
+        raise ValidationError, "Cannot reuse branch '#{branch}' because only isolated 'klim/<job>/<tag>' branches may be continued."
+      end
+
+      base_commit, err, st = ProcessRunner.capture("git", "rev-parse", "--verify", "refs/heads/#{branch}^{commit}", chdir: repo_dir)
+      unless st.success?
+        raise ValidationError, "Cannot reuse branch '#{branch}' because it does not exist locally in '#{repo_dir}': #{err.strip}"
+      end
+
+      _out, add_err, add_st = ProcessRunner.capture("git", "worktree", "add", worktree_path, branch, chdir: repo_dir)
+      unless add_st.success?
+        raise ValidationError, "Cannot attach git worktree for existing branch '#{branch}': #{add_err.strip}"
+      end
+
+      base_commit.strip
+    end
+
+    def create_new_branch!(repo_dir, worktree_path, branch, base_ref)
       ref = base_ref.to_s.strip
       ref = "HEAD" if ref.empty?
       if ref.start_with?("-")
@@ -48,37 +118,13 @@ module AuditManager
       end
       base_commit = base_commit.strip
 
-      @config.ensure_directories!
-      suffix = SecureRandom.hex(2)
-      branch = "klim/#{job_id}/#{timestamp_tag}-#{suffix}"
-      worktree_path = File.expand_path(File.join(@config.worktrees_dir, "#{job_id}-#{timestamp_tag}-#{suffix}"))
-      ensure_within_worktrees_dir!(worktree_path)
-
       _out, add_err, add_st = ProcessRunner.capture("git", "worktree", "add", "-b", branch, worktree_path, base_commit, chdir: repo_dir)
       unless add_st.success?
         raise ValidationError, "Cannot create git worktree '#{branch}': #{add_err.strip}"
       end
 
-      result = {
-        "branch" => branch,
-        "kept_branch" => false,
-        "base_commit" => base_commit[0, 7],
-        "head_commit" => base_commit[0, 7],
-        "changed_files" => [],
-        "diff_stat" => ""
-      }
-
-      begin
-        yield({ path: worktree_path, branch: branch, base_commit: base_commit })
-        finalize_changes!(worktree_path, base_commit, job_id, timestamp_tag, result)
-      ensure
-        cleanup_worktree!(repo_dir, worktree_path, branch, keep_branch: result["kept_branch"])
-      end
-
-      result
+      base_commit
     end
-
-    private
 
     def finalize_changes!(worktree_path, base_commit, job_id, timestamp_tag, result)
       return unless Dir.exist?(worktree_path)

@@ -8,7 +8,7 @@ module AuditManager
   class JobStore
     JOB_ID_REGEX = /\A[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\z/
     ALLOWED_SOURCE_TYPES = %w[prompt inline file].freeze
-    ALLOWED_WORKSPACE_MODES = %w[read_only worktree_write].freeze
+    ALLOWED_WORKSPACE_MODES = %w[read_only worktree_write worktree_autonomous].freeze
 
     def initialize(config)
       @config = config
@@ -204,7 +204,7 @@ module AuditManager
       workspace_mode = "read_only" if workspace_mode.empty?
       return workspace_mode if ALLOWED_WORKSPACE_MODES.include?(workspace_mode)
 
-      raise ValidationError, "Cannot save job because workspace_mode '#{workspace_mode}' is invalid. To fix, choose 'read_only' or 'worktree_write'."
+      raise ValidationError, "Cannot save job because workspace_mode '#{workspace_mode}' is invalid. To fix, choose one of: #{ALLOWED_WORKSPACE_MODES.join(', ')}."
     end
 
     def resolve_script_path(source_type, id:, attrs:, inline_script:)

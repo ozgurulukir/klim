@@ -1482,6 +1482,12 @@ textarea.prose-input {
   color: var(--accent);
 }
 
+.log-pill-warn {
+  background: var(--warn-bg);
+  border-color: rgba(180, 83, 9, 0.28);
+  color: var(--warn);
+}
+
 .log-entry-dur {
   font-family: var(--font-mono);
   font-size: 0.78rem;

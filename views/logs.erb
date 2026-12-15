@@ -144,7 +144,8 @@
                   <span class="log-pill" translate="no"><%= h(entry[:agent]) %></span>
                 <% end %>
                 <% if entry[:workspace_mode] && entry[:workspace_mode] != "read_only" %>
-                  <span class="log-pill log-pill-accent" translate="no"><%= h(entry[:workspace_mode]) %></span>
+                  <% pill_class = entry[:workspace_mode] == "worktree_autonomous" ? "log-pill log-pill-warn" : "log-pill log-pill-accent" %>
+                  <span class="<%= pill_class %>" translate="no"><%= h(entry[:workspace_mode]) %></span>
                 <% end %>
                 <% if duration_str %>
                   <span class="log-entry-dur num"><%= h(duration_str) %></span>

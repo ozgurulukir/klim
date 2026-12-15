@@ -86,7 +86,7 @@ module AuditManager
       bin = default_bin_for(agent_type) if bin.empty?
       extra = agent_args.to_s.strip.empty? ? [] : Shellwords.split(agent_args.to_s)
       model = agent_model.to_s.strip
-      write_mode = workspace_mode.to_s == "worktree_write"
+      write_mode = WorktreeManager.worktree_mode?(workspace_mode)
       target_dir = workdir.to_s.strip
 
       case agent_type.to_s

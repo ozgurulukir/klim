@@ -2905,6 +2905,230 @@ class AuditManagerTest < Minitest::Test
     refute_includes last_response.body, "/logs/cron/clear"
   end
 
+  def test_worktree_autonomous_validation_agent_flags_and_prompt_guardrails
+    store = AuditManager::JobStore.new(@config)
+    saved = store.save({
+      "id" => "auto-pr-job",
+      "name" => "Auto PR Job",
+      "enabled" => true,
+      "repo_dir" => @repo_dir,
+      "source_type" => "prompt",
+      "workspace_mode" => "worktree_autonomous",
+      "agent_type" => "claude",
+      "audit_prompt" => "Resolve issue and open PR",
+      "timeout_sec" => 120,
+      "cron_expr" => "0 2 * * *"
+    })
+    assert_equal "worktree_autonomous", saved["workspace_mode"]
+
+    err = assert_raises(AuditManager::ValidationError) do
+      store.save(saved.merge("id" => "bad-mode-job", "workspace_mode" => "yolo_push"))
+    end
+    assert_includes err.message, "worktree_autonomous"
+
+    claude_cmd = AuditManager::AgentRegistry.build_command(
+      agent_type: "claude",
+      agent_bin: "claude",
+      prompt: "test",
+      workspace_mode: "worktree_autonomous"
+    )
+    assert_includes claude_cmd, "--permission-mode"
+    assert_includes claude_cmd, "acceptEdits"
+
+    codex_cmd = AuditManager::AgentRegistry.build_command(
+      agent_type: "codex",
+      agent_bin: "codex",
+      prompt: "test",
+      workspace_mode: "worktree_autonomous",
+      workdir: @repo_dir
+    )
+    assert_includes codex_cmd, "workspace-write"
+
+    runner = AuditManager::Runner.new(config: @config)
+    prompt = runner.send(
+      :build_contextual_prompt,
+      "Resolve #12 and open PR",
+      @repo_dir,
+      { "commit" => { "hash" => "abc1234", "message" => "init" }, "dirty_tree" => false },
+      worktree: { path: @repo_dir, branch: "klim/auto-pr/20261215-a1b2", base_commit: "abc1234", reused_branch: true },
+      workspace_mode: "worktree_autonomous"
+    )
+    assert_includes prompt, "workspace_mode: worktree_autonomous"
+    assert_includes prompt, "(continued chain branch)"
+    assert_includes prompt, "push to THIS isolated branch"
+    assert_includes prompt, "Do NOT force-push"
+    assert_includes prompt, "main`/`master"
+  end
+
+  def test_worktree_manager_continue_branch_reuses_and_protects_klim_branch
+    manager = AuditManager::WorktreeManager.new(@config)
+
+    # Reject continuing non-klim branches (e.g., main/master)
+    err = assert_raises(AuditManager::ValidationError) do
+      manager.with_isolated_worktree(
+        repo_dir: @repo_dir,
+        job_id: "step-two",
+        timestamp_tag: "20261215-190001",
+        continue_branch: "master"
+      ) { |_wt| nil }
+    end
+    assert_includes err.message, "only isolated 'klim/<job>/<tag>' branches"
+
+    first = manager.with_isolated_worktree(
+      repo_dir: @repo_dir,
+      job_id: "step-one",
+      timestamp_tag: "20261215-190000"
+    ) do |wt|
+      File.write(File.join(wt[:path], "first.txt"), "one\n")
+    end
+    assert first["kept_branch"]
+    refute first["reused_branch"]
+    branch = first["branch"]
+
+    # Continuing with new changes commits on the same branch
+    second = manager.with_isolated_worktree(
+      repo_dir: @repo_dir,
+      job_id: "step-two",
+      timestamp_tag: "20261215-190002",
+      continue_branch: branch
+    ) do |wt|
+      assert_equal branch, wt[:branch]
+      assert wt[:reused_branch]
+      assert File.exist?(File.join(wt[:path], "first.txt"))
+      File.write(File.join(wt[:path], "second.txt"), "two\n")
+    end
+    assert_equal branch, second["branch"]
+    assert second["reused_branch"]
+    assert second["kept_branch"]
+    assert_equal ["second.txt"], second["changed_files"]
+
+    # Continuing with 0 changes must STILL preserve the existing branch
+    third = manager.with_isolated_worktree(
+      repo_dir: @repo_dir,
+      job_id: "step-three",
+      timestamp_tag: "20261215-190003",
+      continue_branch: branch
+    ) do |_wt|
+      nil
+    end
+    assert_equal branch, third["branch"]
+    assert third["reused_branch"]
+    assert third["kept_branch"]
+    assert_empty third["changed_files"]
+
+    _out, _err, st = Open3.capture3("git", "show-ref", "--verify", "refs/heads/#{branch}", chdir: @repo_dir)
+    assert st.success?, "reused branch must remain intact after zero-change step"
+  end
+
+  def test_chain_worktree_autonomous_continues_same_branch_across_review_and_fix
+    job_store = AuditManager::JobStore.new(@config)
+    chain_store = AuditManager::ChainStore.new(@config)
+
+    step1_script = File.join(@config.scripts_dir, "auto_step1.sh")
+    FileUtils.mkdir_p(@config.scripts_dir)
+    File.write(step1_script, <<~SH)
+      #!/usr/bin/env bash
+      set -euo pipefail
+      echo "resolved issue" > resolved.txt
+      echo "Step 1 resolved on $AUDIT_WORKTREE_BRANCH"
+    SH
+    File.chmod(0o755, step1_script)
+
+    step2_script = File.join(@config.scripts_dir, "auto_step2_review.sh")
+    File.write(step2_script, <<~SH)
+      #!/usr/bin/env bash
+      set -euo pipefail
+      echo "Reviewed branch: $KLIM_PREV_WORKTREE_BRANCH"
+      cat <<'JSON'
+      ```json klim-handoff
+      {"continue": true, "severity": "medium", "summary": "Add unit test file", "next_focus": ["add fix.txt"], "data": {"branch": "'"$KLIM_PREV_WORKTREE_BRANCH"'"}}
+      ```
+      JSON
+    SH
+    File.chmod(0o755, step2_script)
+
+    step3_script = File.join(@config.scripts_dir, "auto_step3_fix.sh")
+    File.write(step3_script, <<~SH)
+      #!/usr/bin/env bash
+      set -euo pipefail
+      test -f resolved.txt
+      echo "fixed finding" > fix.txt
+      echo "Step 3 fixed on $AUDIT_WORKTREE_BRANCH"
+    SH
+    File.chmod(0o755, step3_script)
+
+    job_store.save({ "id" => "auto-resolve", "name" => "Auto Resolve", "enabled" => true, "repo_dir" => @repo_dir, "source_type" => "file", "script_path" => step1_script, "workspace_mode" => "worktree_autonomous", "timeout_sec" => 60, "cron_expr" => "0 2 * * *" })
+    job_store.save({ "id" => "auto-review", "name" => "Auto Review", "enabled" => true, "repo_dir" => @repo_dir, "source_type" => "file", "script_path" => step2_script, "workspace_mode" => "read_only", "timeout_sec" => 60, "cron_expr" => "0 2 * * *" })
+    job_store.save({ "id" => "auto-fix", "name" => "Auto Fix", "enabled" => true, "repo_dir" => @repo_dir, "source_type" => "file", "script_path" => step3_script, "workspace_mode" => "worktree_autonomous", "timeout_sec" => 60, "cron_expr" => "0 2 * * *" })
+
+    chain_store.save({
+      "id" => "auto-pr-flow",
+      "name" => "Auto PR Flow",
+      "enabled" => true,
+      "steps" => %w[auto-resolve auto-review auto-fix],
+      "handoff_mode" => "best_effort",
+      "stop_on_error" => true
+    })
+
+    manifest = AuditManager::ChainRunner.new(config: @config).run_chain("auto-pr-flow")
+    assert_equal "ok", manifest["status"]
+    step1, step2, step3 = manifest["steps"]
+    assert_equal "ok", step1["status"]
+    assert_equal "ok", step2["status"]
+    assert_equal "ok", step3["status"]
+    refute_nil step1["worktree_branch"]
+    assert_equal step1["worktree_branch"], step3["worktree_branch"], "subsequent worktree_autonomous step must continue the exact same klim/... branch"
+
+    # Both files must be committed on the single shared branch, while main working tree stays clean
+    files_out, _err, st = Open3.capture3("git", "ls-tree", "--name-only", step1["worktree_branch"], chdir: @repo_dir)
+    assert st.success?
+    assert_includes files_out, "resolved.txt"
+    assert_includes files_out, "fix.txt"
+    refute File.exist?(File.join(@repo_dir, "resolved.txt"))
+    refute File.exist?(File.join(@repo_dir, "fix.txt"))
+  end
+
+  def test_ui_renders_worktree_autonomous_option_and_warning_badge
+    store = AuditManager::JobStore.new(@config)
+    store.save({
+      "id" => "auto-ui-job",
+      "name" => "Autonomous UI Job",
+      "enabled" => true,
+      "repo_dir" => @repo_dir,
+      "source_type" => "prompt",
+      "workspace_mode" => "worktree_autonomous",
+      "agent_type" => "claude",
+      "audit_prompt" => "Autonomous PR task",
+      "timeout_sec" => 120,
+      "cron_expr" => "0 2 * * *"
+    })
+
+    get "/jobs/new"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, 'value="worktree_autonomous"'
+
+    get "/"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, 'class="badge badge-warn" translate="no">worktree_autonomous</span>'
+  end
+
+  def test_chain_handoff_extracts_fenced_json_after_multibyte_utf8_text
+    report = <<~MD
+      ## İnceleme Özeti — PR #12
+      Komut Referansı ve Türkçe karakterler (ı, ş, ğ, ü, ö, ç) içeren rapor.
+
+      ```json klim-handoff
+      {"continue": true, "severity": "info", "summary": "PR #12 hazır", "next_focus": ["merge"], "data": {"pr_number": 12}}
+      ```
+    MD
+
+    extracted = AuditManager::ChainHandoff.extract(report)
+    assert extracted[:found], "must find klim-handoff fence after multibyte UTF-8 text"
+    assert extracted[:valid], "must parse valid klim-handoff JSON after multibyte UTF-8 text"
+    assert_equal true, extracted.dig(:data, "continue")
+    assert_equal 12, extracted.dig(:data, "data", "pr_number")
+  end
+
   private
 
   def run_cli(argv)

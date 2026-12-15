@@ -45,15 +45,10 @@ module AuditManager
     end
 
     def fence_at_line_start?(str, idx)
-      i = idx - 1
-      while i >= 0
-        byte = str.getbyte(i)
-        return true if byte == 10 # \n
-        return false unless byte == 32 || byte == 9 # space or tab
+      return true if idx <= 0
 
-        i -= 1
-      end
-      true
+      line_start = (str.rindex("\n", idx - 1) || -1) + 1
+      str[line_start...idx].match?(/\A[ \t]*\z/)
     end
 
     # Parse a fenced `json klim-handoff` block from a Markdown report (or a raw JSON object).

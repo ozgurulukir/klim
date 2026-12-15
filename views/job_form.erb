@@ -122,6 +122,7 @@
         <select id="workspace_mode" name="workspace_mode">
           <option value="read_only"<%= (@job["workspace_mode"] || "read_only") == "read_only" ? " selected" : "" %>><%= h(t("ui.jobs.workspace_read_only")) %></option>
           <option value="worktree_write"<%= @job["workspace_mode"] == "worktree_write" ? " selected" : "" %>><%= h(t("ui.jobs.workspace_worktree_write")) %></option>
+          <option value="worktree_autonomous"<%= @job["workspace_mode"] == "worktree_autonomous" ? " selected" : "" %>><%= h(t("ui.jobs.workspace_worktree_autonomous")) %></option>
         </select>
         <small class="field-hint"><%= h(t("ui.jobs.hint_workspace_mode")) %></small>
       </div>

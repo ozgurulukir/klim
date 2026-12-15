@@ -77,7 +77,8 @@ module AuditManager
       git_info = GitInspector.inspect_repo(job["repo_dir"])
       worktree_result = nil
 
-      if job["workspace_mode"] == "worktree_write" && ENV["AUDIT_DRY_RUN"] != "1"
+      workspace_mode = job["workspace_mode"].to_s.empty? ? "read_only" : job["workspace_mode"].to_s
+      if WorktreeManager.worktree_mode?(workspace_mode) && ENV["AUDIT_DRY_RUN"] != "1"
         stdout = ""
         stderr = ""
         exit_code = nil
@@ -86,12 +87,15 @@ module AuditManager
           same_repo = chain_context &&
                       !chain_context[:prev_repo_dir].to_s.strip.empty? &&
                       File.expand_path(chain_context[:prev_repo_dir]) == File.expand_path(job["repo_dir"])
-          base_ref = same_repo && !chain_context[:prev_worktree_branch].to_s.strip.empty? ? chain_context[:prev_worktree_branch] : "HEAD"
+          prev_branch = same_repo ? chain_context[:prev_worktree_branch].to_s.strip : ""
+          continue_branch = WorktreeManager.autonomous_mode?(workspace_mode) && WorktreeManager.klim_branch?(prev_branch) ? prev_branch : nil
+          base_ref = !continue_branch && !prev_branch.empty? ? prev_branch : "HEAD"
           worktree_result = WorktreeManager.new(@config).with_isolated_worktree(
             repo_dir: job["repo_dir"],
             job_id: job["id"],
             timestamp_tag: timestamp_tag,
-            base_ref: base_ref
+            base_ref: base_ref,
+            continue_branch: continue_branch
           ) do |wt|
             stdout, stderr, exit_code, status = run_script(job, chain_context: chain_context, worktree: wt)
           end
@@ -225,7 +229,14 @@ module AuditManager
         return ["", "Cannot run job because agent binary '#{agent_bin}' (#{agent_type}) was not found in PATH.\n", 127, "error"]
       end
 
-      full_prompt = build_contextual_prompt(job["audit_prompt"].to_s, repo_dir, git_info, worktree: worktree)
+      workspace_mode = job["workspace_mode"].to_s.empty? ? "read_only" : job["workspace_mode"].to_s
+      full_prompt = build_contextual_prompt(
+        job["audit_prompt"].to_s,
+        repo_dir,
+        git_info,
+        worktree: worktree,
+        workspace_mode: workspace_mode
+      )
       if chain_context && !chain_context[:prompt_suffix].to_s.strip.empty?
         full_prompt = "#{full_prompt}\n#{chain_context[:prompt_suffix]}"
       end
@@ -241,10 +252,22 @@ module AuditManager
       execute_with_timeout(env, cmd, repo_dir, timeout_sec)
     end
 
-    def build_contextual_prompt(prompt, repo_dir, git_info, worktree: nil)
+    def build_contextual_prompt(prompt, repo_dir, git_info, worktree: nil, workspace_mode: "read_only")
       commit_hash = git_info.dig("commit", "hash") || "N/A"
       commit_msg = git_info.dig("commit", "message").to_s
-      if worktree
+      if worktree && WorktreeManager.autonomous_mode?(workspace_mode)
+        branch_note = worktree[:reused_branch] ? " (continued chain branch)" : ""
+        <<~PROMPT
+          #{prompt}
+
+          ---
+          Isolated Git Worktree Context (workspace_mode: worktree_autonomous):
+          - Worktree Directory (cwd): #{repo_dir}
+          - Isolated Branch: #{worktree[:branch]}#{branch_note}
+          - Base Commit: #{commit_hash} #{commit_msg}
+          - Rules: You may edit files, run tests, commit, push to THIS isolated branch (`#{worktree[:branch]}`), and open/update/merge pull requests via `gh`/`glab` when requested by the task. Do NOT force-push (`git push --force`), do NOT push directly to `main`/`master` or the default branch, do NOT run `git reset --hard`, and do NOT modify files outside this directory. Klim will commit any remaining uncommitted changes on this branch.
+        PROMPT
+      elsif worktree
         <<~PROMPT
           #{prompt}
 
@@ -316,12 +339,13 @@ module AuditManager
       return base unless worktree_result
 
       wt_section =
-        if worktree_result["kept_branch"]
+        if worktree_result["kept_branch"] && !worktree_result["changed_files"].empty?
+          branch_suffix = worktree_result["reused_branch"] ? " (continued chain branch)" : ""
           <<~WT
 
             ---
             ## Worktree Summary
-            - **Branch:** `#{worktree_result["branch"]}` (`#{worktree_result["base_commit"]}..#{worktree_result["head_commit"]}`)
+            - **Branch:** `#{worktree_result["branch"]}`#{branch_suffix} (`#{worktree_result["base_commit"]}..#{worktree_result["head_commit"]}`)
             - **Changed Files:** #{worktree_result["changed_files"].size}
             - **Inspect Diff:** `git diff #{worktree_result["base_commit"]}..#{worktree_result["branch"]}`
 
@@ -329,6 +353,8 @@ module AuditManager
             #{worktree_result["diff_stat"]}
             ```
           WT
+        elsif worktree_result["kept_branch"] && worktree_result["reused_branch"]
+          "\n---\n## Worktree Summary\n- **Branch:** `#{worktree_result["branch"]}` (continued chain branch preserved; no additional local file changes were committed in this step)\n"
         else
           "\n---\n## Worktree Summary\n- No file changes were made; temporary worktree and branch were cleaned up.\n"
         end

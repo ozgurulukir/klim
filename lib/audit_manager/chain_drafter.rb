@@ -77,7 +77,7 @@ module AuditManager
         - `name`: clear short display name.
         - `description`: 1 sentence describing the workflow.
         - `steps`: ordered array of job IDs for the chain. Reuse existing job IDs whenever they match.
-        - `suggested_new_jobs`: if the user's intent requires step(s) that do NOT exist in Available Existing Jobs (e.g., a 2nd-opinion reviewer, an isolated `worktree_write` fix step, or an action-plan step), define those new jobs here and include their `id` in `steps`. Use `"workspace_mode": "worktree_write"` only for steps that explicitly edit code; otherwise `"read_only"`. Otherwise return `[]`.
+        - `suggested_new_jobs`: if the user's intent requires step(s) that do NOT exist in Available Existing Jobs (e.g., a 2nd-opinion reviewer, an isolated `worktree_write` fix step, or an action-plan step), define those new jobs here and include their `id` in `steps`. Use `"workspace_mode": "worktree_autonomous"` ONLY for steps where the user explicitly asks for remote push/PR/merge automation; use `"workspace_mode": "worktree_write"` for local code edits; otherwise `"read_only"`. Otherwise return `[]`.
         - `cron_expr`: 5-field cron expression if the user asked for a schedule, otherwise "".
         - `handoff_mode`: "strict" if the user asked for strict JSON validation, otherwise "best_effort".
         - `stop_on_error`: true (default) unless user explicitly wants to continue on error.

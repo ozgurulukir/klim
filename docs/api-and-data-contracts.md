@@ -61,7 +61,7 @@ Global option: `--lang <en|tr>` (or `KLIM_LANG=en|tr`). Default is canonical Eng
 - `name` (string, required): Display name
 - `enabled` (boolean, default `false`): Included in `klim run --all` and scheduler
 - `repo_dir` (string, required): Target local repository path
-- `workspace_mode` (string, default `read_only`): `read_only` or `worktree_write` (runs in an isolated `klim/<job_id>/<ts>` Git worktree branch, commits changes locally, never pushes, cleans up the worktree directory)
+- `workspace_mode` (string, default `read_only`): `read_only`, `worktree_write` (runs in an isolated `klim/<job_id>/<ts>` Git worktree branch, commits changes locally, never pushes, cleans up the worktree directory), or `worktree_autonomous` (opt-in isolated worktree mode that allows pushing the isolated `klim/...` branch and opening/updating/merging PRs via `gh`/`glab` while forbidding force-push and direct push to `main`/`master`; consecutive `worktree_autonomous` steps on the same repo in a chain reuse the existing `klim/...` branch)
 - `agent_type` (string, default `agy`): `agy`, `claude`, `codex`, `opencode`, `gemini`, `custom`
 - `agent_bin`, `agent_model`, `agent_args` (string, optional)
 - `source_type` (string, default `prompt`): `prompt`, `inline`, or `file`

@@ -52,6 +52,8 @@ klim jobs create --id my-repo-audit --name "My Repo Audit" --repo "<repo_path>" 
 
 # Optional: isolated Git worktree write mode for automated fixes/implementations (commits locally to klim/<job>/<ts>, never pushes)
 klim jobs create --id my-repo-fix --name "My Repo Fix" --repo "<repo_path>" --agent claude --workspace worktree_write --prompt "Fix failing tests in this isolated worktree and run the test suite." --json
+# Explicit opt-in for remote push/PR/merge on isolated klim/... branches (reuses branch across chain steps on the same repo):
+klim jobs create --id my-repo-pr --name "My Repo Autonomous PR" --repo "<repo_path>" --agent claude --workspace worktree_autonomous --prompt "Resolve the issue, run tests, push this klim/... branch, and open a draft PR." --json
 
 # Optional: job-specific inline wrapper script
 klim jobs create --id custom-inline --name "Custom Inline" --repo "<repo_path>" --source inline --inline-file "<script_path>" --json

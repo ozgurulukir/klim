@@ -110,10 +110,14 @@ has_extra_flag() {
   return 1
 }
 
+is_worktree_write_mode() {
+  [ "$WORKSPACE_MODE" = "worktree_write" ] || [ "$WORKSPACE_MODE" = "worktree_autonomous" ]
+}
+
 case "$AGENT_TYPE" in
   agy)
     CMD=("$AGENT_BIN" "--disable-slash-commands")
-    if [ "$WORKSPACE_MODE" = "worktree_write" ] && ! has_extra_flag --mode --dangerously-skip-permissions; then
+    if is_worktree_write_mode && ! has_extra_flag --mode --dangerously-skip-permissions; then
       CMD+=("--mode" "accept-edits")
     fi
     [ -n "$AGENT_MODEL" ] && CMD+=("--model" "$AGENT_MODEL")
@@ -123,7 +127,7 @@ case "$AGENT_TYPE" in
     ;;
   claude)
     CMD=("$AGENT_BIN")
-    if [ "$WORKSPACE_MODE" = "worktree_write" ] && ! has_extra_flag --permission-mode --dangerously-skip-permissions; then
+    if is_worktree_write_mode && ! has_extra_flag --permission-mode --dangerously-skip-permissions; then
       CMD+=("--permission-mode" "acceptEdits")
     fi
     [ -n "$AGENT_MODEL" ] && CMD+=("--model" "$AGENT_MODEL")
@@ -133,7 +137,7 @@ case "$AGENT_TYPE" in
     ;;
   codex)
     CODEX_SANDBOX="read-only"
-    [ "$WORKSPACE_MODE" = "worktree_write" ] && CODEX_SANDBOX="workspace-write"
+    is_worktree_write_mode && CODEX_SANDBOX="workspace-write"
     CMD=("$AGENT_BIN" "exec")
     if ! has_extra_flag -s --sandbox --dangerously-bypass-approvals-and-sandbox --yolo; then
       CMD+=("-s" "$CODEX_SANDBOX")
@@ -158,7 +162,7 @@ case "$AGENT_TYPE" in
     ;;
   gemini)
     CMD=("$AGENT_BIN")
-    if [ "$WORKSPACE_MODE" = "worktree_write" ] && ! has_extra_flag --approval-mode --yolo -y; then
+    if is_worktree_write_mode && ! has_extra_flag --approval-mode --yolo -y; then
       CMD+=("--approval-mode" "auto_edit")
     fi
     [ -n "$AGENT_MODEL" ] && CMD+=("--model" "$AGENT_MODEL")

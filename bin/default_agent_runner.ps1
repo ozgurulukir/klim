@@ -86,11 +86,12 @@ function Test-ExtraFlag {
   return $false
 }
 
+$IsWorktreeWrite = ($WorkspaceMode -eq "worktree_write" -or $WorkspaceMode -eq "worktree_autonomous")
 $CmdArgs = @()
 switch ($AgentType) {
   "agy" {
     $CmdArgs += "--disable-slash-commands"
-    if ($WorkspaceMode -eq "worktree_write" -and -not (Test-ExtraFlag @("--mode", "--dangerously-skip-permissions"))) {
+    if ($IsWorktreeWrite -and -not (Test-ExtraFlag @("--mode", "--dangerously-skip-permissions"))) {
       $CmdArgs += @("--mode", "accept-edits")
     }
     if ($AgentModel) { $CmdArgs += @("--model", $AgentModel) }
@@ -98,7 +99,7 @@ switch ($AgentType) {
     $CmdArgs += "-p=$FullPrompt"
   }
   "claude" {
-    if ($WorkspaceMode -eq "worktree_write" -and -not (Test-ExtraFlag @("--permission-mode", "--dangerously-skip-permissions"))) {
+    if ($IsWorktreeWrite -and -not (Test-ExtraFlag @("--permission-mode", "--dangerously-skip-permissions"))) {
       $CmdArgs += @("--permission-mode", "acceptEdits")
     }
     if ($AgentModel) { $CmdArgs += @("--model", $AgentModel) }
@@ -106,7 +107,7 @@ switch ($AgentType) {
     $CmdArgs += @("-p", "--", $FullPrompt)
   }
   "codex" {
-    $CodexSandbox = if ($WorkspaceMode -eq "worktree_write") { "workspace-write" } else { "read-only" }
+    $CodexSandbox = if ($IsWorktreeWrite) { "workspace-write" } else { "read-only" }
     $CmdArgs += "exec"
     if (-not (Test-ExtraFlag @("-s", "--sandbox", "--dangerously-bypass-approvals-and-sandbox", "--yolo"))) {
       $CmdArgs += @("-s", $CodexSandbox)
@@ -128,7 +129,7 @@ switch ($AgentType) {
     $CmdArgs += @("--", $FullPrompt)
   }
   "gemini" {
-    if ($WorkspaceMode -eq "worktree_write" -and -not (Test-ExtraFlag @("--approval-mode", "--yolo", "-y"))) {
+    if ($IsWorktreeWrite -and -not (Test-ExtraFlag @("--approval-mode", "--yolo", "-y"))) {
       $CmdArgs += @("--approval-mode", "auto_edit")
     }
     if ($AgentModel) { $CmdArgs += @("--model", $AgentModel) }

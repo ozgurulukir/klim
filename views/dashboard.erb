@@ -132,6 +132,11 @@
                 <div class="chip-list">
                   <span class="badge badge-running" translate="no"><%= h(job["agent_type"] || "agy") %></span>
                   <span class="badge badge-neutral"><%= h(source_type_label(job["source_type"])) %></span>
+                  <% if job["workspace_mode"] == "worktree_autonomous" %>
+                    <span class="badge badge-warn" translate="no">worktree_autonomous</span>
+                  <% elsif job["workspace_mode"] == "worktree_write" %>
+                    <span class="badge badge-ok" translate="no">worktree_write</span>
+                  <% end %>
                 </div>
                 <% unless job["source_type"] == "prompt" || job["script_path"].to_s.empty? %>
                   <div class="path-sub" translate="no" title="<%= h(job["script_path"]) %>"><%= h(File.basename(job["script_path"].to_s)) %></div>
