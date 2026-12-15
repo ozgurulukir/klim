@@ -2058,6 +2058,20 @@ class AuditManagerTest < Minitest::Test
     assert_equal "a b", AuditManager::DashboardApp.sanitize_log_message("a\u0085b")
     assert_equal "a b c", AuditManager::DashboardApp.sanitize_log_message("a\u2028b\u2029c")
 
+    # Bidi controls (the Unicode Bidi_Control set plus U+FEFF) are stripped
+    # so an attacker-influenced path cannot be display-reordered in the log
+    # line, while ZWJ/ZWNJ survive for emoji and Indic/Persian/Arabic text.
+    assert_equal "reportpdf.exe",
+                 AuditManager::DashboardApp.sanitize_log_message("report\u202Epdf.exe")
+    assert_equal "abcdef",
+                 AuditManager::DashboardApp.sanitize_log_message("a\u202Ab\u202Bc\u202Cd\u202De\u202Ef")
+    assert_equal "abcde",
+                 AuditManager::DashboardApp.sanitize_log_message("a\u2066b\u2067c\u2068d\u2069e")
+    assert_equal "abcde",
+                 AuditManager::DashboardApp.sanitize_log_message("a\u200Eb\u200Fc\u061Cd\uFEFFe")
+    assert_equal "a\u200Db", AuditManager::DashboardApp.sanitize_log_message("a\u200Db")
+    assert_equal "a\u200Cb", AuditManager::DashboardApp.sanitize_log_message("a\u200Cb")
+
     # Non-UTF-8 input is normalized without raising, frozen input is
     # not mutated, and valid non-UTF-8 text is preserved.
     assert_equal "café",
@@ -2089,6 +2103,23 @@ class AuditManagerTest < Minitest::Test
     # message already at the cap does not trigger the ellipsis.
     assert_equal "y" * AuditManager::DashboardApp::LOG_MESSAGE_MAX_CHARS,
                  AuditManager::DashboardApp.sanitize_log_message("#{"y" * AuditManager::DashboardApp::LOG_MESSAGE_MAX_CHARS}\e[31m")
+  end
+
+  def test_cli_error_lines_are_sanitized_to_one_line_without_bidi_controls
+    # CLI diagnostic lines land in the same operator-viewed logs as the
+    # dashboard error line (cron.log, ui-spawn.log), so they go through
+    # the same sanitizer: no bidi reordering, no injected log lines.
+    code, _out, err = run_cli(["bogus\u202Ecmd\ninjected"])
+    assert_equal 2, code
+    assert_equal 1, err.lines.count
+    refute_includes err, "\u202E"
+    assert_includes err, "Unknown command 'boguscmd injected'"
+
+    code, _out, err = run_cli(["run", "bad\u202Eid\ninjected"])
+    assert_equal 2, code
+    assert_equal 1, err.lines.count
+    refute_includes err, "\u202E"
+    assert_includes err, "badid injected"
   end
 
   def test_dashboard_app_logger_falls_back_without_request_or_valid_rack_errors

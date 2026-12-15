@@ -52,14 +52,14 @@ module AuditManager
       when "help", "-h", "--help"
         print_help(0)
       else
-        @stderr.puts "Unknown command '#{cmd}'. Run 'klim --help' for usage."
+        @stderr.puts "Unknown command '#{LogSanitizer.sanitize_message(cmd)}'. Run 'klim --help' for usage."
         2
       end
     rescue OptionParser::ParseError => e
-      @stderr.puts "Error: #{e.message}"
+      @stderr.puts "Error: #{LogSanitizer.sanitize_message(e.message)}"
       2
     rescue AuditManager::ValidationError => e
-      @stderr.puts "Error: #{e.message}"
+      @stderr.puts "Error: #{LogSanitizer.sanitize_message(e.message)}"
       2
     end
 
