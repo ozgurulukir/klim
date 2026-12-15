@@ -2146,6 +2146,56 @@ class AuditManagerTest < Minitest::Test
     assert_includes err, "badid injected red"
   end
 
+  def test_setup_cron_unknown_option_is_one_inert_line_without_escapes_or_bidi
+    # bin/setup_cron.sh sanitizes the unknown-option diagnostic through
+    # Ruby's LogSanitizer (ruby/bundle are required before arg parsing),
+    # so an ESC/newline/bidi-bearing argument stays one inert line with
+    # exit 2 and never reaches the data dir. Skip when the shell
+    # toolchain the script itself requires is unavailable.
+    path_dirs = ENV.fetch("PATH", "").split(File::PATH_SEPARATOR)
+    available = %w[bash ruby bundle].all? do |cmd|
+      path_dirs.any? { |dir| File.executable?(File.join(dir, cmd)) }
+    end
+    skip "bash, ruby, and bundle are required to test setup_cron.sh" unless available
+
+    script = File.expand_path("../bin/setup_cron.sh", __dir__)
+    cron_data_dir = File.join(@tmp_dir, "cron-test-data")
+    env = { "KLIM_DATA_DIR" => cron_data_dir, "AUDIT_DATA_DIR" => cron_data_dir }
+
+    out, err, status = Open3.capture3(env, "bash", script, "--bad\e[31mRED\nFAKE\u202Eid\tTAB")
+    assert_equal 2, status.exitstatus
+    assert_equal "", out
+    assert_equal 1, err.lines.count
+    assert err.end_with?("\n")
+    refute_includes err, "\e"
+    refute_includes err, "\r"
+    refute_includes err, "\u202E"
+    assert_includes err, "Unknown option: --badRED FAKEid TAB"
+    refute File.exist?(cron_data_dir), "unknown-option path must exit before any data-dir writes"
+
+    _out, err, status = Open3.capture3(env, "bash", script, "--nope")
+    assert_equal 2, status.exitstatus
+    assert_equal 1, err.lines.count
+    assert_includes err, "Unknown option: --nope"
+  end
+
+  def test_default_agent_runner_unsupported_type_is_one_inert_line
+    # The standalone runner strips control bytes from the unsupported
+    # AUDIT_AGENT_TYPE diagnostic so it stays one inert line (exit 2)
+    # even when the env value carries ESC/newlines.
+    path_dirs = ENV.fetch("PATH", "").split(File::PATH_SEPARATOR)
+    skip "bash is required to test default_agent_runner.sh" unless path_dirs.any? { |dir| File.executable?(File.join(dir, "bash")) }
+
+    script = File.expand_path("../bin/default_agent_runner.sh", __dir__)
+    env = { "AUDIT_AGENT_TYPE" => "bad\e[31mRED\nFAKE", "AUDIT_REPO_DIR" => @tmp_dir }
+
+    _out, err, status = Open3.capture3(env, "bash", script)
+    assert_equal 2, status.exitstatus
+    assert_equal 1, err.lines.count
+    refute_includes err, "\e"
+    assert_equal "Unsupported AUDIT_AGENT_TYPE: bad[31mREDFAKE\n", err
+  end
+
   def test_dashboard_app_logger_falls_back_without_request_or_valid_rack_errors
     # Outside a request lifecycle @request is unset; logger must fall
     # back to $stderr instead of raising NoMethodError.

@@ -57,7 +57,16 @@ USAGE
       exit 0
       ;;
     *)
-      printf 'Unknown option: %s\n' "$(printf %s "$arg" | tr -d '[:cntrl:]')" >&2
+      # Sanitize through Ruby's LogSanitizer for parity with the CLI sinks
+      # (whole ESC sequences, CRLF/tab collapse, bidi controls, invalid
+      # UTF-8, truncation). Ruby is guaranteed present here: the PATH
+      # check above exits before arg parsing when it is missing. If the
+      # sanitizer cannot be loaded (e.g. this script copied standalone
+      # without lib/), fall back to stripping control bytes; that keeps
+      # the one-inert-line property but leaves bidi/invalid-byte residue
+      # (accepted: $arg is the operator's own argv, self-spoofing only).
+      sanitized_arg="$(printf %s "$arg" | "$RUBY_BIN" -I"$PROJECT_DIR/lib" -raudit_manager/log_sanitizer -e 'print AuditManager::LogSanitizer.sanitize_message(STDIN.read)' 2>/dev/null || printf %s "$arg" | tr -d '[:cntrl:]')"
+      printf 'Unknown option: %s\n' "$sanitized_arg" >&2
       exit 2
       ;;
   esac

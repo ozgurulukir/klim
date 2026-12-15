@@ -108,7 +108,11 @@ switch ($AgentType) {
     $CmdArgs += $FullPrompt
   }
   default {
-    [Console]::Error.WriteLine("Unsupported AUDIT_AGENT_TYPE: $AgentType")
+    # Strip control chars so the value stays one inert diagnostic line.
+    # Bidi controls pass through (accepted residual: AUDIT_AGENT_TYPE is
+    # the operator's own env var, self-spoofing only).
+    $SafeAgentType = $AgentType -replace '\p{Cc}', ''
+    [Console]::Error.WriteLine("Unsupported AUDIT_AGENT_TYPE: $SafeAgentType")
     exit 2
   }
 }
