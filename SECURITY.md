@@ -20,7 +20,7 @@ Instead, report vulnerabilities privately through **GitHub Private Vulnerability
 
 ## Security model and boundaries
 
-- **Local loopback UI:** `klim ui` binds to `127.0.0.1:4567` by default and does not include authentication. Do not expose it directly to untrusted networks. When bound to a loopback address, requests with non-loopback `Host` headers are rejected, which blocks DNS-rebinding pages from reaching the UI.
+- **Local loopback UI:** `klim ui` binds to `127.0.0.1:4567` by default and does not include authentication. Do not expose it directly to untrusted networks. When bound to a loopback address, requests with non-loopback `Host` headers are rejected, which blocks DNS-rebinding pages from reaching the UI. An intentional non-loopback bind (`0.0.0.0`, a LAN address, ...) permits any `Host` header, so only use one on a trusted network.
 - **User-level scope:** Klim operates solely within the current user's data directory and user-level schedulers (`crontab`, `~/Library/LaunchAgents`, `schtasks.exe`).
 - **Command execution:** External commands are invoked via `Open3` argument arrays without shell interpolation, and prompt-only jobs execute directly in Ruby.
 - **Report serving & Markdown:** `GET /reports` enforces `File.realpath` containment and `.md` / `.err.log` extensions; `MarkdownRenderer` sanitizes raw HTML and unsafe URL schemes.

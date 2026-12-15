@@ -2,6 +2,7 @@
 
 require "ipaddr"
 require "json"
+require "socket"
 require "sinatra/base"
 require_relative "../../audit_manager"
 require_relative "helpers"
@@ -72,8 +73,16 @@ module AuditManager
       host = value.to_s.strip.downcase.sub(/\A\[/, "").sub(/\]\z/, "").sub(/\.\z/, "")
       return true if %w[127.0.0.1 localhost ::1].include?(host)
 
-      IPAddr.new(host).loopback?
-    rescue IPAddr::InvalidAddressError
+      begin
+        return true if IPAddr.new(host).loopback?
+      rescue IPAddr::InvalidAddressError
+        # IPAddr rejects shorthand loopback spellings (127.1, 2130706433,
+        # 0x7f000001, ...) that Puma/getaddrinfo accept; fall through to
+        # Addrinfo so such binds keep host authorization on instead of
+        # silently permitting every Host header.
+      end
+      Addrinfo.getaddrinfo(host, nil, nil, :SOCK_STREAM).any? { |ai| IPAddr.new(ai.ip_address).loopback? }
+    rescue SocketError, IPAddr::InvalidAddressError
       false
     end
 

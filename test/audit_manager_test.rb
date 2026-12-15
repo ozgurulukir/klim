@@ -1719,11 +1719,32 @@ class AuditManagerTest < Minitest::Test
     assert_equal 200, last_response.status
   end
 
+  def test_ui_rejects_forwarded_and_empty_host_headers
+    # A loopback Host must not launder a non-loopback forwarded host:
+    # HostAuthorization checks X-Forwarded-Host as well as Host.
+    get "/", {},
+        { "HTTP_HOST" => "127.0.0.1:4567", "SERVER_NAME" => "127.0.0.1", "SERVER_PORT" => "4567",
+          "HTTP_X_FORWARDED_HOST" => "evil.example" }
+    assert_equal 403, last_response.status
+
+    # Empty Host is not a loopback host either. Rack::Test cannot omit
+    # HTTP_HOST (nil falls back to SERVER_NAME), so empty is the
+    # expressible form here.
+    get "/", {}, { "HTTP_HOST" => "" }
+    assert_equal 403, last_response.status
+  end
+
   def test_ui_host_authorization_allows_all_hosts_for_non_loopback_bind
     assert AuditManager::DashboardApp.loopback_bind?("127.0.0.1")
     assert AuditManager::DashboardApp.loopback_bind?("127.0.0.2")
     assert AuditManager::DashboardApp.loopback_bind?("localhost")
     assert AuditManager::DashboardApp.loopback_bind?("[::1]")
+    # Shorthand/numeric loopback spellings Puma accepts but IPAddr rejects;
+    # these must still count as loopback binds (fail-closed), not permit-all.
+    assert AuditManager::DashboardApp.loopback_bind?("127.1")
+    assert AuditManager::DashboardApp.loopback_bind?("2130706433")
+    assert AuditManager::DashboardApp.loopback_bind?("0x7f000001")
+    assert AuditManager::DashboardApp.loopback_bind?("0177.0.0.1")
     refute AuditManager::DashboardApp.loopback_bind?("0.0.0.0")
     refute AuditManager::DashboardApp.loopback_bind?("192.168.1.10")
     refute AuditManager::DashboardApp.loopback_bind?("example.com")
@@ -1734,6 +1755,9 @@ class AuditManagerTest < Minitest::Test
       assert_equal({}, AuditManager::DashboardApp.host_authorization)
 
       AuditManager::DashboardApp.set :bind, "127.0.0.1"
+      refute_empty AuditManager::DashboardApp.host_authorization[:permitted_hosts]
+
+      AuditManager::DashboardApp.set :bind, "127.1"
       refute_empty AuditManager::DashboardApp.host_authorization[:permitted_hosts]
     ensure
       AuditManager::DashboardApp.set :bind, previous_bind
