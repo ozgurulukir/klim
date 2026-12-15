@@ -72,33 +72,55 @@ if ($AgentArgsRaw.Trim().Length -gt 0) {
   $ExtraArgs = $AgentArgsRaw.Trim() -split '\s+'
 }
 
+function Test-ExtraFlag {
+  param([string[]]$Flags)
+  foreach ($arg in $ExtraArgs) {
+    foreach ($flag in $Flags) {
+      if ($arg -ceq $flag -or $arg.StartsWith("$flag=", [System.StringComparison]::Ordinal)) { return $true }
+    }
+  }
+  return $false
+}
+
 $CmdArgs = @()
 switch ($AgentType) {
   "agy" {
     $CmdArgs += "--disable-slash-commands"
+    if ($WorkspaceMode -eq "worktree_write" -and -not (Test-ExtraFlag @("--mode", "--dangerously-skip-permissions"))) {
+      $CmdArgs += @("--mode", "accept-edits")
+    }
     if ($AgentModel) { $CmdArgs += @("--model", $AgentModel) }
     if ($ExtraArgs.Count -gt 0) { $CmdArgs += $ExtraArgs }
     $CmdArgs += "-p=$FullPrompt"
   }
   "claude" {
+    if ($WorkspaceMode -eq "worktree_write" -and -not (Test-ExtraFlag @("--permission-mode", "--dangerously-skip-permissions"))) {
+      $CmdArgs += @("--permission-mode", "acceptEdits")
+    }
     if ($AgentModel) { $CmdArgs += @("--model", $AgentModel) }
     if ($ExtraArgs.Count -gt 0) { $CmdArgs += $ExtraArgs }
-    $CmdArgs += @("-p", $FullPrompt)
+    $CmdArgs += @("-p", "--", $FullPrompt)
   }
   "codex" {
     $CodexSandbox = if ($WorkspaceMode -eq "worktree_write") { "workspace-write" } else { "read-only" }
-    $CmdArgs += @("exec", "-s", $CodexSandbox)
+    $CmdArgs += "exec"
+    if (-not (Test-ExtraFlag @("-s", "--sandbox", "--dangerously-bypass-approvals-and-sandbox", "--yolo"))) {
+      $CmdArgs += @("-s", $CodexSandbox)
+    }
     if ($AgentModel) { $CmdArgs += @("--model", $AgentModel) }
     if ($ExtraArgs.Count -gt 0) { $CmdArgs += $ExtraArgs }
-    $CmdArgs += $FullPrompt
+    $CmdArgs += @("--", $FullPrompt)
   }
   "opencode" {
     $CmdArgs += "run"
     if ($AgentModel) { $CmdArgs += @("--model", $AgentModel) }
     if ($ExtraArgs.Count -gt 0) { $CmdArgs += $ExtraArgs }
-    $CmdArgs += $FullPrompt
+    $CmdArgs += @("--", $FullPrompt)
   }
   "gemini" {
+    if ($WorkspaceMode -eq "worktree_write" -and -not (Test-ExtraFlag @("--approval-mode", "--yolo", "-y"))) {
+      $CmdArgs += @("--approval-mode", "auto_edit")
+    }
     if ($AgentModel) { $CmdArgs += @("--model", $AgentModel) }
     if ($ExtraArgs.Count -gt 0) { $CmdArgs += $ExtraArgs }
     $CmdArgs += @("-p", $FullPrompt)

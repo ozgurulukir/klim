@@ -433,34 +433,60 @@
     var promptPresets = parseJsonAttribute("data-prompt-presets");
     var i18n = parseJsonAttribute("data-i18n");
 
+    function hasFlagInArgs(rawArgs, flags) {
+      if (!rawArgs) return false;
+      var tokens = rawArgs.trim().split(/\s+/);
+      return tokens.some(function (tok) {
+        return flags.some(function (f) { return tok === f || tok.indexOf(f + "=") === 0; });
+      });
+    }
+
     function updateCommandPreview() {
       var type = document.getElementById("agent_type").value;
       var bin = document.getElementById("agent_bin").value.trim() || (agentProfiles[type] && agentProfiles[type].default_bin) || "<agent_bin>";
       var model = document.getElementById("agent_model").value.trim();
       var args = document.getElementById("agent_args").value.trim();
+      var wsEl = document.getElementById("workspace_mode");
+      var writeMode = wsEl && wsEl.value === "worktree_write";
       var previewEl = document.getElementById("agent-cmd-preview");
       if (!previewEl) return;
 
       var parts = [bin];
       if (type === "agy") {
         parts.push("--disable-slash-commands");
+        if (writeMode && !hasFlagInArgs(args, ["--mode", "--dangerously-skip-permissions"])) {
+          parts.push("--mode", "accept-edits");
+        }
         if (model) parts.push("--model", model);
         if (args) parts.push(args);
         parts.push('-p="<prompt>"');
-      } else if (type === "claude" || type === "gemini") {
+      } else if (type === "claude") {
+        if (writeMode && !hasFlagInArgs(args, ["--permission-mode", "--dangerously-skip-permissions"])) {
+          parts.push("--permission-mode", "acceptEdits");
+        }
+        if (model) parts.push("--model", model);
+        if (args) parts.push(args);
+        parts.push("-p", "--", '"<prompt>"');
+      } else if (type === "gemini") {
+        if (writeMode && !hasFlagInArgs(args, ["--approval-mode", "--yolo", "-y"])) {
+          parts.push("--approval-mode", "auto_edit");
+        }
         if (model) parts.push("--model", model);
         if (args) parts.push(args);
         parts.push("-p", '"<prompt>"');
       } else if (type === "codex") {
-        parts.push("exec", "-s", "read-only");
+        parts.push("exec");
+        if (!hasFlagInArgs(args, ["-s", "--sandbox", "--dangerously-bypass-approvals-and-sandbox", "--yolo"])) {
+          parts.push("-s", writeMode ? "workspace-write" : "read-only");
+        }
         if (model) parts.push("--model", model);
         if (args) parts.push(args);
-        parts.push('"<prompt>"');
+        parts.push("--", '"<prompt>"');
       } else if (type === "opencode") {
         parts.push("run");
         if (model) parts.push("--model", model);
         if (args) parts.push(args);
-        parts.push('"<prompt>"');
+        parts.push("--", '"<prompt>"');
       } else {
         if (args) parts.push(args);
         parts.push('"<prompt>"');
@@ -646,6 +672,8 @@
       var el = document.getElementById(id);
       if (el) el.addEventListener("input", updateCommandPreview);
     });
+    var wsModeSel = document.getElementById("workspace_mode");
+    if (wsModeSel) wsModeSel.addEventListener("change", updateCommandPreview);
 
     var inspectBtn = document.getElementById("inspect-repo-btn");
     if (inspectBtn) inspectBtn.addEventListener("click", inspectRepo);

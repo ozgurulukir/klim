@@ -94,9 +94,25 @@ if [ -n "$AGENT_ARGS_RAW" ]; then
   read -r -a EXTRA_ARGS <<< "$AGENT_ARGS_RAW"
 fi
 
+has_extra_flag() {
+  [ "${#EXTRA_ARGS[@]}" -eq 0 ] && return 1
+  local flag arg
+  for arg in "${EXTRA_ARGS[@]}"; do
+    for flag in "$@"; do
+      if [ "$arg" = "$flag" ] || [[ "$arg" == "${flag}="* ]]; then
+        return 0
+      fi
+    done
+  done
+  return 1
+}
+
 case "$AGENT_TYPE" in
   agy)
     CMD=("$AGENT_BIN" "--disable-slash-commands")
+    if [ "$WORKSPACE_MODE" = "worktree_write" ] && ! has_extra_flag --mode --dangerously-skip-permissions; then
+      CMD+=("--mode" "accept-edits")
+    fi
     [ -n "$AGENT_MODEL" ] && CMD+=("--model" "$AGENT_MODEL")
     [ "${#EXTRA_ARGS[@]}" -gt 0 ] && CMD+=("${EXTRA_ARGS[@]}")
     CMD+=("-p=${FULL_PROMPT}")
@@ -104,29 +120,38 @@ case "$AGENT_TYPE" in
     ;;
   claude)
     CMD=("$AGENT_BIN")
+    if [ "$WORKSPACE_MODE" = "worktree_write" ] && ! has_extra_flag --permission-mode --dangerously-skip-permissions; then
+      CMD+=("--permission-mode" "acceptEdits")
+    fi
     [ -n "$AGENT_MODEL" ] && CMD+=("--model" "$AGENT_MODEL")
     [ "${#EXTRA_ARGS[@]}" -gt 0 ] && CMD+=("${EXTRA_ARGS[@]}")
-    CMD+=("-p" "$FULL_PROMPT")
+    CMD+=("-p" "--" "$FULL_PROMPT")
     exec "${CMD[@]}"
     ;;
   codex)
     CODEX_SANDBOX="read-only"
     [ "$WORKSPACE_MODE" = "worktree_write" ] && CODEX_SANDBOX="workspace-write"
-    CMD=("$AGENT_BIN" "exec" "-s" "$CODEX_SANDBOX")
+    CMD=("$AGENT_BIN" "exec")
+    if ! has_extra_flag -s --sandbox --dangerously-bypass-approvals-and-sandbox --yolo; then
+      CMD+=("-s" "$CODEX_SANDBOX")
+    fi
     [ -n "$AGENT_MODEL" ] && CMD+=("--model" "$AGENT_MODEL")
     [ "${#EXTRA_ARGS[@]}" -gt 0 ] && CMD+=("${EXTRA_ARGS[@]}")
-    CMD+=("$FULL_PROMPT")
+    CMD+=("--" "$FULL_PROMPT")
     exec "${CMD[@]}"
     ;;
   opencode)
     CMD=("$AGENT_BIN" "run")
     [ -n "$AGENT_MODEL" ] && CMD+=("--model" "$AGENT_MODEL")
     [ "${#EXTRA_ARGS[@]}" -gt 0 ] && CMD+=("${EXTRA_ARGS[@]}")
-    CMD+=("$FULL_PROMPT")
+    CMD+=("--" "$FULL_PROMPT")
     exec "${CMD[@]}"
     ;;
   gemini)
     CMD=("$AGENT_BIN")
+    if [ "$WORKSPACE_MODE" = "worktree_write" ] && ! has_extra_flag --approval-mode --yolo -y; then
+      CMD+=("--approval-mode" "auto_edit")
+    fi
     [ -n "$AGENT_MODEL" ] && CMD+=("--model" "$AGENT_MODEL")
     [ "${#EXTRA_ARGS[@]}" -gt 0 ] && CMD+=("${EXTRA_ARGS[@]}")
     CMD+=("-p" "$FULL_PROMPT")

@@ -11,35 +11,35 @@ module AuditManager
         "label" => "AGY (Antigravity CLI)",
         "default_bin" => "agy",
         "description" => "Antigravity non-interactive print mode (--disable-slash-commands -p=<prompt>).",
-        "command_preview" => 'agy --disable-slash-commands [--model MODEL] [ARGS] -p="<prompt>"'
+        "command_preview" => 'agy --disable-slash-commands [--mode accept-edits] [--model MODEL] [ARGS] -p="<prompt>"'
       },
       "claude" => {
         "id" => "claude",
         "label" => "Claude Code CLI",
         "default_bin" => "claude",
-        "description" => "Anthropic Claude Code non-interactive print mode (-p).",
-        "command_preview" => 'claude [--model MODEL] [ARGS] -p "<prompt>"'
+        "description" => "Anthropic Claude Code non-interactive print mode (-p -- <prompt>).",
+        "command_preview" => 'claude [--permission-mode acceptEdits] [--model MODEL] [ARGS] -p -- "<prompt>"'
       },
       "codex" => {
         "id" => "codex",
         "label" => "OpenAI Codex CLI",
         "default_bin" => "codex",
         "description" => "Codex non-interactive sandbox mode (exec -s read-only or workspace-write).",
-        "command_preview" => 'codex exec -s read-only [--model MODEL] [ARGS] "<prompt>"'
+        "command_preview" => 'codex exec -s read-only [--model MODEL] [ARGS] -- "<prompt>"'
       },
       "opencode" => {
         "id" => "opencode",
         "label" => "OpenCode CLI",
         "default_bin" => "opencode",
         "description" => "OpenCode single-shot headless execution (run).",
-        "command_preview" => 'opencode run [--model PROVIDER/MODEL] [ARGS] "<prompt>"'
+        "command_preview" => 'opencode run [--model PROVIDER/MODEL] [ARGS] -- "<prompt>"'
       },
       "gemini" => {
         "id" => "gemini",
         "label" => "Gemini CLI",
         "default_bin" => "gemini",
         "description" => "Google Gemini CLI non-interactive print mode (-p).",
-        "command_preview" => 'gemini [--model MODEL] [ARGS] -p "<prompt>"'
+        "command_preview" => 'gemini [--approval-mode auto_edit] [--model MODEL] [ARGS] -p "<prompt>"'
       },
       "custom" => {
         "id" => "custom",
@@ -86,27 +86,50 @@ module AuditManager
       bin = default_bin_for(agent_type) if bin.empty?
       extra = agent_args.to_s.strip.empty? ? [] : Shellwords.split(agent_args.to_s)
       model = agent_model.to_s.strip
+      write_mode = workspace_mode.to_s == "worktree_write"
 
       case agent_type.to_s
       when "agy"
         cmd = [bin, "--disable-slash-commands"]
+        if write_mode && !flag_present?(extra, "--mode", "--dangerously-skip-permissions")
+          cmd += ["--mode", "accept-edits"]
+        end
         cmd += ["--model", model] unless model.empty?
         cmd + extra + ["-p=#{prompt}"]
-      when "claude", "gemini"
+      when "claude"
         cmd = [bin]
+        if write_mode && !flag_present?(extra, "--permission-mode", "--dangerously-skip-permissions")
+          cmd += ["--permission-mode", "acceptEdits"]
+        end
+        cmd += ["--model", model] unless model.empty?
+        cmd + extra + ["-p", "--", prompt]
+      when "gemini"
+        cmd = [bin]
+        if write_mode && !flag_present?(extra, "--approval-mode", "--yolo", "-y")
+          cmd += ["--approval-mode", "auto_edit"]
+        end
         cmd += ["--model", model] unless model.empty?
         cmd + extra + ["-p", prompt]
       when "codex"
-        sandbox = workspace_mode.to_s == "worktree_write" ? "workspace-write" : "read-only"
-        cmd = [bin, "exec", "-s", sandbox]
+        sandbox = write_mode ? "workspace-write" : "read-only"
+        cmd = [bin, "exec"]
+        unless flag_present?(extra, "-s", "--sandbox", "--dangerously-bypass-approvals-and-sandbox", "--yolo")
+          cmd += ["-s", sandbox]
+        end
         cmd += ["--model", model] unless model.empty?
-        cmd + extra + [prompt]
+        cmd + extra + ["--", prompt]
       when "opencode"
         cmd = [bin, "run"]
         cmd += ["--model", model] unless model.empty?
-        cmd + extra + [prompt]
+        cmd + extra + ["--", prompt]
       else
         [bin] + extra + [prompt]
+      end
+    end
+
+    def flag_present?(args, *names)
+      args.any? do |arg|
+        names.any? { |name| arg == name || arg.start_with?("#{name}=") }
       end
     end
 

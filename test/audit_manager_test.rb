@@ -1245,8 +1245,8 @@ class AuditManagerTest < Minitest::Test
     # Codex sandbox flag switches based on workspace_mode
     ro_cmd = AuditManager::AgentRegistry.build_command(agent_type: "codex", agent_bin: "codex", prompt: "hi", workspace_mode: "read_only")
     ww_cmd = AuditManager::AgentRegistry.build_command(agent_type: "codex", agent_bin: "codex", prompt: "hi", workspace_mode: "worktree_write")
-    assert_equal %w[codex exec -s read-only hi], ro_cmd
-    assert_equal %w[codex exec -s workspace-write hi], ww_cmd
+    assert_equal %w[codex exec -s read-only -- hi], ro_cmd
+    assert_equal %w[codex exec -s workspace-write -- hi], ww_cmd
 
     job_store = AuditManager::JobStore.new(@config)
     runner = AuditManager::Runner.new(config: @config)
@@ -2712,6 +2712,48 @@ class AuditManagerTest < Minitest::Test
     get "/reports", { "file" => written[:report_path] }
     assert_equal 200, last_response.status
     assert_includes last_response.body, "Report"
+  end
+
+  def test_agent_registry_build_command_flags_for_all_agents_and_overrides
+    # Leading-dash prompts must not be misparsed as CLI options.
+    dash_prompt = "---\n- Review changes"
+
+    assert_equal(
+      ["agy", "--disable-slash-commands", "--mode", "accept-edits", "--model", "m1", "-p=#{dash_prompt}"],
+      AuditManager::AgentRegistry.build_command(agent_type: "agy", agent_bin: "agy", prompt: dash_prompt, agent_model: "m1", workspace_mode: "worktree_write")
+    )
+    assert_equal(
+      ["agy", "--disable-slash-commands", "--mode=auto", "-p=#{dash_prompt}"],
+      AuditManager::AgentRegistry.build_command(agent_type: "agy", agent_bin: "agy", prompt: dash_prompt, agent_args: "--mode=auto", workspace_mode: "worktree_write")
+    )
+
+    assert_equal(
+      ["claude", "--permission-mode", "acceptEdits", "--model", "sonnet", "-p", "--", dash_prompt],
+      AuditManager::AgentRegistry.build_command(agent_type: "claude", agent_bin: "claude", prompt: dash_prompt, agent_model: "sonnet", workspace_mode: "worktree_write")
+    )
+    assert_equal(
+      ["claude", "--permission-mode", "plan", "-p", "--", dash_prompt],
+      AuditManager::AgentRegistry.build_command(agent_type: "claude", agent_bin: "claude", prompt: dash_prompt, agent_args: "--permission-mode plan", workspace_mode: "worktree_write")
+    )
+
+    assert_equal(
+      ["gemini", "--approval-mode", "auto_edit", "--model", "gemini-2.5-pro", "-p", dash_prompt],
+      AuditManager::AgentRegistry.build_command(agent_type: "gemini", agent_bin: "gemini", prompt: dash_prompt, agent_model: "gemini-2.5-pro", workspace_mode: "worktree_write")
+    )
+    assert_equal(
+      ["gemini", "--yolo", "-p", dash_prompt],
+      AuditManager::AgentRegistry.build_command(agent_type: "gemini", agent_bin: "gemini", prompt: dash_prompt, agent_args: "--yolo", workspace_mode: "worktree_write")
+    )
+
+    assert_equal(
+      ["codex", "exec", "--dangerously-bypass-approvals-and-sandbox", "--", dash_prompt],
+      AuditManager::AgentRegistry.build_command(agent_type: "codex", agent_bin: "codex", prompt: dash_prompt, agent_args: "--dangerously-bypass-approvals-and-sandbox", workspace_mode: "worktree_write")
+    )
+
+    assert_equal(
+      ["opencode", "run", "--model", "openai/gpt-5", "--", dash_prompt],
+      AuditManager::AgentRegistry.build_command(agent_type: "opencode", agent_bin: "opencode", prompt: dash_prompt, agent_model: "openai/gpt-5", workspace_mode: "read_only")
+    )
   end
 
   private
