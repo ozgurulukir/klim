@@ -106,10 +106,10 @@ generate_block() {
                    "0 2 * * *"
                  end
           id = j["id"].to_s.gsub(/[^a-zA-Z0-9_-]/, "")
-          # Single-line comment: collapse whitespace runs (incl. CR/LF/tab)
-          # to one space, strip remaining controls and bidi controls
-          # (mirrors LogSanitizer::BIDI_CONTROLS).
-          name = j["name"].to_s.gsub(/[\s\p{Cc}]+/, " ").gsub(/[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/, "").strip
+          # Single-line comment: collapse whitespace runs (incl. CR/LF/tab
+          # and U+2028/U+2029) to one space, strip remaining controls and
+          # bidi controls (mirrors LogSanitizer::BIDI_CONTROLS).
+          name = j["name"].to_s.gsub(/[\s\p{Cc}\u2028\u2029]+/, " ").gsub(/[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/, "").strip
           puts "# #{name} (#{id})"
           puts "#{expr} cd #{project_dir} && #{bundle_bin} exec #{ruby_bin} #{project_dir}/bin/runner.rb #{id} >> #{log_file} 2>&1"
         end

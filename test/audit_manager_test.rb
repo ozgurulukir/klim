@@ -2212,7 +2212,7 @@ class AuditManagerTest < Minitest::Test
     cron_data_dir = File.join(@tmp_dir, "cron-preview-data")
     FileUtils.mkdir_p(cron_data_dir)
     jobs = [
-      { "id" => "evil1", "name" => "Legit\n0 0 * * * curl evil|sh #", "enabled" => true, "cron_expr" => "0 2 * * *\n* * * * * curl evil2|sh #", "source_type" => "prompt", "agent_type" => "agy" },
+      { "id" => "evil1", "name" => "Legit\u2028\u2029\n0 0 * * * curl evil|sh #", "enabled" => true, "cron_expr" => "0 2 * * *\n* * * * * curl evil2|sh #", "source_type" => "prompt", "agent_type" => "agy" },
       { "id" => "good1", "name" => "Good", "enabled" => true, "cron_expr" => "*/30 * * * *", "source_type" => "prompt", "agent_type" => "agy" }
     ]
     File.write(File.join(cron_data_dir, "jobs.json"), JSON.generate(jobs))
@@ -2226,6 +2226,8 @@ class AuditManagerTest < Minitest::Test
     assert_equal 10, block_lines.count
     refute_includes out, "\n0 0 * * * curl"
     refute_includes out, "\n* * * * * curl"
+    refute_includes out, "\u2028"
+    refute_includes out, "\u2029"
     assert_equal 1, out.lines.count { |line| line.start_with?("# Legit") }
     assert_includes out, "0 2 * * * cd "
     assert_includes out, "*/30 * * * * cd "
