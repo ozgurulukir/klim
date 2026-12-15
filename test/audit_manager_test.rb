@@ -804,6 +804,30 @@ class AuditManagerTest < Minitest::Test
     assert_nil scheduler.send(:launchd_plist_path, { "id" => "x/../../evil" }, :job)
     assert_nil scheduler.send(:launchd_plist_path, { "id" => "y/../../evilchain" }, :chain)
     refute_nil scheduler.send(:launchd_plist_path, { "id" => "good1" }, :job)
+    assert_nil scheduler.send(:launchd_plist_path, { "id" => nil }, :job)
+    assert_nil scheduler.send(:launchd_plist_path, { "id" => 123 }, :job)
+    assert_nil scheduler.send(:launchd_plist_path, { "id" => "" }, :job)
+    assert_nil scheduler.send(:launchd_plist_path, { "id" => "a\nb" }, :job)
+    assert_nil scheduler.send(:launchd_plist_path, { "id" => "-x" }, :job)
+    assert_nil scheduler.send(:launchd_plist_path, { "id" => "a\\b" }, :job)
+    assert_nil scheduler.send(:launchd_plist_path, { "id" => "/abs/path" }, :job)
+
+    # When every scheduled item is skipped, stdout distinguishes "none
+    # enabled" from "none valid" while stderr/exit_code report the skips.
+    File.write(File.join(@data_dir, "jobs.json"), JSON.generate([
+      { "id" => "x/../../evil", "name" => "Evil", "enabled" => true, "cron_expr" => "0 2 * * *", "source_type" => "prompt", "agent_type" => "agy" }
+    ]))
+    File.write(File.join(@data_dir, "chains.json"), JSON.generate([
+      { "id" => "y/../../evilchain", "name" => "EvilChain", "enabled" => true, "cron_expr" => "0 2 * * *", "steps" => ["x/../../evil"] }
+    ]))
+
+    all_invalid = AuditManager::Scheduler.new(@config, os: :macos).preview
+    refute all_invalid[:ok]
+    assert_equal 1, all_invalid[:exit_code]
+    assert_includes all_invalid[:stdout], "No valid enabled jobs or chains"
+    refute_includes all_invalid[:stdout], "evil"
+    assert_includes all_invalid[:stderr], "x/../../evil"
+    assert_includes all_invalid[:stderr], "y/../../evilchain"
   end
 
   def test_doctor_command_and_bootstrap_prompt_defaults

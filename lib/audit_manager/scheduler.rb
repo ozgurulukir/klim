@@ -302,7 +302,14 @@ module AuditManager
 
         chunks << "# #{path}\n#{build_launchd_plist(item, kind)}"
       end
-      out = chunks.empty? ? "# No enabled jobs or chains.\n" : chunks.join("\n")
+      out =
+        if chunks.empty? && skipped.empty?
+          "# No enabled jobs or chains.\n"
+        elsif chunks.empty?
+          "# No valid enabled jobs or chains.\n"
+        else
+          chunks.join("\n")
+        end
       ok = skipped.empty?
       { ok: ok, exit_code: ok ? 0 : 1, stdout: out, stderr: skipped.join("\n"), backend: :launchd, platform: :macos }
     end
