@@ -60,7 +60,7 @@
                 <% else %>
                   <span class="muted"><%= h(t("ui.prompts.no_desc")) %></span>
                 <% end %>
-                <div class="subtle-sm commit-msg" style="max-width:420px;" title="<%= h(pr["content"].to_s[0, 200]) %>">
+                <div class="subtle-sm commit-msg prompt-content-preview" title="<%= h(pr["content"].to_s[0, 200]) %>">
                   <%= h(pr["content"].to_s.lines.first.to_s.strip) %>
                 </div>
               </td>
@@ -77,7 +77,7 @@
                   <a class="btn btn-primary btn-sm" href="/jobs/new?prompt_id=<%= h(pr["id"]) %>"><%= h(t("ui.prompts.create_job")) %></a>
                   <button type="button" class="btn btn-secondary btn-sm" data-copy-text="<%= h(pr["content"]) %>"><%= h(t("ui.common.copy")) %></button>
                   <a class="btn btn-secondary btn-sm" href="/prompts/<%= h(pr["id"]) %>/edit"><%= h(t("ui.common.edit")) %></a>
-                  <form action="/prompts/<%= h(pr["id"]) %>/delete" method="post" class="inline-form" onsubmit="return confirm(<%= js_str(t("ui.prompts.confirm_delete", title: pr["title"])) %>);">
+                  <form action="/prompts/<%= h(pr["id"]) %>/delete" method="post" class="inline-form" data-confirm="<%= h(t("ui.prompts.confirm_delete", title: pr["title"])) %>">
                     <button type="submit" class="btn btn-danger-ghost btn-sm"><%= h(t("ui.common.delete")) %></button>
                   </form>
                 </div>

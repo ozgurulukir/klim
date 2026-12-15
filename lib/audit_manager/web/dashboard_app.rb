@@ -29,8 +29,8 @@ module AuditManager
       "Referrer-Policy" => "same-origin",
       "Content-Security-Policy" => [
         "default-src 'self'",
-        "script-src 'self' 'unsafe-inline'",
-        "style-src 'self' 'unsafe-inline'",
+        "script-src 'self'",
+        "style-src 'self'",
         "img-src 'self' data:",
         "font-src 'self'",
         "connect-src 'self'",
@@ -123,8 +123,9 @@ module AuditManager
         JSON.generate({ "ok" => false, "error" => "Not found." })
       else
         content_type :html
-        "<!DOCTYPE html><html lang=\"#{h(current_locale)}\"><head><meta charset=\"utf-8\"><title>404</title></head>" \
-          "<body style=\"font-family:system-ui,sans-serif;padding:2rem\"><h1>404</h1><p>Not found.</p>" \
+        "<!DOCTYPE html><html lang=\"#{h(current_locale)}\"><head><meta charset=\"utf-8\"><title>404</title>" \
+          "<link rel=\"stylesheet\" href=\"/style.css\"></head>" \
+          "<body class=\"error-page\"><h1>404</h1><p>Not found.</p>" \
           "<p><a href=\"/\">Back to Dashboard</a></p></body></html>"
       end
     end
@@ -139,8 +140,9 @@ module AuditManager
         JSON.generate({ "ok" => false, "error" => "Internal server error." })
       else
         content_type :html
-        "<!DOCTYPE html><html lang=\"#{h(current_locale)}\"><head><meta charset=\"utf-8\"><title>500</title></head>" \
-          "<body style=\"font-family:system-ui,sans-serif;padding:2rem\"><h1>500</h1><p>Internal server error.</p>" \
+        "<!DOCTYPE html><html lang=\"#{h(current_locale)}\"><head><meta charset=\"utf-8\"><title>500</title>" \
+          "<link rel=\"stylesheet\" href=\"/style.css\"></head>" \
+          "<body class=\"error-page\"><h1>500</h1><p>Internal server error.</p>" \
           "<p><a href=\"/\">Back to Dashboard</a></p></body></html>"
       end
     end

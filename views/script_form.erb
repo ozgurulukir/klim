@@ -23,14 +23,13 @@
         subtitle: t("ui.ai_draft.script_subtitle"),
         intent_label: t("ui.ai_draft.script_intent_label"),
         placeholder: t("ui.ai_draft.script_placeholder"),
-        handler_fn: "klimDraftScriptWithAgent",
         prefill_intent: @prefill_intent,
         agents: @agents
       } %>
 <% end %>
 
 <section class="panel">
-  <form action="<%= @creating ? "/scripts" : "/scripts/#{h(@script["name"])}" %>" method="post" class="job-form" data-track-dirty data-submitting-label="<%= h(t("ui.common.saving")) %>">
+  <form id="script-form" action="<%= @creating ? "/scripts" : "/scripts/#{h(@script["name"])}" %>" method="post" class="job-form" data-track-dirty data-submitting-label="<%= h(t("ui.common.saving")) %>" data-templates="<%= h(JSON.generate(@templates)) %>" data-msg-checking="<%= h(t("ui.scripts.checking_syntax")) %>" data-msg-syntax-ok="<%= h(t("ui.scripts.syntax_ok")) %>" data-msg-syntax-err="<%= h(t("ui.scripts.syntax_err")) %>" data-msg-syntax-fail="<%= h(t("ui.scripts.syntax_req_failed")) %>">
     <div class="form-row">
       <div class="field">
         <label for="name"><%= h(t("ui.scripts.field_name")) %></label>
@@ -44,7 +43,7 @@
             <option value="agy_readonly"><%= h(t("ui.scripts.tpl_multi_agent")) %></option>
             <option value="quick_git_summary"><%= h(t("ui.scripts.tpl_git_summary")) %></option>
           </select>
-          <button type="button" class="btn btn-secondary" onclick="applyScriptTemplate()"><%= h(t("ui.scripts.load_template")) %></button>
+          <button type="button" id="load-template-btn" class="btn btn-secondary"><%= h(t("ui.scripts.load_template")) %></button>
         </div>
       </div>
     </div>
@@ -56,7 +55,7 @@
       </div>
       <textarea id="content" name="content" rows="20" class="code-input" spellcheck="false" autocomplete="off" data-line-counter="script-line-count" required><%= h(@script["content"]) %></textarea>
       <div class="helper-bar">
-        <button type="button" class="btn btn-secondary btn-sm" onclick="checkBashSyntax('content', 'syntax-status')"><%= h(t("ui.scripts.check_syntax")) %></button>
+        <button type="button" id="check-bash-syntax-btn" class="btn btn-secondary btn-sm"><%= h(t("ui.scripts.check_syntax")) %></button>
         <span id="syntax-status" class="helper-status subtle" role="status" aria-live="polite"></span>
       </div>
     </div>
@@ -67,115 +66,3 @@
     </div>
   </form>
 </section>
-
-<script>
-  var SCRIPT_TEMPLATES = <%= JSON.generate(@templates).gsub("</", "<\\/") %>;
-  var MSG_CHECKING = <%= JSON.generate(t("ui.scripts.checking_syntax")) %>;
-  var MSG_SYNTAX_OK = <%= JSON.generate(t("ui.scripts.syntax_ok")) %>;
-  var MSG_SYNTAX_ERR = <%= JSON.generate(t("ui.scripts.syntax_err")) %>;
-  var MSG_REQ_FAILED = <%= JSON.generate(t("ui.scripts.syntax_req_failed")) %>;
-
-  function applyScriptTemplate() {
-    var key = document.getElementById("template-select").value;
-    if (SCRIPT_TEMPLATES[key]) {
-      var ta = document.getElementById("content");
-      ta.value = SCRIPT_TEMPLATES[key];
-      ta.dispatchEvent(new Event("input", { bubbles: true }));
-    }
-  }
-
-  function checkBashSyntax(textareaId, statusId) {
-    var content = document.getElementById(textareaId).value;
-    var el = document.getElementById(statusId);
-    el.className = "helper-status subtle";
-    el.textContent = MSG_CHECKING;
-    var body = new URLSearchParams();
-    body.set("content", content);
-    fetch("/api/script-check", { method: "POST", body: body })
-      .then(function(r) { return r.json(); })
-      .then(function(data) {
-        if (data.ok) {
-          el.className = "helper-status text-ok";
-          el.textContent = MSG_SYNTAX_OK;
-        } else {
-          el.className = "helper-status text-err";
-          el.textContent = MSG_SYNTAX_ERR + (data.error || "unknown error");
-        }
-      })
-      .catch(function() {
-        el.className = "helper-status text-err";
-        el.textContent = MSG_REQ_FAILED;
-      });
-  }
-
-  async function klimDraftScriptWithAgent() {
-    var panel = document.getElementById("ai-draft-panel");
-    var intentEl = document.getElementById("ai_draft_intent");
-    var agentEl = document.getElementById("ai_draft_agent");
-    var argsEl = document.getElementById("ai_draft_args");
-    var btn = document.getElementById("ai-draft-btn");
-    var statusEl = document.getElementById("ai-draft-status");
-    if (!panel || !intentEl || !agentEl || !btn || !statusEl) return;
-
-    var intent = intentEl.value.trim();
-    if (!intent) {
-      statusEl.hidden = false;
-      statusEl.className = "ai-draft-status alert alert-error";
-      statusEl.textContent = panel.getAttribute("data-msg-empty") || "Please enter an intent.";
-      return;
-    }
-
-    var agentType = agentEl.value;
-    var origLabel = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = (panel.getAttribute("data-msg-loading") || "Drafting with %{agent}...").replace("%{agent}", agentType);
-    statusEl.hidden = false;
-    statusEl.className = "ai-draft-status alert alert-notice";
-    statusEl.textContent = (panel.getAttribute("data-msg-waiting") || "Drafting with %{agent}...").replace("%{agent}", agentType);
-
-    try {
-      var res = await fetch(panel.getAttribute("data-endpoint") || "/api/scripts/draft", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          intent: intent,
-          agent_type: agentType,
-          agent_args: argsEl ? argsEl.value.trim() : ""
-        })
-      });
-      var data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error || "Draft request failed");
-
-      var d = data.draft || {};
-      var nameEl = document.getElementById("name");
-      var contentEl = document.getElementById("content");
-      if (nameEl && !nameEl.readOnly && d.name) nameEl.value = d.name;
-      if (contentEl && typeof d.content === "string") {
-        contentEl.value = d.content;
-        contentEl.dispatchEvent(new Event("input", { bubbles: true }));
-      }
-
-      var synEl = document.getElementById("syntax-status");
-      if (synEl && data.syntax) {
-        if (data.syntax.ok) {
-          synEl.className = "helper-status text-ok";
-          synEl.textContent = MSG_SYNTAX_OK;
-        } else {
-          synEl.className = "helper-status text-err";
-          synEl.textContent = MSG_SYNTAX_ERR + (data.syntax.error || "syntax error");
-        }
-      }
-
-      var msg = (panel.getAttribute("data-msg-success") || "Form filled by %{agent}.").replace("%{agent}", data.agent_type || agentType);
-      if (data.notes) msg += " " + data.notes;
-      statusEl.className = "ai-draft-status alert alert-notice";
-      statusEl.textContent = msg;
-    } catch (err) {
-      statusEl.className = "ai-draft-status alert alert-error";
-      statusEl.textContent = err.message || String(err);
-    } finally {
-      btn.disabled = false;
-      btn.textContent = origLabel;
-    }
-  }
-</script>

@@ -1617,6 +1617,7 @@ class AuditManagerTest < Minitest::Test
     assert_equal "nosniff", last_response.headers["X-Content-Type-Options"]
     assert_equal "same-origin", last_response.headers["Referrer-Policy"]
     assert_includes last_response.headers["Content-Security-Policy"].to_s, "frame-ancestors 'none'"
+    refute_includes last_response.headers["Content-Security-Policy"].to_s, "'unsafe-inline'"
 
     # Cross-origin POST via Origin, null Origin, Referer, or Sec-Fetch-Site (cross-site/same-site) must be blocked
     post "/api/script-check", { content: "#!/usr/bin/env bash\necho ok\n" }, { "HTTP_ORIGIN" => "https://evil.example" }
@@ -1688,7 +1689,91 @@ class AuditManagerTest < Minitest::Test
       assert_equal "nosniff", last_response.headers["X-Content-Type-Options"]
       assert_equal "same-origin", last_response.headers["Referrer-Policy"]
       assert_includes last_response.headers["Content-Security-Policy"].to_s, "frame-ancestors 'none'"
+      refute_includes last_response.headers["Content-Security-Policy"].to_s, "'unsafe-inline'"
     end
+  end
+
+  def test_ui_pages_have_no_inline_scripts_handlers_or_styles
+    # Seed one of each record so the edit and list pages render with real rows.
+    AuditManager::JobStore.new(@config).save(
+      {
+        "id" => "inline-check-job",
+        "name" => "Inline Check Job",
+        "enabled" => false,
+        "repo_dir" => @repo_dir,
+        "source_type" => "inline",
+        "timeout_sec" => "30"
+      },
+      inline_script: "#!/usr/bin/env bash\necho '# Inline Check'\n",
+      creating: true
+    )
+    AuditManager::PromptStore.new(@config).save(
+      {
+        "id" => "inline-check-prompt",
+        "title" => "Inline Check Prompt",
+        "description" => "Seeded for the inline-content sweep.",
+        "content" => "Check the repository.\n"
+      },
+      creating: true
+    )
+    AuditManager::ScriptStore.new(@config).save(
+      "inline-check-script",
+      "#!/usr/bin/env bash\necho '# Inline Check Script'\n",
+      creating: true
+    )
+    AuditManager::ChainStore.new(@config).save(
+      {
+        "id" => "inline-check-chain",
+        "name" => "Inline Check Chain",
+        "steps" => %w[inline-check-job],
+        "cron_expr" => "0 3 * * *",
+        "handoff_mode" => "strict",
+        "stop_on_error" => true,
+        "enabled" => false
+      },
+      creating: true
+    )
+
+    pages = {
+      "/" => 200,
+      "/jobs/new" => 200,
+      "/jobs/inline-check-job/edit" => 200,
+      "/prompts" => 200,
+      "/prompts/new" => 200,
+      "/prompts/inline-check-prompt/edit" => 200,
+      "/scripts" => 200,
+      "/scripts/new" => 200,
+      "/scripts/inline-check-script/edit" => 200,
+      "/chains" => 200,
+      "/chains/new" => 200,
+      "/chains/inline-check-chain/edit" => 200,
+      "/reports" => 200,
+      "/system" => 200,
+      "/logs" => 200,
+      "/cron" => 200,
+      "/nonexistent-page" => 404
+    }
+
+    pages.each do |path, expected_status|
+      get path
+      assert_equal expected_status, last_response.status, "expected #{path} to render"
+      # Bare <script> only: the layout's external defer script has src=.
+      refute_match %r{<script(?![^>]*\bsrc\s*=)}i, last_response.body, "expected no inline script on #{path}"
+      refute_match %r{<style\b}i, last_response.body, "expected no <style> on #{path}"
+      refute_match %r{\son\w+\s*=}i, last_response.body, "expected no on* handler attribute on #{path}"
+      refute_match %r{\sstyle\s*=}i, last_response.body, "expected no style attribute on #{path}"
+    end
+
+    # Confirm dialogs ride on data-confirm for the delegated app.js handler
+    get "/cron"
+    assert_includes last_response.body, "data-confirm="
+
+    # Job form server data moved to data attributes parsed by app.js
+    get "/jobs/new"
+    assert_includes last_response.body, 'id="job-form"'
+    assert_includes last_response.body, "data-agent-profiles="
+    assert_includes last_response.body, "data-prompt-presets="
+    assert_includes last_response.body, "data-i18n="
   end
 
   def test_ui_rejects_non_loopback_host_headers

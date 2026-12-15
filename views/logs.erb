@@ -22,7 +22,7 @@
 <% end %>
 
 <% [@ui_log, @cron_log].each do |log| %>
-  <section class="panel" aria-labelledby="log-heading-<%= h(log[:key]) %>">
+  <section class="panel" aria-labelledby="log-heading-<%= h(log[:key]) %>" data-label-format="<%= h(t("ui.logs.format_json")) %>" data-label-raw="<%= h(t("ui.logs.raw_view")) %>" data-label-no-match="<%= h(t("ui.logs.no_matches")) %>">
     <div class="panel-header">
       <div>
         <h2 id="log-heading-<%= h(log[:key]) %>" translate="no"><%= h(log[:filename]) %></h2>
@@ -36,7 +36,7 @@
           <button type="button" class="btn btn-secondary btn-sm" data-log-pretty="log-pre-<%= h(log[:key]) %>"><%= h(t("ui.logs.format_json")) %></button>
           <button type="button" class="btn btn-secondary btn-sm" data-copy-target="#log-pre-<%= h(log[:key]) %>"><%= h(t("ui.common.copy")) %></button>
         <% end %>
-        <form action="/logs/<%= h(log[:key]) %>/clear" method="post" class="inline-form" onsubmit="return confirm(<%= js_str(t("ui.logs.confirm_clear", file: log[:filename])) %>);">
+        <form action="/logs/<%= h(log[:key]) %>/clear" method="post" class="inline-form" data-confirm="<%= h(t("ui.logs.confirm_clear", file: log[:filename])) %>">
           <button type="submit" class="btn btn-danger-ghost btn-sm"><%= h(t("ui.logs.clear")) %></button>
         </form>
       </div>
@@ -53,59 +53,4 @@
   </section>
 <% end %>
 
-<script>
-  document.addEventListener("DOMContentLoaded", function () {
-    var LABEL_FORMAT = <%= JSON.generate(t("ui.logs.format_json")) %>;
-    var LABEL_RAW = <%= JSON.generate(t("ui.logs.raw_view")) %>;
-    var LABEL_NO_MATCH = <%= JSON.generate(t("ui.logs.no_matches")) %>;
 
-    document.querySelectorAll("[data-log-filter]").forEach(function (input) {
-      var targetId = input.getAttribute("data-log-filter");
-      var pre = document.getElementById(targetId);
-      if (!pre) return;
-      var fullText = pre.textContent;
-      var lines = fullText.split("\n");
-
-      input.addEventListener("input", function () {
-        var q = input.value.trim().toLowerCase();
-        if (!q) {
-          pre.textContent = fullText;
-          return;
-        }
-        var matched = lines.filter(function (line) {
-          return line.toLowerCase().indexOf(q) !== -1;
-        });
-        pre.textContent = matched.length ? matched.join("\n") : LABEL_NO_MATCH;
-      });
-    });
-
-    document.querySelectorAll("[data-log-pretty]").forEach(function (btn) {
-      var targetId = btn.getAttribute("data-log-pretty");
-      var pre = document.getElementById(targetId);
-      if (!pre) return;
-      var raw = pre.textContent;
-      var formatted = false;
-
-      btn.addEventListener("click", function () {
-        if (formatted) {
-          pre.textContent = raw;
-          btn.textContent = LABEL_FORMAT;
-          formatted = false;
-          return;
-        }
-        var out = raw.split("\n").map(function (line) {
-          var trimmed = line.trim();
-          if (!trimmed) return "";
-          try {
-            return JSON.stringify(JSON.parse(trimmed), null, 2);
-          } catch (_) {
-            return line;
-          }
-        }).join("\n\n");
-        pre.textContent = out;
-        btn.textContent = LABEL_RAW;
-        formatted = true;
-      });
-    });
-  });
-</script>

@@ -23,14 +23,13 @@
         subtitle: t("ui.ai_draft.job_subtitle"),
         intent_label: t("ui.ai_draft.job_intent_label"),
         placeholder: t("ui.ai_draft.job_placeholder"),
-        handler_fn: "klimDraftJobWithAgent",
         prefill_intent: @prefill_intent,
         agents: @agents
       } %>
 <% end %>
 
 <section class="panel">
-  <form action="<%= @creating ? "/jobs" : "/jobs/#{h(@job["id"])}" %>" method="post" class="job-form" data-track-dirty data-submitting-label="<%= h(t("ui.common.saving")) %>">
+  <form id="job-form" action="<%= @creating ? "/jobs" : "/jobs/#{h(@job["id"])}" %>" method="post" class="job-form" data-track-dirty data-submitting-label="<%= h(t("ui.common.saving")) %>" data-creating="<%= @creating ? "true" : "false" %>" data-agent-profiles="<%= h(JSON.generate(@agents.each_with_object({}) { |a, acc| acc[a["id"]] = a })) %>" data-prompt-presets="<%= h(JSON.generate(@saved_prompts.each_with_object({}) { |pr, acc| acc[pr["id"]] = pr["content"] })) %>" data-i18n="<%= h(JSON.generate({ "installedPrefix" => t("ui.jobs.js_installed_prefix"), "notInPath" => t("ui.jobs.js_not_in_path"), "enterDir" => t("ui.jobs.js_enter_dir"), "checkingRepo" => t("ui.jobs.js_checking_repo"), "dirMissing" => t("ui.jobs.js_dir_missing"), "notGitRepo" => t("ui.jobs.js_not_git_repo"), "repoOk" => t("ui.jobs.js_repo_ok"), "branch" => t("ui.jobs.js_branch"), "tree" => t("ui.jobs.js_tree"), "dirty" => t("ui.jobs.js_dirty"), "clean" => t("ui.jobs.js_clean"), "repoReqFail" => t("ui.jobs.js_repo_req_fail"), "checkingSyntax" => t("ui.scripts.checking_syntax"), "syntaxOk" => t("ui.scripts.syntax_ok"), "syntaxErr" => t("ui.scripts.syntax_err"), "syntaxFail" => t("ui.scripts.syntax_req_failed") })) %>">
     <fieldset class="form-section">
       <legend><%= h(t("ui.jobs.section_general")) %></legend>
       <div class="form-row">
@@ -59,7 +58,7 @@
       <div class="form-row">
         <div class="field">
           <label for="agent_type"><%= h(t("ui.jobs.field_agent_type")) %></label>
-          <select id="agent_type" name="agent_type" onchange="onAgentTypeChange(true)">
+          <select id="agent_type" name="agent_type">
             <% @agents.each do |ag| %>
               <option value="<%= h(ag["id"]) %>" <%= (@job["agent_type"] || "agy") == ag["id"] ? "selected" : "" %>>
                 <%= h(ag["label"]) %><%= ag["id"] == "custom" ? "" : (ag["installed"] ? " — #{t("ui.common.installed")}" : " — #{t("ui.common.missing")}") %>
@@ -71,7 +70,7 @@
 
         <div class="field">
           <label for="agent_bin"><%= h(t("ui.jobs.field_agent_bin")) %></label>
-          <input id="agent_bin" name="agent_bin" type="text" autocomplete="off" spellcheck="false" value="<%= h(@job["agent_bin"] || @job["agy_bin"]) %>" placeholder="agy / claude / codex / opencode…" oninput="updateCommandPreview()">
+          <input id="agent_bin" name="agent_bin" type="text" autocomplete="off" spellcheck="false" value="<%= h(@job["agent_bin"] || @job["agy_bin"]) %>" placeholder="agy / claude / codex / opencode…">
           <small class="field-hint"><%= h(t("ui.jobs.hint_agent_bin")) %></small>
         </div>
       </div>
@@ -79,13 +78,13 @@
       <div class="form-row">
         <div class="field">
           <label for="agent_model"><%= h(t("ui.jobs.field_model")) %> <span class="label-optional"><%= h(t("ui.common.optional")) %></span></label>
-          <input id="agent_model" name="agent_model" type="text" autocomplete="off" spellcheck="false" value="<%= h(@job["agent_model"]) %>" placeholder="<%= h(t("ui.jobs.placeholder_model")) %>" oninput="updateCommandPreview()">
+          <input id="agent_model" name="agent_model" type="text" autocomplete="off" spellcheck="false" value="<%= h(@job["agent_model"]) %>" placeholder="<%= h(t("ui.jobs.placeholder_model")) %>">
           <small class="field-hint"><%= h(t("ui.jobs.hint_model")) %></small>
         </div>
 
         <div class="field">
           <label for="agent_args"><%= h(t("ui.jobs.field_args")) %> <span class="label-optional"><%= h(t("ui.common.optional")) %></span></label>
-          <input id="agent_args" name="agent_args" type="text" autocomplete="off" spellcheck="false" value="<%= h(@job["agent_args"]) %>" placeholder="--effort medium…" oninput="updateCommandPreview()">
+          <input id="agent_args" name="agent_args" type="text" autocomplete="off" spellcheck="false" value="<%= h(@job["agent_args"]) %>" placeholder="--effort medium…">
           <small class="field-hint"><%= h(t("ui.jobs.hint_args")) %></small>
         </div>
       </div>
@@ -102,12 +101,12 @@
         <label for="repo_dir"><%= h(t("ui.jobs.field_repo")) %></label>
         <div class="input-with-btn">
           <input id="repo_dir" name="repo_dir" type="text" required autocomplete="off" spellcheck="false" value="<%= h(@job["repo_dir"]) %>" placeholder="<%= h(t("ui.jobs.placeholder_repo")) %>">
-          <button type="button" class="btn btn-secondary" onclick="inspectRepo()"><%= h(t("ui.jobs.verify_repo")) %></button>
+          <button type="button" id="inspect-repo-btn" class="btn btn-secondary"><%= h(t("ui.jobs.verify_repo")) %></button>
         </div>
         <% unless @local_repos.empty? %>
           <div class="helper-bar">
             <label for="repo-picker" class="inline-picker-label"><%= h(t("ui.jobs.quick_pick")) %></label>
-            <select id="repo-picker" onchange="pickLocalRepo()">
+            <select id="repo-picker">
               <option value=""><%= h(t("ui.jobs.pick_repo_option")) %></option>
               <% @local_repos.each do |rp| %>
                 <option value="<%= h(rp) %>" <%= @job["repo_dir"] == rp ? "selected" : "" %>><%= h(rp) %></option>
@@ -136,10 +135,10 @@
           <label for="cron_expr"><%= h(t("ui.jobs.field_cron")) %></label>
           <input id="cron_expr" name="cron_expr" type="text" autocomplete="off" spellcheck="false" value="<%= h(@job["cron_expr"]) %>" placeholder="0 2 * * *…">
           <div class="preset-chips">
-            <button type="button" class="chip-btn" onclick="setCronExpr('0 2 * * *')"><%= h(t("ui.jobs.preset_nightly")) %></button>
-            <button type="button" class="chip-btn" onclick="setCronExpr('0 */6 * * *')"><%= h(t("ui.jobs.preset_6h")) %></button>
-            <button type="button" class="chip-btn" onclick="setCronExpr('0 9 * * 1-5')"><%= h(t("ui.jobs.preset_weekdays")) %></button>
-            <button type="button" class="chip-btn" onclick="setCronExpr('0 3 * * 0')"><%= h(t("ui.jobs.preset_sunday")) %></button>
+            <button type="button" class="chip-btn" data-cron-expr="0 2 * * *"><%= h(t("ui.jobs.preset_nightly")) %></button>
+            <button type="button" class="chip-btn" data-cron-expr="0 */6 * * *"><%= h(t("ui.jobs.preset_6h")) %></button>
+            <button type="button" class="chip-btn" data-cron-expr="0 9 * * 1-5"><%= h(t("ui.jobs.preset_weekdays")) %></button>
+            <button type="button" class="chip-btn" data-cron-expr="0 3 * * 0"><%= h(t("ui.jobs.preset_sunday")) %></button>
           </div>
         </div>
         <div class="field">
@@ -156,18 +155,18 @@
         <div class="label-row">
           <label for="audit_prompt"><%= h(t("ui.jobs.field_prompt")) %></label>
           <div class="actions">
-            <a id="edit-selected-prompt" class="btn btn-ghost btn-sm" href="/prompts" style="display:none;"><%= h(t("ui.jobs.edit_selected_prompt")) %></a>
+            <a id="edit-selected-prompt" class="btn btn-ghost btn-sm is-hidden" href="/prompts"><%= h(t("ui.jobs.edit_selected_prompt")) %></a>
             <a class="btn btn-secondary btn-sm" href="/prompts/new"><%= h(t("ui.prompts.new_btn")) %></a>
           </div>
         </div>
         <% unless @saved_prompts.empty? %>
-          <div class="preset-chips" role="group" style="margin-bottom:10px;">
+          <div class="preset-chips preset-chips-spaced" role="group">
             <% @saved_prompts.each do |pr| %>
-              <button type="button" class="chip-btn" data-prompt-preset="<%= h(pr["id"]) %>" aria-pressed="false" title="<%= h(pr["description"].to_s) %>" onclick="applyPromptPreset('<%= h(pr["id"]) %>')"><%= h(pr["title"]) %></button>
+              <button type="button" class="chip-btn" data-prompt-preset="<%= h(pr["id"]) %>" aria-pressed="false" title="<%= h(pr["description"].to_s) %>"><%= h(pr["title"]) %></button>
             <% end %>
           </div>
         <% end %>
-        <textarea id="audit_prompt" name="audit_prompt" rows="9" spellcheck="true" oninput="syncPromptPresetState()"><%= h(@job["audit_prompt"]) %></textarea>
+        <textarea id="audit_prompt" name="audit_prompt" rows="9" spellcheck="true"><%= h(@job["audit_prompt"]) %></textarea>
         <small class="field-hint"><%= h(t("ui.jobs.hint_prompt")) %></small>
       </div>
     </fieldset>
@@ -178,15 +177,15 @@
 
       <div class="choice-cards choice-cards-3" role="radiogroup">
         <label class="choice-card" id="choice-card-prompt">
-          <input type="radio" name="source_type" value="prompt" <%= @job["source_type"] == "prompt" ? "checked" : "" %> onchange="toggleSourceType()">
+          <input type="radio" name="source_type" value="prompt" <%= @job["source_type"] == "prompt" ? "checked" : "" %>>
           <div class="choice-card-body">
-            <span class="choice-card-title"><%= h(t("ui.jobs.mode_prompt_title")) %> <span class="badge badge-ok" style="margin-left:4px;"><%= h(t("ui.common.recommended")) %></span></span>
+            <span class="choice-card-title"><%= h(t("ui.jobs.mode_prompt_title")) %> <span class="badge badge-ok badge-recommended"><%= h(t("ui.common.recommended")) %></span></span>
             <span class="choice-card-desc"><%= h(t("ui.jobs.mode_prompt_desc")) %></span>
           </div>
         </label>
 
         <label class="choice-card" id="choice-card-inline">
-          <input type="radio" name="source_type" value="inline" <%= @job["source_type"] == "inline" ? "checked" : "" %> onchange="toggleSourceType()">
+          <input type="radio" name="source_type" value="inline" <%= @job["source_type"] == "inline" ? "checked" : "" %>>
           <div class="choice-card-body">
             <span class="choice-card-title"><%= h(t("ui.jobs.mode_inline_title")) %></span>
             <span class="choice-card-desc"><%= h(t("ui.jobs.mode_inline_desc")) %></span>
@@ -194,7 +193,7 @@
         </label>
 
         <label class="choice-card" id="choice-card-file">
-          <input type="radio" name="source_type" value="file" <%= @job["source_type"] == "file" ? "checked" : "" %> onchange="toggleSourceType()">
+          <input type="radio" name="source_type" value="file" <%= @job["source_type"] == "file" ? "checked" : "" %>>
           <div class="choice-card-body">
             <span class="choice-card-title"><%= h(t("ui.jobs.mode_file_title")) %></span>
             <span class="choice-card-desc"><%= h(t("ui.jobs.mode_file_desc")) %></span>
@@ -203,21 +202,21 @@
       </div>
 
       <div class="source-panel" id="inline-script-group">
-        <div class="field" style="margin-bottom:0;">
+        <div class="field field-flush">
           <div class="label-row">
             <label for="inline_script"><%= h(t("ui.jobs.field_inline_script")) %></label>
             <span id="inline-line-count" class="code-meta num"></span>
           </div>
           <textarea id="inline_script" name="inline_script" rows="16" class="code-input" spellcheck="false" autocomplete="off" data-line-counter="inline-line-count"><%= h(@inline_script) %></textarea>
           <div class="helper-bar">
-            <button type="button" class="btn btn-secondary btn-sm" onclick="checkInlineSyntax()"><%= h(t("ui.jobs.check_syntax")) %></button>
+            <button type="button" id="check-inline-syntax-btn" class="btn btn-secondary btn-sm"><%= h(t("ui.jobs.check_syntax")) %></button>
             <span id="inline-syntax-status" class="helper-status subtle" role="status" aria-live="polite"></span>
           </div>
         </div>
       </div>
 
       <div class="source-panel" id="file-script-group">
-        <div class="field" style="margin-bottom:0;">
+        <div class="field field-flush">
           <label for="script_path"><%= h(t("ui.jobs.field_script_path")) %></label>
           <div class="input-with-btn">
             <input id="script_path" name="script_path" type="text" autocomplete="off" spellcheck="false" value="<%= h(@job["script_path"]) %>" placeholder="<%= h(@sample_file_script) %>…">
@@ -225,7 +224,7 @@
           </div>
           <div class="helper-bar">
             <label for="saved-script-picker" class="inline-picker-label"><%= h(t("ui.jobs.pick_from_lib")) %></label>
-            <select id="saved-script-picker" onchange="pickSavedScript()">
+            <select id="saved-script-picker">
               <option value=""><%= h(t("ui.jobs.pick_script_option")) %></option>
               <option value="<%= h(@sample_file_script) %>">examples/sample_file_audit.sh</option>
               <% @saved_scripts.each do |sc| %>
@@ -234,7 +233,7 @@
                 </option>
               <% end %>
             </select>
-            <a id="edit-selected-script" class="btn btn-secondary btn-sm" href="/scripts" style="display:none;"><%= h(t("ui.jobs.edit_selected_script")) %></a>
+            <a id="edit-selected-script" class="btn btn-secondary btn-sm is-hidden" href="/scripts"><%= h(t("ui.jobs.edit_selected_script")) %></a>
           </div>
         </div>
       </div>
@@ -246,334 +245,3 @@
     </div>
   </form>
 </section>
-
-<script>
-  var IS_CREATING = <%= @creating ? "true" : "false" %>;
-  var AGENT_PROFILES = <%= JSON.generate(@agents.each_with_object({}) { |a, h| h[a["id"]] = a }).gsub("</", "<\\/") %>;
-  var PROMPT_PRESETS = <%= JSON.generate(@saved_prompts.each_with_object({}) { |p, h| h[p["id"]] = p["content"] }).gsub("</", "<\\/") %>;
-
-  var I18N = {
-    installedPrefix: <%= JSON.generate(t("ui.jobs.js_installed_prefix")) %>,
-    notInPath: <%= JSON.generate(t("ui.jobs.js_not_in_path")) %>,
-    enterDir: <%= JSON.generate(t("ui.jobs.js_enter_dir")) %>,
-    checkingRepo: <%= JSON.generate(t("ui.jobs.js_checking_repo")) %>,
-    dirMissing: <%= JSON.generate(t("ui.jobs.js_dir_missing")) %>,
-    notGitRepo: <%= JSON.generate(t("ui.jobs.js_not_git_repo")) %>,
-    repoOk: <%= JSON.generate(t("ui.jobs.js_repo_ok")) %>,
-    branch: <%= JSON.generate(t("ui.jobs.js_branch")) %>,
-    tree: <%= JSON.generate(t("ui.jobs.js_tree")) %>,
-    dirty: <%= JSON.generate(t("ui.jobs.js_dirty")) %>,
-    clean: <%= JSON.generate(t("ui.jobs.js_clean")) %>,
-    repoReqFail: <%= JSON.generate(t("ui.jobs.js_repo_req_fail")) %>,
-    checkingSyntax: <%= JSON.generate(t("ui.scripts.checking_syntax")) %>,
-    syntaxOk: <%= JSON.generate(t("ui.scripts.syntax_ok")) %>,
-    syntaxErr: <%= JSON.generate(t("ui.scripts.syntax_err")) %>,
-    syntaxFail: <%= JSON.generate(t("ui.scripts.syntax_req_failed")) %>
-  };
-
-  (function initAutoSlug() {
-    if (!IS_CREATING) return;
-    var nameInput = document.getElementById("name");
-    var idInput = document.getElementById("id");
-    if (!nameInput || !idInput) return;
-
-    var userEditedId = idInput.value.trim().length > 0;
-    idInput.addEventListener("input", function() {
-      userEditedId = idInput.value.trim().length > 0;
-    });
-    nameInput.addEventListener("input", function() {
-      if (!userEditedId) idInput.value = window.klimSlugify(nameInput.value);
-    });
-  })();
-
-  function updateCommandPreview() {
-    var type = document.getElementById("agent_type").value;
-    var bin = document.getElementById("agent_bin").value.trim() || (AGENT_PROFILES[type] && AGENT_PROFILES[type].default_bin) || "<agent_bin>";
-    var model = document.getElementById("agent_model").value.trim();
-    var args = document.getElementById("agent_args").value.trim();
-    var previewEl = document.getElementById("agent-cmd-preview");
-    if (!previewEl) return;
-
-    var parts = [bin];
-    if (type === "agy") {
-      parts.push("--disable-slash-commands");
-      if (model) parts.push("--model", model);
-      if (args) parts.push(args);
-      parts.push('-p="<prompt>"');
-    } else if (type === "claude" || type === "gemini") {
-      if (model) parts.push("--model", model);
-      if (args) parts.push(args);
-      parts.push("-p", '"<prompt>"');
-    } else if (type === "codex") {
-      parts.push("exec", "-s", "read-only");
-      if (model) parts.push("--model", model);
-      if (args) parts.push(args);
-      parts.push('"<prompt>"');
-    } else if (type === "opencode") {
-      parts.push("run");
-      if (model) parts.push("--model", model);
-      if (args) parts.push(args);
-      parts.push('"<prompt>"');
-    } else {
-      if (args) parts.push(args);
-      parts.push('"<prompt>"');
-    }
-    previewEl.textContent = parts.join(" ");
-  }
-
-  function onAgentTypeChange(updateBin) {
-    var sel = document.getElementById("agent_type");
-    var binInput = document.getElementById("agent_bin");
-    var statusEl = document.getElementById("agent-status");
-    if (!sel || !statusEl) return;
-
-    var prof = AGENT_PROFILES[sel.value];
-    if (!prof) return;
-
-    if (updateBin && binInput) {
-      var knownDefaults = Object.keys(AGENT_PROFILES).map(function(k) { return AGENT_PROFILES[k].default_bin; });
-      if (!binInput.value.trim() || knownDefaults.indexOf(binInput.value.trim()) !== -1) {
-        binInput.value = prof.default_bin || "";
-      }
-    }
-
-    if (prof.id === "custom") {
-      statusEl.className = "helper-status subtle";
-      statusEl.textContent = prof.description;
-    } else if (prof.installed) {
-      statusEl.className = "helper-status text-ok";
-      statusEl.textContent = I18N.installedPrefix + prof.resolved_path;
-    } else {
-      statusEl.className = "helper-status text-warn";
-      statusEl.textContent = I18N.notInPath;
-    }
-    updateCommandPreview();
-  }
-
-  function syncPromptPresetState() {
-    var current = (document.getElementById("audit_prompt").value || "").trim();
-    var matchedKey = null;
-    Object.keys(PROMPT_PRESETS).forEach(function(k) {
-      if ((PROMPT_PRESETS[k] || "").trim() === current) matchedKey = k;
-    });
-
-    document.querySelectorAll("[data-prompt-preset]").forEach(function(btn) {
-      var key = btn.getAttribute("data-prompt-preset");
-      var isActive = matchedKey !== null && key === matchedKey;
-      btn.classList.toggle("is-active", isActive);
-      btn.classList.toggle("is-dimmed", matchedKey !== null && !isActive);
-      btn.setAttribute("aria-pressed", isActive ? "true" : "false");
-    });
-
-    var editLink = document.getElementById("edit-selected-prompt");
-    if (editLink) {
-      if (matchedKey) {
-        editLink.href = "/prompts/" + encodeURIComponent(matchedKey) + "/edit";
-        editLink.style.display = "inline-flex";
-      } else {
-        editLink.style.display = "none";
-      }
-    }
-  }
-
-  function applyPromptPreset(key) {
-    if (!PROMPT_PRESETS[key]) return;
-    var ta = document.getElementById("audit_prompt");
-    ta.value = PROMPT_PRESETS[key];
-    ta.dispatchEvent(new Event("input", { bubbles: true }));
-    syncPromptPresetState();
-    ta.focus();
-  }
-
-  function toggleSourceType() {
-    var checked = document.querySelector('input[name="source_type"]:checked');
-    var val = checked ? checked.value : "prompt";
-
-    ["prompt", "inline", "file"].forEach(function(mode) {
-      var card = document.getElementById("choice-card-" + mode);
-      if (!card) return;
-      card.classList.toggle("is-active", val === mode);
-      card.classList.toggle("is-dimmed", val !== mode);
-    });
-
-    document.getElementById("inline-script-group").style.display = (val === "inline") ? "block" : "none";
-    document.getElementById("file-script-group").style.display = (val === "file") ? "block" : "none";
-    syncEditScriptLink();
-  }
-
-  function setCronExpr(expr) {
-    var input = document.getElementById("cron_expr");
-    input.value = expr;
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-    input.focus();
-  }
-
-  function pickLocalRepo() {
-    var sel = document.getElementById("repo-picker");
-    if (sel && sel.value) {
-      var input = document.getElementById("repo_dir");
-      input.value = sel.value;
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-      inspectRepo();
-    }
-  }
-
-  function inspectRepo() {
-    var path = document.getElementById("repo_dir").value.trim();
-    var el = document.getElementById("repo-status");
-    if (!path) {
-      el.className = "helper-status text-err";
-      el.textContent = I18N.enterDir;
-      return;
-    }
-    el.className = "helper-status subtle";
-    el.textContent = I18N.checkingRepo;
-    fetch("/api/repo-inspect?path=" + encodeURIComponent(path))
-      .then(function(r) { return r.json(); })
-      .then(function(data) {
-        if (!data.exists) {
-          el.className = "helper-status text-err";
-          el.textContent = I18N.dirMissing + data.path;
-        } else if (!data.is_git_repo) {
-          el.className = "helper-status text-warn";
-          el.textContent = I18N.notGitRepo;
-        } else {
-          var tree = data.dirty_tree ? I18N.dirty : I18N.clean;
-          var hash = (data.commit && data.commit.hash) ? data.commit.hash : "—";
-          el.className = "helper-status text-ok";
-          el.textContent = I18N.repoOk + " — " + I18N.branch + ": " + (data.branch || "—") + ", commit: " + hash + ", " + I18N.tree + ": " + tree;
-        }
-      })
-      .catch(function() {
-        el.className = "helper-status text-err";
-        el.textContent = I18N.repoReqFail;
-      });
-  }
-
-  function pickSavedScript() {
-    var sel = document.getElementById("saved-script-picker");
-    if (sel && sel.value) {
-      var input = document.getElementById("script_path");
-      input.value = sel.value;
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    }
-    syncEditScriptLink();
-  }
-
-  function syncEditScriptLink() {
-    var sel = document.getElementById("saved-script-picker");
-    var link = document.getElementById("edit-selected-script");
-    if (!sel || !link) return;
-    var opt = sel.options[sel.selectedIndex];
-    var editHref = opt ? opt.getAttribute("data-edit") : null;
-    if (editHref) {
-      link.href = editHref;
-      link.style.display = "inline-flex";
-    } else {
-      link.style.display = "none";
-    }
-  }
-
-  function checkInlineSyntax() {
-    var content = document.getElementById("inline_script").value;
-    var el = document.getElementById("inline-syntax-status");
-    el.className = "helper-status subtle";
-    el.textContent = I18N.checkingSyntax;
-    var body = new URLSearchParams();
-    body.set("content", content);
-    fetch("/api/script-check", { method: "POST", body: body })
-      .then(function(r) { return r.json(); })
-      .then(function(data) {
-        if (data.ok) {
-          el.className = "helper-status text-ok";
-          el.textContent = I18N.syntaxOk;
-        } else {
-          el.className = "helper-status text-err";
-          el.textContent = I18N.syntaxErr + (data.error || "unknown error");
-        }
-      })
-      .catch(function() {
-        el.className = "helper-status text-err";
-        el.textContent = I18N.syntaxFail;
-      });
-  }
-
-  async function klimDraftJobWithAgent() {
-    var panel = document.getElementById("ai-draft-panel");
-    var intentEl = document.getElementById("ai_draft_intent");
-    var agentEl = document.getElementById("ai_draft_agent");
-    var argsEl = document.getElementById("ai_draft_args");
-    var btn = document.getElementById("ai-draft-btn");
-    var statusEl = document.getElementById("ai-draft-status");
-    if (!panel || !intentEl || !agentEl || !btn || !statusEl) return;
-
-    var intent = intentEl.value.trim();
-    if (!intent) {
-      statusEl.hidden = false;
-      statusEl.className = "ai-draft-status alert alert-error";
-      statusEl.textContent = panel.getAttribute("data-msg-empty") || "Please enter an intent.";
-      return;
-    }
-
-    var agentType = agentEl.value;
-    var origLabel = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = (panel.getAttribute("data-msg-loading") || "Drafting with %{agent}...").replace("%{agent}", agentType);
-    statusEl.hidden = false;
-    statusEl.className = "ai-draft-status alert alert-notice";
-    statusEl.textContent = (panel.getAttribute("data-msg-waiting") || "Drafting with %{agent}...").replace("%{agent}", agentType);
-
-    try {
-      var res = await fetch(panel.getAttribute("data-endpoint") || "/api/jobs/draft", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          intent: intent,
-          agent_type: agentType,
-          agent_args: argsEl ? argsEl.value.trim() : ""
-        })
-      });
-      var data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error || "Draft request failed");
-
-      var d = data.draft || {};
-      var setVal = function(id, val) {
-        var el = document.getElementById(id);
-        if (el && !el.readOnly && val !== undefined && val !== null) el.value = String(val);
-      };
-      setVal("id", d.id);
-      setVal("name", d.name);
-      if (d.agent_type) {
-        setVal("agent_type", d.agent_type);
-        onAgentTypeChange(true);
-      }
-      if (d.agent_bin) setVal("agent_bin", d.agent_bin);
-      setVal("agent_model", d.agent_model || "");
-      setVal("agent_args", d.agent_args || "");
-      setVal("repo_dir", d.repo_dir);
-      if (d.workspace_mode) setVal("workspace_mode", d.workspace_mode);
-      setVal("timeout_sec", d.timeout_sec);
-      setVal("cron_expr", d.cron_expr);
-      setVal("audit_prompt", d.audit_prompt);
-      var enabledEl = document.querySelector('input[name="enabled"]');
-      if (enabledEl && typeof d.enabled === "boolean") enabledEl.checked = d.enabled;
-      updateCommandPreview();
-      syncPromptPresetState();
-
-      var msg = (panel.getAttribute("data-msg-success") || "Form filled by %{agent}.").replace("%{agent}", data.agent_type || agentType);
-      if (data.notes) msg += " " + data.notes;
-      statusEl.className = "ai-draft-status alert alert-notice";
-      statusEl.textContent = msg;
-    } catch (err) {
-      statusEl.className = "ai-draft-status alert alert-error";
-      statusEl.textContent = err.message || String(err);
-    } finally {
-      btn.disabled = false;
-      btn.textContent = origLabel;
-    }
-  }
-
-  onAgentTypeChange(false);
-  syncPromptPresetState();
-  toggleSourceType();
-</script>

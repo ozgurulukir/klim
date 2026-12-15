@@ -172,7 +172,7 @@
                   </form>
                   <a class="btn btn-secondary btn-sm" href="/jobs/<%= h(job["id"]) %>/edit"><%= h(t("ui.common.edit")) %></a>
                   <a class="btn btn-ghost btn-sm" href="/jobs/new?clone_from=<%= URI.encode_www_form_component(job["id"]) %>"><%= h(t("ui.dashboard.duplicate")) %></a>
-                  <form action="/jobs/<%= h(job["id"]) %>/delete" method="post" class="inline-form" onsubmit="return confirm(<%= js_str(t("ui.dashboard.confirm_delete_job", name: job["name"])) %>);">
+                  <form action="/jobs/<%= h(job["id"]) %>/delete" method="post" class="inline-form" data-confirm="<%= h(t("ui.dashboard.confirm_delete_job", name: job["name"])) %>">
                     <button type="submit" class="btn btn-danger-ghost btn-sm"><%= h(t("ui.common.delete")) %></button>
                   </form>
                 </div>

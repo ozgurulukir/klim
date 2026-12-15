@@ -15,10 +15,6 @@ module AuditManager
         Rack::Utils.escape_html(text.to_s)
       end
 
-      def js_str(text)
-        Rack::Utils.escape_html(JSON.generate(text.to_s))
-      end
-
       def current_locale
         AuditManager::I18n.locale
       end
