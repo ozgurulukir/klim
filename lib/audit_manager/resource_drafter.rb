@@ -259,7 +259,7 @@ module AuditManager
     end
 
     def dry_run_job(intent, chosen, default_repo)
-      slug = "draft-#{@agent_drafter.slugify(intent)[0, 24]}".sub(/-+\z/, "")
+      slug = @agent_drafter.prefixed_slug("draft", intent, max_len: 24)
       is_write = intent.match?(/fix|implement|refactor|düzelt|duzelt|implemente|yaz/i)
       mode = is_write ? "worktree_write" : "read_only"
       prompt_body =
@@ -290,7 +290,7 @@ module AuditManager
     end
 
     def dry_run_prompt(intent, chosen)
-      slug = "prompt-#{@agent_drafter.slugify(intent)[0, 24]}".sub(/-+\z/, "")
+      slug = @agent_drafter.prefixed_slug("prompt", intent, max_len: 24)
       {
         "ok" => true,
         "agent_type" => chosen,
@@ -305,7 +305,7 @@ module AuditManager
     end
 
     def dry_run_script(intent, chosen)
-      slug = "script-#{@agent_drafter.slugify(intent)[0, 24]}".sub(/-+\z/, "")
+      slug = @agent_drafter.prefixed_slug("script", intent, max_len: 24)
       content = <<~SH
         #!/usr/bin/env bash
         set -euo pipefail

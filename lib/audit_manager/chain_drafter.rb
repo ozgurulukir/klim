@@ -227,7 +227,7 @@ module AuditManager
         "ok" => true,
         "agent_type" => agent_type,
         "draft" => {
-          "id" => "draft-#{@agent_drafter.slugify(intent)[0, 24]}".sub(/-+\z/, ""),
+          "id" => @agent_drafter.prefixed_slug("draft", intent, max_len: 24),
           "name" => "Draft: #{intent[0, 48]}",
           "description" => intent[0, 140],
           "steps" => steps,

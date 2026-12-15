@@ -1517,6 +1517,48 @@ class AuditManagerTest < Minitest::Test
     end
   end
 
+  def test_linear_time_fenced_json_and_slugify_resist_redos
+    drafter = AuditManager::AgentDrafter.new
+
+    # Normal extraction with inline prose fence mention, multiple fences, and tag preference
+    md = <<~MD
+      Use ```json for output and ```json klim-handoff at the end.
+      ```bash
+      echo "hi"
+      ```
+      ```json
+      {"kind": "generic"}
+      ```
+      ```json klim-chain-draft
+      {"kind": "tagged"}
+      ```
+      ```json klim-handoff
+      {"continue": true, "severity": "low", "summary": "done"}
+      ```
+    MD
+    assert_equal({ "kind" => "tagged" }, drafter.extract_json(md, fence_tag: "klim-chain-draft"))
+    handoff = AuditManager::ChainHandoff.extract(md)
+    assert handoff[:found]
+    assert handoff[:valid]
+    assert_equal "done", handoff[:data]["summary"]
+
+    # Adversarial repeated fence/hyphen payloads must complete in linear time
+    t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    res1 = AuditManager::ChainHandoff.extract("```json\tklim-handoff" * 10_000)
+    res2 = drafter.extract_json("```json\n" * 10_000)
+    slug = drafter.slugify("-" * 50_000)
+    prefixed = drafter.prefixed_slug("draft", "---___hello world---___", max_len: 12)
+    empty_prefixed = drafter.prefixed_slug("draft", "------")
+    elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
+
+    refute res1[:found]
+    assert_nil res2
+    assert_equal "", slug
+    assert_equal "draft-hello-world", prefixed
+    assert_equal "draft", empty_prefixed
+    assert_operator elapsed, :<, 1.0
+  end
+
   private
 
   def run_cli(argv)

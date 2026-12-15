@@ -67,17 +67,18 @@ module AuditManager
 
     def extract_json(text, fence_tag: nil)
       content = text.to_s
-      regex =
-        if fence_tag && !fence_tag.to_s.empty?
-          /```[ \t]*json(?:[ \t]+#{Regexp.escape(fence_tag.to_s)})?[^\n]*\r?\n(.*?)```/im
+      tag = fence_tag.to_s.strip
+      fenced =
+        if !tag.empty?
+          ChainHandoff.extract_last_fenced_json(content, required_tag: tag) ||
+            ChainHandoff.extract_last_fenced_json(content)
         else
-          /```[ \t]*json[^\n]*\r?\n(.*?)```/im
+          ChainHandoff.extract_last_fenced_json(content)
         end
 
-      matches = content.scan(regex)
       candidate =
-        if !matches.empty?
-          matches.last.first.to_s.strip
+        if fenced
+          fenced
         else
           stripped = content.strip
           start_idx = stripped.index("{")
@@ -91,11 +92,34 @@ module AuditManager
       nil
     end
 
-    def slugify(str)
-      str.to_s.downcase.gsub(/[^a-z0-9_-]+/, "-").gsub(/\A[^a-z0-9]+|[-_]+\z/, "")[0, 64].to_s
+    def slugify(str, max_len: 64)
+      cleaned = str.to_s.downcase.gsub(/[^a-z0-9_-]+/, "-")
+      trimmed = strip_edge_chars(cleaned, "-_")
+      strip_trailing_chars(trimmed[0, max_len].to_s, "-_")
+    end
+
+    def prefixed_slug(prefix, str, max_len: 24)
+      body = slugify(str, max_len: max_len)
+      body.empty? ? strip_trailing_chars(prefix.to_s, "-") : "#{prefix}-#{body}"
     end
 
     private
+
+    def strip_edge_chars(str, chars)
+      s = str.to_s
+      start_idx = 0
+      start_idx += 1 while start_idx < s.length && chars.include?(s[start_idx])
+      end_idx = s.length - 1
+      end_idx -= 1 while end_idx >= start_idx && chars.include?(s[end_idx])
+      start_idx > end_idx ? "" : s[start_idx..end_idx]
+    end
+
+    def strip_trailing_chars(str, chars)
+      s = str.to_s
+      end_idx = s.length - 1
+      end_idx -= 1 while end_idx >= 0 && chars.include?(s[end_idx])
+      end_idx < 0 ? "" : s[0..end_idx]
+    end
 
     def validate_agent_args!(raw_args)
       tokens = raw_args.to_s.strip.empty? ? [] : Shellwords.split(raw_args.to_s)

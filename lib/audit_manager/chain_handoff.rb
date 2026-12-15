@@ -5,21 +5,66 @@ require "json"
 module AuditManager
   # Extracts and formats structured `klim-handoff` JSON envelopes for linear chains.
   module ChainHandoff
-    FENCE_REGEX = /```[ \t]*json[ \t]+klim-handoff[^\n]*\r?\n(.*?)```/im
     MAX_INLINE_BYTES = 4096
     DEFAULT_SEVERITY = "info"
 
     module_function
 
+    # Linear-time (O(n)) scanner for the last fenced ```json [tag] ... ``` block.
+    # Avoids polynomial regex backtracking on malformed or adversarial inputs.
+    def extract_last_fenced_json(content, required_tag: nil)
+      str = content.to_s
+      tag_down = required_tag.to_s.strip.downcase
+      pos = 0
+      last_block = nil
+
+      while (open_idx = str.index("```", pos))
+        nl_idx = str.index("\n", open_idx + 3)
+        break unless nl_idx
+
+        unless fence_at_line_start?(str, open_idx)
+          pos = open_idx + 3
+          next
+        end
+
+        header = str[(open_idx + 3)...nl_idx].chomp("\r").strip
+        tokens = header.split
+
+        if tokens[0]&.downcase == "json" && (tag_down.empty? || tokens[1]&.downcase == tag_down)
+          close_idx = str.index("```", nl_idx + 1)
+          break unless close_idx
+
+          last_block = str[(nl_idx + 1)...close_idx].strip
+          pos = close_idx + 3
+        else
+          pos = open_idx + 3
+        end
+      end
+
+      last_block
+    end
+
+    def fence_at_line_start?(str, idx)
+      i = idx - 1
+      while i >= 0
+        byte = str.getbyte(i)
+        return true if byte == 10 # \n
+        return false unless byte == 32 || byte == 9 # space or tab
+
+        i -= 1
+      end
+      true
+    end
+
     # Parse a fenced `json klim-handoff` block from a Markdown report (or a raw JSON object).
     # Returns { found:, valid:, data:, error:, raw: }.
     def extract(text)
       content = text.to_s
-      matches = content.scan(FENCE_REGEX)
+      fenced = extract_last_fenced_json(content, required_tag: "klim-handoff")
 
       raw_json =
-        if !matches.empty?
-          matches.last.first.to_s.strip
+        if fenced
+          fenced
         elsif raw_json_handoff?(content)
           content.strip
         end
