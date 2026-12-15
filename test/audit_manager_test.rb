@@ -18,6 +18,13 @@ class AuditManagerTest < Minitest::Test
     AuditManager::DashboardApp
   end
 
+  # The app only permits loopback Host headers (DNS-rebinding hardening);
+  # drive requests as a local browser would instead of Rack::Test's
+  # default example.org host.
+  def default_host
+    "127.0.0.1"
+  end
+
   def setup
     @tmp_dir = Dir.mktmpdir("kilim-audit-test-")
     @data_dir = File.join(@tmp_dir, "data")
@@ -772,7 +779,7 @@ class AuditManagerTest < Minitest::Test
     # Switching back via /lang/en redirects and sets cookie; blocks protocol-relative open redirect
     get "/lang/en", {}, { "HTTP_REFERER" => "https://evil.example//attacker.example/phish" }
     assert_equal 302, last_response.status
-    assert_equal "http://example.org/", last_response.headers["Location"]
+    assert_equal "http://127.0.0.1/", last_response.headers["Location"]
     get "/"
     assert_includes last_response.body, '<html lang="en"'
 
@@ -1669,6 +1676,95 @@ class AuditManagerTest < Minitest::Test
     get "/api/nonexistent-endpoint"
     assert_equal 404, last_response.status
     assert_equal false, JSON.parse(last_response.body)["ok"]
+  end
+
+  def test_ui_static_assets_carry_security_headers
+    # Static files are served before `before` filters run, so they rely on
+    # static_headers instead; the coverage claim must include them.
+    ["/app.js", "/style.css"].each do |asset|
+      get asset
+      assert_equal 200, last_response.status, "expected #{asset} to be served"
+      assert_equal "DENY", last_response.headers["X-Frame-Options"]
+      assert_equal "nosniff", last_response.headers["X-Content-Type-Options"]
+      assert_equal "same-origin", last_response.headers["Referrer-Policy"]
+      assert_includes last_response.headers["Content-Security-Policy"].to_s, "frame-ancestors 'none'"
+    end
+  end
+
+  def test_ui_rejects_non_loopback_host_headers
+    evil_host = { "HTTP_HOST" => "evil.example:4567", "SERVER_NAME" => "evil.example", "SERVER_PORT" => "4567" }
+
+    # Safe method with a rebinding Host
+    get "/", {}, evil_host
+    assert_equal 403, last_response.status
+
+    # Static assets are covered by the same middleware
+    get "/app.js", {}, evil_host
+    assert_equal 403, last_response.status
+
+    # Rebinding POST: attacker controls both Host and Origin, so the
+    # same-origin check alone would pass; the Host check must stop it.
+    post "/api/script-check", { content: "#!/usr/bin/env bash\necho ok\n" },
+         evil_host.merge("HTTP_ORIGIN" => "http://evil.example:4567", "HTTP_SEC_FETCH_SITE" => "same-origin")
+    assert_equal 403, last_response.status
+
+    # Loopback hosts (with and without ports, names and IPs) keep working
+    get "/", {}, { "HTTP_HOST" => "localhost:4567", "SERVER_NAME" => "localhost", "SERVER_PORT" => "4567" }
+    assert_equal 200, last_response.status
+
+    get "/", {}, { "HTTP_HOST" => "[::1]:4567", "SERVER_NAME" => "[::1]", "SERVER_PORT" => "4567" }
+    assert_equal 200, last_response.status
+
+    get "/", {}, { "HTTP_HOST" => "127.0.0.2:4567", "SERVER_NAME" => "127.0.0.2", "SERVER_PORT" => "4567" }
+    assert_equal 200, last_response.status
+  end
+
+  def test_ui_host_authorization_allows_all_hosts_for_non_loopback_bind
+    assert AuditManager::DashboardApp.loopback_bind?("127.0.0.1")
+    assert AuditManager::DashboardApp.loopback_bind?("127.0.0.2")
+    assert AuditManager::DashboardApp.loopback_bind?("localhost")
+    assert AuditManager::DashboardApp.loopback_bind?("[::1]")
+    refute AuditManager::DashboardApp.loopback_bind?("0.0.0.0")
+    refute AuditManager::DashboardApp.loopback_bind?("192.168.1.10")
+    refute AuditManager::DashboardApp.loopback_bind?("example.com")
+
+    previous_bind = AuditManager::DashboardApp.bind
+    begin
+      AuditManager::DashboardApp.set :bind, "0.0.0.0"
+      assert_equal({}, AuditManager::DashboardApp.host_authorization)
+
+      AuditManager::DashboardApp.set :bind, "127.0.0.1"
+      refute_empty AuditManager::DashboardApp.host_authorization[:permitted_hosts]
+    ensure
+      AuditManager::DashboardApp.set :bind, previous_bind
+    end
+  end
+
+  def test_ui_error_handler_returns_generic_500
+    # Sinatra routes cannot be removed, so define the probe routes once.
+    unless AuditManager::DashboardApp.instance_variable_get(:@__error_probe_defined)
+      AuditManager::DashboardApp.get("/__error_probe__") { raise "probe boom" }
+      AuditManager::DashboardApp.get("/api/__error_probe__") { raise "probe boom" }
+      AuditManager::DashboardApp.instance_variable_set(:@__error_probe_defined, true)
+    end
+
+    # Rack::Test runs with raise_errors=true, which would re-raise instead
+    # of rendering the generic 500; disable it for this test only.
+    previous_raise_errors = AuditManager::DashboardApp.raise_errors
+    AuditManager::DashboardApp.set :raise_errors, false
+    begin
+      get "/__error_probe__"
+      assert_equal 500, last_response.status
+      assert_includes last_response.body, "Internal server error."
+      assert_equal "DENY", last_response.headers["X-Frame-Options"]
+
+      get "/api/__error_probe__"
+      assert_equal 500, last_response.status
+      assert_equal false, JSON.parse(last_response.body)["ok"]
+      assert_equal "Internal server error.", JSON.parse(last_response.body)["error"]
+    ensure
+      AuditManager::DashboardApp.set :raise_errors, previous_raise_errors
+    end
   end
 
   private

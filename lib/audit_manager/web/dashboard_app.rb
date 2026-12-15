@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "ipaddr"
 require "json"
 require "sinatra/base"
 require_relative "../../audit_manager"
@@ -37,6 +38,44 @@ module AuditManager
         "frame-ancestors 'none'"
       ].join("; ")
     }.freeze
+
+    # Sinatra serves static files (public/) before `before` filters run, so
+    # the filter-set headers never reached /app.js or /style.css. Applying
+    # the same headers to static responses keeps the coverage claim complete.
+    set :static_headers, SECURITY_HEADERS
+
+    # Reject non-loopback Host headers when bound to loopback. Under DNS
+    # rebinding the Host header is attacker-controlled, so the same-origin
+    # Origin check in Web::Helpers (which compares against request.host)
+    # can be satisfied by a rebinding page. Sinatra's HostAuthorization
+    # middleware runs before routing (including static files) and checks
+    # both the raw Host and any forwarded host. Intentional non-loopback
+    # binds (0.0.0.0, a LAN address, ...) keep permitting every host.
+    set :host_authorization, ->() do
+      if DashboardApp.loopback_bind?(bind)
+        {
+          permitted_hosts: [
+            "localhost",
+            ".localhost",
+            "127.0.0.1",
+            "[::1]",
+            IPAddr.new("127.0.0.0/8"),
+            IPAddr.new("::1/128")
+          ]
+        }
+      else
+        {}
+      end
+    end
+
+    def self.loopback_bind?(value)
+      host = value.to_s.strip.downcase.sub(/\A\[/, "").sub(/\]\z/, "").sub(/\.\z/, "")
+      return true if %w[127.0.0.1 localhost ::1].include?(host)
+
+      IPAddr.new(host).loopback?
+    rescue IPAddr::InvalidAddressError
+      false
+    end
 
     helpers Web::Helpers
 
@@ -82,6 +121,10 @@ module AuditManager
     end
 
     error do
+      # Log server-side; the response stays generic so internals never leak.
+      handled_error = env["sinatra.error"]
+      logger&.error("Unhandled error: #{handled_error.class}: #{handled_error.message}") if handled_error
+
       if request.path_info.start_with?("/api/")
         content_type :json
         JSON.generate({ "ok" => false, "error" => "Internal server error." })
