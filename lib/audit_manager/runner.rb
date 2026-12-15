@@ -16,14 +16,19 @@ module AuditManager
 
     def run_all
       jobs = @job_store.enabled_jobs
+      jobs.each { |job| validate_job_id!(job["id"]) }
       jobs.map { |job| run_job(job["id"]) }
     end
 
     def run_job(job_id, chain_context: nil)
+      validate_job_id!(job_id)
+
       job = @job_store.find(job_id)
       unless job
         raise ValidationError, "Cannot run job '#{job_id}' because it was not found in #{@config.jobs_file}."
       end
+
+      validate_job_id!(job["id"])
 
       @config.ensure_directories!
       lock_path = File.join(@config.locks_dir, "#{job["id"]}.lock")
@@ -43,6 +48,12 @@ module AuditManager
     end
 
     private
+
+    def validate_job_id!(job_id)
+      return if job_id.to_s.match?(JobStore::JOB_ID_REGEX)
+
+      raise ValidationError, "Cannot run job '#{job_id}' because its ID is invalid. To fix, use letters, numbers, hyphens (-), or underscores (_) in #{@config.jobs_file}."
+    end
 
     def record_skipped_locked(job, chain_context: nil)
       git_info = GitInspector.inspect_repo(job["repo_dir"])

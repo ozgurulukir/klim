@@ -2499,6 +2499,86 @@ class AuditManagerTest < Minitest::Test
     end
   end
 
+  def test_runner_chain_runner_and_inspector_reject_invalid_hand_edited_ids
+    # Hand-edit jobs.json with a valid job first and a path-traversal job id second.
+    outside_lock = File.expand_path(File.join(@config.locks_dir, "../../evil.lock"))
+    outside_report = File.expand_path(File.join(@config.reports_dir, "latest-../../evil.md"))
+    File.delete(outside_lock) if File.exist?(outside_lock)
+
+    File.write(@config.jobs_file, JSON.pretty_generate([
+      {
+        "id" => "valid-job",
+        "name" => "Valid Job",
+        "enabled" => true,
+        "repo_dir" => @repo_dir,
+        "source_type" => "prompt",
+        "agent_type" => "agy",
+        "agent_bin" => "agy",
+        "audit_prompt" => "Read-only check",
+        "timeout_sec" => 60,
+        "report_dir" => @config.reports_dir,
+        "cron_expr" => "0 2 * * *"
+      },
+      {
+        "id" => "../../evil",
+        "name" => "Evil Job",
+        "enabled" => true,
+        "repo_dir" => @repo_dir,
+        "source_type" => "prompt",
+        "agent_type" => "agy",
+        "agent_bin" => "agy",
+        "audit_prompt" => "Read-only check",
+        "timeout_sec" => 60,
+        "report_dir" => @config.reports_dir,
+        "cron_expr" => "0 2 * * *"
+      }
+    ]))
+
+    runner = AuditManager::Runner.new(config: @config)
+
+    # Direct run_job must fail fast before creating any lock or report outside locks/reports.
+    err = assert_raises(AuditManager::ValidationError) { runner.run_job("../../evil") }
+    assert_includes err.message, "ID is invalid"
+    refute File.exist?(outside_lock), "run_job must not create lock files outside locks/"
+    assert_empty Dir.glob(File.join(@config.reports_dir, "*"))
+
+    # run_all must fail fast on any invalid enabled job before executing earlier jobs.
+    err_all = assert_raises(AuditManager::ValidationError) { runner.run_all }
+    assert_includes err_all.message, "ID is invalid"
+    refute File.exist?(outside_lock), "run_all must not create lock files outside locks/"
+    assert_empty Dir.glob(File.join(@config.reports_dir, "*"))
+
+    # Hand-edit chains.json with a path-traversal chain id.
+    File.write(@config.chains_file, JSON.pretty_generate([
+      {
+        "id" => "../../evil-chain",
+        "name" => "Evil Chain",
+        "enabled" => true,
+        "steps" => ["valid-job"],
+        "handoff_mode" => "best_effort",
+        "stop_on_error" => true
+      }
+    ]))
+
+    chain_runner = AuditManager::ChainRunner.new(config: @config)
+    err_chain = assert_raises(AuditManager::ValidationError) { chain_runner.run_chain("../../evil-chain") }
+    assert_includes err_chain.message, "ID is invalid"
+    assert_empty Dir.glob(File.join(@config.locks_dir, "chain-*"))
+
+    # SystemInspector must return false / nil early for invalid ids without probing outside files.
+    File.write(outside_lock, "")
+    inspector = AuditManager::SystemInspector.new(@config)
+    File.open(outside_lock, File::RDWR) do |f|
+      f.flock(File::LOCK_EX | File::LOCK_NB)
+      refute inspector.job_running?("../../evil")
+      f.flock(File::LOCK_UN)
+    end
+    assert_nil inspector.latest_report_path({ "id" => "../../evil", "report_dir" => @config.reports_dir })
+    refute File.exist?(outside_report)
+  ensure
+    File.delete(outside_lock) if outside_lock && File.exist?(outside_lock)
+  end
+
   private
 
   def run_cli(argv)

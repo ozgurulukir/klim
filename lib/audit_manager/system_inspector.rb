@@ -16,6 +16,8 @@ module AuditManager
     end
 
     def job_running?(job_id)
+      return false unless job_id.to_s.match?(JobStore::JOB_ID_REGEX)
+
       lock_path = File.join(@config.locks_dir, "#{job_id}.lock")
       return false unless File.exist?(lock_path)
 
@@ -32,6 +34,8 @@ module AuditManager
     end
 
     def latest_report_path(job)
+      return nil unless job.is_a?(Hash) && job["id"].to_s.match?(JobStore::JOB_ID_REGEX)
+
       report_dir = File.expand_path(job["report_dir"] || @config.reports_dir)
       latest = File.join(report_dir, "latest-#{job["id"]}.md")
       return nil unless File.exist?(latest)

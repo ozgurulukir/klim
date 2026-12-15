@@ -17,10 +17,14 @@ module AuditManager
     end
 
     def run_chain(chain_id)
+      validate_chain_id!(chain_id)
+
       chain = @chain_store.find(chain_id)
       unless chain
         raise ValidationError, "Cannot run chain '#{chain_id}' because it was not found in #{@config.chains_file}."
       end
+
+      validate_chain_id!(chain["id"])
 
       @config.ensure_directories!
       lock_path = File.join(@config.locks_dir, "chain-#{chain["id"]}.lock")
@@ -40,6 +44,12 @@ module AuditManager
     end
 
     private
+
+    def validate_chain_id!(chain_id)
+      return if chain_id.to_s.match?(ChainStore::CHAIN_ID_REGEX)
+
+      raise ValidationError, "Cannot run chain '#{chain_id}' because its ID is invalid. To fix, use letters, numbers, hyphens (-), or underscores (_) in #{@config.chains_file}."
+    end
 
     def execute_locked_chain(chain)
       started_mono = Process.clock_gettime(Process::CLOCK_MONOTONIC)
