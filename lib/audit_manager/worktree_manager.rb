@@ -1,6 +1,5 @@
 # frozen_string_literal: true
 
-require "open3"
 require "fileutils"
 require "securerandom"
 
@@ -29,7 +28,7 @@ module AuditManager
         raise ValidationError, "Cannot create worktree because repo_dir does not exist: #{repo_dir}"
       end
 
-      top_out, top_err, top_st = Open3.capture3("git", "rev-parse", "--show-toplevel", chdir: repo_dir)
+      top_out, top_err, top_st = ProcessRunner.capture("git", "rev-parse", "--show-toplevel", chdir: repo_dir)
       unless top_st.success?
         raise ValidationError, "Cannot create worktree because '#{repo_dir}' is not a Git repository: #{top_err.strip}"
       end
@@ -43,7 +42,7 @@ module AuditManager
         raise ValidationError, "Cannot create worktree because base_ref '#{ref}' is invalid."
       end
 
-      base_commit, err, st = Open3.capture3("git", "rev-parse", "--verify", "#{ref}^{commit}", chdir: repo_dir)
+      base_commit, err, st = ProcessRunner.capture("git", "rev-parse", "--verify", "#{ref}^{commit}", chdir: repo_dir)
       unless st.success?
         raise ValidationError, "Cannot create worktree because '#{repo_dir}' has no valid commit for '#{ref}': #{err.strip}"
       end
@@ -55,7 +54,7 @@ module AuditManager
       worktree_path = File.expand_path(File.join(@config.worktrees_dir, "#{job_id}-#{timestamp_tag}-#{suffix}"))
       ensure_within_worktrees_dir!(worktree_path)
 
-      _out, add_err, add_st = Open3.capture3("git", "worktree", "add", "-b", branch, worktree_path, base_commit, chdir: repo_dir)
+      _out, add_err, add_st = ProcessRunner.capture("git", "worktree", "add", "-b", branch, worktree_path, base_commit, chdir: repo_dir)
       unless add_st.success?
         raise ValidationError, "Cannot create git worktree '#{branch}': #{add_err.strip}"
       end
@@ -84,10 +83,10 @@ module AuditManager
     def finalize_changes!(worktree_path, base_commit, job_id, timestamp_tag, result)
       return unless Dir.exist?(worktree_path)
 
-      porcelain, _e, st = Open3.capture3("git", "status", "--porcelain", chdir: worktree_path)
+      porcelain, _e, st = ProcessRunner.capture("git", "status", "--porcelain", chdir: worktree_path)
       if st.success? && !porcelain.strip.empty?
-        Open3.capture3("git", "add", "-A", chdir: worktree_path)
-        Open3.capture3(
+        ProcessRunner.capture("git", "add", "-A", chdir: worktree_path)
+        ProcessRunner.capture(
           "git",
           "-c", "user.name=Klim Bot",
           "-c", "user.email=klim@localhost",
@@ -97,13 +96,13 @@ module AuditManager
         )
       end
 
-      ahead_out, _e2, ahead_st = Open3.capture3("git", "rev-list", "--count", "#{base_commit}..HEAD", chdir: worktree_path)
+      ahead_out, _e2, ahead_st = ProcessRunner.capture("git", "rev-list", "--count", "#{base_commit}..HEAD", chdir: worktree_path)
       commits_ahead = ahead_st.success? ? ahead_out.strip.to_i : 0
       return unless commits_ahead > 0
 
-      diff_stat, _e3, _s3 = Open3.capture3("git", "diff", "--stat", "#{base_commit}..HEAD", chdir: worktree_path)
-      files_out, _e4, _s4 = Open3.capture3("git", "diff", "--name-only", "#{base_commit}..HEAD", chdir: worktree_path)
-      head_out, _e5, _s5 = Open3.capture3("git", "rev-parse", "--short", "HEAD", chdir: worktree_path)
+      diff_stat, _e3, _s3 = ProcessRunner.capture("git", "diff", "--stat", "#{base_commit}..HEAD", chdir: worktree_path)
+      files_out, _e4, _s4 = ProcessRunner.capture("git", "diff", "--name-only", "#{base_commit}..HEAD", chdir: worktree_path)
+      head_out, _e5, _s5 = ProcessRunner.capture("git", "rev-parse", "--short", "HEAD", chdir: worktree_path)
 
       result["kept_branch"] = true
       result["head_commit"] = head_out.strip unless head_out.strip.empty?
@@ -121,10 +120,10 @@ module AuditManager
 
     def cleanup_worktree!(repo_dir, worktree_path, branch, keep_branch:)
       ensure_within_worktrees_dir!(worktree_path)
-      Open3.capture3("git", "worktree", "remove", "--force", worktree_path, chdir: repo_dir)
+      ProcessRunner.capture("git", "worktree", "remove", "--force", worktree_path, chdir: repo_dir)
       FileUtils.rm_rf(worktree_path) if Dir.exist?(worktree_path)
-      Open3.capture3("git", "worktree", "prune", chdir: repo_dir)
-      Open3.capture3("git", "branch", "-D", branch, chdir: repo_dir) unless keep_branch
+      ProcessRunner.capture("git", "worktree", "prune", chdir: repo_dir)
+      ProcessRunner.capture("git", "branch", "-D", branch, chdir: repo_dir) unless keep_branch
     rescue StandardError
       nil
     end

@@ -235,7 +235,8 @@ module AuditManager
         agent_model: job["agent_model"],
         agent_args: job["agent_args"],
         prompt: full_prompt,
-        workspace_mode: job["workspace_mode"] || "read_only"
+        workspace_mode: job["workspace_mode"] || "read_only",
+        workdir: repo_dir
       )
       execute_with_timeout(env, cmd, repo_dir, timeout_sec)
     end
@@ -260,9 +261,10 @@ module AuditManager
 
           ---
           Local Repo Context (read-only):
-          - Directory: #{repo_dir}
+          - Directory (cwd): #{repo_dir}
           - Commit: #{commit_hash} #{commit_msg}
           - Working tree: #{git_info["dirty_tree"] ? "dirty" : "clean"}
+          - Rules: Scope your inspection strictly to this directory. Do NOT inspect, modify, or report on other repositories outside this directory.
         PROMPT
       end
     end

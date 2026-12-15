@@ -15,6 +15,10 @@ $JobName = if ($env:AUDIT_JOB_NAME) { $env:AUDIT_JOB_NAME } else { "Repo Job" }
 $PromptBody = if ($env:AUDIT_PROMPT) { $env:AUDIT_PROMPT } else { "Produce a read-only repository audit report in Markdown." }
 
 Set-Location -LiteralPath $RepoDir
+$env:PWD = (Get-Location).Path
+foreach ($leakVar in @("OLDPWD", "INIT_CWD", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_SUPER_PREFIX")) {
+  Remove-Item -Path "Env:$leakVar" -ErrorAction SilentlyContinue
+}
 
 $GitBranch = "(not a git repository)"
 $GitStatus = "(not a git repository)"
@@ -107,12 +111,18 @@ switch ($AgentType) {
     if (-not (Test-ExtraFlag @("-s", "--sandbox", "--dangerously-bypass-approvals-and-sandbox", "--yolo"))) {
       $CmdArgs += @("-s", $CodexSandbox)
     }
+    if (-not (Test-ExtraFlag @("-C", "--cd"))) {
+      $CmdArgs += @("-C", $env:PWD)
+    }
     if ($AgentModel) { $CmdArgs += @("--model", $AgentModel) }
     if ($ExtraArgs.Count -gt 0) { $CmdArgs += $ExtraArgs }
     $CmdArgs += @("--", $FullPrompt)
   }
   "opencode" {
     $CmdArgs += "run"
+    if (-not (Test-ExtraFlag @("--dir"))) {
+      $CmdArgs += @("--dir", $env:PWD)
+    }
     if ($AgentModel) { $CmdArgs += @("--model", $AgentModel) }
     if ($ExtraArgs.Count -gt 0) { $CmdArgs += $ExtraArgs }
     $CmdArgs += @("--", $FullPrompt)

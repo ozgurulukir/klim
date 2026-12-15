@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
 require "json"
-require "open3"
 require "shellwords"
 require "tmpdir"
 
@@ -37,15 +36,13 @@ module AuditManager
         raise ValidationError, "Cannot draft because agent binary '#{default_bin}' (#{chosen}) was not found in PATH."
       end
 
-      cmd = AgentRegistry.build_command(
+      stdout, stderr, exit_code, timed_out = execute_readonly(
         agent_type: chosen,
         agent_bin: resolved,
-        agent_model: "",
         agent_args: agent_args.to_s.strip,
-        prompt: prompt
+        prompt: prompt,
+        timeout_sec: timeout_sec.to_i
       )
-
-      stdout, stderr, exit_code, timed_out = execute_readonly(cmd, timeout_sec.to_i)
       if timed_out
         return { ok: false, error: "Agent '#{chosen}' timed out after #{timeout_sec}s while drafting." }
       end
@@ -133,9 +130,17 @@ module AuditManager
       raise ValidationError, "Invalid agent_args syntax: #{e.message}"
     end
 
-    def execute_readonly(cmd, timeout_sec)
+    def execute_readonly(agent_type:, agent_bin:, agent_args:, prompt:, timeout_sec:)
       Dir.mktmpdir("klim-draft-") do |empty_dir|
         File.chmod(0o700, empty_dir) unless Platform.windows?
+        cmd = AgentRegistry.build_command(
+          agent_type: agent_type,
+          agent_bin: agent_bin,
+          agent_model: "",
+          agent_args: agent_args,
+          prompt: prompt,
+          workdir: empty_dir
+        )
         res = ProcessRunner.run(cmd, chdir: empty_dir, timeout_sec: timeout_sec)
         [res[:stdout], res[:stderr], res[:exit_code], res[:timed_out]]
       end

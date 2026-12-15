@@ -81,12 +81,13 @@ module AuditManager
       end
     end
 
-    def build_command(agent_type:, agent_bin:, prompt:, agent_model: nil, agent_args: nil, workspace_mode: "read_only")
+    def build_command(agent_type:, agent_bin:, prompt:, agent_model: nil, agent_args: nil, workspace_mode: "read_only", workdir: nil)
       bin = agent_bin.to_s.strip
       bin = default_bin_for(agent_type) if bin.empty?
       extra = agent_args.to_s.strip.empty? ? [] : Shellwords.split(agent_args.to_s)
       model = agent_model.to_s.strip
       write_mode = workspace_mode.to_s == "worktree_write"
+      target_dir = workdir.to_s.strip
 
       case agent_type.to_s
       when "agy"
@@ -116,10 +117,16 @@ module AuditManager
         unless flag_present?(extra, "-s", "--sandbox", "--dangerously-bypass-approvals-and-sandbox", "--yolo")
           cmd += ["-s", sandbox]
         end
+        if !target_dir.empty? && !flag_present?(extra, "-C", "--cd")
+          cmd += ["-C", target_dir]
+        end
         cmd += ["--model", model] unless model.empty?
         cmd + extra + ["--", prompt]
       when "opencode"
         cmd = [bin, "run"]
+        if !target_dir.empty? && !flag_present?(extra, "--dir")
+          cmd += ["--dir", target_dir]
+        end
         cmd += ["--model", model] unless model.empty?
         cmd + extra + ["--", prompt]
       else

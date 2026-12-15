@@ -178,8 +178,7 @@ module AuditManager
         spawn_log = File.join(config.logs_dir, "ui-spawn.log")
         config.ensure_directories!
 
-        env = { "KLIM_DATA_DIR" => config.data_dir, "AUDIT_DATA_DIR" => config.data_dir }
-        env["AUDIT_DRY_RUN"] = "1" if dry_run
+        env = build_spawn_env(dry_run: dry_run)
 
         pid = Process.spawn(
           env,
@@ -199,8 +198,7 @@ module AuditManager
         spawn_log = File.join(config.logs_dir, "ui-spawn.log")
         config.ensure_directories!
 
-        env = { "KLIM_DATA_DIR" => config.data_dir, "AUDIT_DATA_DIR" => config.data_dir }
-        env["AUDIT_DRY_RUN"] = "1" if dry_run
+        env = build_spawn_env(dry_run: dry_run)
 
         pid = Process.spawn(
           env,
@@ -215,6 +213,15 @@ module AuditManager
         )
         Process.detach(pid)
         pid
+      end
+
+      def build_spawn_env(dry_run: false)
+        env = AuditManager::ProcessRunner::CONTEXT_UNSET_ENV_KEYS.each_with_object({}) { |key, h| h[key] = nil }
+        env["PWD"] = File.expand_path(settings.root)
+        env["KLIM_DATA_DIR"] = config.data_dir
+        env["AUDIT_DATA_DIR"] = config.data_dir
+        env["AUDIT_DRY_RUN"] = "1" if dry_run
+        env
       end
 
       def verify_same_origin!

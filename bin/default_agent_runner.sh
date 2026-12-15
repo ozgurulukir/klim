@@ -16,6 +16,9 @@ JOB_NAME="${AUDIT_JOB_NAME:-Repo Job}"
 PROMPT_BODY="${AUDIT_PROMPT:-Produce a read-only repository audit report in Markdown.}"
 
 cd "$REPO_DIR"
+PWD="$(pwd)"
+export PWD
+unset OLDPWD INIT_CWD GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_SUPER_PREFIX
 
 GIT_BRANCH="(not a git repository)"
 GIT_STATUS="(not a git repository)"
@@ -135,6 +138,9 @@ case "$AGENT_TYPE" in
     if ! has_extra_flag -s --sandbox --dangerously-bypass-approvals-and-sandbox --yolo; then
       CMD+=("-s" "$CODEX_SANDBOX")
     fi
+    if ! has_extra_flag -C --cd; then
+      CMD+=("-C" "$PWD")
+    fi
     [ -n "$AGENT_MODEL" ] && CMD+=("--model" "$AGENT_MODEL")
     [ "${#EXTRA_ARGS[@]}" -gt 0 ] && CMD+=("${EXTRA_ARGS[@]}")
     CMD+=("--" "$FULL_PROMPT")
@@ -142,6 +148,9 @@ case "$AGENT_TYPE" in
     ;;
   opencode)
     CMD=("$AGENT_BIN" "run")
+    if ! has_extra_flag --dir; then
+      CMD+=("--dir" "$PWD")
+    fi
     [ -n "$AGENT_MODEL" ] && CMD+=("--model" "$AGENT_MODEL")
     [ "${#EXTRA_ARGS[@]}" -gt 0 ] && CMD+=("${EXTRA_ARGS[@]}")
     CMD+=("--" "$FULL_PROMPT")

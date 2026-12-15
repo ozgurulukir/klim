@@ -2754,6 +2754,110 @@ class AuditManagerTest < Minitest::Test
       ["opencode", "run", "--model", "openai/gpt-5", "--", dash_prompt],
       AuditManager::AgentRegistry.build_command(agent_type: "opencode", agent_bin: "opencode", prompt: dash_prompt, agent_model: "openai/gpt-5", workspace_mode: "read_only")
     )
+    assert_equal(
+      ["opencode", "run", "--dir", "/tmp/target-repo", "--model", "openai/gpt-5", "--", dash_prompt],
+      AuditManager::AgentRegistry.build_command(agent_type: "opencode", agent_bin: "opencode", prompt: dash_prompt, agent_model: "openai/gpt-5", workdir: "/tmp/target-repo")
+    )
+    assert_equal(
+      ["opencode", "run", "--dir", "/custom/dir", "--", dash_prompt],
+      AuditManager::AgentRegistry.build_command(agent_type: "opencode", agent_bin: "opencode", prompt: dash_prompt, agent_args: "--dir /custom/dir", workdir: "/tmp/target-repo")
+    )
+    assert_equal(
+      ["codex", "exec", "-s", "read-only", "-C", "/tmp/target-repo", "--", dash_prompt],
+      AuditManager::AgentRegistry.build_command(agent_type: "codex", agent_bin: "codex", prompt: dash_prompt, workdir: "/tmp/target-repo")
+    )
+    assert_equal(
+      ["codex", "exec", "-s", "read-only", "-C", "/custom/dir", "--", dash_prompt],
+      AuditManager::AgentRegistry.build_command(agent_type: "codex", agent_bin: "codex", prompt: dash_prompt, agent_args: "-C /custom/dir", workdir: "/tmp/target-repo")
+    )
+  end
+
+  def test_git_inspector_ignores_parent_git_dir_env_leak
+    repo_a = File.join(@tmp_dir, "repo-a")
+    repo_b = File.join(@tmp_dir, "repo-b")
+    FileUtils.mkdir_p([repo_a, repo_b])
+    init_temp_git_repo(repo_a)
+    init_temp_git_repo(repo_b)
+
+    File.write(File.join(repo_b, "b.txt"), "repo b change\n")
+    Open3.capture3("git", "add", "b.txt", chdir: repo_b)
+    Open3.capture3("git", "commit", "-m", "Commit only in repo B", chdir: repo_b)
+
+    saved_git_dir = ENV.key?("GIT_DIR") ? ENV["GIT_DIR"] : :__missing__
+    saved_work_tree = ENV.key?("GIT_WORK_TREE") ? ENV["GIT_WORK_TREE"] : :__missing__
+    ENV["GIT_DIR"] = File.join(repo_a, ".git")
+    ENV["GIT_WORK_TREE"] = repo_a
+
+    begin
+      info = AuditManager::GitInspector.inspect_repo(repo_b)
+      assert_equal "Commit only in repo B", info.dig("commit", "message")
+      refute info["dirty_tree"]
+    ensure
+      saved_git_dir == :__missing__ ? ENV.delete("GIT_DIR") : ENV["GIT_DIR"] = saved_git_dir
+      saved_work_tree == :__missing__ ? ENV.delete("GIT_WORK_TREE") : ENV["GIT_WORK_TREE"] = saved_work_tree
+    end
+  end
+
+  def test_process_runner_sanitizes_pwd_git_and_bundler_env_for_child
+    target_dir = File.join(@tmp_dir, "isolated-target")
+    FileUtils.mkdir_p(target_dir)
+
+    saved = {}
+    poisoned = {
+      "PWD" => "/some/leaked/parent/repo",
+      "OLDPWD" => "/some/leaked/oldpwd",
+      "INIT_CWD" => "/some/leaked/init-cwd",
+      "GIT_DIR" => "/some/leaked/.git",
+      "GIT_WORK_TREE" => "/some/leaked",
+      "BUNDLE_GEMFILE" => "/some/leaked/Gemfile"
+    }
+
+    poisoned.each do |k, v|
+      saved[k] = ENV.key?(k) ? ENV[k] : :__missing__
+      ENV[k] = v
+    end
+
+    begin
+      ruby_probe = <<~RUBY
+        require "json"
+        puts JSON.generate(
+          pwd: ENV["PWD"],
+          dir_pwd: Dir.pwd,
+          oldpwd: ENV["OLDPWD"],
+          init_cwd: ENV["INIT_CWD"],
+          git_dir: ENV["GIT_DIR"],
+          git_work_tree: ENV["GIT_WORK_TREE"],
+          bundle_gemfile: ENV["BUNDLE_GEMFILE"],
+          custom: ENV["KLIM_TEST_CUSTOM"]
+        )
+      RUBY
+
+      res = AuditManager::ProcessRunner.run(
+        [RbConfig.ruby, "-e", ruby_probe],
+        chdir: target_dir,
+        timeout_sec: 10,
+        env: { "KLIM_TEST_CUSTOM" => "kept" }
+      )
+
+      assert_equal "ok", res[:status], "stderr: #{res[:stderr]}"
+      observed = JSON.parse(res[:stdout])
+      assert_equal File.expand_path(target_dir), observed["pwd"]
+      assert_equal File.realpath(target_dir), File.realpath(observed["dir_pwd"])
+      assert_nil observed["oldpwd"]
+      assert_nil observed["init_cwd"]
+      assert_nil observed["git_dir"]
+      assert_nil observed["git_work_tree"]
+      assert_nil observed["bundle_gemfile"]
+      assert_equal "kept", observed["custom"]
+    ensure
+      saved.each do |k, v|
+        if v == :__missing__
+          ENV.delete(k)
+        else
+          ENV[k] = v
+        end
+      end
+    end
   end
 
   private

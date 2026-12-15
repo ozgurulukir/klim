@@ -5,7 +5,48 @@ require "open3"
 module AuditManager
   # Cross-platform external command execution with process-group isolation and timeout termination.
   module ProcessRunner
+    # Environment variables that can leak the parent process's working directory
+    # or Git repository context into child processes.
+    CONTEXT_UNSET_ENV_KEYS = %w[
+      OLDPWD
+      INIT_CWD
+      GIT_DIR
+      GIT_WORK_TREE
+      GIT_INDEX_FILE
+      GIT_COMMON_DIR
+      GIT_OBJECT_DIRECTORY
+      GIT_ALTERNATE_OBJECT_DIRECTORIES
+      GIT_SUPER_PREFIX
+    ].freeze
+
+    # Bundler variables that can leak Klim's own Gemfile into target repos.
+    BUNDLER_UNSET_ENV_KEYS = %w[
+      BUNDLE_GEMFILE
+      BUNDLE_BIN_PATH
+      BUNDLER_SETUP
+      BUNDLER_VERSION
+    ].freeze
+
+    UNSET_ENV_KEYS = (CONTEXT_UNSET_ENV_KEYS + BUNDLER_UNSET_ENV_KEYS).freeze
+
     module_function
+
+    def build_child_env(chdir, env = {})
+      sanitized = {}
+      UNSET_ENV_KEYS.each { |key| sanitized[key] = nil }
+
+      if ENV["RUBYOPT"].to_s.include?("bundler/setup")
+        orig_rubyopt = ENV["BUNDLER_ORIG_RUBYOPT"].to_s
+        sanitized["RUBYOPT"] = orig_rubyopt.empty? || orig_rubyopt == "BUNDLER_ENVIRONMENT_PRESERVER_INTENTIONALLY_NIL" ? nil : orig_rubyopt
+      end
+
+      sanitized["PWD"] = File.expand_path(chdir) if chdir && !chdir.to_s.empty?
+      sanitized.merge(env || {})
+    end
+
+    def capture(*cmd, chdir:, env: {})
+      Open3.capture3(build_child_env(chdir, env), *cmd, chdir: chdir)
+    end
 
     def run(cmd, chdir:, timeout_sec:, env: {})
       stdout_str = +""
@@ -20,7 +61,8 @@ module AuditManager
         spawn_opts[:pgroup] = true
       end
 
-      popen_args = env.empty? ? cmd : [env, *cmd]
+      child_env = build_child_env(chdir, env)
+      popen_args = [child_env, *cmd]
       Open3.popen3(*popen_args, **spawn_opts) do |stdin, stdout, stderr, wait_thr|
         stdin.close
         out_reader = Thread.new { stdout.read }

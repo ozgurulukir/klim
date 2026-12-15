@@ -1,7 +1,5 @@
 # frozen_string_literal: true
 
-require "open3"
-
 module AuditManager
   module GitInspector
     module_function
@@ -9,12 +7,12 @@ module AuditManager
     def inspect_repo(repo_dir)
       return default_info unless Dir.exist?(repo_dir)
 
-      inside, _err, status = Open3.capture3("git", "rev-parse", "--is-inside-work-tree", chdir: repo_dir)
+      inside, _err, status = ProcessRunner.capture("git", "rev-parse", "--is-inside-work-tree", chdir: repo_dir)
       return default_info unless status.success? && inside.strip == "true"
 
-      hash_out, _err, hash_st = Open3.capture3("git", "rev-parse", "--short", "HEAD", chdir: repo_dir)
-      msg_out, _err, msg_st = Open3.capture3("git", "log", "-1", "--pretty=%s", chdir: repo_dir)
-      porcelain_out, _err, st_st = Open3.capture3("git", "status", "--porcelain", chdir: repo_dir)
+      hash_out, _err, hash_st = ProcessRunner.capture("git", "rev-parse", "--short", "HEAD", chdir: repo_dir)
+      msg_out, _err, msg_st = ProcessRunner.capture("git", "log", "-1", "--pretty=%s", chdir: repo_dir)
+      porcelain_out, _err, st_st = ProcessRunner.capture("git", "status", "--porcelain", chdir: repo_dir)
 
       commit_hash = hash_st.success? ? hash_out.strip : nil
       commit_msg = msg_st.success? ? msg_out.strip : nil
@@ -38,12 +36,12 @@ module AuditManager
       expanded = File.expand_path(raw)
       return { "exists" => false, "is_git_repo" => false, "path" => expanded, "branch" => nil }.merge(default_info) unless Dir.exist?(expanded)
 
-      inside, _err, status = Open3.capture3("git", "rev-parse", "--is-inside-work-tree", chdir: expanded)
+      inside, _err, status = ProcessRunner.capture("git", "rev-parse", "--is-inside-work-tree", chdir: expanded)
       unless status.success? && inside.strip == "true"
         return { "exists" => true, "is_git_repo" => false, "path" => expanded, "branch" => nil }.merge(default_info)
       end
 
-      branch_out, _err, br_st = Open3.capture3("git", "rev-parse", "--abbrev-ref", "HEAD", chdir: expanded)
+      branch_out, _err, br_st = ProcessRunner.capture("git", "rev-parse", "--abbrev-ref", "HEAD", chdir: expanded)
       info = inspect_repo(expanded)
       info.merge(
         "exists" => true,
