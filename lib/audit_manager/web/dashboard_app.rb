@@ -86,6 +86,13 @@ module AuditManager
       false
     end
 
+    # Exception messages can embed newlines (e.g. multi-line git stderr);
+    # collapse CR/LF runs to a single space so one error stays one log line
+    # and cannot inject fake log entries.
+    def self.sanitize_log_message(message)
+      message.to_s.gsub(/[\r\n]+/, " ")
+    end
+
     helpers Web::Helpers
 
     before do
@@ -133,7 +140,7 @@ module AuditManager
     error do
       # Log server-side; the response stays generic so internals never leak.
       handled_error = env["sinatra.error"]
-      logger&.error("Unhandled error: #{handled_error.class}: #{handled_error.message}") if handled_error
+      logger&.error("Unhandled error: #{handled_error.class}: #{DashboardApp.sanitize_log_message(handled_error.message)}") if handled_error
 
       if request.path_info.start_with?("/api/")
         content_type :json

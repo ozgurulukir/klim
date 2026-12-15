@@ -201,7 +201,7 @@
         </label>
       </div>
 
-      <div class="source-panel" id="inline-script-group">
+      <div class="source-panel<%= @job["source_type"] == "inline" ? "" : " is-hidden" %>" id="inline-script-group">
         <div class="field field-flush">
           <div class="label-row">
             <label for="inline_script"><%= h(t("ui.jobs.field_inline_script")) %></label>
@@ -215,7 +215,7 @@
         </div>
       </div>
 
-      <div class="source-panel" id="file-script-group">
+      <div class="source-panel<%= @job["source_type"] == "file" ? "" : " is-hidden" %>" id="file-script-group">
         <div class="field field-flush">
           <label for="script_path"><%= h(t("ui.jobs.field_script_path")) %></label>
           <div class="input-with-btn">
