@@ -34,3 +34,21 @@ klim schedule remove
 - **İş `timeout` ile çıkıyor:** `--timeout` değerini artırın (varsayılan `300` saniye) veya prompt kapsamını daraltın.
 - **Agent binary bulunamadı (`exit_code: 127`):** `PATH` çözümlemesini görmek için `klim agents` çalıştırın veya işte `--bin /tam/yol/agent` belirtin.
 - **stderr çıktısını inceleme:** `<data_dir>/reports/audit-<id>-<timestamp>.err.log` dosyasını kontrol edin veya `klim ui` içinde `stderr` bağlantısını açın.
+- **Headless agent depo dışındaki raporları okumayı reddediyor (`external_directory` / workspace trust):** Aşağıdaki [Headless agent harici dizin ve güven izinleri](#headless-agent-harici-dizin-ve-güven-izinleri) bölümüne bakın.
+
+## Headless agent harici dizin ve güven izinleri
+
+Takip (follow-up) işleri ve zincir adımları, headless agent'tan `<data_dir>/reports/` altındaki önceki bir raporu (hedef depo veya izole worktree dışındaki bir yolu) okumasını isteyebilir. Headless koşumlarda etkileşimli onay istemi bulunmadığından, sandbox kullanan agent'lar bu okumayı otomatik reddedebilir (örneğin `permission requested: external_directory (...); auto-rejecting`).
+
+Klim tasarım gereği agent yapılandırma dosyalarınıza asla dokunmaz. **En az yetki (least-privilege)** ilkesiyle yalnızca Klim rapor dizinine (Linux'ta varsayılan `~/.local/share/klim/reports`, macOS'ta `~/Library/Application Support/klim/reports`, Windows'ta `%LOCALAPPDATA%\klim\reports`) izin verin:
+
+| Agent | CLI bayrağı (`Extra CLI Args` / `--args`) | Kalıcı yapılandırma / ortam değişkeni |
+| --- | --- | --- |
+| `agy` | `--add-dir <reports_dir>` (tekrarlanabilir) | `--settings <json-veya-dosya>` (oturum bazlı) |
+| `claude` | `--add-dir <reports_dir>` | `~/.claude/settings.json` içinde `permissions.additionalDirectories` |
+| `opencode` | *(`opencode.json` üzerinden yapılandırılır)* | `~/.config/opencode/opencode.json` içinde `<reports_dir>/*` için `external_directory` izni (yazma/`edit` kapalı tutularak) |
+| `gemini` | `--include-directories <reports_dir>` | `GEMINI_CLI_TRUST_WORKSPACE=true` veya `~/.gemini/trustedFolders.json` |
+| `codex` | `--add-dir <dir>` *(`workspace-write` modunda ek yazılabilir kök; okuma genelde serbesttir)* | Codex sandbox/profil yapılandırması |
+
+> [!NOTE]
+> Agent CLI bayrakları, izin adları ve yapılandırma şemaları sürümler arasında sık değişir. Değişiklik yapmadan önce mutlaka `<agent> --help` çıktısını ve ilgili agent'ın güncel resmi dokümantasyonunu doğrulayın.

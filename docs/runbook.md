@@ -34,3 +34,21 @@ klim schedule remove
 - **Job exits with `timeout`:** Increase `--timeout` (default `300` seconds) or narrow the prompt scope.
 - **Agent binary not found (`exit_code: 127`):** Run `klim agents` to inspect `PATH` resolution, or set `--bin /full/path/to/agent` on the job.
 - **Inspect stderr output:** Check `<data_dir>/reports/audit-<id>-<timestamp>.err.log` or open the `stderr` link in `klim ui`.
+- **Headless agent rejects reading files outside the repo (`external_directory` / workspace trust):** See [Headless agent external directory & trust permissions](#headless-agent-external-directory--trust-permissions) below.
+
+## Headless agent external directory & trust permissions
+
+Follow-up jobs and chained runs sometimes ask a headless agent to read a prior report stored under `<data_dir>/reports/` (outside the target repository or isolated worktree). Because headless runs have no interactive approval prompt, sandboxed agents may auto-reject the read (for example, `permission requested: external_directory (...); auto-rejecting`).
+
+Klim intentionally never modifies your agent configuration files. Grant **least-privilege** access only to your Klim reports directory (default `~/.local/share/klim/reports` on Linux, `~/Library/Application Support/klim/reports` on macOS, `%LOCALAPPDATA%\klim\reports` on Windows):
+
+| Agent | CLI flag (`Extra CLI Args` / `--args`) | Persistent config / env |
+| --- | --- | --- |
+| `agy` | `--add-dir <reports_dir>` (repeatable) | `--settings <json-or-file>` (session-only) |
+| `claude` | `--add-dir <reports_dir>` | `permissions.additionalDirectories` in `~/.claude/settings.json` |
+| `opencode` | *(configured in `opencode.json`)* | Allow `external_directory` for `<reports_dir>/*` (and keep `edit` denied) in `~/.config/opencode/opencode.json` |
+| `gemini` | `--include-directories <reports_dir>` | `GEMINI_CLI_TRUST_WORKSPACE=true` or `~/.gemini/trustedFolders.json` |
+| `codex` | `--add-dir <dir>` *(writable roots in `workspace-write` mode; reads are typically allowed)* | Codex sandbox/profile config |
+
+> [!NOTE]
+> Agent CLI flags, permission names, and config schemas change frequently across releases. Always verify the exact syntax against `<agent> --help` and each agent's current official documentation before applying changes.
