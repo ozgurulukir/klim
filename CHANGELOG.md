@@ -2,6 +2,24 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.6.0] - 2026-12-15
+
+### Breaking Changes
+- **Removed built-in prompts and sample job bootstrap:** Klim no longer seeds default prompts (`repo-audit`, `weekly-changes`, `security-check`, `docs-sync`) or the `sample-local-audit` job on first run. Fresh installations initialize empty user-level stores (`jobs.json`, `prompts.json`, `chains.json`) so users explicitly author only the prompts and jobs they want. Creating or saving a `prompt`-mode job with an empty `audit_prompt` now fails fast with a `ValidationError` instead of falling back to a built-in template.
+
+### Added
+- **Autonomous isolated Git worktree mode (`worktree_autonomous`):** Enables end-to-end automated branch/PR workflows (commit, push isolated `klim/<job>/<ts>` branch, open/update/merge PRs) while explicitly forbidding pushes to `main`/`master` or force-pushes.
+- **Chain branch reuse across sequential worktree steps:** Subsequent `worktree_write` / `worktree_autonomous` steps in a linear chain can automatically continue on the previous step's `klim/...` branch via `KLIM_PREV_WORKTREE_BRANCH`, supporting multi-agent `fix -> review -> update -> merge` pipelines.
+- **Explicit Web UI consent for write/autonomous escalation:** Creating a new job or escalating an existing job to `worktree_write` or `worktree_autonomous` in the Web UI now requires acknowledging an explicit risk consent checkbox (with server-side enforcement on `POST /jobs` and `POST /jobs/:id`); headless CLI workflows remain unaffected.
+- **Interactive Enabled/Paused status toggles & structured chain log parsing:** Added dedicated `Status` columns with `.status-dot` interactive toggle pills and dimmed paused rows across Dashboard and Chains, and added structured log parsers for chain summary and step lines in Runtime Logs (`/logs`).
+
+### Changed
+- **Dropped legacy `agy_bin` output from saved jobs:** `JobStore` no longer emits the redundant `"agy_bin"` key when saving or hydrating jobs (read-only fallback for legacy `jobs.json` entries is preserved), and removed the unused `Config#default_agy_bin` alias.
+- **Updated Agent Skill & documentation:** Added full `klim chains` lifecycle commands and `worktree_autonomous` guidance to `skills/klim/SKILL.md`, refreshed EN/TR docs for empty-store bootstrap, and updated anonymized Web UI screenshots.
+
+### Fixed
+- **UTF-8 handoff extraction & Chains UI regressions:** Scrubbed invalid UTF-8 byte sequences during `klim-handoff` extraction so multi-byte reports never fail parsing; fixed the missing `ui.dashboard.no_runs_yet` i18n key on `/chains`, stacked linear pipeline step pills vertically to prevent wrapping/dangling arrows, and tightened Dashboard table spacing so right-edge action buttons never clip.
+
 ## [0.5.2] - 2026-12-15
 
 ### Changed
