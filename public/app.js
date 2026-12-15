@@ -543,8 +543,10 @@
         card.classList.toggle("is-dimmed", val !== mode);
       });
 
-      document.getElementById("inline-script-group").style.display = (val === "inline") ? "block" : "none";
-      document.getElementById("file-script-group").style.display = (val === "file") ? "block" : "none";
+      var inlineGroup = document.getElementById("inline-script-group");
+      if (inlineGroup) inlineGroup.classList.toggle("is-hidden", val !== "inline");
+      var fileGroup = document.getElementById("file-script-group");
+      if (fileGroup) fileGroup.classList.toggle("is-hidden", val !== "file");
       syncEditScriptLink();
     }
 

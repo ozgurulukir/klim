@@ -1819,6 +1819,64 @@ class AuditManagerTest < Minitest::Test
     assert_equal 403, last_response.status
   end
 
+  def test_ui_rejects_trailing_dot_loopback_host_headers
+    # Trailing-dot loopback spellings are rejected fail-closed (403),
+    # consistent with rack-protection; see SECURITY.md.
+    get "/", {}, { "HTTP_HOST" => "localhost.:4567", "SERVER_NAME" => "localhost.", "SERVER_PORT" => "4567" }
+    assert_equal 403, last_response.status
+
+    get "/", {}, { "HTTP_HOST" => "127.0.0.1.:4567", "SERVER_NAME" => "127.0.0.1.", "SERVER_PORT" => "4567" }
+    assert_equal 403, last_response.status
+  end
+
+  def test_ui_job_form_hides_inactive_source_panels_by_default
+    # New-job default (source_type "prompt") hides both panels server-side,
+    # so there is no flash before app.js toggleSourceType() runs.
+    get "/jobs/new"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, 'class="source-panel is-hidden" id="inline-script-group"'
+    assert_includes last_response.body, 'class="source-panel is-hidden" id="file-script-group"'
+
+    store = AuditManager::JobStore.new(@config)
+    store.save(
+      {
+        "id" => "panel-inline-job",
+        "name" => "Panel Inline",
+        "enabled" => true,
+        "repo_dir" => @repo_dir,
+        "audit_prompt" => "Check repo",
+        "source_type" => "inline",
+        "timeout_sec" => "60",
+        "cron_expr" => "*/30 * * * *"
+      },
+      inline_script: "#!/usr/bin/env bash\necho ok\n",
+      creating: true
+    )
+    get "/jobs/panel-inline-job/edit"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, 'class="source-panel" id="inline-script-group"'
+    assert_includes last_response.body, 'class="source-panel is-hidden" id="file-script-group"'
+
+    store.save(
+      {
+        "id" => "panel-file-job",
+        "name" => "Panel File",
+        "enabled" => true,
+        "repo_dir" => @repo_dir,
+        "audit_prompt" => "Check repo",
+        "source_type" => "file",
+        "script_path" => File.join(@repo_dir, "audit.sh"),
+        "timeout_sec" => "60",
+        "cron_expr" => "*/30 * * * *"
+      },
+      creating: true
+    )
+    get "/jobs/panel-file-job/edit"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, 'class="source-panel is-hidden" id="inline-script-group"'
+    assert_includes last_response.body, 'class="source-panel" id="file-script-group"'
+  end
+
   def test_ui_host_authorization_allows_all_hosts_for_non_loopback_bind
     assert AuditManager::DashboardApp.loopback_bind?("127.0.0.1")
     assert AuditManager::DashboardApp.loopback_bind?("127.0.0.2")
@@ -1904,6 +1962,23 @@ class AuditManagerTest < Minitest::Test
     assert_equal "5000", platform.ui_port(env: { "KLIM_UI_PORT" => "4567" }, override: " 5000 ")
     assert_equal "5000", platform.ui_port(env: { "KLIM_UI_PORT" => "5000" }, override: "")
     assert_equal "4567", platform.ui_port(env: {}, override: "   ")
+  end
+
+  def test_dashboard_app_sanitizes_error_log_messages_to_one_line
+    assert_equal "boom", AuditManager::DashboardApp.sanitize_log_message("boom")
+    assert_equal "first second third fourth",
+                 AuditManager::DashboardApp.sanitize_log_message("first\nsecond\r\nthird\r\n\r\nfourth")
+    assert_equal "a b", AuditManager::DashboardApp.sanitize_log_message("a\rb")
+    assert_equal "", AuditManager::DashboardApp.sanitize_log_message(nil)
+
+    sanitized = AuditManager::DashboardApp.sanitize_log_message("line1\nline2\r\nline3")
+    refute_includes sanitized, "\n"
+    refute_includes sanitized, "\r"
+
+    invalid_sanitized = AuditManager::DashboardApp.sanitize_log_message("a\xFF\nb".dup.force_encoding("UTF-8"))
+    refute_includes invalid_sanitized, "\n"
+    refute_includes invalid_sanitized, "\r"
+    assert_equal 1, invalid_sanitized.lines.count
   end
 
   def test_ui_error_handler_returns_generic_500
