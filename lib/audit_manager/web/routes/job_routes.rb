@@ -1,0 +1,153 @@
+# frozen_string_literal: true
+
+require "uri"
+
+module AuditManager
+  module Web
+    module Routes
+      module Jobs
+        def self.registered(app)
+          app.get "/jobs/new" do
+            @page_title = t("ui.jobs.new_title")
+            @creating = true
+            @prefill_intent = params["intent"].to_s.strip
+            load_job_form_helpers
+
+            clone_source = params["clone_from"].to_s.strip.empty? ? nil : job_store.find(params["clone_from"].to_s.strip)
+            selected_prompt = params["prompt_id"].to_s.strip.empty? ? nil : prompt_store.find(params["prompt_id"].to_s.strip)
+            requested_agent = params["agent_type"].to_s.strip
+            requested_agent = nil unless AgentRegistry::ALLOWED_IDS.include?(requested_agent)
+
+            if clone_source
+              @job = clone_source.merge(
+                "id" => "",
+                "name" => "#{clone_source["name"]} (#{t("ui.jobs.copy_suffix")})"
+              )
+              @inline_script =
+                if clone_source["source_type"] == "inline"
+                  job_store.read_inline_script(clone_source["id"])
+                else
+                  config.default_inline_script
+                end
+            else
+              agent_type = requested_agent || config.default_agent_type
+              agent_bin = requested_agent ? AgentRegistry.default_bin_for(agent_type) : config.default_agent_bin
+              @job = {
+                "id" => "",
+                "name" => "",
+                "enabled" => true,
+                "repo_dir" => config.root_dir,
+                "workspace_mode" => "read_only",
+                "agent_type" => agent_type,
+                "agent_bin" => agent_bin,
+                "agent_model" => "",
+                "agent_args" => "",
+                "agy_bin" => agent_bin,
+                "audit_prompt" => selected_prompt ? selected_prompt["content"] : config.default_audit_prompt,
+                "source_type" => "prompt",
+                "script_path" => "",
+                "timeout_sec" => Config::DEFAULT_TIMEOUT_SEC,
+                "report_dir" => config.reports_dir,
+                "cron_expr" => Config::DEFAULT_CRON_EXPR
+              }
+              @inline_script = config.default_inline_script
+            end
+            @error = nil
+            erb :job_form
+          end
+
+          app.post "/jobs" do
+            begin
+              job = job_store.save(params, inline_script: params["inline_script"], creating: true)
+              redirect "/?notice=#{URI.encode_www_form_component(t("ui.jobs.notice_created", name: job["name"]))}"
+            rescue AuditManager::ValidationError => e
+              @page_title = t("ui.jobs.new_title")
+              @creating = true
+              load_job_form_helpers
+              @job = params
+              @inline_script = params["inline_script"].to_s
+              @error = e.message
+              status 422
+              erb :job_form
+            end
+          end
+
+          app.post "/jobs/run-all" do
+            enabled_count = job_store.enabled_jobs.size
+            if enabled_count.zero?
+              redirect "/?error=#{URI.encode_www_form_component(t("ui.jobs.error_no_enabled"))}"
+            end
+
+            dry_run = params["dry_run"] == "1"
+            pid = spawn_runner(dry_run: dry_run)
+            mode = dry_run ? " (dry-run)" : ""
+            redirect "/?notice=#{URI.encode_www_form_component("#{t("ui.jobs.notice_started_all")} (#{enabled_count}#{mode}, PID #{pid})")}"
+          end
+
+          app.get "/jobs/:id/edit" do
+            @job = job_store.find(params["id"])
+            halt 404, t("ui.errors.job_not_found") unless @job
+
+            @page_title = t("ui.jobs.edit_title", name: @job["name"])
+            @creating = false
+            load_job_form_helpers
+            @inline_script =
+              if @job["source_type"] == "inline"
+                job_store.read_inline_script(@job["id"])
+              else
+                config.default_inline_script
+              end
+            @error = nil
+            erb :job_form
+          end
+
+          app.post "/jobs/:id" do
+            existing = job_store.find(params["id"])
+            halt 404, t("ui.errors.job_not_found") unless existing
+
+            begin
+              merged = params.merge("id" => existing["id"])
+              job = job_store.save(merged, inline_script: params["inline_script"], creating: false)
+              redirect "/?notice=#{URI.encode_www_form_component(t("ui.jobs.notice_updated", name: job["name"]))}"
+            rescue AuditManager::ValidationError => e
+              @page_title = t("ui.jobs.edit_title", name: existing["name"])
+              @creating = false
+              load_job_form_helpers
+              @job = params.merge("id" => existing["id"])
+              @inline_script = params["inline_script"].to_s
+              @error = e.message
+              status 422
+              erb :job_form
+            end
+          end
+
+          app.post "/jobs/:id/toggle" do
+            job = job_store.toggle_enabled!(params["id"])
+            halt 404, t("ui.errors.job_not_found") unless job
+
+            state = job["enabled"] ? t("status.enabled") : t("status.paused")
+            redirect "/?notice=#{URI.encode_www_form_component(t("ui.jobs.notice_toggled", name: job["name"], state: state))}"
+          end
+
+          app.post "/jobs/:id/delete" do
+            deleted = job_store.delete(params["id"])
+            halt 404, t("ui.errors.job_not_found") unless deleted
+
+            redirect "/?notice=#{URI.encode_www_form_component(t("ui.jobs.notice_deleted", id: params["id"]))}"
+          end
+
+          app.post "/jobs/:id/run" do
+            job = job_store.find(params["id"])
+            halt 404, t("ui.errors.job_not_found") unless job
+
+            dry_run = params["dry_run"] == "1"
+            pid = spawn_runner(job["id"], dry_run: dry_run)
+            mode = dry_run ? " [dry-run]" : ""
+
+            redirect "/?notice=#{URI.encode_www_form_component("#{t("ui.jobs.notice_started", name: job["name"])}#{mode} (PID #{pid})")}"
+          end
+        end
+      end
+    end
+  end
+end
