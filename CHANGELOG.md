@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.5.2] - 2026-12-15
+
+### Changed
+- **Unified Runtime Logs Workbench (`GET /logs`):** Replaced horizontally clipped raw log cards with a single tabbed workbench (`?source=ui-spawn` / `?source=cron`) featuring a default **Structured** stream for JSONL run entries (status badge, localized `<time>`, job/agent/mode metadata, duration, direct **Report** link, and expandable pretty-printed JSON payload), a **Raw** console view with line wrapping (`?view=raw`), synchronized search with live match count, UTF-8 scrubbing, and actionable empty states.
+- **Cross-view Web UI harmony:** Aligned top-right `Refresh` controls across Reports, Logs, and System pages, harmonized filter search inputs across views, wrapped long schedule preview lines in `Schedule`, and compacted `Target Repo` columns on the Dashboard to prevent horizontal overflow.
+- **Security & Runbook documentation:** Updated `SECURITY.md` supported versions (`>= 0.5.1`) and process-isolation boundaries, and documented least-privilege headless agent external-directory and trust permissions (`agy`, `claude`, `opencode`, `gemini`, `codex`) in `docs/runbook.md` and `docs/runbook.tr.md`.
+
+### Fixed
+- **System Diagnostics & Agents (`GET /system`):** Fixed `resolved_path` and `command_preview` field lookups so installed agents display their actual resolved binary path and invocation pattern instead of `Not found in PATH` / `—`, and disabled the `Create Job` button for missing built-in agents (keeping `custom` enabled).
+- **Dashboard (`GET /`):** Removed the duplicated `Recent Runs` pagination bar that had appeared beneath the `Repo Jobs` table and localized close/refresh `aria-label` attributes.
+- **Global `[hidden]` CSS rule:** Added `[hidden] { display: none !important; }` so dynamically toggled controls (such as the Logs `Wrap` button) stay hidden when inactive.
+
 ## [0.5.1] - 2026-12-15
 
 ### Fixed
