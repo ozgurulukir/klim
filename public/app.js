@@ -630,9 +630,9 @@
       var link = document.getElementById("edit-selected-script");
       if (!sel || !link) return;
       var opt = sel.options[sel.selectedIndex];
-      var editHref = opt ? opt.getAttribute("data-edit") : null;
-      if (editHref) {
-        link.href = editHref;
+      var scriptName = opt ? opt.getAttribute("data-script-name") : null;
+      if (scriptName) {
+        link.href = "/scripts/" + encodeURIComponent(scriptName) + "/edit";
         link.classList.remove("is-hidden");
       } else {
         link.classList.add("is-hidden");

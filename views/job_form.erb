@@ -228,7 +228,7 @@
               <option value=""><%= h(t("ui.jobs.pick_script_option")) %></option>
               <option value="<%= h(@sample_file_script) %>">examples/sample_file_audit.sh</option>
               <% @saved_scripts.each do |sc| %>
-                <option value="<%= h(sc["path"]) %>" data-edit="/scripts/<%= h(sc["name"]) %>/edit" <%= @job["script_path"] == sc["path"] ? "selected" : "" %>>
+                <option value="<%= h(sc["path"]) %>" data-script-name="<%= h(sc["name"]) %>" <%= @job["script_path"] == sc["path"] ? "selected" : "" %>>
                   scripts/<%= h(sc["filename"]) %>
                 </option>
               <% end %>
