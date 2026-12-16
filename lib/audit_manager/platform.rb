@@ -37,7 +37,9 @@ module AuditManager
       override = env["AUDIT_DATA_DIR"].to_s.strip if override.empty?
       return File.expand_path(override) unless override.empty?
 
-      home_dir = home || resolve_home(env)
+      home_dir = home.to_s.strip
+      home_dir = resolve_home(env).to_s if home_dir.empty?
+      raise ArgumentError, "Cannot resolve a user home directory for the Klim data dir. To fix, set HOME (or USERPROFILE on Windows)." if home_dir.empty?
 
       case os(host_os: host_os)
       when :windows
@@ -80,9 +82,16 @@ module AuditManager
     end
 
     def resolve_home(env = ENV)
-      env["HOME"] || env["USERPROFILE"] || Dir.home
+      # "" and whitespace are truthy in Ruby but mean "unset" for HOME:
+      # File.join("", ".local/share/klim") would resolve to a root-level
+      # directory outside the user's data area.
+      home = env["HOME"].to_s.strip
+      home = env["USERPROFILE"].to_s.strip if home.empty?
+      return home unless home.empty?
+
+      Dir.home
     rescue ArgumentError
-      Dir.pwd
+      nil
     end
   end
 end

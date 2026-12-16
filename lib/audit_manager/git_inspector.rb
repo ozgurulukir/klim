@@ -79,7 +79,9 @@ module AuditManager
     end
 
     def default_discovery_roots
-      home = Platform.resolve_home
+      home = Platform.resolve_home.to_s
+      return [] if home.empty?
+
       candidates = [
         File.join(home, "Projects"),
         File.join(home, "projects"),

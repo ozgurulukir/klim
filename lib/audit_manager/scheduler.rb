@@ -73,6 +73,33 @@ module AuditManager
       { minute: parts[0], hour: parts[1], day: parts[2], month: parts[3], weekday: parts[4] }
     end
 
+    # Cron expressions that cannot be expressed natively on a platform must
+    # be reported, not silently downgraded (e.g. */15 -> hourly on launchd).
+    def cron_natively_supported?(expr, platform)
+      cron = parse_cron(expr)
+      case platform
+      when :macos
+        # launchd StartCalendarInterval with only minute/hour set means
+        # "every day", so "*" is exact for the day/month/weekday fields.
+        %i[minute hour day month weekday].all? { |k| cron[k].match?(/\A(?:\d+|\*)\z/) }
+      when :windows
+        cron[:minute].match?(/\A(?:\d+|\*\/\d+)\z/) &&
+          cron[:hour].match?(/\A(?:\d+|\*\/\d+)\z/) &&
+          (cron[:weekday] == "*" || cron[:weekday].match?(/\A[0-6](?:-[0-6])?\z/))
+      else
+        true
+      end
+    end
+
+    def cron_warning(item, kind, platform)
+      return nil if cron_natively_supported?(item["cron_expr"], platform)
+
+      LogSanitizer.sanitize_message(
+        "Warning: #{kind} '#{item["id"]}' cron_expr '#{item["cron_expr"]}' is not fully supported by #{platform}; " \
+        "the schedule was approximated. Use a fixed five-field numeric schedule for exact timing."
+      )
+    end
+
     # Build a macOS launchd plist XML string for a single job or chain.
     def build_launchd_plist(item, kind = :job)
       label_suffix = kind == :chain ? "chain.#{item["id"]}" : item["id"]
@@ -117,7 +144,9 @@ module AuditManager
 
     # Build a Windows schtasks.exe argument array for creating a single job or chain.
     def build_schtasks_create_args(item, kind = :job)
-      task_slug = kind == :chain ? "chain-#{item["id"]}" : item["id"]
+      task_slug = windows_task_slug(item, kind)
+      raise ValidationError, "Cannot schedule #{kind} '#{item["id"]}' on Windows because its id is invalid." unless task_slug
+
       task_name = "\\#{WINDOWS_FOLDER}\\#{task_slug}"
       cron = parse_cron(item["cron_expr"])
       tr = windows_task_command(item["id"], kind: kind)
@@ -182,35 +211,85 @@ module AuditManager
     def render_linux_block
       lines = [
         CRON_BEGIN,
-        "KLIM_DATA_DIR=#{@config.data_dir}",
-        "PATH=#{ENV.fetch("PATH", "/usr/local/bin:/usr/bin:/bin")}"
+        "KLIM_DATA_DIR=#{cron_env_value(@config.data_dir)}",
+        "PATH=#{cron_env_value(ENV.fetch("PATH", "/usr/local/bin:/usr/bin:/bin"))}"
       ]
       log_file = File.join(@config.logs_dir, "cron.log")
       scheduled_items.each do |item, kind|
+        next unless valid_scheduled_id?(item, kind, :linux)
+
         expr = validated_cron_expr(item["cron_expr"])
         argv = kind == :chain ? chain_command_argv(item["id"]) : job_command_argv(item["id"])
-        cmd = argv.map { |a| shell_quote_posix(a) }.join(" ")
-        lines << "#{expr} #{cmd} >> #{shell_quote_posix(log_file)} 2>&1"
+        # "%" is a newline delimiter in crontab command fields: escaping it
+        # keeps hand-edited paths containing % from injecting extra lines.
+        cmd = argv.map { |a| shell_quote_posix(a).gsub("%", "\\%") }.join(" ")
+        lines << "#{expr} #{cmd} >> #{shell_quote_posix(log_file).gsub("%", "\\%")} 2>&1"
       end
       lines << CRON_END
       lines.join("\n") + "\n"
     end
 
+    # Re-applies the save-time id allowlist at every scheduler sink: stored
+    # ids come from hand-editable JSON, not from JobStore validation.
+    def valid_scheduled_id?(item, kind, platform)
+      id = item["id"]
+      regex = kind == :chain ? ChainStore::CHAIN_ID_REGEX : JobStore::JOB_ID_REGEX
+      return true if id.is_a?(String) && id.match?(regex)
+
+      (@schedule_warnings ||= []) << LogSanitizer.sanitize_message(
+        "Skipped #{kind} with invalid id '#{id}' while rendering #{platform} schedule."
+      )
+      false
+    end
+
+    def schedule_warnings
+      @schedule_warnings ||= []
+    end
+
+    # Rejects CR/LF and control characters in env assignments. Values with
+    # spaces are fine because the assignment is a single crontab line.
+    def cron_env_value(raw)
+      text = raw.to_s
+      if text.match?(/[\r\n\u2028\u2029\p{Cc}]/)
+        raise ValidationError, "Cannot render crontab because an environment value contains control characters. To fix, remove newlines from KLIM_DATA_DIR/PATH."
+      end
+
+      text.gsub("%", "\\%")
+    end
+
     def preview_linux
-      { ok: true, exit_code: 0, stdout: render_linux_block, stderr: "", backend: :crontab, platform: :linux }
+      @schedule_warnings = []
+      block = render_linux_block
+      stderr = schedule_warnings.join("\n")
+      { ok: stderr.empty?, exit_code: stderr.empty? ? 0 : 1, stdout: block, stderr: stderr, backend: :crontab, platform: :linux }
     end
 
     def install_linux!
-      existing = read_user_crontab
-      cleaned = strip_managed_block(existing)
-      updated = cleaned.strip.empty? ? render_linux_block : "#{cleaned.rstrip}\n\n#{render_linux_block}"
-      write_user_crontab(updated)
+      crontab = read_user_crontab
+      return crontab_read_failure(crontab) unless crontab[:ok]
+
+      @schedule_warnings = []
+      cleaned = strip_managed_block(crontab[:content])
+      block = render_linux_block
+      updated = cleaned.strip.empty? ? block : "#{cleaned.rstrip}\n\n#{block}"
+      result = write_user_crontab(updated)
+      result[:stderr] = [result[:stderr], *schedule_warnings].reject { |s| s.to_s.strip.empty? }.join("\n")
+      result
+    rescue ValidationError => e
+      { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :crontab, platform: :linux }
     end
 
     def remove_linux!
-      existing = read_user_crontab
-      cleaned = strip_managed_block(existing)
-      write_user_crontab(cleaned)
+      crontab = read_user_crontab
+      return crontab_read_failure(crontab) unless crontab[:ok]
+
+      write_user_crontab(strip_managed_block(crontab[:content]))
+    rescue ValidationError => e
+      { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :crontab, platform: :linux }
+    end
+
+    def crontab_read_failure(crontab)
+      { ok: false, exit_code: 1, stdout: "", stderr: crontab[:error], backend: :crontab, platform: :linux }
     end
 
     def status_linux
@@ -224,11 +303,17 @@ module AuditManager
       { ok: false, content: "", error: e.message, backend: :crontab, platform: :linux }
     end
 
+    # Distinguishes "no crontab yet" (exit 1, empty output) from a real
+    # failure (e.g. permission denied): the latter must abort install so
+    # a failed read can never wipe an existing crontab.
     def read_user_crontab
-      stdout, _stderr, st = Open3.capture3("crontab", "-l")
-      st.success? ? stdout : ""
-    rescue Errno::ENOENT
-      ""
+      stdout, stderr, st = Open3.capture3("crontab", "-l")
+      return { ok: true, content: stdout } if st.success?
+      return { ok: true, content: "" } if stderr.to_s.match?(/no crontab for/i)
+
+      { ok: false, content: "", error: stderr.to_s.strip.empty? ? "crontab -l failed" : stderr.strip }
+    rescue Errno::ENOENT => e
+      { ok: false, content: "", error: e.message }
     end
 
     def write_user_crontab(content)
@@ -245,15 +330,25 @@ module AuditManager
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :crontab, platform: :linux }
     end
 
+    # An unmatched BEGIN marker must not swallow every following line:
+    # validate balance first and refuse to touch the crontab if malformed.
     def strip_managed_block(text)
+      lines = text.each_line.to_a
+      begin_count = lines.count { |l| managed_begin?(l) }
+      end_count = lines.count { |l| managed_end?(l) }
+      if begin_count != end_count
+        raise ValidationError, "Cannot modify crontab because KLIM managed block markers are unbalanced " \
+          "(#{begin_count} BEGIN / #{end_count} END). To fix, edit the crontab manually and remove the stray marker."
+      end
+
       in_block = false
       kept = []
-      text.each_line do |line|
-        if line.strip == CRON_BEGIN || line.strip == "# BEGIN AGY-AUDIT-MANAGER"
+      lines.each do |line|
+        if managed_begin?(line)
           in_block = true
           next
         end
-        if line.strip == CRON_END || line.strip == "# END AGY-AUDIT-MANAGER"
+        if managed_end?(line)
           in_block = false
           next
         end
@@ -262,10 +357,21 @@ module AuditManager
       kept.join
     end
 
+    def managed_begin?(line)
+      [CRON_BEGIN, "# BEGIN AGY-AUDIT-MANAGER"].include?(line.strip)
+    end
+
+    def managed_end?(line)
+      [CRON_END, "# END AGY-AUDIT-MANAGER"].include?(line.strip)
+    end
+
     # --- macOS (user LaunchAgents) ---
 
     def launch_agents_dir
-      File.join(Platform.resolve_home, "Library", "LaunchAgents")
+      home = Platform.resolve_home.to_s
+      raise ValidationError, "Cannot install LaunchAgents because HOME is not set. To fix, set HOME to your user home directory." if home.empty?
+
+      File.join(home, "Library", "LaunchAgents")
     end
 
     # Stored ids are hand-editable jobs.json/chains.json data, so they must
@@ -300,6 +406,8 @@ module AuditManager
           next
         end
 
+        warning = cron_warning(item, kind, :macos)
+        skipped << warning if warning
         chunks << "# #{path}\n#{build_launchd_plist(item, kind)}"
       end
       out =
@@ -320,12 +428,14 @@ module AuditManager
       installed = []
       errors = []
 
+      desired_paths = []
       scheduled_items.each do |item, kind|
         path = launchd_plist_path(item, kind)
         if path.nil?
           errors << invalid_launchd_id_message(item, kind)
           next
         end
+        desired_paths << path
         File.write(path, build_launchd_plist(item, kind))
         Open3.capture3("launchctl", "unload", path)
         _o, err, st = Open3.capture3("launchctl", "load", "-w", path)
@@ -334,6 +444,16 @@ module AuditManager
         else
           errors << "#{item["id"]}: #{err.strip}"
         end
+      end
+
+      # Convergent install: managed plists for jobs/chains that are no
+      # longer enabled (or were deleted) must not keep firing.
+      Dir.glob(File.join(launch_agents_dir, "#{LAUNCHD_PREFIX}.*.plist")).each do |path|
+        next if desired_paths.include?(path)
+
+        Open3.capture3("launchctl", "unload", path)
+        FileUtils.rm_f(path)
+        installed << "Removed stale #{path}"
       end
 
       {
@@ -396,7 +516,26 @@ module AuditManager
     def windows_task_command(id, kind: :job)
       argv = kind == :chain ? chain_command_argv(id) : job_command_argv(id)
       argv = [resolve_windows_ruby_bin(argv[0]), *argv[1..]] unless argv.empty?
-      argv.map { |a| a.include?(" ") ? "\"#{a}\"" : a }.join(" ")
+      # Windows /TR is a command-line string, not an argv array: quote every
+      # argument that can be misparsed (spaces, quotes, backslashes, %).
+      quoted = argv.map { |a| windows_quote_arg(a) }.join(" ")
+      "cmd.exe /c set KLIM_DATA_DIR=#{windows_quote_arg(@config.data_dir)} && set PATH=#{windows_quote_arg(ENV.fetch("PATH", ""))} && #{quoted}"
+    end
+
+    # Minimal cmd.exe quoting: wrap in quotes when the token contains a
+    # space, quote, or percent; double embedded quotes and escape % as ^%
+    # so an environment value cannot be expanded or split by cmd.exe.
+    def windows_quote_arg(raw)
+      text = raw.to_s.gsub(/[\r\n\p{Cc}]/, "")
+      text = text.gsub("%", "^%").gsub('"', '\\"')
+      text.match?(/[\s"^\\]/) ? "\"#{text}\"" : text
+    end
+
+    def windows_task_slug(item, kind)
+      slug = kind == :chain ? "chain-#{item["id"]}" : item["id"].to_s
+      return nil unless valid_scheduled_id?(item, kind, :windows)
+
+      slug
     end
 
     def resolve_windows_ruby_bin(ruby_bin)
@@ -432,17 +571,33 @@ module AuditManager
     end
 
     def preview_windows
-      lines = scheduled_items.map do |item, kind|
-        build_schtasks_create_args(item, kind).map { |a| a.include?(" ") ? "\"#{a}\"" : a }.join(" ")
+      lines = []
+      warnings = []
+      scheduled_items.each do |item, kind|
+        warning = cron_warning(item, kind, :windows)
+        warnings << warning if warning
+        next unless windows_task_slug(item, kind)
+
+        lines << build_schtasks_create_args(item, kind).map { |a| a.include?(" ") ? "\"#{a}\"" : a }.join(" ")
       end
       out = lines.empty? ? "REM No enabled jobs or chains.\n" : lines.join("\n") + "\n"
-      { ok: true, exit_code: 0, stdout: out, stderr: "", backend: :task_scheduler, platform: :windows }
+      ok = warnings.empty?
+      { ok: ok, exit_code: ok ? 0 : 1, stdout: out, stderr: warnings.join("\n"), backend: :task_scheduler, platform: :windows }
     end
 
     def install_windows!
       outputs = []
       errors = []
+      desired_names = []
       scheduled_items.each do |item, kind|
+        slug = windows_task_slug(item, kind)
+        unless slug
+          errors << invalid_launchd_id_message(item, kind)
+          next
+        end
+        warning = cron_warning(item, kind, :windows)
+        errors << warning if warning
+        desired_names << "\\#{WINDOWS_FOLDER}\\#{slug}"
         cmd = build_schtasks_create_args(item, kind)
         out, err, st = Open3.capture3(*cmd)
         if st.success?
@@ -451,6 +606,23 @@ module AuditManager
           errors << "#{item["id"]}: #{err.strip}"
         end
       end
+
+      # Convergent install: query all tasks in our folder and delete those
+      # that no longer have a scheduled definition (disabled/deleted jobs).
+      query_out, query_err, query_st = Open3.capture3("schtasks", "/Query", "/TN", "\\#{WINDOWS_FOLDER}\\", "/FO", "CSV", "/NH")
+      if query_st.success?
+        query_out.each_line do |line|
+          name = line.split(",").first.to_s.delete('"').strip
+          next if name.empty? || desired_names.include?(name)
+
+          _o, err, st = Open3.capture3("schtasks", "/Delete", "/TN", name, "/F")
+          outputs << "Removed stale #{name}" if st.success?
+          errors << "#{name}: #{err.strip}" unless st.success? || err.to_s.include?("cannot find")
+        end
+      else
+        errors << "Cannot enumerate stale #{WINDOWS_FOLDER} tasks: #{query_err.strip}"
+      end
+
       {
         ok: errors.empty?,
         exit_code: errors.empty? ? 0 : 1,
@@ -466,14 +638,22 @@ module AuditManager
     def remove_windows!
       outputs = []
       errors = []
-      task_slugs = @job_store.all.map { |j| j["id"] } + @chain_store.all.map { |c| "chain-#{c["id"]}" }
-      task_slugs.each do |slug|
-        task_name = "\\#{WINDOWS_FOLDER}\\#{slug}"
-        out, err, st = Open3.capture3("schtasks", "/Delete", "/TN", task_name, "/F")
+      # Enumerate the managed folder rather than the current stores: a
+      # deleted/disabled job's task would otherwise never be removed.
+      query_out, query_err, query_st = Open3.capture3("schtasks", "/Query", "/TN", "\\#{WINDOWS_FOLDER}\\", "/FO", "CSV", "/NH")
+      unless query_st.success?
+        return { ok: false, exit_code: 1, stdout: "", stderr: query_err.strip, backend: :task_scheduler, platform: :windows }
+      end
+
+      query_out.each_line do |line|
+        name = line.split(",").first.to_s.delete('"').strip
+        next if name.empty?
+
+        out, err, st = Open3.capture3("schtasks", "/Delete", "/TN", name, "/F")
         if st.success?
           outputs << out.strip
         elsif !err.include?("cannot find")
-          errors << "#{slug}: #{err.strip}"
+          errors << "#{name}: #{err.strip}"
         end
       end
       {
