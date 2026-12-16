@@ -26,6 +26,11 @@ class AuditManagerTest < Minitest::Test
     "127.0.0.1"
   end
 
+  # Env keys that steer data-dir / locale / dry-run resolution. Web helpers
+  # build Config without an explicit dir, so KLIM_DATA_DIR must point at the
+  # temp dir or UI tests would read/write the developer's real data dir.
+  ISOLATED_ENV_KEYS = %w[AUDIT_DATA_DIR KLIM_DATA_DIR KLIM_LANG AUDIT_DRY_RUN].freeze
+
   def setup
     @tmp_dir = Dir.mktmpdir("kilim-audit-test-")
     @data_dir = File.join(@tmp_dir, "data")
@@ -33,18 +38,22 @@ class AuditManagerTest < Minitest::Test
     FileUtils.mkdir_p(@repo_dir)
     init_temp_git_repo(@repo_dir)
 
-    @prev_data_dir = ENV["AUDIT_DATA_DIR"]
+    @prev_env = ISOLATED_ENV_KEYS.to_h { |key| [key, ENV[key]] }
+    @prev_locale = Thread.current[:klim_locale]
     ENV["AUDIT_DATA_DIR"] = @data_dir
+    ENV["KLIM_DATA_DIR"] = @data_dir
+    ENV.delete("KLIM_LANG")
+    ENV.delete("AUDIT_DRY_RUN")
+    Thread.current[:klim_locale] = nil
     @config = AuditManager::Config.new(data_dir: @data_dir)
     @config.bootstrap!
   end
 
   def teardown
-    if @prev_data_dir.nil?
-      ENV.delete("AUDIT_DATA_DIR")
-    else
-      ENV["AUDIT_DATA_DIR"] = @prev_data_dir
+    ISOLATED_ENV_KEYS.each do |key|
+      @prev_env[key].nil? ? ENV.delete(key) : ENV[key] = @prev_env[key]
     end
+    Thread.current[:klim_locale] = @prev_locale
     FileUtils.rm_rf(@tmp_dir)
   end
 
@@ -948,8 +957,6 @@ class AuditManagerTest < Minitest::Test
     assert_equal 302, last_response.status
     refute File.exist?(report_file)
     refute File.exist?(err_file)
-  ensure
-    ENV.delete("AUDIT_DRY_RUN")
   end
 
   def test_ui_system_page_clone_job_pagination_and_localized_errors
@@ -1265,8 +1272,6 @@ class AuditManagerTest < Minitest::Test
     get "/scripts/new"
     assert last_response.ok?
     assert_includes last_response.body, "klim-script-draft"
-  ensure
-    ENV.delete("AUDIT_DRY_RUN")
   end
 
   def test_worktree_write_isolation_local_commit_and_cleanup
@@ -1396,8 +1401,6 @@ class AuditManagerTest < Minitest::Test
     drafter = AuditManager::ResourceDrafter.new(config: @config)
     draft = drafter.draft_job(intent: "Kod review yap ve bulguları düzelt", agent_type: "agy")
     assert_equal "worktree_write", draft.dig("draft", "workspace_mode")
-  ensure
-    ENV.delete("AUDIT_DRY_RUN")
   end
 
   def test_security_confinement_for_worktree_chain_and_agent_drafter
@@ -3256,6 +3259,105 @@ class AuditManagerTest < Minitest::Test
     assert_equal "chain", summary_entry[:agent]
     assert_equal "ok", summary_entry[:status]
     assert_in_delta 42.5, summary_entry[:duration_sec], 0.01
+  end
+
+  def test_cli_run_returns_exit_1_for_error_and_timeout_jobs
+    store = AuditManager::JobStore.new(@config)
+    store.save(
+      { "id" => "cli-failing-job", "name" => "CLI Failing Job", "enabled" => true,
+        "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 30 },
+      inline_script: "#!/usr/bin/env bash\necho boom >&2\nexit 3\n",
+      creating: true
+    )
+    code, _out, _err = run_cli(["run", "cli-failing-job"])
+    assert_equal 1, code
+
+    store.save(
+      { "id" => "cli-timeout-job", "name" => "CLI Timeout Job", "enabled" => true,
+        "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 1 },
+      inline_script: "#!/usr/bin/env bash\nsleep 10\n",
+      creating: true
+    )
+    code, _out, _err = run_cli(["run", "cli-timeout-job"])
+    assert_equal 1, code
+  end
+
+  def test_cli_chains_run_returns_exit_1_for_failed_chain
+    store = AuditManager::JobStore.new(@config)
+    store.save(
+      { "id" => "chain-failing-job", "name" => "Chain Failing Job", "enabled" => true,
+        "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 30 },
+      inline_script: "#!/usr/bin/env bash\nexit 3\n",
+      creating: true
+    )
+    AuditManager::ChainStore.new(@config).save({
+      "id" => "cli-failing-chain", "name" => "CLI Failing Chain",
+      "steps" => ["chain-failing-job"], "enabled" => true, "handoff_mode" => "best_effort"
+    }, creating: true)
+
+    code, _out, _err = run_cli(["chains", "run", "cli-failing-chain"])
+    assert_equal 1, code
+  end
+
+  def test_ui_chain_create_and_update_persist_flags_and_validation_rerenders
+    create_sample_job("sample-local-audit")
+
+    post "/chains", {
+      "id" => "ui-chain", "name" => "UI Chain", "description" => "created via UI",
+      "enabled" => "on", "steps" => ["sample-local-audit"],
+      "cron_expr" => "0 5 * * *", "stop_on_error" => "on", "handoff_mode" => "strict"
+    }
+    assert_equal 302, last_response.status
+    chain = AuditManager::ChainStore.new(@config).find("ui-chain")
+    assert_equal true, chain["enabled"]
+    assert_equal true, chain["stop_on_error"]
+    assert_equal "strict", chain["handoff_mode"]
+    assert_equal ["sample-local-audit"], chain["steps"]
+
+    # Invalid create (no steps) re-renders the form with 422 and persists nothing.
+    post "/chains", { "id" => "ui-chain-invalid", "name" => "No Steps", "steps" => [""] }
+    assert_equal 422, last_response.status
+    assert_includes last_response.body, "steps are empty"
+    assert_nil AuditManager::ChainStore.new(@config).find("ui-chain-invalid")
+
+    # Update without checkboxes persists false flags.
+    post "/chains/ui-chain", {
+      "name" => "UI Chain Renamed", "steps" => ["sample-local-audit"],
+      "cron_expr" => "", "handoff_mode" => "best_effort"
+    }
+    assert_equal 302, last_response.status
+    updated = AuditManager::ChainStore.new(@config).find("ui-chain")
+    assert_equal "UI Chain Renamed", updated["name"]
+    assert_equal false, updated["enabled"]
+    assert_equal false, updated["stop_on_error"]
+
+    # Invalid update (unknown step job) re-renders with 422 and keeps prior state.
+    post "/chains/ui-chain", { "name" => "Broken", "steps" => ["no-such-job"] }
+    assert_equal 422, last_response.status
+    assert_includes last_response.body, "do not exist"
+    assert_equal "UI Chain Renamed", AuditManager::ChainStore.new(@config).find("ui-chain")["name"]
+  end
+
+  def test_report_store_resolve_safe_path_rejects_symlink_escape_and_bad_extension
+    store = AuditManager::ReportStore.new(@config)
+    roots = store.allowed_roots([])
+
+    outside = File.join(@tmp_dir, "outside-secret.md")
+    File.write(outside, "secret\n")
+    link = File.join(@config.reports_dir, "escape-link.md")
+    File.symlink(outside, link)
+    assert_nil store.resolve_safe_path(link, allowed_roots: roots)
+    assert_nil store.resolve_safe_path("escape-link.md", allowed_roots: roots)
+
+    txt = File.join(@config.reports_dir, "notes.txt")
+    File.write(txt, "not a report\n")
+    assert_nil store.resolve_safe_path(txt, allowed_roots: roots)
+
+    get "/reports?file=#{URI.encode_www_form_component(link)}"
+    assert_equal 403, last_response.status
+
+    get "/reports?file=#{URI.encode_www_form_component(txt)}"
+    assert_equal 403, last_response.status
   end
 
   private
