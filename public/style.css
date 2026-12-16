@@ -439,31 +439,12 @@ tbody tr:hover {
   margin-bottom: 2px;
 }
 
-.path-code {
-  display: inline-block;
-  max-width: 240px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  vertical-align: bottom;
-}
-
 .path-sub {
   font-family: var(--font-mono);
   font-size: 0.78rem;
   color: var(--ink-muted);
   margin-top: 3px;
   max-width: 190px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.commit-msg {
-  font-size: 0.8rem;
-  color: var(--ink-muted);
-  margin-top: 2px;
-  max-width: 220px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -622,15 +603,19 @@ tbody tr:hover {
   border: 1.5px solid var(--ink-muted);
 }
 
+/* Paused rows: mute text color instead of dimming the whole element so
+   labels keep a >= 4.5:1 contrast ratio against the row background. */
 tr.is-paused td .cell-title,
 tr.is-paused td .chain-pipeline {
-  opacity: 0.72;
-  transition: opacity 140ms ease;
+  color: var(--ink-muted);
+  transition: color 140ms ease;
 }
 
 tr.is-paused:hover td .cell-title,
-tr.is-paused:hover td .chain-pipeline {
-  opacity: 1;
+tr.is-paused:hover td .chain-pipeline,
+tr.is-paused:focus-within td .cell-title,
+tr.is-paused:focus-within td .chain-pipeline {
+  color: var(--ink);
 }
 
 /* Buttons */
@@ -1028,14 +1013,13 @@ textarea.prose-input {
   font-weight: 500;
   cursor: pointer;
   touch-action: manipulation;
-  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease, opacity 120ms ease;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
 }
 
 .chip-btn:hover {
   background: var(--accent-soft);
   color: var(--accent);
   border-color: rgba(15, 118, 110, 0.35);
-  opacity: 1;
 }
 
 .chip-btn.is-active {
@@ -1043,15 +1027,22 @@ textarea.prose-input {
   color: #FFFFFF;
   border-color: var(--accent);
   font-weight: 600;
-  opacity: 1;
 }
 
+/* Dimmed chips stay at full text contrast; a dashed border marks them as
+   unavailable instead of lowering opacity. */
 .chip-btn.is-dimmed {
-  opacity: 0.55;
+  color: var(--ink-muted);
+  background: var(--surface-subtle);
+  border-style: dashed;
 }
 
-.chip-btn.is-dimmed:hover {
-  opacity: 1;
+.chip-btn.is-dimmed:hover,
+.chip-btn.is-dimmed:focus-within {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-style: solid;
+  border-color: rgba(15, 118, 110, 0.35);
 }
 
 /* Segmented choice cards for script source */
@@ -1075,7 +1066,7 @@ textarea.prose-input {
   border-radius: var(--radius-md);
   background: var(--surface);
   cursor: pointer;
-  transition: border-color 140ms ease, background-color 140ms ease, opacity 140ms ease;
+  transition: border-color 140ms ease, background-color 140ms ease;
 }
 
 .choice-card input[type="radio"] {
@@ -1109,17 +1100,28 @@ textarea.prose-input {
 .choice-card.is-active {
   border-color: var(--accent);
   background: var(--accent-soft);
-  opacity: 1;
 }
 
+/* Dimmed cards keep readable text; muted title + dashed border replace the
+   low-contrast whole-element opacity. */
 .choice-card.is-dimmed {
-  opacity: 0.56;
   background: var(--surface-subtle);
+  border-color: var(--border);
 }
 
-.choice-card.is-dimmed:hover {
-  opacity: 0.92;
+.choice-card.is-dimmed .choice-card-title {
+  color: var(--ink-muted);
+}
+
+.choice-card.is-dimmed:hover,
+.choice-card.is-dimmed:focus-within {
+  background: var(--surface);
   border-color: var(--ink-muted);
+}
+
+.choice-card.is-dimmed:hover .choice-card-title,
+.choice-card.is-dimmed:focus-within .choice-card-title {
+  color: var(--ink);
 }
 
 .source-panel {
@@ -1223,10 +1225,6 @@ textarea.prose-input {
   font-family: inherit;
   font-size: 0.84rem;
   line-height: 1.4;
-}
-
-.filter-search-input {
-  min-width: 210px;
 }
 
 .log-filter-input {

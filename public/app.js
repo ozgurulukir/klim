@@ -12,6 +12,79 @@
       .slice(0, 64);
   };
 
+  // Client-side strings. There is no global t() in the browser, so these
+  // mirror the ui.js.* keys from locales/en.yml and locales/tr.yml and are
+  // selected using the locale carried by the <html> element.
+  var I18N_STRINGS = {
+    en: {
+      "ui.js.clipboard_copied": "Copied",
+      "ui.js.clipboard_failed": "Could not copy",
+      "ui.js.line_char_count": "%{lines} lines · %{chars} characters",
+      "ui.js.poll_pause": "Pause",
+      "ui.js.poll_resume": "Resume monitoring",
+      "ui.js.validation_value_missing": "Please fill out this field.",
+      "ui.js.validation_pattern_mismatch": "Please enter a valid format.",
+      "ui.js.validation_range_underflow": "Value must be at least %{min}.",
+      "ui.js.validation_range_overflow": "Value must be at most %{max}.",
+      "ui.js.validation_bad_input": "Please enter a valid number.",
+      "ui.js.chain_move_up": "Move step %{step} up",
+      "ui.js.chain_move_down": "Move step %{step} down",
+      "ui.js.chain_remove": "Remove step %{step}",
+      "ui.js.chain_step_select": "Job for step %{step}"
+    },
+    tr: {
+      "ui.js.clipboard_copied": "Kopyalandı",
+      "ui.js.clipboard_failed": "Kopyalanamadı",
+      "ui.js.line_char_count": "%{lines} satır · %{chars} karakter",
+      "ui.js.poll_pause": "Duraklat",
+      "ui.js.poll_resume": "İzlemeyi Sürdür",
+      "ui.js.validation_value_missing": "Lütfen bu alanı doldurun.",
+      "ui.js.validation_pattern_mismatch": "Lütfen geçerli bir biçim girin.",
+      "ui.js.validation_range_underflow": "Değer en az %{min} olmalıdır.",
+      "ui.js.validation_range_overflow": "Değer en fazla %{max} olmalıdır.",
+      "ui.js.validation_bad_input": "Lütfen geçerli bir sayı girin.",
+      "ui.js.chain_move_up": "%{step}. adımı yukarı taşı",
+      "ui.js.chain_move_down": "%{step}. adımı aşağı taşı",
+      "ui.js.chain_remove": "%{step}. adımı kaldır",
+      "ui.js.chain_step_select": "%{step}. adım için iş"
+    }
+  };
+
+  function t(key, vars) {
+    var root = document.documentElement;
+    var locale = ((root && (root.getAttribute("data-locale") || root.lang)) || "en").split("-")[0];
+    var serverStrings = {};
+    try {
+      var encoded = root && root.getAttribute("data-i18n");
+      if (encoded) serverStrings = JSON.parse(encoded) || {};
+    } catch (e) {
+      serverStrings = {};
+    }
+    // The bridge carries per-locale leaf keys (e.g. poll_pause) while the
+    // built-in dict is keyed by full names (ui.js.poll_pause); resolve both.
+    var shortKey = key.replace(/^ui\.js\./, "");
+    var text = (serverStrings[locale] || {})[shortKey];
+    if (text === undefined) text = (serverStrings.en || {})[shortKey];
+    if (text === undefined) text = (I18N_STRINGS[locale] || {})[key];
+    if (text === undefined) text = (I18N_STRINGS.en || {})[key];
+    if (text === undefined) return key;
+    if (vars) {
+      Object.keys(vars).forEach(function (name) {
+        text = text.split("%{" + name + "}").join(String(vars[name]));
+      });
+    }
+    return text;
+  }
+
+  // Clear a stale custom validity message and notify dirty tracking/listeners
+  // after a programmatic value change (AI drafts, auto-slug, step builder).
+  function clearFieldValidity(field) {
+    if (!field || typeof field.setCustomValidity !== "function") return;
+    field.setCustomValidity("");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    field.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
   // 1. Format <time data-iso="..."> using user's locale via Intl.DateTimeFormat
   function formatTimestamps() {
     var nodes = document.querySelectorAll("time[data-iso]");
@@ -96,14 +169,14 @@
           })
           .then(function () {
             btn.disabled = false;
-            btn.textContent = "Kopyalandı";
+            btn.textContent = t("ui.js.clipboard_copied");
             setTimeout(function () {
               btn.textContent = originalText;
             }, 1800);
           })
           .catch(function () {
             btn.disabled = false;
-            btn.textContent = "Kopyalanamadı";
+            btn.textContent = t("ui.js.clipboard_failed");
             setTimeout(function () {
               btn.textContent = originalText;
             }, 1800);
@@ -159,7 +232,7 @@
       function updateCount() {
         if (!counterEl) return;
         var lines = ta.value === "" ? 0 : ta.value.split("\n").length;
-        counterEl.textContent = lines + " satır · " + ta.value.length + " karakter";
+        counterEl.textContent = t("ui.js.line_char_count", { lines: lines, chars: ta.value.length });
       }
 
       if (ta.classList.contains("code-input")) {
@@ -180,36 +253,65 @@
     });
   }
 
-  // 7. Live status polling on dashboard when at least one job is running
+  // 7. Adaptive live polling on the dashboard. Runs even when no banner is
+  // present (i.e. nothing is running yet) so a newly started job is noticed.
   function initLivePolling() {
-    var banner = document.getElementById("live-poll-banner");
-    if (!banner) return;
+    var isDashboard =
+      (document.body && document.body.dataset.page === "dashboard") ||
+      !!document.getElementById("dashboard-runs") ||
+      !!document.querySelector('form[action="/jobs/run-all"]');
+    if (!isDashboard) return;
 
-    var initialRuns = parseInt(banner.getAttribute("data-total-runs") || "0", 10);
-    var paused = false;
     var toggleBtn = document.getElementById("live-poll-toggle");
+    var paused = false;
+    var baseline = null;
+    var timer = null;
 
     if (toggleBtn) {
       toggleBtn.addEventListener("click", function () {
         paused = !paused;
-        toggleBtn.textContent = paused ? "İzlemeyi Sürdür" : "Duraklat";
+        toggleBtn.textContent = paused ? t("ui.js.poll_resume") : t("ui.js.poll_pause");
       });
     }
 
-    var timer = setInterval(function () {
-      if (paused || document.hidden) return;
+    function focusInField() {
+      var el = document.activeElement;
+      if (!el || !el.tagName) return false;
+      var tag = el.tagName.toLowerCase();
+      return tag === "input" || tag === "textarea" || tag === "select";
+    }
+
+    function schedule(delay) {
+      clearTimeout(timer);
+      timer = setTimeout(poll, delay);
+    }
+
+    function poll() {
+      if (paused || document.hidden || focusInField()) {
+        schedule(3000);
+        return;
+      }
+
       fetch("/api/status", { cache: "no-store" })
         .then(function (r) { return r.json(); })
         .then(function (data) {
-          if (data.total_runs !== initialRuns || (data.running_job_ids && data.running_job_ids.length === 0)) {
-            clearInterval(timer);
+          var running = (data.running_job_ids || []).slice().sort().join(",");
+          var current = { total: data.total_runs, running: running };
+          if (baseline === null) {
+            baseline = current;
+          } else if (current.total !== baseline.total || current.running !== baseline.running) {
             window.location.reload();
+            return;
           }
+          schedule(current.running ? 3000 : 12000);
         })
         .catch(function () {
-          // Ignore transient polling errors
+          // Ignore transient polling errors; retry at the idle cadence.
+          schedule(12000);
         });
-    }, 3000);
+    }
+
+    schedule(3000);
   }
 
   // 8. Turkish native validation messages (replaces browser English "Please fill out this field.")
@@ -218,15 +320,17 @@
       field.addEventListener("invalid", function () {
         var v = field.validity;
         if (v.valueMissing) {
-          field.setCustomValidity("Lütfen bu alanı doldurun.");
+          field.setCustomValidity(t("ui.js.validation_value_missing"));
         } else if (v.patternMismatch) {
-          field.setCustomValidity(field.getAttribute("data-pattern-msg") || "Lütfen geçerli bir biçim girin.");
+          field.setCustomValidity(field.getAttribute("data-pattern-msg") || t("ui.js.validation_pattern_mismatch"));
         } else if (v.rangeUnderflow) {
-          field.setCustomValidity("Değer en az " + field.min + " olmalıdır.");
+          field.setCustomValidity(t("ui.js.validation_range_underflow", { min: field.min }));
         } else if (v.rangeOverflow) {
-          field.setCustomValidity("Değer en fazla " + field.max + " olmalıdır.");
+          field.setCustomValidity(t("ui.js.validation_range_overflow", { max: field.max }));
         } else if (v.badInput) {
-          field.setCustomValidity("Lütfen geçerli bir sayı girin.");
+          field.setCustomValidity(t("ui.js.validation_bad_input"));
+        } else {
+          field.setCustomValidity("");
         }
       });
 
@@ -504,6 +608,8 @@
       var bin = document.getElementById("agent_bin").value.trim() || (agentProfiles[type] && agentProfiles[type].default_bin) || "<agent_bin>";
       var model = document.getElementById("agent_model").value.trim();
       var args = document.getElementById("agent_args").value.trim();
+      var repoDirEl = document.getElementById("repo_dir");
+      var repoDir = repoDirEl ? repoDirEl.value.trim() : "";
       var wsEl = document.getElementById("workspace_mode");
       var writeMode = wsEl && (wsEl.value === "worktree_write" || wsEl.value === "worktree_autonomous");
       var previewEl = document.getElementById("agent-cmd-preview");
@@ -537,11 +643,13 @@
         if (!hasFlagInArgs(args, ["-s", "--sandbox", "--dangerously-bypass-approvals-and-sandbox", "--yolo"])) {
           parts.push("-s", writeMode ? "workspace-write" : "read-only");
         }
+        if (repoDir && !hasFlagInArgs(args, ["-C", "--cd"])) parts.push("-C", repoDir);
         if (model) parts.push("--model", model);
         if (args) parts.push(args);
         parts.push("--", '"<prompt>"');
       } else if (type === "opencode") {
         parts.push("run");
+        if (repoDir && !hasFlagInArgs(args, ["--dir"])) parts.push("--dir", repoDir);
         if (model) parts.push("--model", model);
         if (args) parts.push(args);
         parts.push("--", '"<prompt>"');
@@ -707,7 +815,8 @@
       syncEditScriptLink();
     }
 
-    // Auto-slug: name -> id while creating, until the user edits id.
+    // Auto-slug: name -> id while creating, until the user edits id or AI sets it.
+    var idFromAi = false;
     if (form.getAttribute("data-creating") === "true") {
       var nameInput = document.getElementById("name");
       var idInput = document.getElementById("id");
@@ -717,7 +826,10 @@
           userEditedId = idInput.value.trim().length > 0;
         });
         nameInput.addEventListener("input", function () {
-          if (!userEditedId) idInput.value = window.klimSlugify(nameInput.value);
+          if (!userEditedId && !idFromAi) {
+            idInput.value = window.klimSlugify(nameInput.value);
+            clearFieldValidity(idInput);
+          }
         });
       }
     }
@@ -726,9 +838,11 @@
     if (agentTypeSel) {
       agentTypeSel.addEventListener("change", function () { onAgentTypeChange(true); });
     }
-    ["agent_bin", "agent_model", "agent_args"].forEach(function (id) {
+    ["agent_bin", "agent_model", "agent_args", "repo_dir"].forEach(function (id) {
       var el = document.getElementById(id);
-      if (el) el.addEventListener("input", updateCommandPreview);
+      if (!el) return;
+      el.addEventListener("input", updateCommandPreview);
+      if (id === "repo_dir") el.addEventListener("change", updateCommandPreview);
     });
     var WORKSPACE_RANK = { read_only: 0, worktree_write: 1, worktree_autonomous: 2 };
 
@@ -819,7 +933,10 @@
     bindAiDraft(function (d) {
       var setVal = function (id, val) {
         var el = document.getElementById(id);
-        if (el && !el.readOnly && val !== undefined && val !== null) el.value = String(val);
+        if (!el || el.readOnly || val === undefined || val === null) return;
+        el.value = String(val);
+        if (id === "id") idFromAi = true;
+        clearFieldValidity(el);
       };
       setVal("id", d.id);
       setVal("name", d.name);
@@ -836,7 +953,10 @@
       setVal("cron_expr", d.cron_expr);
       setVal("audit_prompt", d.audit_prompt);
       var enabledEl = document.querySelector('input[name="enabled"]');
-      if (enabledEl && typeof d.enabled === "boolean") enabledEl.checked = d.enabled;
+      if (enabledEl && typeof d.enabled === "boolean") {
+        enabledEl.checked = d.enabled;
+        clearFieldValidity(enabledEl);
+      }
       updateCommandPreview();
       syncWorkspaceConsent(true);
       syncPromptPresetState();
@@ -853,6 +973,7 @@
     var form = document.getElementById("prompt-form");
     if (!form) return;
 
+    var idFromAi = false;
     if (form.getAttribute("data-creating") === "true") {
       var titleInput = document.getElementById("title");
       var idInput = document.getElementById("id");
@@ -862,7 +983,10 @@
           userEdited = idInput.value.trim().length > 0;
         });
         titleInput.addEventListener("input", function () {
-          if (!userEdited) idInput.value = window.klimSlugify(titleInput.value);
+          if (!userEdited && !idFromAi) {
+            idInput.value = window.klimSlugify(titleInput.value);
+            clearFieldValidity(idInput);
+          }
         });
       }
     }
@@ -872,12 +996,16 @@
       var titleEl = document.getElementById("title");
       var descEl = document.getElementById("description");
       var contentEl = document.getElementById("content");
-      if (idEl && !idEl.readOnly && d.id) idEl.value = d.id;
-      if (titleEl && d.title) titleEl.value = d.title;
-      if (descEl && typeof d.description === "string") descEl.value = d.description;
+      if (idEl && !idEl.readOnly && d.id) {
+        idEl.value = d.id;
+        idFromAi = true;
+        clearFieldValidity(idEl);
+      }
+      if (titleEl && d.title) { titleEl.value = d.title; clearFieldValidity(titleEl); }
+      if (descEl && typeof d.description === "string") { descEl.value = d.description; clearFieldValidity(descEl); }
       if (contentEl && typeof d.content === "string") {
         contentEl.value = d.content;
-        contentEl.dispatchEvent(new Event("input", { bubbles: true }));
+        clearFieldValidity(contentEl);
       }
     }, "/api/prompts/draft");
   }
@@ -922,10 +1050,10 @@
     bindAiDraft(function (d, data) {
       var nameEl = document.getElementById("name");
       var contentEl = document.getElementById("content");
-      if (nameEl && !nameEl.readOnly && d.name) nameEl.value = d.name;
+      if (nameEl && !nameEl.readOnly && d.name) { nameEl.value = d.name; clearFieldValidity(nameEl); }
       if (contentEl && typeof d.content === "string") {
         contentEl.value = d.content;
-        contentEl.dispatchEvent(new Event("input", { bubbles: true }));
+        clearFieldValidity(contentEl);
       }
       var synEl = document.getElementById("syntax-status");
       if (synEl && data.syntax) {
@@ -951,8 +1079,32 @@
     function renumber() {
       var rows = document.querySelectorAll("#chain-steps-container .chain-step-row");
       rows.forEach(function (row, idx) {
+        var n = idx + 1;
         var badge = row.querySelector(".chain-step-num");
-        if (badge) badge.textContent = String(idx + 1);
+        if (badge) badge.textContent = String(n);
+        var up = row.querySelector('[data-chain-move="-1"]');
+        if (up) {
+          up.setAttribute("aria-label", t("ui.js.chain_move_up", { step: n }));
+          up.setAttribute("title", t("ui.js.chain_move_up", { step: n }));
+        }
+        var down = row.querySelector('[data-chain-move="1"]');
+        if (down) {
+          down.setAttribute("aria-label", t("ui.js.chain_move_down", { step: n }));
+          down.setAttribute("title", t("ui.js.chain_move_down", { step: n }));
+        }
+        var remove = row.querySelector("[data-chain-remove]");
+        if (remove) {
+          remove.setAttribute("aria-label", t("ui.js.chain_remove", { step: n }));
+          remove.setAttribute("title", t("ui.js.chain_remove", { step: n }));
+        }
+        var sel = row.querySelector("select.chain-step-select");
+        if (sel) {
+          // Always reassign: after a move/remove rows keep their old numeric
+          // ids, so the static <label for="chain-step-select-0"> must be
+          // re-pointed at whichever select now occupies row 0.
+          sel.id = "chain-step-select-" + idx;
+          sel.setAttribute("aria-label", t("ui.js.chain_step_select", { step: n }));
+        }
       });
     }
 
@@ -964,6 +1116,7 @@
       if (sel) sel.value = "";
       container.appendChild(clone);
       renumber();
+      if (sel) sel.dispatchEvent(new Event("change", { bubbles: true }));
     }
 
     function removeStep(btn) {
@@ -972,6 +1125,7 @@
       var row = btn.closest ? btn.closest(".chain-step-row") : null;
       if (row) row.remove();
       renumber();
+      container.dispatchEvent(new Event("change", { bubbles: true }));
     }
 
     function moveStep(btn, dir) {
@@ -984,6 +1138,7 @@
         parent.insertBefore(row.nextElementSibling, row);
       }
       renumber();
+      container.dispatchEvent(new Event("change", { bubbles: true }));
     }
 
     function setSteps(stepIds) {
@@ -995,6 +1150,7 @@
         var sel = row.querySelector("select");
         if (sel) sel.value = jobId;
         container.appendChild(row);
+        if (sel) sel.dispatchEvent(new Event("change", { bubbles: true }));
       });
       renumber();
     }
@@ -1132,6 +1288,8 @@
     var createBtn = document.getElementById("ai-create-jobs-btn");
     if (createBtn) createBtn.addEventListener("click", createSuggestedJobs);
 
+    renumber();
+
     bindAiDraft(function (d, data) {
       var idEl = document.getElementById("chain_id");
       var nameEl = document.getElementById("chain_name");
@@ -1141,13 +1299,13 @@
       var stopEl = document.querySelector('input[name="stop_on_error"]');
       var enabledEl = document.querySelector('input[name="enabled"]');
 
-      if (idEl && !idEl.readOnly && d.id) idEl.value = d.id;
-      if (nameEl && d.name) nameEl.value = d.name;
-      if (descEl && typeof d.description === "string") descEl.value = d.description;
-      if (cronEl && typeof d.cron_expr === "string") cronEl.value = d.cron_expr;
-      if (handoffEl && d.handoff_mode) handoffEl.value = d.handoff_mode;
-      if (stopEl && typeof d.stop_on_error === "boolean") stopEl.checked = d.stop_on_error;
-      if (enabledEl && typeof d.enabled === "boolean") enabledEl.checked = d.enabled;
+      if (idEl && !idEl.readOnly && d.id) { idEl.value = d.id; clearFieldValidity(idEl); }
+      if (nameEl && d.name) { nameEl.value = d.name; clearFieldValidity(nameEl); }
+      if (descEl && typeof d.description === "string") { descEl.value = d.description; clearFieldValidity(descEl); }
+      if (cronEl && typeof d.cron_expr === "string") { cronEl.value = d.cron_expr; clearFieldValidity(cronEl); }
+      if (handoffEl && d.handoff_mode) { handoffEl.value = d.handoff_mode; clearFieldValidity(handoffEl); }
+      if (stopEl && typeof d.stop_on_error === "boolean") { stopEl.checked = d.stop_on_error; clearFieldValidity(stopEl); }
+      if (enabledEl && typeof d.enabled === "boolean") { enabledEl.checked = d.enabled; clearFieldValidity(enabledEl); }
       if (Array.isArray(d.steps) && d.steps.length > 0) setSteps(d.steps);
       renderSuggestedJobs(data.suggested_new_jobs || [], d.planned_steps || d.steps || []);
 

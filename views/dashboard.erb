@@ -35,7 +35,7 @@
     </div>
     <div class="actions">
       <button type="button" id="live-poll-toggle" class="btn btn-ghost btn-sm"><%= h(t("ui.dashboard.pause")) %></button>
-      <a href="/" class="btn btn-secondary btn-sm" aria-label="<%= h(t("ui.logs.refresh")) %>"><span aria-hidden="true">↻</span></a>
+      <a href="/<%= request.query_string.to_s.empty? ? "" : "?#{h(request.query_string)}" %>" class="btn btn-secondary btn-sm" aria-label="<%= h(t("ui.logs.refresh")) %>"><span aria-hidden="true">↻</span></a>
     </div>
   </div>
 <% end %>
@@ -304,7 +304,7 @@
     <% if @total_filtered_runs > 0 %>
       <% from_idx = ((@page - 1) * @per_page) + 1 %>
       <% to_idx = [(@page * @per_page), @total_filtered_runs].min %>
-      <nav class="pagination-bar" aria-label="Pagination">
+      <nav class="pagination-bar" aria-label="<%= h(t("ui.js.pagination")) %>">
         <span class="subtle-sm num"><%= h(t("ui.dashboard.showing_range", from: from_idx, to: to_idx, total: @total_filtered_runs)) %></span>
         <% if @total_pages > 1 %>
           <div class="actions">

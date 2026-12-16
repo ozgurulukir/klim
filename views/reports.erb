@@ -4,7 +4,7 @@
     <p class="page-subtitle"><%= h(t("ui.reports.subtitle")) %></p>
   </div>
   <div class="actions">
-    <a class="btn btn-secondary" href="/reports" aria-label="<%= h(t("ui.logs.refresh")) %>">
+    <a class="btn btn-secondary" href="/reports<%= request.query_string.to_s.empty? ? "" : "?#{h(request.query_string)}" %>" aria-label="<%= h(t("ui.logs.refresh")) %>">
       <span aria-hidden="true">↻</span>
       <span><%= h(t("ui.logs.refresh")) %></span>
     </a>
