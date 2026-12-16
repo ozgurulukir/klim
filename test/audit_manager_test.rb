@@ -3714,6 +3714,36 @@ class AuditManagerTest < Minitest::Test
     refute_nil AuditManager::Platform.resolve_home({ "HOME" => "   ", "USERPROFILE" => "/home/u" })
   end
 
+  def test_markdown_renderer_neutralizes_raw_html_ial_and_obfuscated_urls
+    r = AuditManager::MarkdownRenderer
+    raw = r.render("{::nomarkdown}<script>alert(1)</script>{:/nomarkdown}")
+    assert_includes raw, "&lt;script&gt;"
+    refute_includes raw, "<script>"
+
+    comment = r.render("<!--><script>alert(1)</script>-->")
+    refute_includes comment, "<script>"
+
+    meta = r.render("<meta http-equiv=\"refresh\" content=\"0;url=//evil\">")
+    refute_includes meta, "http-equiv"
+    refute_includes meta, "<meta"
+
+    ial = r.render("[x](foo){: onclick=\"alert(1)\"}")
+    assert_includes ial, "<a href=\"foo\">x</a>"
+    refute_includes ial, "onclick"
+
+    %w[javascript: &#106;avascript: java\tscript: java\nscript: vbscript: data:].each do |scheme|
+      out = r.render("[x](#{scheme}alert(1))")
+      assert_includes out, "href=\"#\"", "scheme #{scheme.inspect} bypassed: #{out}"
+    end
+    assert_includes r.render("![i](data:text/html,x)"), "src=\"#\""
+
+    # Inner text survives unwrapping and legitimate URLs still render.
+    assert_includes r.render("<b>bold</b> and <i>italic</i>"), "bold and italic"
+    assert_includes r.render("[ok](https://example.test/a?b=1)"), "href=\"https://example.test/a?b=1\""
+    assert_includes r.render("[mail](mailto:a@b.test)"), "href=\"mailto:a@b.test\""
+    assert_includes r.render("- [x] done"), "checked=\"checked\""
+  end
+
   private
 
   def create_sample_job(id = "sample-local-audit")
