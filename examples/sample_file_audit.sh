@@ -3,18 +3,23 @@ set -euo pipefail
 
 # Sample read-only multi-agent repository audit script for "file" source_type jobs.
 # Environment variables provided by the runner:
-#   AUDIT_JOB_ID, AUDIT_JOB_NAME, AUDIT_REPO_DIR, AUDIT_PROMPT,
+#   AUDIT_JOB_ID, AUDIT_JOB_NAME, AUDIT_REPO_DIR, AUDIT_PROMPT, AUDIT_WORKSPACE_MODE,
 #   AUDIT_AGENT_TYPE, AUDIT_AGENT_BIN, AUDIT_AGENT_MODEL, AUDIT_AGENT_ARGS, AUDIT_AGY_BIN
+#   KLIM_CHAIN_PROMPT_SUFFIX (chain steps only): appended to the prompt.
 
 AGENT_TYPE="${AUDIT_AGENT_TYPE:-agy}"
 AGENT_BIN="${AUDIT_AGENT_BIN:-${AUDIT_AGY_BIN:-agy}}"
 AGENT_MODEL="${AUDIT_AGENT_MODEL:-}"
 AGENT_ARGS_RAW="${AUDIT_AGENT_ARGS:-}"
+WORKSPACE_MODE="${AUDIT_WORKSPACE_MODE:-read_only}"
 REPO_DIR="${AUDIT_REPO_DIR:-$(pwd)}"
 JOB_NAME="${AUDIT_JOB_NAME:-File Script Repo Audit}"
 PROMPT_BODY="${AUDIT_PROMPT:-Run a read-only audit on this repository and produce a Markdown report.}"
 
 cd "$REPO_DIR"
+PWD="$(pwd)"
+export PWD
+unset OLDPWD INIT_CWD GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_SUPER_PREFIX
 
 GIT_BRANCH="(no git)"
 GIT_STATUS="(no git)"
@@ -49,6 +54,12 @@ ${GIT_STATUS}
 ${LARGE_FILES}
 \`\`\`
 EOF
+  if [ -n "${KLIM_CHAIN_ID:-}" ]; then
+    case "${KLIM_CHAIN_STEP_INDEX:-}" in ''|*[!0-9]*) STEP_NUM=0 ;; *) STEP_NUM="$KLIM_CHAIN_STEP_INDEX" ;; esac
+    case "${KLIM_CHAIN_TOTAL_STEPS:-}" in ''|*[!0-9]*) TOTAL_NUM=0 ;; *) TOTAL_NUM="$KLIM_CHAIN_TOTAL_STEPS" ;; esac
+    if [ "$TOTAL_NUM" -gt 0 ] && [ "$STEP_NUM" -ge "$TOTAL_NUM" ]; then CONTINUE="false"; else CONTINUE="true"; fi
+    printf '%s\n' '```json klim-handoff' "{\"continue\": $CONTINUE, \"severity\": \"info\", \"summary\": \"Dry-run completed.\", \"next_focus\": [], \"data\": {\"dry_run\": true}}" '```'
+  fi
   exit 0
 fi
 
@@ -74,14 +85,51 @@ ${LARGE_FILES}
 EOF
 )"
 
+if [ -n "${KLIM_CHAIN_PROMPT_SUFFIX:-}" ]; then
+  FULL_PROMPT="${FULL_PROMPT}
+
+${KLIM_CHAIN_PROMPT_SUFFIX}"
+fi
+
 EXTRA_ARGS=()
 if [ -n "$AGENT_ARGS_RAW" ]; then
-  read -r -a EXTRA_ARGS <<< "$AGENT_ARGS_RAW"
+  # Quote-aware split matching AgentRegistry (Shellwords).
+  if command -v ruby >/dev/null 2>&1; then
+    if ! ruby -rshellwords -e 'Shellwords.split(ENV.fetch("AUDIT_AGENT_ARGS", ""))' >/dev/null 2>&1; then
+      printf 'Cannot parse AUDIT_AGENT_ARGS: unbalanced quotes\n' >&2
+      exit 2
+    fi
+    while IFS= read -r -d '' arg; do
+      EXTRA_ARGS+=("$arg")
+    done < <(ruby -rshellwords -e 'Shellwords.split(ENV.fetch("AUDIT_AGENT_ARGS", "")).each { |a| print "#{a}\0" }')
+  else
+    read -r -a EXTRA_ARGS <<< "$AGENT_ARGS_RAW"
+  fi
 fi
+
+has_extra_flag() {
+  [ "${#EXTRA_ARGS[@]}" -eq 0 ] && return 1
+  local flag arg
+  for arg in "${EXTRA_ARGS[@]}"; do
+    for flag in "$@"; do
+      if [ "$arg" = "$flag" ] || [[ "$arg" == "${flag}="* ]]; then
+        return 0
+      fi
+    done
+  done
+  return 1
+}
+
+is_worktree_write_mode() {
+  [ "$WORKSPACE_MODE" = "worktree_write" ] || [ "$WORKSPACE_MODE" = "worktree_autonomous" ]
+}
 
 case "$AGENT_TYPE" in
   agy)
     CMD=("$AGENT_BIN" "--disable-slash-commands")
+    if is_worktree_write_mode && ! has_extra_flag --mode --dangerously-skip-permissions; then
+      CMD+=("--mode" "accept-edits")
+    fi
     [ -n "$AGENT_MODEL" ] && CMD+=("--model" "$AGENT_MODEL")
     [ "${#EXTRA_ARGS[@]}" -gt 0 ] && CMD+=("${EXTRA_ARGS[@]}")
     CMD+=("-p=${FULL_PROMPT}")
@@ -89,27 +137,44 @@ case "$AGENT_TYPE" in
     ;;
   claude)
     CMD=("$AGENT_BIN")
+    if is_worktree_write_mode && ! has_extra_flag --permission-mode --dangerously-skip-permissions; then
+      CMD+=("--permission-mode" "acceptEdits")
+    fi
     [ -n "$AGENT_MODEL" ] && CMD+=("--model" "$AGENT_MODEL")
     [ "${#EXTRA_ARGS[@]}" -gt 0 ] && CMD+=("${EXTRA_ARGS[@]}")
-    CMD+=("-p" "$FULL_PROMPT")
+    CMD+=("-p" "--" "$FULL_PROMPT")
     exec "${CMD[@]}"
     ;;
   codex)
-    CMD=("$AGENT_BIN" "exec" "-s" "read-only")
+    CODEX_SANDBOX="read-only"
+    is_worktree_write_mode && CODEX_SANDBOX="workspace-write"
+    CMD=("$AGENT_BIN" "exec")
+    if ! has_extra_flag -s --sandbox --dangerously-bypass-approvals-and-sandbox --yolo; then
+      CMD+=("-s" "$CODEX_SANDBOX")
+    fi
+    if ! has_extra_flag -C --cd; then
+      CMD+=("-C" "$PWD")
+    fi
     [ -n "$AGENT_MODEL" ] && CMD+=("--model" "$AGENT_MODEL")
     [ "${#EXTRA_ARGS[@]}" -gt 0 ] && CMD+=("${EXTRA_ARGS[@]}")
-    CMD+=("$FULL_PROMPT")
+    CMD+=("--" "$FULL_PROMPT")
     exec "${CMD[@]}"
     ;;
   opencode)
     CMD=("$AGENT_BIN" "run")
+    if ! has_extra_flag --dir; then
+      CMD+=("--dir" "$PWD")
+    fi
     [ -n "$AGENT_MODEL" ] && CMD+=("--model" "$AGENT_MODEL")
     [ "${#EXTRA_ARGS[@]}" -gt 0 ] && CMD+=("${EXTRA_ARGS[@]}")
-    CMD+=("$FULL_PROMPT")
+    CMD+=("--" "$FULL_PROMPT")
     exec "${CMD[@]}"
     ;;
   gemini)
     CMD=("$AGENT_BIN")
+    if is_worktree_write_mode && ! has_extra_flag --approval-mode --yolo -y; then
+      CMD+=("--approval-mode" "auto_edit")
+    fi
     [ -n "$AGENT_MODEL" ] && CMD+=("--model" "$AGENT_MODEL")
     [ "${#EXTRA_ARGS[@]}" -gt 0 ] && CMD+=("${EXTRA_ARGS[@]}")
     CMD+=("-p" "$FULL_PROMPT")
