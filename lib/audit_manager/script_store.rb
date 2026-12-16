@@ -15,31 +15,39 @@ module AuditManager
     end
 
     def all
-      Dir.glob(File.join(@config.scripts_dir, "*.{sh,ps1}")).sort.map do |path|
+      Dir.glob(File.join(@config.scripts_dir, "*.{sh,ps1}")).sort.filter_map do |path|
+        real = contained_realpath(path)
+        next unless real
+
         ext = File.extname(path)
         name = File.basename(path, ext)
-        stat = File.stat(path)
+        stat = File.stat(real)
         {
           "name" => name,
           "filename" => File.basename(path),
-          "path" => File.realpath(path),
+          "path" => real,
           "size" => stat.size,
-          "executable" => File.executable?(path),
+          "executable" => File.executable?(real),
           "mtime" => stat.mtime.iso8601
         }
+      rescue SystemCallError
+        nil
       end
     end
 
     def find(name)
       path = existing_or_default_path_for(name)
-      return nil unless File.file?(path)
+      real = contained_realpath(path)
+      return nil unless real
 
       {
         "name" => name,
         "filename" => File.basename(path),
-        "path" => File.realpath(path),
-        "content" => File.read(path)
+        "path" => real,
+        "content" => File.read(real)
       }
+    rescue SystemCallError
+      nil
     end
 
     def save(name, content, creating: false)
@@ -65,7 +73,9 @@ module AuditManager
 
     def delete(name)
       path = existing_or_default_path_for(name)
-      return false unless File.file?(path)
+      # Dangling symlinks have no target file but must still be removable,
+      # otherwise one broken link permanently breaks the library listing.
+      return false unless File.symlink?(path) || File.file?(path)
 
       FileUtils.rm_f(path)
       true
@@ -155,6 +165,19 @@ module AuditManager
     end
 
     private
+
+    # Resolves path only when it stays inside the real scripts directory.
+    # Symlinks escaping the directory and dangling links resolve to nil so
+    # one bad entry never breaks (or leaks through) the whole listing.
+    def contained_realpath(path)
+      return nil unless File.file?(path)
+
+      root = File.realpath(@config.scripts_dir)
+      real = File.realpath(path)
+      real.start_with?("#{root}#{File::SEPARATOR}") ? real : nil
+    rescue SystemCallError
+      nil
+    end
 
     def validate_name!(name)
       return if name.is_a?(String) && name.match?(SCRIPT_NAME_REGEX)

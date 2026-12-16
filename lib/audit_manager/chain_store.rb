@@ -17,11 +17,7 @@ module AuditManager
     end
 
     def all
-      return [] unless File.exist?(@config.chains_file)
-
-      JSON.parse(File.read(@config.chains_file)).map { |chain| hydrate_defaults(chain) }
-    rescue JSON::ParserError
-      []
+      AtomicFile.load_records(@config.chains_file, "chains.json").map { |chain| hydrate_defaults(chain) }
     end
 
     def find(chain_id)
@@ -68,6 +64,8 @@ module AuditManager
 
         chains.reject! { |c| c["id"] == chain_id }
         write_chains!(chains)
+        # Remove run artifacts so reusing the ID cannot expose stale runs.
+        FileUtils.rm_rf(chain_dir(chain_id))
         true
       end
     end
@@ -101,8 +99,10 @@ module AuditManager
       return nil unless File.file?(latest_file)
 
       pointer = JSON.parse(File.read(latest_file))
+      return nil unless pointer.is_a?(Hash)
+
       read_run(chain_id, pointer["chain_run_id"])
-    rescue JSON::ParserError, ValidationError
+    rescue JSON::ParserError, ValidationError, TypeError, NoMethodError, SystemCallError
       nil
     end
 
@@ -122,11 +122,12 @@ module AuditManager
       validate_chain_id!(chain_id)
       return nil unless chain_run_id.to_s.match?(CHAIN_ID_REGEX)
 
-      manifest_path = File.join(runs_dir(chain_id), chain_run_id, "manifest.json")
+      manifest_path = File.join(runs_dir(chain_id), chain_run_id.to_s, "manifest.json")
       return nil unless File.file?(manifest_path)
 
-      JSON.parse(File.read(manifest_path))
-    rescue JSON::ParserError
+      manifest = JSON.parse(File.read(manifest_path))
+      manifest.is_a?(Hash) ? manifest : nil
+    rescue JSON::ParserError, SystemCallError
       nil
     end
 
@@ -178,7 +179,7 @@ module AuditManager
     end
 
     def hydrate_defaults(chain)
-      hydrated = chain.dup
+      hydrated = chain.is_a?(Hash) ? chain.dup : {}
       hydrated["description"] ||= ""
       hydrated["steps"] = Array(hydrated["steps"]).map(&:to_s).reject(&:empty?)
       hydrated["cron_expr"] = hydrated["cron_expr"].to_s.strip
@@ -189,7 +190,7 @@ module AuditManager
     end
 
     def validate_chain_id!(chain_id)
-      return if chain_id.to_s.match?(CHAIN_ID_REGEX)
+      return if chain_id.is_a?(String) && chain_id.match?(CHAIN_ID_REGEX)
 
       raise ValidationError, "Cannot use chain_id '#{chain_id}'. To fix, use 1-64 characters matching [a-zA-Z0-9_-]."
     end

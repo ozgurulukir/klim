@@ -58,6 +58,15 @@ module AuditManager
       real_target = File.realpath(latest)
       return nil unless inside_root?(real_target, real_dir)
 
+      # Copy fallback (no symlink privilege): latest-<id>.md is a regular
+      # copy, so resolve it to the newest real report for the job. Returning
+      # the copy path itself never matches list_reports entries, which would
+      # leave every report without is_latest: true.
+      unless File.symlink?(latest)
+        newest = find_newest_job_report(real_dir, job["id"].to_s)
+        return newest if newest
+      end
+
       real_target
     rescue SystemCallError
       nil
