@@ -3531,6 +3531,18 @@ class AuditManagerTest < Minitest::Test
     assert_equal "ok", rec["status"]
   end
 
+  def test_runner_sanitize_timeout_sec_preserves_fractional_values
+    runner = AuditManager::Runner.new(config: @config)
+    assert_equal 0.5, runner.send(:sanitize_timeout_sec, 0.5)
+    assert_equal 30.0, runner.send(:sanitize_timeout_sec, "30.0")
+    assert_equal 86_400.0, runner.send(:sanitize_timeout_sec, "86400")
+
+    fallback = AuditManager::Config::DEFAULT_TIMEOUT_SEC
+    ["abc", 0, -5, "NaN", "Infinity", "90000"].each do |raw|
+      assert_equal fallback, runner.send(:sanitize_timeout_sec, raw)
+    end
+  end
+
   def test_worktree_write_with_symlinked_data_dir
     link_dir = File.join(@tmp_dir, "data-link")
     File.symlink(@data_dir, link_dir)

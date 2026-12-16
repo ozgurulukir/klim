@@ -153,6 +153,18 @@ function ConvertTo-ArgList {
     else { [void]$current.Append($ch); $hasToken = $true }
   }
   if ($hasToken -or $current.Length -gt 0) { $list += $current.ToString() }
+  if ($inSingle -or $inDouble) {
+    [Console]::Error.WriteLine("Cannot parse AUDIT_AGENT_ARGS: unbalanced quotes")
+    exit 2
+  }
+  # A trailing backslash outside single quotes is an escape with no target;
+  # an even run is an escaped literal, so only an odd count is dangling.
+  $trailing = 0
+  for ($j = $Raw.Length - 1; $j -ge 0 -and $Raw[$j] -eq '\'; $j--) { $trailing++ }
+  if ($trailing % 2 -eq 1) {
+    [Console]::Error.WriteLine("Cannot parse AUDIT_AGENT_ARGS: unbalanced quotes")
+    exit 2
+  }
   return $list
 }
 
