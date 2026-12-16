@@ -31,7 +31,7 @@ klim schedule remove
 ## Sorun Giderme
 
 - **İş `skipped_locked` ile çıkıyor:** Aynı `job_id` için başka bir koşum `<data_dir>/locks/<job_id>.lock` kilidini tutuyor. Bitmesini bekleyin veya çalışan süreçleri kontrol edin.
-- **İş `timeout` ile çıkıyor:** `--timeout` değerini artırın (varsayılan `300` saniye) veya prompt kapsamını daraltın.
+- **İş `timeout` ile çıkıyor:** İşin `timeout_sec` değerini (varsayılan `300` saniye) `<data_dir>/jobs.json` dosyasını düzenleyerek veya `klim ui` içindeki iş düzenleme formundan artırın ya da prompt kapsamını daraltın.
 - **Agent binary bulunamadı (`exit_code: 127`):** `PATH` çözümlemesini görmek için `klim agents` çalıştırın veya işte `--bin /tam/yol/agent` belirtin.
 - **stderr çıktısını inceleme:** `<data_dir>/reports/audit-<id>-<timestamp>.err.log` dosyasını kontrol edin veya `klim ui` içinde `stderr` bağlantısını açın.
 - **Headless agent depo dışındaki raporları okumayı reddediyor (`external_directory` / workspace trust):** Aşağıdaki [Headless agent harici dizin ve güven izinleri](#headless-agent-harici-dizin-ve-güven-izinleri) bölümüne bakın.

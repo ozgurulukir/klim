@@ -31,7 +31,7 @@ klim schedule remove
 ## Troubleshooting
 
 - **Job exits with `skipped_locked`:** Another run for the same `job_id` holds `<data_dir>/locks/<job_id>.lock`. Wait for it to finish or inspect running processes.
-- **Job exits with `timeout`:** Increase `--timeout` (default `300` seconds) or narrow the prompt scope.
+- **Job exits with `timeout`:** Raise the job's `timeout_sec` (default `300` seconds) by editing `<data_dir>/jobs.json` or the job's edit form in `klim ui`, or narrow the prompt scope.
 - **Agent binary not found (`exit_code: 127`):** Run `klim agents` to inspect `PATH` resolution, or set `--bin /full/path/to/agent` on the job.
 - **Inspect stderr output:** Check `<data_dir>/reports/audit-<id>-<timestamp>.err.log` or open the `stderr` link in `klim ui`.
 - **Headless agent rejects reading files outside the repo (`external_directory` / workspace trust):** See [Headless agent external directory & trust permissions](#headless-agent-external-directory--trust-permissions) below.

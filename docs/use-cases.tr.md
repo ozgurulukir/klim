@@ -163,7 +163,7 @@ Aynı repo için dördüncü bir `worktree_write` adımı eklerseniz Klim yeni w
 
 Açık rızayla uçtan uca bir PR akışı (`issue çöz -> PR aç -> review -> bulguları düzelt -> PR güncelle -> PR merge`) kurmak istediğinizde push veya PR yöneten adımlarda `--workspace worktree_autonomous` kullanın:
 
-- Agent'lar dosya düzenleyebilir, commit atabilir, yalnızca izole `klim/...` dalına push yapabilir ve `gh`/`glab` ile PR açıp güncelleyip merge edebilir (`--force` push ve `main`/`master`'a doğrudan push yasak kalır).
+- Agent'lar dosya düzenleyebilir, commit atabilir, yalnızca izole `klim/...` dalına push yapabilir ve `gh`/`glab` ile PR açıp güncelleyip merge edebilir; prompt onlara `--force` push ve `main`/`master`'a doğrudan push yapmamalarını talimat olarak verir (Klim bunu Git düzeyinde zorunlu kılmaz).
 - Aynı repodaki bir zincirde sonraki `worktree_autonomous` adımları, önceki adımın açtığı **aynı `klim/...` dalını doğrudan devralır**; böylece düzeltme commit'leri aynı açık PR dalına pushlanır.
 - Otonom merge için GitHub Branch Protection + zorunlu CI kontrollerini açık tutun ve merge adımından önce `read_only` bir doğrulama kapısı (`klim-handoff` içinde `"continue": false`) veya `gh pr merge --auto --squash` kullanın.
 
