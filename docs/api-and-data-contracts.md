@@ -95,7 +95,7 @@ One JSON object per line: `run_id`, `timestamp`, `job_id`, `job_name`, `repo_dir
 - `stop_on_error` (boolean, default `true`): Halt remaining steps on `error`/`timeout`/`skipped_locked`
 - `handoff_mode` (string, default `best_effort`): `best_effort` (fallback to report excerpt) or `strict` (fail step with `invalid_output` if valid `klim-handoff` JSON is missing)
 
-### Structured handoff envelope (` ```json klim-handoff `)
+### Structured handoff envelope (`klim-handoff`)
 
 Agents running inside a chain append a fenced JSON block at the end of their Markdown report:
 

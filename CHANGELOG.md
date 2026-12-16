@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 ## [0.6.0] - 2026-12-15
 
 ### Breaking Changes
-- **Removed built-in prompts and sample job bootstrap:** Klim no longer seeds default prompts (`repo-audit`, `weekly-changes`, `security-check`, `docs-sync`) or the `sample-local-audit` job on first run. Fresh installations initialize an empty `jobs.json` via bootstrap, while `prompts.json` and `chains.json` are created lazily on the first prompt/chain save, so users explicitly author only the prompts and jobs they want. Creating or saving a `prompt`-mode job with an empty `audit_prompt` now fails fast with a `ValidationError` instead of falling back to a built-in template.
+- **Removed built-in prompts and sample job bootstrap:** Klim no longer seeds default prompts (`repo-audit`, `weekly-changes`, `security-check`, `docs-sync`) or the `sample-local-audit` job on first run. Fresh installations initialize empty `jobs.json` and `prompts.json` via bootstrap, while `chains.json` is created lazily on the first chain save, so users explicitly author only the prompts and jobs they want. Creating or saving a `prompt`-mode job with an empty `audit_prompt` now fails fast with a `ValidationError` instead of falling back to a built-in template.
 
 ### Added
 - **Autonomous isolated Git worktree mode (`worktree_autonomous`):** Enables end-to-end automated branch/PR workflows (commit, push isolated `klim/<job>/<ts>` branch, open/update/merge PRs) while prompting the agent not to push to `main`/`master` or force-push (prompt guidance, not Git-level enforcement).
