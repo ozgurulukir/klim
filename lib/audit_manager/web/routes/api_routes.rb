@@ -132,7 +132,9 @@ module AuditManager
             JSON.generate(AgentRegistry.all_with_status)
           end
 
-          app.get "/api/repo-inspect" do
+          # POST (not GET) so verify_same_origin! applies: a cross-site page
+          # must not be able to trigger inspection of an attacker-placed repo.
+          app.post "/api/repo-inspect" do
             content_type :json
             requested = params["path"].to_s.strip
             allowed = ([config.root_dir] + job_store.all.map { |j| j["repo_dir"].to_s }).uniq.filter_map do |dir|

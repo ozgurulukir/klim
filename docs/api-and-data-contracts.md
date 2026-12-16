@@ -40,7 +40,7 @@ Global option: `--lang <en|tr>` (or `KLIM_LANG=en|tr`). Default is canonical Eng
 | GET | `/api/status` | Running job IDs, total runs, last run timestamp |
 | GET | `/api/agents` | Supported headless agent profiles and local availability |
 | GET | `/api/prompts` | Saved prompts JSON array |
-| GET | `/api/repo-inspect?path=...` | Inspect local directory Git status, branch, and commit |
+| POST | `/api/repo-inspect` | Inspect local directory Git status, branch, and commit (`path` form param; same-origin required) |
 | POST | `/api/script-check` | Validate script syntax (`.sh` via `bash -n`, `.ps1` via the PowerShell parser) |
 | POST | `/api/jobs` | Provision one or more jobs from JSON (human-approved batch creation) |
 | POST | `/api/jobs/draft`, `/api/chains/draft`, `/api/prompts/draft`, `/api/scripts/draft` | Read-only local-agent AI form autofill drafts via `AgentDrafter` |
@@ -60,6 +60,9 @@ Global option: `--lang <en|tr>` (or `KLIM_LANG=en|tr`). Default is canonical Eng
 | POST | `/cron/install`, `/cron/remove` | Install or remove user-level scheduler entries |
 | GET | `/logs` | Tail `ui-spawn` / `cron` logs |
 | POST | `/logs/:key/clear` | Clear a runtime log |
+
+`/api/repo-inspect` inspection requires git >= 2.31; submodule state and
+transform-filter (e.g. Git LFS) normalization are ignored for safety, so such repos may report dirty.
 
 ## Data schemas
 
