@@ -3797,19 +3797,26 @@ class AuditManagerTest < Minitest::Test
     assert_includes JSON.parse(last_response.body)["errors"].first, "sandbox/approval"
   end
 
-  def test_agent_drafter_treats_nonzero_exit_as_failure_even_with_stdout
-    fake = Object.new
-    def fake.request_json(prompt:, agent_type:, fence_tag: nil, agent_args: "", timeout_sec: nil)
-      { ok: true, parsed: { "id" => "stub" }, stdout: '```json klim-job-draft\n{"id":"stub"}\n```' }
+  def test_validate_draft_agent_args_rejects_prefix_and_attached_short_forms
+    ["--dangerously-bypass-hook-trust", "-sdanger-full-access", "-C/etc"].each do |args|
+      assert_raises(AuditManager::ValidationError, "expected rejection of #{args}") do
+        AuditManager::AgentDrafter.validate_draft_agent_args!(args)
+      end
     end
+    AuditManager::AgentDrafter.validate_draft_agent_args!("--model m1")
+  end
+
+  def test_agent_drafter_treats_nonzero_exit_as_failure_even_with_stdout
     drafter = AuditManager::AgentDrafter.new(config: @config)
     def drafter.execute_readonly(**)
       ["{\"wrong\":true}", "not logged in", 1, false]
     end
 
-    result = drafter.request_json(prompt: "draft", agent_type: "agy")
-    assert_equal false, result[:ok]
-    assert_includes result[:error], "exited with code 1"
+    AuditManager::AgentRegistry.stub(:resolve_binary, "/fake/agy") do
+      result = drafter.request_json(prompt: "draft", agent_type: "agy")
+      assert_equal false, result[:ok]
+      assert_includes result[:error], "exited with code 1"
+    end
   end
 
   def test_dry_run_script_escapes_shell_metacharacters
@@ -3849,6 +3856,14 @@ class AuditManagerTest < Minitest::Test
     arbitrary = File.join(@tmp_dir, "arbitrary-dir")
     FileUtils.mkdir_p(arbitrary)
     get "/api/repo-inspect", { "path" => arbitrary }
+    assert_equal 403, last_response.status
+  end
+
+  def test_repo_inspect_rejects_sibling_of_configured_repo
+    create_sample_job
+    sibling = File.join(@tmp_dir, "sibling-dir")
+    FileUtils.mkdir_p(sibling)
+    get "/api/repo-inspect", { "path" => sibling }
     assert_equal 403, last_response.status
   end
 
