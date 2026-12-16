@@ -223,8 +223,8 @@ module AuditManager
         argv = kind == :chain ? chain_command_argv(item["id"]) : job_command_argv(item["id"])
         # "%" is a newline delimiter in crontab command fields: escaping it
         # keeps hand-edited paths containing % from injecting extra lines.
-        cmd = argv.map { |a| shell_quote_posix(a).gsub("%", "\\%") }.join(" ")
-        lines << "#{expr} #{cmd} >> #{shell_quote_posix(log_file).gsub("%", "\\%")} 2>&1"
+        cmd = argv.map { |a| escape_cron_percent(shell_quote_posix(a)) }.join(" ")
+        lines << "#{expr} #{cmd} >> #{escape_cron_percent(shell_quote_posix(log_file))} 2>&1"
       end
       lines << CRON_END
       lines.join("\n") + "\n"
@@ -255,7 +255,7 @@ module AuditManager
         raise ValidationError, "Cannot render crontab because an environment value contains control characters. To fix, remove newlines from KLIM_DATA_DIR/PATH."
       end
 
-      text.gsub("%", "\\%")
+      escape_cron_percent(text)
     end
 
     def preview_linux
@@ -538,11 +538,12 @@ module AuditManager
     end
 
     # Minimal cmd.exe quoting: wrap in quotes when the token contains a
-    # space, quote, or percent; double embedded quotes and escape % as ^%
-    # so an environment value cannot be expanded or split by cmd.exe.
+    # space, quote, caret or backslash; escape % as ^% so an environment
+    # value cannot be expanded, and double embedded quotes because cmd.exe
+    # has no backslash escape for a quote inside a quoted argument.
     def windows_quote_arg(raw)
       text = raw.to_s.gsub(/[\r\n\p{Cc}]/, "")
-      text = text.gsub("%", "^%").gsub('"', '\\"')
+      text = text.gsub("%", "^%").gsub('"', '""')
       text.match?(/[\s"^\\]/) ? "\"#{text}\"" : text
     end
 
@@ -700,6 +701,13 @@ module AuditManager
 
     def shell_quote_posix(str)
       "'#{str.to_s.gsub("'", "'\\\\''")}'"
+    end
+
+    # In a crontab command field '%' is a newline delimiter, so escape it as
+    # '\%'. Backslash is only special to cron immediately before '%'; escaping
+    # backslashes as well would corrupt hand-edited paths and env values.
+    def escape_cron_percent(str)
+      str.to_s.chars.map { |ch| ch.ord == "%".ord ? "\\%" : ch }.join
     end
   end
 end

@@ -795,6 +795,25 @@ class AuditManagerTest < Minitest::Test
     assert_includes block, "*/30 * * * * "
   end
 
+  def test_scheduler_escapers_preserve_backslashes_and_escape_meta_characters
+    linux = AuditManager::Scheduler.new(@config, os: :linux)
+
+    # crontab: '%' is a newline delimiter, but backslash is only special
+    # immediately before '%', so existing backslashes must survive intact.
+    assert_equal "a\\\\%b\\%", linux.send(:escape_cron_percent, "a\\%b%")
+    assert_equal "100\\% && 200\\%", linux.send(:escape_cron_percent, "100% && 200%")
+    # Cross-encoding input must fail closed, never pass '%' through unescaped.
+    assert_raises(Encoding::CompatibilityError) do
+      linux.send(:escape_cron_percent, "%a%".encode("UTF-16LE"))
+    end
+
+    # cmd.exe: no backslash escapes; quotes are doubled and '%' becomes '^%'.
+    win = AuditManager::Scheduler.new(@config, os: :windows)
+    assert_equal '"say ""hi"""', win.send(:windows_quote_arg, 'say "hi"')
+    assert_equal '"100^%"', win.send(:windows_quote_arg, "100%")
+    refute_includes win.send(:windows_quote_arg, 'say "hi"'), '\\"'
+  end
+
   def test_scheduler_macos_preview_skips_path_traversal_ids
     # Stored ids are hand-editable jobs.json/chains.json data; the macOS
     # preview/install path builder must re-apply the save-time id allowlist
