@@ -3921,6 +3921,12 @@ class AuditManagerTest < Minitest::Test
   end
 
   def test_completion_scripts_match_cli_surface
+    bash = AuditManager::Completions.generate("bash")
+    assert_includes bash, "COMPREPLY"
+    assert_includes bash, 'compgen -W "list show create delete enable disable run runs"'
+    refute_includes bash, "CURRENT"
+    refute_includes bash, "_describe"
+
     zsh = AuditManager::Completions.generate("zsh")
     refute_includes zsh, "COMP_CWORD"
     refute_includes zsh, "COMPREPLY"

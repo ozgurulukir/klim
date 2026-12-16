@@ -97,36 +97,18 @@ module AuditManager
               fi
               ;;
             chains)
-              if (( CURRENT == 3 )); then
-                local -a subcmds=(list show create delete enable disable run runs)
-                _describe 'chains subcommand' subcmds
+              if [[ ${COMP_CWORD} -eq 2 ]]; then
+                COMPREPLY=( $(compgen -W "list show create delete enable disable run runs" -- "${cur}") )
+              elif [[ "${subcmd}" == "create" ]]; then
+                COMPREPLY=( $(compgen -W "--id --name --description --steps --cron --handoff --continue-on-error --disabled --json" -- "${cur}") )
+              elif [[ "${subcmd}" == "run" && "${cur}" == -* ]]; then
+                COMPREPLY=( $(compgen -W "--dry-run --json -n -j" -- "${cur}") )
+              elif [[ "${subcmd}" == "runs" && "${cur}" == -* ]]; then
+                COMPREPLY=( $(compgen -W "--limit --json -l -j" -- "${cur}") )
+              elif [[ "${subcmd}" == "list" || "${cur}" == -* ]]; then
+                COMPREPLY=( $(compgen -W "--json -j" -- "${cur}") )
               else
-                case "$words[3]" in
-                  create)
-                    _arguments \
-                      '--id[Unique chain ID]:id:' \
-                      '--name[Display name]:name:' \
-                      '--description[Description]:desc:' \
-                      '--steps[Job IDs]:steps:' \
-                      '--cron[Cron expression]:cron:' \
-                      '--handoff[Handoff mode]:mode:(best_effort strict)' \
-                      '--continue-on-error[Continue on step failure]' \
-                      '--disabled[Create disabled]' \
-                      '(-j --json)'{-j,--json}'[Emit JSON output]'
-                    ;;
-                  run)
-                    _arguments '(-n --dry-run)'{-n,--dry-run}'[Dry-run]' '(-j --json)'{-j,--json}'[Emit JSON output]' '1:chain:_klim_chains'
-                    ;;
-                  runs)
-                    _arguments '(-l --limit)'{-l,--limit}'[Max records]:count:' '(-j --json)'{-j,--json}'[Emit JSON output]' '1:chain:_klim_chains'
-                    ;;
-                  show|delete|enable|disable)
-                    _arguments '(-j --json)'{-j,--json}'[Emit JSON output]' '1:chain:_klim_chains'
-                    ;;
-                  list)
-                    _arguments '(-j --json)'{-j,--json}'[Emit JSON output]'
-                    ;;
-                esac
+                COMPREPLY=( $(compgen -W "$(klim __complete chains 2>/dev/null)" -- "${cur}") )
               fi
               ;;
             prompts)
