@@ -66,6 +66,18 @@ module AuditManager
         @inspector ||= AuditManager::SystemInspector.new(config)
       end
 
+      def update_checker
+        @update_checker ||= AuditManager::UpdateChecker.new(config)
+      end
+
+      def cached_update_status
+        @cached_update_status ||= begin
+          status = update_checker.cached_status
+          update_checker.refresh_async_if_stale! unless settings.test?
+          status
+        end
+      end
+
       # Rack/Rack::Test turn `?page[]=1` into an Array; calling to_i/path
       # helpers on it raises TypeError. Every scalar param is normalized
       # once in the app's before filter (multi-value `steps` excluded).

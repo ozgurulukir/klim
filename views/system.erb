@@ -4,6 +4,9 @@
     <p class="page-subtitle"><%= h(t("ui.system.subtitle")) %></p>
   </div>
   <div class="actions">
+    <form action="/system/check-updates" method="post" class="inline-form">
+      <button type="submit" class="btn btn-secondary"<%= @update_status["status"] == "disabled" ? ' disabled aria-disabled="true"' : "" %>><%= h(t("ui.system.check_updates_btn")) %></button>
+    </form>
     <a class="btn btn-secondary" href="/system" aria-label="<%= h(t("ui.logs.refresh")) %>">
       <span aria-hidden="true">↻</span>
       <span><%= h(t("ui.logs.refresh")) %></span>
@@ -11,10 +14,30 @@
   </div>
 </div>
 
+<% if @notice %>
+  <div class="alert alert-success" role="status" aria-live="polite">
+    <span><%= h(@notice) %></span>
+    <button type="button" class="alert-close" data-dismiss-alert aria-label="<%= h(t("ui.common.close")) %>">&times;</button>
+  </div>
+<% end %>
+<% if @error %>
+  <div class="alert alert-error" role="alert" aria-live="assertive">
+    <span><%= h(@error) %></span>
+    <button type="button" class="alert-close" data-dismiss-alert aria-label="<%= h(t("ui.common.close")) %>">&times;</button>
+  </div>
+<% end %>
+
 <section class="metrics-strip metrics-strip-4" aria-label="<%= h(t("ui.system.title")) %>">
   <div class="metric-item">
     <div class="metric-label"><%= h(t("ui.system.klim_version")) %></div>
-    <div class="metric-value num" translate="no">v<%= h(@doctor["version"]) %></div>
+    <div class="metric-value num">
+      <span translate="no">v<%= h(@doctor["version"]) %></span>
+      <% if @update_status["update_available"] %>
+        <span class="badge badge-warn"><%= h(t("ui.system.update_available_short", version: @update_status["latest_version"])) %></span>
+      <% elsif @update_status["status"] == "up_to_date" %>
+        <span class="badge badge-ok"><%= h(t("ui.system.up_to_date")) %></span>
+      <% end %>
+    </div>
   </div>
   <div class="metric-item">
     <div class="metric-label"><%= h(t("ui.system.runtime_env")) %></div>
@@ -45,6 +68,25 @@
   </div>
 
   <dl class="diag-list">
+    <div class="diag-row">
+      <dt><%= h(t("ui.system.field_updates")) %></dt>
+      <dd class="diag-val-actions">
+        <% if @update_status["update_available"] %>
+          <span class="badge badge-warn"><%= h(t("ui.system.update_available_short", version: @update_status["latest_version"])) %></span>
+          <code id="diag-update-cmd" translate="no"><%= h(@update_status["update_command"]) %></code>
+          <button type="button" class="btn btn-secondary btn-sm" data-copy-target="#diag-update-cmd"><%= h(t("ui.common.copy")) %></button>
+          <a class="btn btn-secondary btn-sm" href="<%= h(@update_status["releases_url"]) %>" target="_blank" rel="noopener noreferrer"><%= h(t("ui.system.release_notes_link")) %></a>
+        <% elsif @update_status["status"] == "up_to_date" %>
+          <span class="badge badge-ok"><%= h(t("ui.system.up_to_date")) %></span>
+          <span class="muted" translate="no">v<%= h(@update_status["latest_version"]) %></span>
+        <% elsif @update_status["status"] == "disabled" %>
+          <span class="badge badge-neutral"><%= h(t("ui.system.update_disabled")) %></span>
+          <code translate="no">KLIM_NO_UPDATE_CHECK=1</code>
+        <% else %>
+          <span class="badge badge-neutral"><%= h(t("ui.system.update_not_checked")) %></span>
+        <% end %>
+      </dd>
+    </div>
     <div class="diag-row">
       <dt><%= h(t("ui.system.field_platform")) %></dt>
       <dd><code translate="no"><%= h(@doctor["platform"]) %></code> <span class="muted" translate="no">(<%= h(@doctor["host_os"]) %>)</span></dd>

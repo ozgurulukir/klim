@@ -75,8 +75,45 @@ module AuditManager
       0
     end
 
+    def cmd_version(args)
+      opts = { check: false, json: false }
+      parser = OptionParser.new do |o|
+        o.banner = "Usage: klim version [--check] [--json]"
+        o.on("-c", "--check", "Check RubyGems for a newer release") { opts[:check] = true }
+        o.on("-j", "--json", "Emit JSON output") { opts[:json] = true }
+      end
+      rest = parser.parse(args)
+      raise ValidationError, "Unexpected arguments: #{rest.join(" ")}" unless rest.empty?
+
+      unless opts[:check]
+        if opts[:json]
+          @stdout.puts JSON.pretty_generate({ "version" => AuditManager::VERSION })
+        else
+          @stdout.puts "klim #{AuditManager::VERSION}"
+        end
+        return 0
+      end
+
+      info = @update_checker.check!(force: true)
+      if opts[:json]
+        @stdout.puts JSON.pretty_generate(info)
+      else
+        @stdout.puts "klim #{AuditManager::VERSION}"
+        @stdout.puts "Update: #{format_update_status(info)}"
+      end
+      0
+    end
+
     def cmd_doctor(args)
-      json_mode = parse_json_flag(args, "Usage: klim doctor [--json]")
+      opts = { json: false, no_update_check: false }
+      parser = OptionParser.new do |o|
+        o.banner = "Usage: klim doctor [--json] [--no-update-check]"
+        o.on("-j", "--json", "Emit JSON output") { opts[:json] = true }
+        o.on("--no-update-check", "Skip RubyGems update check") { opts[:no_update_check] = true }
+      end
+      rest = parser.parse(args)
+      raise ValidationError, "Unexpected arguments: #{rest.join(" ")}" unless rest.empty?
+
       @config.ensure_directories!
 
       sched = Scheduler.new(@config)
@@ -89,6 +126,7 @@ module AuditManager
 
       agents = AgentRegistry.all_with_status
       installed_agents = agents.select { |a| a["installed"] }.map { |a| a["id"] }
+      update_info = opts[:no_update_check] ? @update_checker.cached_status : @update_checker.check!(force: false)
 
       report = {
         "version" => AuditManager::VERSION,
@@ -101,10 +139,11 @@ module AuditManager
         "scheduler_backend" => sched.backend.to_s,
         "scheduler_bin" => sched_bin,
         "scheduler_available" => !AgentRegistry.resolve_binary(sched_bin).nil?,
-        "installed_agents" => installed_agents
+        "installed_agents" => installed_agents,
+        "update" => update_info
       }
 
-      if json_mode
+      if opts[:json]
         @stdout.puts JSON.pretty_generate(report)
       else
         @stdout.puts "Klim Doctor (v#{report["version"]})"
@@ -114,9 +153,25 @@ module AuditManager
         @stdout.puts "  Git:        #{report["git_path"] || "missing"}"
         @stdout.puts "  Scheduler:  #{report["scheduler_backend"]} (#{sched_bin}: #{report["scheduler_available"] ? "ok" : "missing"})"
         @stdout.puts "  Agents:     #{installed_agents.empty? ? "none found in PATH" : installed_agents.join(", ")}"
+        @stdout.puts "  Update:     #{format_update_status(update_info)}"
       end
 
       report["data_dir_writable"] ? 0 : 1
+    end
+
+    def format_update_status(info)
+      case info["status"]
+      when "update_available"
+        "v#{info["latest_version"]} available (run: #{info["update_command"]})"
+      when "up_to_date"
+        "up to date (latest: v#{info["latest_version"]})"
+      when "disabled"
+        "disabled (KLIM_NO_UPDATE_CHECK)"
+      when "error"
+        "unavailable (#{info["error"]})"
+      else
+        "not checked"
+      end
     end
 
     def cmd_jobs(args)

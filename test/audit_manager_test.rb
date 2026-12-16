@@ -29,7 +29,7 @@ class AuditManagerTest < Minitest::Test
   # Env keys that steer data-dir / locale / dry-run resolution. Web helpers
   # build Config without an explicit dir, so KLIM_DATA_DIR must point at the
   # temp dir or UI tests would read/write the developer's real data dir.
-  ISOLATED_ENV_KEYS = %w[AUDIT_DATA_DIR KLIM_DATA_DIR KLIM_LANG AUDIT_DRY_RUN].freeze
+  ISOLATED_ENV_KEYS = %w[AUDIT_DATA_DIR KLIM_DATA_DIR KLIM_LANG AUDIT_DRY_RUN KLIM_NO_UPDATE_CHECK].freeze
 
   def setup
     @tmp_dir = Dir.mktmpdir("kilim-audit-test-")
@@ -42,6 +42,7 @@ class AuditManagerTest < Minitest::Test
     @prev_locale = Thread.current[:klim_locale]
     ENV["AUDIT_DATA_DIR"] = @data_dir
     ENV["KLIM_DATA_DIR"] = @data_dir
+    ENV["KLIM_NO_UPDATE_CHECK"] = "1"
     ENV.delete("KLIM_LANG")
     ENV.delete("AUDIT_DRY_RUN")
     Thread.current[:klim_locale] = nil
@@ -4378,6 +4379,138 @@ class AuditManagerTest < Minitest::Test
       "timeout_sec" => 300,
       "cron_expr" => "0 2 * * *"
     })
+  end
+
+  def test_update_checker_caches_and_compares_versions
+    ENV.delete("KLIM_NO_UPDATE_CHECK")
+    calls = 0
+    checker = AuditManager::UpdateChecker.new(
+      @config,
+      current_version: "0.6.0",
+      ttl_sec: 3600,
+      fetcher: -> { calls += 1; "0.6.1" }
+    )
+
+    assert_equal "unchecked", checker.cached_status["status"]
+    refute checker.cached_status["update_available"]
+
+    t0 = Time.utc(2026, 12, 16, 12, 0, 0)
+    res = checker.check!(now: t0)
+    assert_equal 1, calls
+    assert_equal "update_available", res["status"]
+    assert_equal "0.6.1", res["latest_version"]
+    assert res["update_available"]
+    assert File.file?(@config.update_check_file)
+
+    # Fresh cache hit skips fetcher completely
+    cached = checker.check!(now: t0 + 60)
+    assert_equal 1, calls
+    assert_equal "update_available", cached["status"]
+
+    # Stale cache re-fetches
+    refreshed = checker.check!(now: t0 + 4000)
+    assert_equal 2, calls
+    assert_equal "0.6.1", refreshed["latest_version"]
+
+    # Up-to-date when current >= latest
+    up_to_date_checker = AuditManager::UpdateChecker.new(
+      @config,
+      current_version: "0.6.1",
+      fetcher: -> { "0.6.1" }
+    )
+    up_res = up_to_date_checker.check!(force: true, now: t0)
+    assert_equal "up_to_date", up_res["status"]
+    refute up_res["update_available"]
+
+    # Graceful fallback on network failure
+    failing_checker = AuditManager::UpdateChecker.new(
+      @config,
+      current_version: "0.6.0",
+      fetcher: -> { raise SocketError, "offline" }
+    )
+    err_res = failing_checker.check!(force: true, now: t0)
+    assert_equal "error", err_res["status"]
+    assert_includes err_res["error"], "offline"
+
+    # Async refresh respects cooldown after an offline failure
+    FileUtils.rm_f(@config.update_check_file)
+    AuditManager::UpdateChecker.reset_async_state!
+    assert failing_checker.refresh_async_if_stale!(now: t0)
+    refute failing_checker.refresh_async_if_stale!(now: t0)
+
+    # Opt-out via KLIM_NO_UPDATE_CHECK=1
+    ENV["KLIM_NO_UPDATE_CHECK"] = "1"
+    disabled_res = checker.check!(force: true, now: t0)
+    assert_equal "disabled", disabled_res["status"]
+    refute disabled_res["update_available"]
+  end
+
+  def test_cli_version_check_doctor_and_passive_tty_notice
+    ENV.delete("KLIM_NO_UPDATE_CHECK")
+    checker = AuditManager::UpdateChecker.new(
+      @config,
+      current_version: AuditManager::VERSION,
+      fetcher: -> { "99.0.0" }
+    )
+
+    out = StringIO.new
+    err = StringIO.new
+    code = AuditManager::CLI.new(["version", "--check", "--json"], config: @config, stdout: out, stderr: err, update_checker: checker).run
+    assert_equal 0, code
+    parsed = JSON.parse(out.string)
+    assert_equal "update_available", parsed["status"]
+    assert_equal "99.0.0", parsed["latest_version"]
+
+    # Passive notice appears on TTY stderr for interactive non-JSON commands
+    tty_err = StringIO.new
+    tty_err.define_singleton_method(:tty?) { true }
+    out2 = StringIO.new
+    code2 = AuditManager::CLI.new(["status"], config: @config, stdout: out2, stderr: tty_err, update_checker: checker).run
+    assert_equal 0, code2
+    assert_includes tty_err.string, "Update available:"
+    assert_includes tty_err.string, "99.0.0"
+    assert_includes tty_err.string, "gem update klim"
+
+    # Never emits passive notice when --json is requested
+    tty_err_json = StringIO.new
+    tty_err_json.define_singleton_method(:tty?) { true }
+    out_json = StringIO.new
+    code_json = AuditManager::CLI.new(["status", "--json"], config: @config, stdout: out_json, stderr: tty_err_json, update_checker: checker).run
+    assert_equal 0, code_json
+    assert_empty tty_err_json.string
+
+    # Doctor includes update status in JSON output
+    out_doc = StringIO.new
+    err_doc = StringIO.new
+    code_doc = AuditManager::CLI.new(["doctor", "--json"], config: @config, stdout: out_doc, stderr: err_doc, update_checker: checker).run
+    assert_equal 0, code_doc
+    doc_json = JSON.parse(out_doc.string)
+    assert_equal "update_available", doc_json.dig("update", "status")
+  end
+
+  def test_ui_displays_cached_update_badge_and_system_panel
+    ENV.delete("KLIM_NO_UPDATE_CHECK")
+    AuditManager::AtomicFile.write_json(
+      @config.update_check_file,
+      { "latest_version" => "99.0.0", "checked_at" => Time.now.utc.iso8601 }
+    )
+
+    get "/"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "nav-update-dot"
+    assert_includes last_response.body, "99.0.0"
+
+    get "/system"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "v99.0.0 available"
+    assert_includes last_response.body, "gem update klim"
+    assert_includes last_response.body, "/system/check-updates"
+
+    # Disabled state skips network and redirects cleanly on POST
+    ENV["KLIM_NO_UPDATE_CHECK"] = "1"
+    post "/system/check-updates"
+    assert_equal 302, last_response.status
+    assert_includes last_response.headers["Location"], "/system?notice="
   end
 
   def run_cli(argv)

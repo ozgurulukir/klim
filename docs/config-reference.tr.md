@@ -29,6 +29,7 @@ $env:KLIM_DATA_DIR = "$env:LOCALAPPDATA\klim"
 | `AUDIT_DEFAULT_AGENT_TYPE` | `agy` | `lib/audit_manager/config.rb` | Yeni işlerde varsayılan headless agent sağlayıcısı (`agy`, `claude`, `codex`, `opencode`, `gemini`, `custom`). |
 | `AUDIT_DEFAULT_AGENT_BIN` | sağlayıcı varsayılanı | `lib/audit_manager/config.rb` | Boş `agent_bin` alanında kullanılan varsayılan agent CLI yolu. |
 | `AUDIT_DRY_RUN` | `0` | `lib/audit_manager/runner.rb`, `examples/sample_file_audit.sh` | `1` olduğunda harici agent CLI çağırmadan hızlı bir özet Markdown raporu üretir. |
+| `KLIM_NO_UPDATE_CHECK` | tanımlı değil | `lib/audit_manager/update_checker.rb` | `1` (`true`/`yes`/`on`) olduğunda RubyGems güncelleme kontrollerini ve CLI/UI bildirimlerini devre dışı bırakır. |
 
 ## Runner tarafından betiklere aktarılan değişkenler
 
@@ -79,3 +80,4 @@ Tüm dosya yolları `AuditManager::Platform.default_data_dir` ve `AuditManager::
 | `<data_dir>/logs/ui-spawn.log` | Log dosyası | UI üzerinden `Process.spawn` ile tetiklenen koşumların stdout/stderr kaydı. |
 | `<data_dir>/logs/cron.log` | Log dosyası | Zamanlanmış görevlerin çıktı kaydı. |
 | `<data_dir>/history.jsonl` | JSON Lines | Her koşum için tek satır [HistoryRecord](api-and-data-contracts.tr.md#historyrecord-data_dirhistoryjsonl). |
+| `<data_dir>/update_check.json` | JSON | 24 saatlik önbelleğe alınmış RubyGems son sürüm kontrol sonucu. |

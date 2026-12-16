@@ -33,6 +33,7 @@ module AuditManager
     def locks_dir = File.join(data_dir, "locks")
     def logs_dir = File.join(data_dir, "logs")
     def history_file = File.join(data_dir, "history.jsonl")
+    def update_check_file = File.join(data_dir, "update_check.json")
     def default_script_ext(windows: Platform.windows?)
       windows ? ".ps1" : ".sh"
     end

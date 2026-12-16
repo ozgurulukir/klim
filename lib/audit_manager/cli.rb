@@ -14,7 +14,11 @@ module AuditManager
       run status doctor jobs chains prompts agents history reports cron schedule ui completion version help
     ].freeze
 
-    def initialize(argv, config: nil, stdout: $stdout, stderr: $stderr)
+    PASSIVE_NOTICE_COMMANDS = %w[
+      status jobs chains chain prompts agents history reports cron schedule
+    ].freeze
+
+    def initialize(argv, config: nil, stdout: $stdout, stderr: $stderr, update_checker: nil)
       @argv = argv.dup
       @config = config || AuditManager::Config.new
       @stdout = stdout
@@ -25,6 +29,7 @@ module AuditManager
       @history_store = AuditManager::HistoryStore.new(@config)
       @runner = AuditManager::Runner.new(config: @config)
       @chain_runner = AuditManager::ChainRunner.new(config: @config)
+      @update_checker = update_checker || AuditManager::UpdateChecker.new(@config)
     end
 
     def run
@@ -32,29 +37,33 @@ module AuditManager
       return print_help(0) if @argv.empty?
 
       cmd = @argv.shift
-      case cmd
-      when "run"                   then cmd_run(@argv)
-      when "status"                then cmd_status(@argv)
-      when "doctor"                then cmd_doctor(@argv)
-      when "jobs"                  then cmd_jobs(@argv)
-      when "chains", "chain"       then cmd_chains(@argv)
-      when "prompts"               then cmd_prompts(@argv)
-      when "agents"                then cmd_agents(@argv)
-      when "history"               then cmd_history(@argv)
-      when "reports"               then cmd_reports(@argv)
-      when "cron", "schedule"      then cmd_cron(@argv)
-      when "ui"                    then cmd_ui(@argv)
-      when "completion"            then cmd_completion(@argv)
-      when "__complete"            then cmd_internal_complete(@argv)
-      when "version", "-v", "--version"
-        @stdout.puts "klim #{AuditManager::VERSION}"
-        0
-      when "help", "-h", "--help"
-        print_help(0)
-      else
-        @stderr.puts "Unknown command '#{LogSanitizer.sanitize_message(cmd)}'. Run 'klim --help' for usage."
-        2
-      end
+      json_requested = @argv.include?("--json") || @argv.include?("-j")
+      code =
+        case cmd
+        when "run"                   then cmd_run(@argv)
+        when "status"                then cmd_status(@argv)
+        when "doctor"                then cmd_doctor(@argv)
+        when "jobs"                  then cmd_jobs(@argv)
+        when "chains", "chain"       then cmd_chains(@argv)
+        when "prompts"               then cmd_prompts(@argv)
+        when "agents"                then cmd_agents(@argv)
+        when "history"               then cmd_history(@argv)
+        when "reports"               then cmd_reports(@argv)
+        when "cron", "schedule"      then cmd_cron(@argv)
+        when "ui"                    then cmd_ui(@argv)
+        when "completion"            then cmd_completion(@argv)
+        when "__complete"            then cmd_internal_complete(@argv)
+        when "version", "-v", "--version"
+          cmd_version(@argv)
+        when "help", "-h", "--help"
+          print_help(0)
+        else
+          @stderr.puts "Unknown command '#{LogSanitizer.sanitize_message(cmd)}'. Run 'klim --help' for usage."
+          2
+        end
+
+      maybe_print_update_notice(cmd, json_requested: json_requested) if code == 0
+      code
     rescue OptionParser::ParseError => e
       @stderr.puts "Error: #{LogSanitizer.sanitize_message(e.message)}"
       2
@@ -135,6 +144,19 @@ module AuditManager
       end
     end
 
+    def maybe_print_update_notice(cmd, json_requested:)
+      return if json_requested
+      return unless PASSIVE_NOTICE_COMMANDS.include?(cmd)
+      return unless @stderr.respond_to?(:tty?) && @stderr.tty?
+
+      info = @update_checker.cached_status
+      return unless info["update_available"]
+
+      @stderr.puts "Update available: v#{info["current_version"]} -> v#{info["latest_version"]} (run: #{info["update_command"]})"
+    rescue StandardError
+      nil
+    end
+
     def print_help(code)
       @stdout.puts <<~HELP
         klim #{AuditManager::VERSION} - Headless multi-repo coding-agent job manager
@@ -155,14 +177,15 @@ module AuditManager
           cron               Manage user-level crontab (preview, install, remove, status)
           ui                 Start optional local Web UI (--host, --port)
           completion <shell> Print shell completion script (bash, zsh, fish, pwsh)
-          version            Print version
+          version            Print version (--check, --json)
           help               Show this help
 
         Environment:
-          KLIM_LANG          UI/seed language: en (default) or tr
-          KLIM_DATA_DIR      Override runtime data directory (OS default: XDG / App Support / LocalAppData)
-          AUDIT_DATA_DIR     Legacy alias for KLIM_DATA_DIR
-          AUDIT_DRY_RUN=1    Skip external agent invocation during runs
+          KLIM_LANG              UI/seed language: en (default) or tr
+          KLIM_DATA_DIR          Override runtime data directory (OS default: XDG / App Support / LocalAppData)
+          KLIM_NO_UPDATE_CHECK=1 Disable update checks and notices
+          AUDIT_DATA_DIR         Legacy alias for KLIM_DATA_DIR
+          AUDIT_DRY_RUN=1        Skip external agent invocation during runs
       HELP
       code
     end

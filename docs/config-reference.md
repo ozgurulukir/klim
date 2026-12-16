@@ -27,6 +27,7 @@ $env:KLIM_DATA_DIR = "$env:LOCALAPPDATA\klim"
 | `AUDIT_DEFAULT_AGENT_TYPE` | `agy` | Default headless agent provider for new jobs. |
 | `AUDIT_DEFAULT_AGENT_BIN` | Provider default | Default agent CLI binary or path. |
 | `AUDIT_DRY_RUN` | `0` | When `1`, generates a safe dry-run report without invoking external AI CLIs. |
+| `KLIM_NO_UPDATE_CHECK` | unset | When `1` (`true`/`yes`/`on`), disables RubyGems update checks and CLI/UI update notices. |
 
 ## Script environment variables (`inline` and `file` modes)
 
@@ -70,3 +71,4 @@ When executing a job with `source_type: "inline"` or `"file"`, `Runner` sets `cw
 | `<data_dir>/locks/<id>.lock` | Per-job non-blocking `flock` lock file |
 | `<data_dir>/logs/ui-spawn.log`, `cron.log` | Background UI and scheduled execution logs |
 | `<data_dir>/history.jsonl` | Append-only run history log |
+| `<data_dir>/update_check.json` | 24-hour cached RubyGems latest-version check |

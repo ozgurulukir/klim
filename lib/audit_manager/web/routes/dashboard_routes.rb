@@ -151,7 +151,28 @@ module AuditManager
             @page_title = t("ui.system.title")
             @doctor = inspector.doctor_report(scheduler: cron_manager)
             @agents = @doctor["agents"]
+            @update_status = cached_update_status
+            @notice = params["notice"]
+            @error = params["error"]
             erb :system
+          end
+
+          app.post "/system/check-updates" do
+            info = update_checker.check!(force: true)
+            case info["status"]
+            when "update_available"
+              msg = t("ui.system.notice_update_available", latest: info["latest_version"], current: info["current_version"])
+              redirect "/system?notice=#{URI.encode_www_form_component(msg)}"
+            when "up_to_date"
+              msg = t("ui.system.notice_up_to_date", current: info["current_version"])
+              redirect "/system?notice=#{URI.encode_www_form_component(msg)}"
+            when "disabled"
+              msg = t("ui.system.notice_update_disabled")
+              redirect "/system?notice=#{URI.encode_www_form_component(msg)}"
+            else
+              msg = t("ui.system.error_update_check", error: info["error"] || "unknown error")
+              redirect "/system?error=#{URI.encode_www_form_component(msg)}"
+            end
           end
 
           app.get "/cron" do

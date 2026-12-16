@@ -162,6 +162,16 @@ main:focus {
   font-weight: 600;
 }
 
+.nav-update-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-left: 5px;
+  border-radius: 50%;
+  background: var(--warn);
+  vertical-align: middle;
+}
+
 .nav-cta {
   margin-left: 8px;
 }
