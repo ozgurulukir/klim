@@ -70,7 +70,16 @@ module AuditManager
       text = value.to_s
       return text if vars.empty?
 
-      vars.reduce(text) { |acc, (k, v)| acc.gsub("%{#{k}}", v.to_s) }
+      values = vars.transform_keys(&:to_s)
+
+      # Single-pass replacement: gsub with a block keeps backslashes in
+      # interpolated values literal (`%{name}` = `a\1b` must not become
+      # `ab`) and prevents one variable's value from being re-substituted
+      # as another variable's placeholder.
+      text.gsub(/%\{(\w+)\}/) do |match|
+        key = match[2...-1]
+        values.key?(key) ? values[key].to_s : match
+      end
     end
 
     def dig_key(hash, parts)

@@ -3871,6 +3871,68 @@ class AuditManagerTest < Minitest::Test
     assert_equal "Dil", tr_strings.dig("tr", "language")
   end
 
+  def test_i18n_interpolation_keeps_backslashes_and_cross_variable_values
+    AuditManager::I18n.with_locale("en") do
+      result = AuditManager::I18n.t("ui.jobs.notice_created", name: "Fix a\\1b & %{state}")
+      assert_includes result, "Fix a\\1b"
+      # A variable's value is not re-scanned as another placeholder.
+      assert_includes result, "%{state}"
+    end
+    assert_equal "Job created: Fix a\\&b",
+                 AuditManager::I18n.t("ui.jobs.notice_created", locale: "en", name: "Fix a\\&b")
+  end
+
+  def test_cli_reports_missing_inline_and_prompt_files_cleanly
+    code, _out, err = run_cli(["jobs", "create", "--id", "missing-file", "--name", "Missing",
+                               "--repo", @repo_dir, "--source", "inline",
+                               "--inline-file", "/nonexistent/klim-script.sh"])
+    assert_equal 2, code
+    assert_includes err, "Error:"
+    assert_includes err, "Cannot read inline script"
+
+    code, _out, err = run_cli(["prompts", "create", "--id", "missing-file", "--title", "Missing",
+                               "--file", "/nonexistent/klim-prompt.txt"])
+    assert_equal 2, code
+    assert_includes err, "Error:"
+    assert_includes err, "Cannot read prompt body"
+  end
+
+  def test_cli_history_limit_zero_clamps_to_one
+    AuditManager::HistoryStore.new(@config).append({ "job_id" => "h1", "status" => "ok", "timestamp" => "t1" })
+    AuditManager::HistoryStore.new(@config).append({ "job_id" => "h2", "status" => "ok", "timestamp" => "t2" })
+    run_cli(["history", "--limit", "0"])
+    code, out, _err = run_cli(["history", "--limit", "0", "--json"])
+    assert_equal 0, code
+    assert_equal 1, JSON.parse(out).size
+  end
+
+  def test_cli_ui_validates_host_and_port
+    code, _out, err = run_cli(["ui", "--port", "abc"])
+    assert_equal 2, code
+    assert_includes err, "--port"
+
+    code, _out, err = run_cli(["ui", "--port", "99999"])
+    assert_equal 2, code
+    assert_includes err, "65535"
+
+    code, _out, err = run_cli(["ui", "--host", "bad host"])
+    assert_equal 2, code
+    assert_includes err, "--host"
+  end
+
+  def test_completion_scripts_match_cli_surface
+    zsh = AuditManager::Completions.generate("zsh")
+    refute_includes zsh, "COMP_CWORD"
+    refute_includes zsh, "COMPREPLY"
+    refute_includes zsh, "compgen"
+    assert_includes zsh, "schedule:Manage user-level scheduler"
+    assert_includes zsh, "--workspace"
+
+    fish = AuditManager::Completions.generate("fish")
+    %w[workspace bin model timeout report-dir].each { |flag| assert_includes fish, "-l #{flag}" }
+    assert_includes fish, "__fish_seen_subcommand_from chains"
+  end
+
   private
 
   def create_sample_job(id = "sample-local-audit")

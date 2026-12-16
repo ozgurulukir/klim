@@ -97,18 +97,36 @@ module AuditManager
               fi
               ;;
             chains)
-              if [[ ${COMP_CWORD} -eq 2 ]]; then
-                COMPREPLY=( $(compgen -W "list show create delete enable disable run runs" -- "${cur}") )
-              elif [[ "${subcmd}" == "create" ]]; then
-                COMPREPLY=( $(compgen -W "--id --name --description --steps --cron --handoff --continue-on-error --disabled --json" -- "${cur}") )
-              elif [[ "${subcmd}" == "run" && "${cur}" == -* ]]; then
-                COMPREPLY=( $(compgen -W "--dry-run --json -n -j" -- "${cur}") )
-              elif [[ "${subcmd}" == "runs" && "${cur}" == -* ]]; then
-                COMPREPLY=( $(compgen -W "--limit --json -l -j" -- "${cur}") )
-              elif [[ "${subcmd}" == "list" || "${cur}" == -* ]]; then
-                COMPREPLY=( $(compgen -W "--json -j" -- "${cur}") )
+              if (( CURRENT == 3 )); then
+                local -a subcmds=(list show create delete enable disable run runs)
+                _describe 'chains subcommand' subcmds
               else
-                COMPREPLY=( $(compgen -W "$(klim __complete chains 2>/dev/null)" -- "${cur}") )
+                case "$words[3]" in
+                  create)
+                    _arguments \
+                      '--id[Unique chain ID]:id:' \
+                      '--name[Display name]:name:' \
+                      '--description[Description]:desc:' \
+                      '--steps[Job IDs]:steps:' \
+                      '--cron[Cron expression]:cron:' \
+                      '--handoff[Handoff mode]:mode:(best_effort strict)' \
+                      '--continue-on-error[Continue on step failure]' \
+                      '--disabled[Create disabled]' \
+                      '(-j --json)'{-j,--json}'[Emit JSON output]'
+                    ;;
+                  run)
+                    _arguments '(-n --dry-run)'{-n,--dry-run}'[Dry-run]' '(-j --json)'{-j,--json}'[Emit JSON output]' '1:chain:_klim_chains'
+                    ;;
+                  runs)
+                    _arguments '(-l --limit)'{-l,--limit}'[Max records]:count:' '(-j --json)'{-j,--json}'[Emit JSON output]' '1:chain:_klim_chains'
+                    ;;
+                  show|delete|enable|disable)
+                    _arguments '(-j --json)'{-j,--json}'[Emit JSON output]' '1:chain:_klim_chains'
+                    ;;
+                  list)
+                    _arguments '(-j --json)'{-j,--json}'[Emit JSON output]'
+                    ;;
+                esac
               fi
               ;;
             prompts)
@@ -168,6 +186,12 @@ module AuditManager
           _describe 'prompt' prompts
         }
 
+        _klim_chains() {
+          local -a chains
+          chains=(${(f)"$(klim __complete chains 2>/dev/null)"})
+          _describe 'chain' chains
+        }
+
         _klim_agents() {
           local -a agents
           agents=(${(f)"$(klim __complete agents 2>/dev/null)"})
@@ -187,6 +211,7 @@ module AuditManager
             'history:Inspect run history'
             'reports:Show latest job report'
             'cron:Manage user-level crontab'
+            'schedule:Manage user-level scheduler (alias of cron)'
             'ui:Start optional local Web UI'
             'completion:Print shell completion script'
             'version:Print version'
@@ -228,6 +253,7 @@ module AuditManager
                       '--model[Model identifier]:model:' \
                       '--args[Extra CLI arguments]:args:' \
                       '--source[Execution source]:source:(prompt inline file)' \
+                      '--workspace[Workspace mode]:mode:(read_only worktree_write worktree_autonomous)' \
                       '--script[Script path]:file:_files' \
                       '--inline-file[Inline script file]:file:_files' \
                       '--prompt[Prompt text]:text:' \
@@ -245,18 +271,36 @@ module AuditManager
               fi
               ;;
             chains)
-              if [[ ${COMP_CWORD} -eq 2 ]]; then
-                COMPREPLY=( $(compgen -W "list show create delete enable disable run runs" -- "${cur}") )
-              elif [[ "${subcmd}" == "create" ]]; then
-                COMPREPLY=( $(compgen -W "--id --name --description --steps --cron --handoff --continue-on-error --disabled --json" -- "${cur}") )
-              elif [[ "${subcmd}" == "run" && "${cur}" == -* ]]; then
-                COMPREPLY=( $(compgen -W "--dry-run --json -n -j" -- "${cur}") )
-              elif [[ "${subcmd}" == "runs" && "${cur}" == -* ]]; then
-                COMPREPLY=( $(compgen -W "--limit --json -l -j" -- "${cur}") )
-              elif [[ "${subcmd}" == "list" || "${cur}" == -* ]]; then
-                COMPREPLY=( $(compgen -W "--json -j" -- "${cur}") )
+              if (( CURRENT == 3 )); then
+                local -a subcmds=(list show create delete enable disable run runs)
+                _describe 'chains subcommand' subcmds
               else
-                COMPREPLY=( $(compgen -W "$(klim __complete chains 2>/dev/null)" -- "${cur}") )
+                case "$words[3]" in
+                  create)
+                    _arguments \
+                      '--id[Unique chain ID]:id:' \
+                      '--name[Display name]:name:' \
+                      '--description[Description]:desc:' \
+                      '--steps[Job IDs]:steps:' \
+                      '--cron[Cron expression]:cron:' \
+                      '--handoff[Handoff mode]:mode:(best_effort strict)' \
+                      '--continue-on-error[Continue on step failure]' \
+                      '--disabled[Create disabled]' \
+                      '(-j --json)'{-j,--json}'[Emit JSON output]'
+                    ;;
+                  run)
+                    _arguments '(-n --dry-run)'{-n,--dry-run}'[Dry-run]' '(-j --json)'{-j,--json}'[Emit JSON output]' '1:chain:_klim_chains'
+                    ;;
+                  runs)
+                    _arguments '(-l --limit)'{-l,--limit}'[Max records]:count:' '(-j --json)'{-j,--json}'[Emit JSON output]' '1:chain:_klim_chains'
+                    ;;
+                  show|delete|enable|disable)
+                    _arguments '(-j --json)'{-j,--json}'[Emit JSON output]' '1:chain:_klim_chains'
+                    ;;
+                  list)
+                    _arguments '(-j --json)'{-j,--json}'[Emit JSON output]'
+                    ;;
+                esac
               fi
               ;;
             prompts)
@@ -351,10 +395,35 @@ module AuditManager
         complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from create" -l name -r -d "Display name"
         complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from create" -l repo -r -a "(__fish_complete_directories)" -d "Target repo dir"
         complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from create" -l agent -r -a "(klim __complete agents 2>/dev/null)" -d "Headless agent"
+        complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from create" -l bin -r -d "Agent CLI binary"
+        complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from create" -l model -r -d "Model identifier"
+        complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from create" -l args -r -d "Extra CLI arguments"
         complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from create" -l source -r -a "prompt inline file" -d "Execution source"
+        complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from create" -l workspace -r -a "read_only worktree_write worktree_autonomous" -d "Workspace mode"
+        complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from create" -l script -r -F -d "Script file path"
+        complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from create" -l inline-file -r -F -d "Inline script file"
+        complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from create" -l prompt -r -d "Task prompt text"
         complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from create" -l prompt-id -r -a "(klim __complete prompts 2>/dev/null)" -d "Saved prompt ID"
+        complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from create" -l cron -r -d "Cron expression"
+        complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from create" -l timeout -r -d "Timeout in seconds"
+        complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from create" -l report-dir -r -a "(__fish_complete_directories)" -d "Report output directory"
         complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from create" -l disabled -d "Create disabled"
         complete -c klim -n "__fish_seen_subcommand_from jobs" -s j -l json -d "Emit JSON output"
+
+        # chains
+        complete -c klim -n "__fish_seen_subcommand_from chains; and not __fish_seen_subcommand_from list show create delete enable disable run runs" -a "list show create delete enable disable run runs"
+        complete -c klim -n "__fish_seen_subcommand_from chains; and __fish_seen_subcommand_from show delete enable disable run runs" -a "(klim __complete chains 2>/dev/null)"
+        complete -c klim -n "__fish_seen_subcommand_from chains; and __fish_seen_subcommand_from create" -l id -r -d "Unique chain ID"
+        complete -c klim -n "__fish_seen_subcommand_from chains; and __fish_seen_subcommand_from create" -l name -r -d "Display name"
+        complete -c klim -n "__fish_seen_subcommand_from chains; and __fish_seen_subcommand_from create" -l description -r -d "Description"
+        complete -c klim -n "__fish_seen_subcommand_from chains; and __fish_seen_subcommand_from create" -l steps -r -a "(klim __complete jobs 2>/dev/null)" -d "Job IDs in this chain"
+        complete -c klim -n "__fish_seen_subcommand_from chains; and __fish_seen_subcommand_from create" -l cron -r -d "Cron expression"
+        complete -c klim -n "__fish_seen_subcommand_from chains; and __fish_seen_subcommand_from create" -l handoff -r -a "best_effort strict" -d "Handoff mode"
+        complete -c klim -n "__fish_seen_subcommand_from chains; and __fish_seen_subcommand_from create" -l continue-on-error -d "Continue on step failure"
+        complete -c klim -n "__fish_seen_subcommand_from chains; and __fish_seen_subcommand_from create" -l disabled -d "Create disabled"
+        complete -c klim -n "__fish_seen_subcommand_from chains; and __fish_seen_subcommand_from run" -s n -l dry-run -d "Dry-run without invoking agent"
+        complete -c klim -n "__fish_seen_subcommand_from chains; and __fish_seen_subcommand_from runs" -s l -l limit -r -d "Max records"
+        complete -c klim -n "__fish_seen_subcommand_from chains" -s j -l json -d "Emit JSON output"
 
         # prompts
         complete -c klim -n "__fish_seen_subcommand_from prompts; and not __fish_seen_subcommand_from list show create delete" -a "list show create delete"
