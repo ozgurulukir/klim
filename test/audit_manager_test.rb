@@ -4306,15 +4306,17 @@ class AuditManagerTest < Minitest::Test
 
     env = AuditManager::GitInspector.inert_git_env(chdir: repo)
     refute_nil env
-    assert_equal "4", env["GIT_CONFIG_COUNT"]
-    pairs = (0...4).map { |i| [env["GIT_CONFIG_KEY_#{i}"], env["GIT_CONFIG_VALUE_#{i}"]] }
+    # System/global config may define additional filters (e.g. Git LFS on CI
+    # runners); assert the repo-local drivers are among the overrides.
+    count = env["GIT_CONFIG_COUNT"].to_i
+    pairs = (0...count).map { |i| [env["GIT_CONFIG_KEY_#{i}"], env["GIT_CONFIG_VALUE_#{i}"]] }
     expected = [
       ["filter.a.b.clean", ""],
       ["filter.evil=name.process", ""],
       ["filter.x.smudge", ""],
       ["filter.x.required", "false"]
     ]
-    assert_equal expected.sort, pairs.sort
+    expected.each { |pair| assert_includes pairs, pair }
   end
 
   def test_git_version_at_least_parses_version_output
