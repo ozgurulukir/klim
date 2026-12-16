@@ -5,6 +5,9 @@ set -euo pipefail
 # Environment variables provided by the runner:
 #   AUDIT_JOB_ID, AUDIT_JOB_NAME, AUDIT_REPO_DIR, AUDIT_PROMPT, AUDIT_WORKSPACE_MODE,
 #   AUDIT_AGENT_TYPE, AUDIT_AGENT_BIN, AUDIT_AGENT_MODEL, AUDIT_AGENT_ARGS, AUDIT_AGY_BIN
+#   KLIM_CHAIN_PROMPT_SUFFIX (chain steps only): previous-step context plus the
+#   klim-handoff output contract; appended to the prompt so script jobs get the
+#   same chain context as prompt jobs.
 
 AGENT_TYPE="${AUDIT_AGENT_TYPE:-agy}"
 AGENT_BIN="${AUDIT_AGENT_BIN:-${AUDIT_AGY_BIN:-agy}}"
@@ -62,6 +65,12 @@ ${LARGE_FILES}
 ${TODO_HITS}
 \`\`\`
 EOF
+  if [ -n "${KLIM_CHAIN_ID:-}" ]; then
+    case "${KLIM_CHAIN_STEP_INDEX:-}" in ''|*[!0-9]*) STEP_NUM=0 ;; *) STEP_NUM="$KLIM_CHAIN_STEP_INDEX" ;; esac
+    case "${KLIM_CHAIN_TOTAL_STEPS:-}" in ''|*[!0-9]*) TOTAL_NUM=0 ;; *) TOTAL_NUM="$KLIM_CHAIN_TOTAL_STEPS" ;; esac
+    if [ "$TOTAL_NUM" -gt 0 ] && [ "$STEP_NUM" -ge "$TOTAL_NUM" ]; then CONTINUE="false"; else CONTINUE="true"; fi
+    printf '%s\n' '```json klim-handoff' "{\"continue\": $CONTINUE, \"severity\": \"info\", \"summary\": \"Dry-run completed.\", \"next_focus\": [], \"data\": {\"dry_run\": true}}" '```'
+  fi
   exit 0
 fi
 
@@ -92,9 +101,28 @@ ${TODO_HITS}
 EOF
 )"
 
+if [ -n "${KLIM_CHAIN_PROMPT_SUFFIX:-}" ]; then
+  FULL_PROMPT="${FULL_PROMPT}
+
+${KLIM_CHAIN_PROMPT_SUFFIX}"
+fi
+
 EXTRA_ARGS=()
 if [ -n "$AGENT_ARGS_RAW" ]; then
-  read -r -a EXTRA_ARGS <<< "$AGENT_ARGS_RAW"
+  # Quote-aware split matching AgentRegistry (Shellwords): quoted flags and
+  # paths with spaces must survive as single arguments instead of being
+  # whitespace-split with literal quotes retained.
+  if command -v ruby >/dev/null 2>&1; then
+    if ! ruby -rshellwords -e 'Shellwords.split(ENV.fetch("AUDIT_AGENT_ARGS", ""))' >/dev/null 2>&1; then
+      printf 'Cannot parse AUDIT_AGENT_ARGS: unbalanced quotes\n' >&2
+      exit 2
+    fi
+    while IFS= read -r -d '' arg; do
+      EXTRA_ARGS+=("$arg")
+    done < <(ruby -rshellwords -e 'Shellwords.split(ENV.fetch("AUDIT_AGENT_ARGS", "")).each { |a| print "#{a}\0" }')
+  else
+    read -r -a EXTRA_ARGS <<< "$AGENT_ARGS_RAW"
+  fi
 fi
 
 has_extra_flag() {

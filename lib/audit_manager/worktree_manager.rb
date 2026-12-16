@@ -79,7 +79,9 @@ module AuditManager
         yield({ path: worktree_path, branch: branch, base_commit: base_commit, reused_branch: reused_branch })
         finalize_changes!(worktree_path, base_commit, job_id, timestamp_tag, result)
       ensure
-        cleanup_worktree!(repo_dir, worktree_path, branch, keep_branch: result["kept_branch"])
+        # On finalize failure the worktree is preserved for inspection
+        # instead of being force-removed with the agent's changes in it.
+        cleanup_worktree!(repo_dir, worktree_path, branch, keep_branch: result["kept_branch"]) unless result["preserve_worktree"]
       end
 
       result
@@ -129,10 +131,14 @@ module AuditManager
     def finalize_changes!(worktree_path, base_commit, job_id, timestamp_tag, result)
       return unless Dir.exist?(worktree_path)
 
-      porcelain, _e, st = ProcessRunner.capture("git", "status", "--porcelain", chdir: worktree_path)
-      if st.success? && !porcelain.strip.empty?
-        ProcessRunner.capture("git", "add", "-A", chdir: worktree_path)
-        ProcessRunner.capture(
+      porcelain, status_err, st = ProcessRunner.capture("git", "status", "--porcelain", chdir: worktree_path)
+      preserve_and_raise!(result, worktree_path, branch: result["branch"], action: "git status", detail: status_err) unless st.success?
+
+      if !porcelain.strip.empty?
+        _o, add_err, add_st = ProcessRunner.capture("git", "add", "-A", chdir: worktree_path)
+        preserve_and_raise!(result, worktree_path, branch: result["branch"], action: "git add -A", detail: add_err) unless add_st.success?
+
+        _o, commit_err, commit_st = ProcessRunner.capture(
           "git",
           "-c", "user.name=Klim Bot",
           "-c", "user.email=klim@localhost",
@@ -140,13 +146,16 @@ module AuditManager
           "-m", "klim(#{job_id}): automated changes from run #{timestamp_tag}",
           chdir: worktree_path
         )
+        preserve_and_raise!(result, worktree_path, branch: result["branch"], action: "git commit", detail: commit_err) unless commit_st.success?
       end
 
-      ahead_out, _e2, ahead_st = ProcessRunner.capture("git", "rev-list", "--count", "#{base_commit}..HEAD", chdir: worktree_path)
-      commits_ahead = ahead_st.success? ? ahead_out.strip.to_i : 0
+      ahead_out, ahead_err, ahead_st = ProcessRunner.capture("git", "rev-list", "--count", "#{base_commit}..HEAD", chdir: worktree_path)
+      preserve_and_raise!(result, worktree_path, branch: result["branch"], action: "git rev-list", detail: ahead_err) unless ahead_st.success?
+      commits_ahead = ahead_out.strip.to_i
       return unless commits_ahead > 0
 
-      diff_stat, _e3, _s3 = ProcessRunner.capture("git", "diff", "--stat", "#{base_commit}..HEAD", chdir: worktree_path)
+      diff_stat, diff_err, diff_st = ProcessRunner.capture("git", "diff", "--stat", "#{base_commit}..HEAD", chdir: worktree_path)
+      preserve_and_raise!(result, worktree_path, branch: result["branch"], action: "git diff", detail: diff_err) unless diff_st.success?
       files_out, _e4, _s4 = ProcessRunner.capture("git", "diff", "--name-only", "#{base_commit}..HEAD", chdir: worktree_path)
       head_out, _e5, _s5 = ProcessRunner.capture("git", "rev-parse", "--short", "HEAD", chdir: worktree_path)
 
@@ -156,16 +165,45 @@ module AuditManager
       result["diff_stat"] = diff_stat.to_s.strip
     end
 
+    # Marks the worktree/branch as preserved (cleanup must not delete them)
+    # and raises so the run is recorded as failed with the git stderr.
+    def preserve_and_raise!(result, worktree_path, branch:, action:, detail:)
+      result["kept_branch"] = true
+      result["preserve_worktree"] = true
+      raise ValidationError, "Cannot finalize worktree changes because #{action} failed: #{detail.to_s.strip}. To fix, inspect the preserved worktree at '#{worktree_path}' on branch '#{branch}'."
+    end
+
     def ensure_within_worktrees_dir!(path)
       root = File.realpath(@config.worktrees_dir)
-      expanded = File.expand_path(path)
-      return if expanded.start_with?("#{root}#{File::SEPARATOR}")
+      candidate = canonical_candidate(path)
+      return if candidate.start_with?("#{root}#{File::SEPARATOR}")
 
       raise ValidationError, "Cannot use worktree path outside '#{root}'."
     end
 
+    # Canonicalizes a (possibly not-yet-existing) path by resolving the
+    # parent directory, so symlinked data dirs compare correctly on both
+    # sides instead of realpath-root vs unresolved-candidate mismatches.
+    def canonical_candidate(path)
+      expanded = File.expand_path(path)
+      parent = File.dirname(expanded)
+      real_parent = File.realpath(parent)
+      File.join(real_parent, File.basename(expanded))
+    rescue SystemCallError
+      expanded
+    end
+
     def cleanup_worktree!(repo_dir, worktree_path, branch, keep_branch:)
-      ensure_within_worktrees_dir!(worktree_path)
+      begin
+        ensure_within_worktrees_dir!(worktree_path)
+      rescue ValidationError
+        # Never silently orphan a worktree: if canonical containment fails,
+        # fall back to removing the expanded path when it is textually
+        # under the configured worktrees directory.
+        expanded_root = File.expand_path(@config.worktrees_dir)
+        FileUtils.rm_rf(worktree_path) if File.expand_path(worktree_path).start_with?("#{expanded_root}#{File::SEPARATOR}")
+        return
+      end
       ProcessRunner.capture("git", "worktree", "remove", "--force", worktree_path, chdir: repo_dir)
       FileUtils.rm_rf(worktree_path) if Dir.exist?(worktree_path)
       ProcessRunner.capture("git", "worktree", "prune", chdir: repo_dir)

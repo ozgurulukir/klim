@@ -47,11 +47,25 @@ module AuditManager
       sanitized.merge(env || {})
     end
 
-    def capture(*cmd, chdir:, env: {})
-      Open3.capture3(build_child_env(chdir, env), *cmd, chdir: chdir)
+    # Minimal Process::Status stand-in for capture results.
+    ResultStatus = Struct.new(:exitstatus) do
+      def success?
+        exitstatus == 0
+      end
+    end
+
+    def capture(*cmd, chdir:, env: {}, timeout_sec: 60)
+      res = run(cmd, chdir: chdir, timeout_sec: timeout_sec, env: env)
+      status = ResultStatus.new(res[:timed_out] ? nil : res[:exit_code])
+      [res[:stdout], res[:stderr], status]
     end
 
     def run(cmd, chdir:, timeout_sec:, env: {})
+      timeout = Float(timeout_sec, exception: false)
+      if timeout.nil? || timeout <= 0
+        raise ArgumentError, "timeout_sec must be a positive number of seconds (got #{timeout_sec.inspect})"
+      end
+
       stdout_str = +""
       stderr_str = +""
       timed_out = false
@@ -68,18 +82,25 @@ module AuditManager
       popen_args = [child_env, *cmd]
       Open3.popen3(*popen_args, **spawn_opts) do |stdin, stdout, stderr, wait_thr|
         stdin.close
-        out_reader = Thread.new { stdout.read }
-        err_reader = Thread.new { stderr.read }
+        out_reader = Thread.new { read_quietly(stdout) }
+        err_reader = Thread.new { read_quietly(stderr) }
 
-        if wait_thr.join(timeout_sec).nil?
+        if wait_thr.join(timeout).nil?
           timed_out = true
           terminate_process_group(wait_thr.pid)
-          wait_thr.join(2)
+          unless wait_thr.join(2)
+            terminate_process_group(wait_thr.pid)
+            wait_thr.join(2)
+          end
         end
 
-        stdout_str = out_reader.value.to_s
-        stderr_str = err_reader.value.to_s
-        exit_code = timed_out ? nil : wait_thr.value.exitstatus
+        # A detached descendant (setsid/daemonized agent) can keep the pipe
+        # write ends open after the child exits or is killed; reading the
+        # reader threads unconditionally would block past the timeout while
+        # the caller holds the job lock. Drain with bounded deadlines.
+        stdout_str = drain_reader(out_reader, stdout)
+        stderr_str = drain_reader(err_reader, stderr)
+        exit_code = timed_out ? nil : wait_thr.value&.exitstatus
       end
 
       status =
@@ -98,6 +119,29 @@ module AuditManager
         timed_out: timed_out,
         status: status
       }
+    end
+
+    def read_quietly(io)
+      io.read.to_s
+    rescue StandardError
+      ""
+    end
+
+    def drain_reader(thread, io)
+      return thread.value.to_s if thread.join(2)
+
+      begin
+        io.close
+      rescue StandardError
+        nil
+      end
+      return thread.value.to_s if thread.join(1)
+
+      thread.kill
+      thread.join(1)
+      ""
+    rescue StandardError
+      ""
     end
 
     def terminate_process_group(pid)

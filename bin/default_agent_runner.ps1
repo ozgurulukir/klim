@@ -2,6 +2,7 @@
 # Environment variables provided by the runner:
 #   AUDIT_JOB_ID, AUDIT_JOB_NAME, AUDIT_REPO_DIR, AUDIT_PROMPT, AUDIT_WORKSPACE_MODE,
 #   AUDIT_AGENT_TYPE, AUDIT_AGENT_BIN, AUDIT_AGENT_MODEL, AUDIT_AGENT_ARGS, AUDIT_AGY_BIN
+#   KLIM_CHAIN_PROMPT_SUFFIX (chain steps only): appended to the prompt.
 
 $ErrorActionPreference = "Stop"
 
@@ -36,6 +37,23 @@ if ($LASTEXITCODE -eq 0) {
   $GitLastCommit = if ($commitOut) { $commitOut } else { "(no commits)" }
 }
 
+$LargeFiles = "(none over 1MB)"
+try {
+  $foundLarge = Get-ChildItem -Path . -Recurse -File -ErrorAction SilentlyContinue |
+    Where-Object { $_.FullName -notmatch '[\\/]\.git[\\/]' -and $_.Length -gt 1MB } |
+    Select-Object -First 20
+  if ($foundLarge) { $LargeFiles = ($foundLarge | ForEach-Object { $_.FullName }) -join "`n" }
+} catch { }
+
+$TodoHits = "(none)"
+try {
+  $foundTodo = Get-ChildItem -Path . -Recurse -File -ErrorAction SilentlyContinue |
+    Where-Object { $_.FullName -notmatch '[\\/](\.git|node_modules|vendor|data)[\\/]' } |
+    Select-String -Pattern 'TODO|FIXME|HACK' -ErrorAction SilentlyContinue |
+    Select-Object -First 30
+  if ($foundTodo) { $TodoHits = ($foundTodo | ForEach-Object { "$($_.Path):$($_.LineNumber):$($_.Line.Trim())" }) -join "`n" }
+} catch { }
+
 if ($env:AUDIT_DRY_RUN -eq "1") {
   Write-Output @"
 # $JobName (Dry-Run Report)
@@ -51,7 +69,28 @@ if ($env:AUDIT_DRY_RUN -eq "1") {
 ``````text
 $GitStatus
 ``````
+
+## Files Over 1MB
+``````text
+$LargeFiles
+``````
+
+## TODO / FIXME / HACK (first 30)
+``````text
+$TodoHits
+``````
 "@
+  if ($env:KLIM_CHAIN_ID) {
+    $stepNum = 0; $totalNum = 0
+    [void][int]::TryParse($env:KLIM_CHAIN_STEP_INDEX, [ref]$stepNum)
+    [void][int]::TryParse($env:KLIM_CHAIN_TOTAL_STEPS, [ref]$totalNum)
+    $continueVal = if ($totalNum -gt 0 -and $stepNum -ge $totalNum) { "false" } else { "true" }
+    $handoffJson = '{{"continue": {0}, "severity": "info", "summary": "Dry-run completed.", "next_focus": [], "data": {{"dry_run": true}}}}' -f $continueVal
+    Write-Output ""
+    Write-Output '```json klim-handoff'
+    Write-Output $handoffJson
+    Write-Output '```'
+  }
   exit 0
 }
 
@@ -69,11 +108,69 @@ $PromptBody
 ``````
 $GitStatus
 ``````
+
+#### Files Over 1MB (first 20)
+``````
+$LargeFiles
+``````
+
+#### TODO / FIXME / HACK Matches (first 30)
+``````
+$TodoHits
+``````
 "@
+
+if ($env:KLIM_CHAIN_PROMPT_SUFFIX) {
+  $FullPrompt = "$FullPrompt`n`n$env:KLIM_CHAIN_PROMPT_SUFFIX"
+}
+
+# Quote-aware tokenizer matching AgentRegistry (Shellwords): single/double
+# quotes group one argument; backslash escapes the next character outside
+# single quotes. Whitespace splitting would corrupt quoted paths.
+function ConvertTo-ArgList {
+  param([string]$Raw)
+  $list = @()
+  $current = [System.Text.StringBuilder]::new()
+  $inSingle = $false; $inDouble = $false; $hasToken = $false
+  for ($i = 0; $i -lt $Raw.Length; $i++) {
+    $ch = $Raw[$i]
+    if ($inSingle) {
+      if ($ch -eq "'") { $inSingle = $false } else { [void]$current.Append($ch) }
+      continue
+    }
+    if ($inDouble) {
+      if ($ch -eq '"') { $inDouble = $false }
+      elseif ($ch -eq '\' -and $i + 1 -lt $Raw.Length -and @('"', '\', '$', '`') -contains $Raw[$i + 1]) { $i++; [void]$current.Append($Raw[$i]) }
+      else { [void]$current.Append($ch) }
+      continue
+    }
+    if ($ch -eq "'") { $inSingle = $true; $hasToken = $true }
+    elseif ($ch -eq '"') { $inDouble = $true; $hasToken = $true }
+    elseif ($ch -eq '\' -and $i + 1 -lt $Raw.Length) { $i++; [void]$current.Append($Raw[$i]); $hasToken = $true }
+    elseif ([char]::IsWhiteSpace($ch)) {
+      if ($hasToken -or $current.Length -gt 0) { $list += $current.ToString(); [void]$current.Clear(); $hasToken = $false }
+    }
+    else { [void]$current.Append($ch); $hasToken = $true }
+  }
+  if ($hasToken -or $current.Length -gt 0) { $list += $current.ToString() }
+  if ($inSingle -or $inDouble) {
+    [Console]::Error.WriteLine("Cannot parse AUDIT_AGENT_ARGS: unbalanced quotes")
+    exit 2
+  }
+  # A trailing backslash outside single quotes is an escape with no target;
+  # an even run is an escaped literal, so only an odd count is dangling.
+  $trailing = 0
+  for ($j = $Raw.Length - 1; $j -ge 0 -and $Raw[$j] -eq '\'; $j--) { $trailing++ }
+  if ($trailing % 2 -eq 1) {
+    [Console]::Error.WriteLine("Cannot parse AUDIT_AGENT_ARGS: unbalanced quotes")
+    exit 2
+  }
+  return $list
+}
 
 $ExtraArgs = @()
 if ($AgentArgsRaw.Trim().Length -gt 0) {
-  $ExtraArgs = $AgentArgsRaw.Trim() -split '\s+'
+  $ExtraArgs = ConvertTo-ArgList $AgentArgsRaw
 }
 
 function Test-ExtraFlag {

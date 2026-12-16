@@ -33,7 +33,7 @@ module AuditManager
 
       @config.ensure_directories!
       lock_path = File.join(@config.locks_dir, "#{job["id"]}.lock")
-      lock_file = File.open(lock_path, File::RDWR | File::CREAT, 0o644)
+      lock_file = File.open(lock_path, File::RDWR | File::CREAT, 0o600)
 
       unless lock_file.flock(File::LOCK_EX | File::LOCK_NB)
         lock_file.close
@@ -86,7 +86,7 @@ module AuditManager
         begin
           same_repo = chain_context &&
                       !chain_context[:prev_repo_dir].to_s.strip.empty? &&
-                      File.expand_path(chain_context[:prev_repo_dir]) == File.expand_path(job["repo_dir"])
+                      canonical_path(chain_context[:prev_repo_dir]) == canonical_path(job["repo_dir"])
           prev_branch = same_repo ? chain_context[:prev_worktree_branch].to_s.strip : ""
           continue_branch = WorktreeManager.autonomous_mode?(workspace_mode) && WorktreeManager.klim_branch?(prev_branch) ? prev_branch : nil
           base_ref = !continue_branch && !prev_branch.empty? ? prev_branch : "HEAD"
@@ -99,9 +99,9 @@ module AuditManager
           ) do |wt|
             stdout, stderr, exit_code, status = run_script(job, chain_context: chain_context, worktree: wt)
           end
-        rescue ValidationError => e
+        rescue StandardError => e
           stdout = ""
-          stderr = "#{e.message}\n"
+          stderr = "Runner error: #{e.class}: #{LogSanitizer.sanitize_message(e.message)}\n"
           exit_code = 1
           status = "error"
         end
@@ -111,6 +111,14 @@ module AuditManager
 
       duration_sec = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at).round(2)
 
+      begin
+        persist_run_result(job, timestamp_tag, stdout, stderr, status, exit_code, duration_sec, git_info, chain_context, worktree_result)
+      rescue StandardError => e
+        persist_error_result(job, timestamp_tag, e, duration_sec, git_info, chain_context)
+      end
+    end
+
+    def persist_run_result(job, timestamp_tag, stdout, stderr, status, exit_code, duration_sec, git_info, chain_context, worktree_result)
       report_body = format_report_body(job, stdout, stderr, status, exit_code, duration_sec, git_info, worktree_result: worktree_result)
       written = @report_store.write_report(
         job: job,
@@ -118,25 +126,67 @@ module AuditManager
         report_body: report_body,
         stderr: stderr
       )
-      report_path = written[:report_path]
-
       record = build_history_record(
         job: job,
         duration_sec: duration_sec,
         exit_code: exit_code,
         status: status,
         git_info: git_info,
-        report_file: report_path,
+        report_file: written[:report_path],
         chain_context: chain_context,
         worktree_result: worktree_result
       )
       @history_store.append(record)
+      record
+    end
+
+    # Last-resort persistence for failures during report/history writes:
+    # emits a sanitized error report + history record so the run is never
+    # lost silently. Re-raises the original error if even this fails.
+    def persist_error_result(job, timestamp_tag, error, duration_sec, git_info, chain_context)
+      stderr = "Runner error: #{error.class}: #{LogSanitizer.sanitize_message(error.message)}\n"
+      report_body = format_report_body(job, "", stderr, "error", 1, duration_sec, git_info)
+      written = @report_store.write_report(
+        job: job,
+        timestamp_tag: timestamp_tag,
+        report_body: report_body,
+        stderr: stderr
+      )
+      record = build_history_record(
+        job: job,
+        duration_sec: duration_sec,
+        exit_code: 1,
+        status: "error",
+        git_info: git_info,
+        report_file: written[:report_path],
+        chain_context: chain_context
+      )
+      @history_store.append(record)
+      record
+    rescue StandardError
+      raise error
+    end
+
+    def canonical_path(path)
+      File.realpath(path)
+    rescue SystemCallError
+      File.expand_path(path)
+    end
+
+    # Hand-edited jobs.json can carry 0/-5/"abc" timeouts that bypass
+    # JobStore validation; fall back to the default instead of an
+    # immediate Thread#join(0) timeout.
+    def sanitize_timeout_sec(raw)
+      parsed = Float(raw.to_s.strip, exception: false)
+      return parsed if parsed && parsed.finite? && parsed.positive? && parsed <= 86_400
+
+      Config::DEFAULT_TIMEOUT_SEC
     end
 
     def run_script(job, chain_context: nil, worktree: nil)
       repo_dir = worktree ? worktree[:path] : job["repo_dir"]
       workspace_mode = job["workspace_mode"].to_s.empty? ? "read_only" : job["workspace_mode"].to_s
-      timeout_sec = (job["timeout_sec"] || Config::DEFAULT_TIMEOUT_SEC).to_i
+      timeout_sec = sanitize_timeout_sec(job["timeout_sec"])
 
       unless Dir.exist?(repo_dir)
         return ["", "Cannot run audit because repo_dir does not exist: #{repo_dir}\n", 127, "error"]
@@ -180,6 +230,9 @@ module AuditManager
           "KLIM_PREV_HANDOFF_FILE" => chain_context[:prev_handoff_file].to_s,
           "KLIM_PREV_WORKTREE_BRANCH" => chain_context[:prev_worktree_branch].to_s
         )
+        unless chain_context[:prompt_suffix].to_s.strip.empty?
+          env["KLIM_CHAIN_PROMPT_SUFFIX"] = chain_context[:prompt_suffix].to_s
+        end
       end
 
       if job["source_type"] == "prompt" || job["script_path"].to_s.strip.empty?
