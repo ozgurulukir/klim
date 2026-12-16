@@ -3476,6 +3476,72 @@ class AuditManagerTest < Minitest::Test
     assert_equal 5, history.count
   end
 
+  def test_deleting_file_job_preserves_library_script_at_legacy_path
+    jobs = AuditManager::JobStore.new(@config)
+    legacy = jobs.legacy_script_path_for("file-lib")
+    File.write(legacy, "#!/usr/bin/env bash\necho library\n")
+
+    jobs.save({ "id" => "file-lib", "name" => "File Lib", "repo_dir" => @repo_dir,
+                "source_type" => "file", "script_path" => legacy, "timeout_sec" => 30 }, creating: true)
+    assert File.exist?(legacy)
+    assert jobs.delete("file-lib")
+    assert File.exist?(legacy), "deleting a file job must not remove its library script"
+  end
+
+  def test_deleting_inline_job_removes_legacy_script
+    jobs = AuditManager::JobStore.new(@config)
+    legacy = jobs.legacy_script_path_for("inline-legacy")
+    File.write(legacy, "#!/usr/bin/env bash\necho inline\n")
+    record = { "id" => "inline-legacy", "source_type" => "inline", "script_path" => legacy }
+
+    jobs.stub(:all, [record]) do
+      assert jobs.delete("inline-legacy")
+    end
+    refute File.exist?(legacy), "deleting an inline job must remove its legacy script"
+  end
+
+  def test_history_all_with_non_positive_limit_returns_empty
+    history = AuditManager::HistoryStore.new(@config)
+    history.append({ "job_id" => "a", "status" => "ok" })
+
+    assert_empty history.all(limit: 0)
+    assert_empty history.all(limit: -5)
+  end
+
+  def test_history_trim_keeps_only_newest_records_after_append
+    history = AuditManager::HistoryStore.new(@config)
+    padding = "x" * 1024
+    total = AuditManager::HistoryStore::KEEP_RECORDS + 1_000
+
+    File.open(@config.history_file, "w") do |f|
+      total.times do |i|
+        f.puts(JSON.generate({ "job_id" => "job-#{i}", "status" => "ok", "pad" => padding }))
+      end
+    end
+    assert File.size(@config.history_file) > AuditManager::HistoryStore::MAX_BYTES
+
+    history.append({ "job_id" => "newest", "status" => "ok", "pad" => padding })
+
+    records = history.all
+    assert_equal AuditManager::HistoryStore::KEEP_RECORDS, records.size
+    assert_equal "newest", records.first["job_id"]
+  end
+
+  def test_failed_job_write_rolls_back_inline_script
+    jobs = AuditManager::JobStore.new(@config)
+    inline_path = jobs.script_path_for("rollback-job")
+
+    AuditManager::AtomicFile.stub(:write_json, ->(*_args) { raise "disk full" }) do
+      err = assert_raises(RuntimeError) do
+        jobs.save({ "id" => "rollback-job", "name" => "Rollback", "repo_dir" => @repo_dir,
+                    "source_type" => "inline", "timeout_sec" => 30 },
+                  inline_script: "#!/usr/bin/env bash\necho rollback\n", creating: true)
+      end
+      assert_equal "disk full", err.message
+    end
+    refute File.exist?(inline_path), "inline script must be rolled back when the job write fails"
+  end
+
   def test_report_latest_copy_fallback_resolves_to_newest_report
     job = { "id" => "copy-job", "report_dir" => @config.reports_dir }
     store = AuditManager::ReportStore.new(@config)
