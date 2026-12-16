@@ -175,6 +175,8 @@ ui:
     section_prompt: "Görev Talimatı (Prompt)"
     lead_prompt: "Agent'a bu depoda ne yapacağını söyleyin. Betiklere $AUDIT_PROMPT olarak aktarılır."
     field_prompt: "Prompt Metni"
+    field_context_report: "Satır İçi Rapor Yolu (isteğe bağlı)"
+    hint_context_report: "Çalışma anında prompt'a eklenen kayıtlı bir .md raporu. Agent rapor dosyalarını kendisi okuyabiliyorsa boş bırakın."
     edit_selected_prompt: "Seçili Promptu Düzenle"
     hint_prompt: "Prompt Kütüphanesi'nden bir şablon seçebilir veya bu işe özel talimat yazabilirsiniz."
     section_mode: "Çalıştırma Modu"

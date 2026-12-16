@@ -3933,6 +3933,62 @@ class AuditManagerTest < Minitest::Test
     assert_includes fish, "__fish_seen_subcommand_from chains"
   end
 
+  def test_opt_in_context_report_is_inlined_into_prompt_with_truncation
+    dump = File.join(@tmp_dir, "prompt-dump.txt")
+    fake = File.join(@tmp_dir, "capture-agent")
+    File.write(fake, "#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > '#{dump}'\n")
+    File.chmod(0o755, fake)
+
+    report_store = AuditManager::ReportStore.new(@config)
+    written = report_store.write_report(job: { "id" => "ctx-source", "report_dir" => @config.reports_dir },
+                                        timestamp_tag: "20260101-000000", report_body: "# Prior Findings\nSECRET_CONTEXT_MARKER\n")
+    report_path = written[:report_path]
+
+    store = AuditManager::JobStore.new(@config)
+    attrs = { "id" => "ctx-job", "name" => "Context Job", "enabled" => true,
+              "repo_dir" => @repo_dir, "agent_type" => "custom", "agent_bin" => fake,
+              "source_type" => "prompt", "audit_prompt" => "BASE_PROMPT", "timeout_sec" => 60,
+              "context_report_path" => report_path }
+    store.save(attrs, creating: true)
+
+    rec = AuditManager::Runner.new(config: @config).run_job("ctx-job")
+    assert_equal "ok", rec["status"], rec.inspect
+    prompt = File.read(dump)
+    assert_includes prompt, "BASE_PROMPT"
+    assert_includes prompt, "SECRET_CONTEXT_MARKER"
+    assert_includes prompt, "Referenced Report Context"
+
+    ENV["KLIM_INLINE_REPORT_MAX_BYTES"] = "20"
+    begin
+      AuditManager::Runner.new(config: @config).run_job("ctx-job")
+      prompt = File.read(dump)
+      assert_includes prompt, "truncated at 20 bytes"
+      refute_includes prompt, "SECRET_CONTEXT_MARKER"
+    ensure
+      ENV.delete("KLIM_INLINE_REPORT_MAX_BYTES")
+    end
+  end
+
+  def test_context_report_path_rejects_non_markdown_and_escaping_symlinks
+    store = AuditManager::JobStore.new(@config)
+    base = { "id" => "ctx-invalid", "name" => "Invalid Context", "repo_dir" => @repo_dir,
+             "source_type" => "prompt", "audit_prompt" => "x", "timeout_sec" => 60 }
+
+    err = assert_raises(AuditManager::ValidationError) do
+      store.save(base.merge("context_report_path" => "notes.txt"), creating: true)
+    end
+    assert_includes err.message, ".md"
+
+    outside = File.join(@tmp_dir, "outside.md")
+    File.write(outside, "secret\n")
+    link = File.join(@config.reports_dir, "escape.md")
+    File.symlink(outside, link)
+    store.save(base.merge("context_report_path" => link), creating: true)
+    rec = AuditManager::Runner.new(config: @config).run_job("ctx-invalid")
+    assert_equal "error", rec["status"]
+    assert_includes File.read(rec["report_file"]), "not an allowed Markdown report"
+  end
+
   private
 
   def create_sample_job(id = "sample-local-audit")

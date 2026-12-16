@@ -175,6 +175,8 @@ ui:
     section_prompt: "Task Instructions (Prompt)"
     lead_prompt: "Tell the agent what to do in this repository. Passed as $AUDIT_PROMPT to scripts."
     field_prompt: "Prompt Text"
+    field_context_report: "Inline Report Path (optional)"
+    hint_context_report: "A saved .md report whose contents are appended to the prompt at run time. Leave empty unless the agent cannot read report files itself."
     edit_selected_prompt: "Edit Selected Prompt"
     hint_prompt: "Pick a template from the Prompt Library or write custom instructions for this job."
     section_mode: "Execution Mode"
