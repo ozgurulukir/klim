@@ -6,17 +6,19 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
   release:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1
         with:
           ruby-version: "3.3"
           bundler-cache: true
@@ -25,7 +27,7 @@ jobs:
         run: bundle exec ruby test/audit_manager_test.rb
 
       - name: Configure RubyGems credentials
-        uses: rubygems/configure-rubygems-credentials@v2.2.0
+        uses: rubygems/configure-rubygems-credentials@c6ca7f4bac0e29c9bde8eeae0a0a986b27efa05f # v2.2.0
         with:
           owner: "253644"
 

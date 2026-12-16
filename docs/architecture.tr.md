@@ -14,7 +14,7 @@ Klim, headless bir çekirdek (`lib/audit_manager/`) ve isteğe bağlı Sinatra +
 - **`Runner` (`lib/audit_manager/runner.rb`):** `prompt` işlerini doğrudan Ruby içinde (çapraz platform, Bash gerektirmeden), `inline`/`file` betiklerini ise argüman dizisiyle (`Open3.popen3`) çalıştırır; iş bazlı non-blocking `flock` ve süreç grubu zaman aşımı uygular.
 - **`Scheduler` (`lib/audit_manager/scheduler.rb`):** Linux'ta `crontab`, macOS'ta `~/Library/LaunchAgents` `launchd` plist'leri ve Windows'ta `schtasks.exe` hedefleyen kullanıcı seviyesi zamanlayıcı soyutlaması.
 - **`CLI` ve `Completions` (`lib/audit_manager/cli.rb`, `cli_commands.rb`, `completions.rb`):** `--json` çıktılı headless komut yönlendiricisi ve dinamik kabuk tamamlamaları (`bash`, `zsh`, `fish`, `pwsh`).
-- **`DashboardApp` (`bin/ui.rb`):** `MarkdownRenderer` HTML/URL temizliği ve `File.realpath` rapor yolu korumaları içeren, yalnızca loopback (`127.0.0.1:4567`) üzerinde dinleyen isteğe bağlı web paneli.
+- **`DashboardApp` (`lib/audit_manager/web/dashboard_app.rb`, `bin/ui.rb` tarafından başlatılır):** `MarkdownRenderer` HTML/URL temizliği ve `File.realpath` rapor yolu korumaları içeren, yalnızca loopback (`127.0.0.1:4567`) üzerinde dinleyen isteğe bağlı web paneli.
 
 ## Çalıştırma Modları (`source_type`): Ne Zaman Betik Gerekir?
 
@@ -23,7 +23,7 @@ Klim, headless bir çekirdek (`lib/audit_manager/`) ve isteğe bağlı Sinatra +
 | Mod (`source_type`) | Saklanan betik | Ne zaman kullanılır? | Çapraz platform |
 |---|---|---|---|
 | `prompt` *(varsayılan, önerilen)* | Yok (`script_path: null`) | Standart agent görevleri. Klim Git bağlamını toplar ve seçili agent'ı doğrudan Ruby ile çağırır. | Linux, macOS, Windows (Bash gerekmez) |
-| `inline` | `<data_dir>/scripts/<job_id>.sh` | Yalnızca tek bir işe özgü ön/son işlem, koşullu kontrol veya özel sarmalayıcı akış gerektiğinde. | POSIX doğrudan; Windows'ta `PATH` içindeki `bash` ile |
+| `inline` | `<data_dir>/scripts/<job_id>.sh` (POSIX) / `.ps1` (Windows) | Yalnızca tek bir işe özgü ön/son işlem, koşullu kontrol veya özel sarmalayıcı akış gerektiğinde. | `Config.default_script_ext` uzantısı: POSIX'te `.sh`, Windows'ta `.ps1` |
 | `file` | Mevcut herhangi bir betik yolu | Birden fazla işte paylaşılan veya bir repoda/kütüphanede tutulan betikler (`.sh`, `.ps1`, `.bat`, `.cmd`). | Linux/macOS (`.sh`), Windows (`.ps1` için `pwsh`, `.bat`/`.cmd` için `cmd.exe`, `.sh` için `bash`) |
 
 **Betik kontratı (`inline` ve `file`):**

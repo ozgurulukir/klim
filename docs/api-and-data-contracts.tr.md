@@ -13,8 +13,9 @@ Global seçenek: `--lang <en|tr>` (veya `KLIM_LANG=en|tr`). Varsayılan dil kano
 | `klim run [JOB_ID]` | Tek bir işi veya tüm aktif işleri çalıştır | `--all`, `--dry-run`, `--json` |
 | `klim status` | Özet metrikleri ve aktif veri dizinini göster | `--json` |
 | `klim doctor` | OS, Ruby, veri dizini, Git, zamanlayıcı ve agent durumunu kontrol et | `--json` |
-| `klim jobs <action>` | İş yönetimi (`list`, `show`, `create`, `delete`, `enable`, `disable`) | `--id`, `--name`, `--repo`, `--agent`, `--prompt-id`, `--source`, `--json` |
-| `klim prompts <action>` | Yeniden kullanılabilir prompt yönetimi (`list`, `show`, `create`, `delete`) | `--id`, `--title`, `--content`, `--file`, `--json` |
+| `klim jobs <action>` | İş yönetimi (`list`, `show`, `create`, `delete`, `enable`, `disable`) | `--id`, `--name`, `--repo`, `--agent`, `--prompt-id`, `--source`, `--json` (yalnızca `list`/`show`/`create`) |
+| `klim chains <action>` | Lineer iş zincirlerini yönetme ve çalıştırma (`list`, `show`, `create`, `delete`, `enable`, `disable`, `run`, `runs`) | `--id`, `--name`, `--steps`, `--cron`, `--handoff`, `--continue-on-error`, `--dry-run`, `--json` (yalnızca `list`/`show`/`create`/`run`/`runs`) |
+| `klim prompts <action>` | Yeniden kullanılabilir prompt yönetimi (`list`, `show`, `create`, `delete`) | `--id`, `--title`, `--content`, `--file`, `--json` (yalnızca `list`/`show`/`create`) |
 | `klim agents` | Desteklenen headless agent'ları ve yerel kurulum durumlarını listele | `--json` |
 | `klim history` | Koşum geçmişini incele | `--job`, `--status`, `--limit`, `--json` |
 | `klim reports [JOB_ID]` | Son rapor içeriğini yazdır veya rapor yollarını listele | `--path` |
@@ -40,13 +41,25 @@ Global seçenek: `--lang <en|tr>` (veya `KLIM_LANG=en|tr`). Varsayılan dil kano
 | GET | `/api/agents` | Desteklenen headless agent profilleri ve yerel erişilebilirlik |
 | GET | `/api/prompts` | Kayıtlı promptlar JSON dizisi |
 | GET | `/api/repo-inspect?path=...` | Yerel dizinin Git durumunu, branch ve commit bilgisini incele |
-| POST | `/api/script-check` | Bash sözdizimini doğrula (`bash -n`) |
-| GET/POST | `/jobs`, `/jobs/new`, `/jobs/:id`, `/jobs/:id/toggle`, `/jobs/:id/delete`, `/jobs/:id/run`, `/jobs/run-all` | İş CRUD ve arka plan çalıştırma |
-| GET/POST | `/prompts`, `/prompts/new`, `/prompts/:id`, `/prompts/:id/delete` | Prompt Kütüphanesi CRUD |
-| GET/POST | `/scripts`, `/scripts/new`, `/scripts/:name`, `/scripts/:name/delete` | Betik Kütüphanesi CRUD |
-| GET | `/reports?file=...&view=raw` | Temizlenmiş HTML veya ham Markdown / `.err.log` görüntüleyici |
-| GET/POST | `/cron`, `/cron/install`, `/cron/remove` | Kullanıcı seviyesi zamanlayıcı yönetimi |
-| GET/POST | `/logs`, `/logs/:key/clear` | `ui-spawn` / `cron` loglarını görüntüle ve temizle |
+| POST | `/api/script-check` | Betik sözdizimini doğrula (`.sh` için `bash -n`, `.ps1` için PowerShell ayrıştırıcısı) |
+| POST | `/api/jobs` | JSON'dan bir veya daha fazla iş sağla (insan onaylı toplu oluşturma) |
+| POST | `/api/jobs/draft`, `/api/chains/draft`, `/api/prompts/draft`, `/api/scripts/draft` | `AgentDrafter` ile salt-okunur yerel agent form otomatik doldurma taslakları |
+| GET | `/jobs/new`, `/jobs/:id/edit` | İş oluşturma ve düzenleme formları |
+| POST | `/jobs`, `/jobs/:id` | İş oluşturma veya güncelleme |
+| POST | `/jobs/:id/toggle`, `/jobs/:id/delete`, `/jobs/:id/run`, `/jobs/run-all` | Etkinleştirme/duraklatma, silme, arka planda çalıştırma veya tüm aktif işleri çalıştırma |
+| GET | `/chains`, `/chains/new`, `/chains/:id/edit`, `/chains/:id/runs` | Zincir listesi, oluşturma/düzenleme formları ve koşum/handoff inceleme |
+| POST | `/chains`, `/chains/:id`, `/chains/:id/toggle`, `/chains/:id/delete`, `/chains/:id/run` | Zincir oluşturma/güncelleme, etkinleştirme/duraklatma, silme ve arka planda çalıştırma |
+| GET | `/prompts`, `/prompts/new`, `/prompts/:id/edit` | Prompt Kütüphanesi listesi ve oluşturma/düzenleme formları |
+| POST | `/prompts`, `/prompts/:id`, `/prompts/:id/delete` | Prompt oluşturma, güncelleme ve silme |
+| GET | `/scripts`, `/scripts/new`, `/scripts/:name/edit` | Betik Kütüphanesi listesi ve oluşturma/düzenleme formları |
+| POST | `/scripts`, `/scripts/:name`, `/scripts/:name/delete` | Betik oluşturma, güncelleme ve silme |
+| GET | `/reports`, `/reports?file=...&view=raw&download=1` | Rapor Arşivi ve temizlenmiş HTML/ham indirme görüntüleyici |
+| POST | `/reports/delete` | Güvenli rapor silme |
+| GET | `/system` | Ortam tanılaması (`klim doctor`) ve headless agent erişilebilirliği |
+| GET | `/cron` | Kullanıcı seviyesi zamanlayıcı önizleme ve durumu |
+| POST | `/cron/install`, `/cron/remove` | Kullanıcı seviyesi zamanlayıcı kayıtlarını ekleme veya kaldırma |
+| GET | `/logs` | `ui-spawn` / `cron` loglarını görüntüle |
+| POST | `/logs/:key/clear` | Bir çalışma zamanı logunu temizle |
 
 ## Veri Şemaları
 
@@ -56,10 +69,12 @@ Global seçenek: `--lang <en|tr>` (veya `KLIM_LANG=en|tr`). Varsayılan dil kano
 - `name` (string, zorunlu): Görünen ad
 - `enabled` (boolean, varsayılan `false`): `klim run --all` ve zamanlayıcıya dahil olma durumu
 - `repo_dir` (string, zorunlu): Hedef yerel depo yolu
+- `workspace_mode` (string, varsayılan `read_only`): `read_only`, `worktree_write` (izole `klim/<job_id>/<ts>` Git worktree dalında çalışır, değişiklikleri yerelde commit eder, asla push yapmaz ve worktree klasörünü temizler) veya `worktree_autonomous` (prompt'u agent'a izole `klim/...` dalını push etmesini ve `gh`/`glab` ile PR açma/güncelleme/birleştirme yapmasını söyler, ancak force-push yapmaması ve doğrudan `main`/`master`'a push etmemesi talimatını verir; bunlar Git düzeyinde zorunlu kılınan kurallar değil, prompt talimatlarıdır; aynı depodaki ardışık `worktree_autonomous` adımları mevcut `klim/...` dalını yeniden kullanır)
 - `agent_type` (string, varsayılan `agy`): `agy`, `claude`, `codex`, `opencode`, `gemini`, `custom`
 - `agent_bin`, `agent_model`, `agent_args` (string, opsiyonel)
 - `source_type` (string, varsayılan `prompt`): `prompt`, `inline` veya `file`
 - `script_path` (string, opsiyonel): `file` için zorunlu, `inline` için otomatik yönetilir, `prompt` için `null`
+- `context_report_path` (opsiyonel): Çalışma anında prompt'a eklenen kayıtlı `.md` raporu (rapor yolu korumasıyla çözümlenir; `KLIM_INLINE_REPORT_MAX_BYTES` ile sınırlanır)
 - `audit_prompt` (string): Agent'a gönderilen prompt metni
 - `timeout_sec` (integer, varsayılan `300`, aralık `1..86400`)
 - `report_dir` (string, varsayılan `<data_dir>/reports`)
@@ -67,4 +82,31 @@ Global seçenek: `--lang <en|tr>` (veya `KLIM_LANG=en|tr`). Varsayılan dil kano
 
 ### HistoryRecord (`<data_dir>/history.jsonl`)
 
-Satır başına tek JSON nesnesi: `run_id`, `timestamp`, `job_id`, `job_name`, `repo_dir`, `agent_type`, `source_type`, `duration_sec`, `exit_code`, `status` (`ok`, `error`, `timeout`, `skipped_locked`), `dirty_tree`, `commit` (`hash`, `message`), `report_file`.
+Satır başına tek JSON nesnesi: `run_id`, `timestamp`, `job_id`, `job_name`, `repo_dir`, `workspace_mode` (her zaman yazılır, varsayılan `read_only`), `agent_type`, `source_type`, `duration_sec`, `exit_code`, `status` (`ok`, `error`, `timeout`, `skipped_locked`), `dirty_tree`, `commit` (`hash`, `message`), `report_file`; worktree dalı korunduğunda `worktree_branch` ve `changed_files_count`; zincir içinde çalıştırıldığında `chain_id`, `chain_run_id`, `step_index`.
+
+### Chain (`<data_dir>/chains.json`)
+
+- `id` (string, zorunlu): `\A[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\z`
+- `name` (string, zorunlu): Görünen ad
+- `description` (string, opsiyonel)
+- `enabled` (boolean, varsayılan `true`): `cron_expr` boş olmadığında OS zamanlayıcısına dahil olma durumu
+- `steps` (string dizisi, zorunlu): Mevcut `job_id`'lerin sıralı listesi
+- `cron_expr` (string, opsiyonel): Zincirin zamanlanmış çalıştırılması için 5 alanlı cron ifadesi
+- `stop_on_error` (boolean, varsayılan `true`): `error`/`timeout`/`skipped_locked` durumunda kalan adımları durdur
+- `handoff_mode` (string, varsayılan `best_effort`): `best_effort` (rapor alıntısına geri dönüş) veya `strict` (geçerli `klim-handoff` JSON'u yoksa adımı `invalid_output` ile başarısız sayma)
+
+### Yapılandırılmış handoff zarfı (`klim-handoff`)
+
+Bir zincir içinde çalışan agent'lar, Markdown raporlarının sonuna çevreli (fenced) bir JSON bloğu ekler:
+
+```json
+{
+  "continue": true,
+  "severity": "info|low|medium|high|critical",
+  "summary": "Sonraki adım için özlü özet",
+  "next_focus": ["Doğrulanacak belirli dosya veya bulgu"],
+  "data": {}
+}
+```
+
+`"continue": false` ayarı sonraki adımları temiz bir şekilde durdurur (`stop_reason: "stopped_by_handoff"`, kalan adımlar `skipped_by_handoff` olarak işaretlenir). Klim, adım başına yapıları `<data_dir>/chains/<chain_id>/runs/<chain_run_id>/step-NN-<job_id>/{input.json, handoff.json}` altında, koşum özetini ise `manifest.json` + `<data_dir>/chains/<chain_id>/latest.json` içinde saklar.

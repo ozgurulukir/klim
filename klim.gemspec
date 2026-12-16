@@ -12,7 +12,7 @@ Gem::Specification.new do |spec|
                      "across local Git repositories with OS-native scheduling (cron, launchd, Task Scheduler)."
   spec.homepage = "https://github.com/ozgurulukir/klim"
   spec.license = "MIT"
-  spec.required_ruby_version = ">= 3.1.0"
+  spec.required_ruby_version = ">= 3.2.0"
 
   spec.metadata["source_code_uri"] = spec.homepage
   spec.metadata["changelog_uri"] = "#{spec.homepage}/blob/master/CHANGELOG.md"
@@ -33,6 +33,7 @@ Gem::Specification.new do |spec|
     "public/**/*",
     "examples/**/*",
     "docs/**/*.md",
+    "docs/screenshots/*.png",
     "skills/**/*",
     "README.md",
     "README.tr.md",

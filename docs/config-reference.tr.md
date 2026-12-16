@@ -41,7 +41,12 @@ $env:KLIM_DATA_DIR = "$env:LOCALAPPDATA\klim"
 | `AUDIT_REPO_DIR` | `job["repo_dir"]` | Hedef yerel depo dizininin mutlak yolu. |
 | `AUDIT_AGENT_TYPE` | `job["agent_type"]` | Kullanılacak headless agent sağlayıcısı. |
 | `AUDIT_AGENT_BIN` | `job["agent_bin"]` veya sağlayıcı varsayılanı | Kullanılacak headless agent CLI yolu veya adı. |
+| `AUDIT_AGENT_MODEL` | `job["agent_model"]` | Opsiyonel model tanımlayıcısı. |
+| `AUDIT_AGENT_ARGS` | `job["agent_args"]` | Opsiyonel ek CLI bayrakları. |
 | `AUDIT_PROMPT` | `job["audit_prompt"]` | İş için tanımlı denetim prompt metni. |
+| `KLIM_CHAIN_ID`, `KLIM_CHAIN_RUN_ID`, `KLIM_CHAIN_STEP_INDEX`, `KLIM_CHAIN_TOTAL_STEPS` | `ChainRunner` | Yalnızca iş bir zincirin parçası olarak çalıştığında ayarlanır. |
+| `KLIM_CHAIN_INPUT_FILE`, `KLIM_PREV_JOB_ID`, `KLIM_PREV_STATUS`, `KLIM_PREV_REPORT_FILE`, `KLIM_PREV_HANDOFF_FILE`, `KLIM_PREV_WORKTREE_BRANCH` | `ChainRunner` | Önceki zincir adımının girdi/çıktı yapılarının yolları ve meta verileri (`worktree_write` modunda önceki adım değişiklikleri commit ettiğinde `prev_worktree_branch` dahil). |
+| `AUDIT_WORKSPACE_MODE`, `AUDIT_WORKTREE_DIR`, `AUDIT_WORKTREE_BRANCH`, `AUDIT_SOURCE_REPO_DIR` | `Runner` | Çalıştırma sırasında ayarlanır; worktree değişkenleri hem `worktree_write` hem de `worktree_autonomous` modunda doldurulur. |
 
 ## Sabit varsayılanlar
 
@@ -58,9 +63,14 @@ Tüm dosya yolları `AuditManager::Platform.default_data_dir` ve `AuditManager::
 
 | Yol | Tür | İçerik |
 |---|---|---|
-| `<data_dir>/jobs.json` | JSON dizisi | Kayıtlı tüm işler ([Job şeması](api-and-data-contracts.tr.md#job)). |
+| `<data_dir>/jobs.json` | JSON dizisi | Kayıtlı tüm işler ([Job şeması](api-and-data-contracts.tr.md#job-data_dirjobsjson)). |
 | `<data_dir>/prompts.json` | JSON dizisi | Yeniden kullanılabilir prompt kütüphanesi. |
-| `<data_dir>/scripts/<job_id>.sh` | Çalıştırılabilir Bash (`0755`) | `source_type: "inline"` işlerin saklanan betikleri. |
+| `<data_dir>/chains.json` | JSON dizisi | Lineer iş zinciri tanımları ([Chain şeması](api-and-data-contracts.tr.md#chain-data_dirchainsjson)). |
+| `<data_dir>/chains/<id>/latest.json` | JSON | Son `chain_run_id` göstergesi (symlink gerektirmez). |
+| `<data_dir>/chains/<id>/runs/<run_id>/manifest.json` | JSON | Zincir koşum özeti ve adım durumları. |
+| `<data_dir>/chains/<id>/runs/<run_id>/step-NN-<job_id>/{input.json,handoff.json}` | JSON | Adım başına girdi bağlamı ve ayrıştırılmış `klim-handoff` JSON'u. |
+| `<data_dir>/worktrees/` | Geçici Git worktree'leri | `worktree_write` / `worktree_autonomous` işleri için izole çalışma alanları (her koşumdan sonra otomatik temizlenir). |
+| `<data_dir>/scripts/<job_id>.sh` (POSIX) / `.ps1` (Windows) | Çalıştırılabilir betik (`0755`) | `source_type: "inline"` işlerin saklanan betikleri (uzantı `Config.default_script_ext`'ten gelir). |
 | `<data_dir>/reports/audit-<job_id>-YYYYMMDD-HHMMSS.md` | Markdown | Tarihli rapor çıktısı. |
 | `<data_dir>/reports/audit-<job_id>-YYYYMMDD-HHMMSS.err.log` | Düz metin | `stderr` çıktısı (yalnızca boş değilse oluşturulur). |
 | `<data_dir>/reports/latest-<job_id>.md` | Symlink (Windows'ta kopya) | İlgili işin en son üretilen `.md` raporuna işaret eder. |
@@ -68,4 +78,4 @@ Tüm dosya yolları `AuditManager::Platform.default_data_dir` ve `AuditManager::
 | `<data_dir>/locks/_jobs_store.lock` | Lock dosyası | `jobs.json` yazımlarını seri hale getiren kilit. |
 | `<data_dir>/logs/ui-spawn.log` | Log dosyası | UI üzerinden `Process.spawn` ile tetiklenen koşumların stdout/stderr kaydı. |
 | `<data_dir>/logs/cron.log` | Log dosyası | Zamanlanmış görevlerin çıktı kaydı. |
-| `<data_dir>/history.jsonl` | JSON Lines | Her koşum için tek satır [HistoryRecord](api-and-data-contracts.tr.md#historyrecord). |
+| `<data_dir>/history.jsonl` | JSON Lines | Her koşum için tek satır [HistoryRecord](api-and-data-contracts.tr.md#historyrecord-data_dirhistoryjsonl). |

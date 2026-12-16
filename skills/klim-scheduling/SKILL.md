@@ -5,7 +5,7 @@ license: MIT
 compatibility: Requires the `klim` gem (`gem install klim`) and an OS user scheduler (`crontab`, `launchctl`, or `schtasks.exe`).
 metadata:
   author: ozgurulukir
-  version: "0.3.0"
+  version: "0.6.0"
   homepage: https://github.com/ozgurulukir/klim
 ---
 
@@ -52,6 +52,6 @@ klim schedule remove
 ## 3. Troubleshooting scheduled runs
 
 - **Missed run or `skipped_locked`:** Klim enforces per-job non-blocking `flock` in `<data_dir>/locks/<job_id>.lock`. Check `klim history --status skipped_locked --json`.
-- **Timeout (`timeout`):** Increase `--timeout` on the job (default `300` seconds) or narrow the prompt.
+- **Timeout (`timeout`):** Raise the job's `timeout_sec` (default `300` seconds) by editing `<data_dir>/jobs.json` or the job's edit form in `klim ui`, or narrow the prompt.
 - **Agent binary not found in cron/launchd (`exit_code: 127`):** Scheduled environments have a minimal `PATH`. Run `klim agents --json` to get `resolved_path` and configure `--bin <resolved_path>` on the job.
-- **Inspect scheduler logs:** Read `<data_dir>/logs/cron.log` or run `klim history --status error --limit 5 --json`.
+- **Inspect scheduler logs:** Read `<data_dir>/logs/cron.log` or run `klim history --status error --limit 5 --json`. `cron.log` is only written by the Linux crontab and macOS launchd schedulers; Windows Task Scheduler entries have no stdout/stderr redirection.

@@ -3,7 +3,7 @@
 [![Gem Version](https://img.shields.io/gem/v/klim.svg)](https://rubygems.org/gems/klim)
 [![Gem Downloads](https://img.shields.io/gem/dt/klim.svg)](https://rubygems.org/gems/klim)
 [![CI](https://github.com/ozgurulukir/klim/actions/workflows/ci.yml/badge.svg)](https://github.com/ozgurulukir/klim/actions/workflows/ci.yml)
-[![Ruby >= 3.1](https://img.shields.io/badge/Ruby-%3E%3D%203.1-CC342D.svg)](https://www.ruby-lang.org/)
+[![Ruby >= 3.2](https://img.shields.io/badge/Ruby-%3E%3D%203.2-CC342D.svg)](https://www.ruby-lang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![skills.sh](https://img.shields.io/badge/skills.sh-ozgurulukir%2Fklim-000000.svg)](https://skills.sh/ozgurulukir/klim)
 
@@ -29,7 +29,7 @@ bundle exec exe/klim status
 bundle exec exe/klim ui
 ```
 
-Dashboard `http://127.0.0.1:4567` adresinde açılır (varsayılan dil İngilizce `en`; topbar'daki `EN / TR` seçicisi veya `KLIM_LANG=tr` ile Türkçe açılır). İlk çalıştırmada kullanıcı veri dizininde boş kullanıcı seviyesi depolar (`jobs.json`, `prompts.json`, `chains.json`) oluşturulur; böylece yalnızca açıkça tanımladığınız promptlar ve işler çalışır.
+Dashboard `http://127.0.0.1:4567` adresinde açılır (varsayılan dil İngilizce `en`; topbar'daki `EN / TR` seçicisi veya `KLIM_LANG=tr` ile Türkçe açılır). İlk çalıştırmada `bootstrap!` boş `jobs.json` ve `prompts.json` dosyalarını oluşturur; `chains.json` ise ilk zincir kaydedildiğinde oluşturulur; böylece yalnızca açıkça tanımladığınız promptlar ve işler çalışır.
 
 ## Temel özellikler
 

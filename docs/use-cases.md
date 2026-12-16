@@ -163,7 +163,7 @@ If you add a fourth `worktree_write` step on the same repository, Klim bases its
 
 When you explicitly want an end-to-end PR workflow (`resolve issue -> open PR -> review -> fix findings -> update PR -> merge PR`), use `--workspace worktree_autonomous` on the steps that push or manage PRs:
 
-- Agents may edit files, commit, push to their isolated `klim/...` branch, and manage PRs via `gh`/`glab` (force-push and direct push to `main`/`master` remain forbidden).
+- Agents may edit files, commit, push to their isolated `klim/...` branch, and manage PRs via `gh`/`glab`; the prompt instructs them not to force-push or push directly to `main`/`master` (Klim does not enforce this at the Git level).
 - Inside a chain on the same repository, subsequent `worktree_autonomous` steps automatically **continue on the same `klim/...` branch** created by the earlier step, so follow-up fixes push directly to the open PR's branch.
 - For autonomous merges, enable GitHub Branch Protection with required CI checks and use `gh pr merge --auto --squash` or a `read_only` verification gate (`"continue": false` in `klim-handoff`) before the merge step.
 

@@ -13,9 +13,9 @@ Global option: `--lang <en|tr>` (or `KLIM_LANG=en|tr`). Default is canonical Eng
 | `klim run [JOB_ID]` | Run one job or all enabled jobs | `--all`, `--dry-run`, `--json` |
 | `klim status` | Show summary metrics and active data directory | `--json` |
 | `klim doctor` | Diagnose OS, Ruby, data dir, Git, scheduler, and agents | `--json` |
-| `klim jobs <action>` | Manage jobs (`list`, `show`, `create`, `delete`, `enable`, `disable`) | `--id`, `--name`, `--repo`, `--agent`, `--prompt-id`, `--source`, `--json` |
-| `klim chains <action>` | Manage and run linear job chains (`list`, `show`, `create`, `delete`, `enable`, `disable`, `run`, `runs`) | `--id`, `--name`, `--steps`, `--cron`, `--handoff`, `--continue-on-error`, `--dry-run`, `--json` |
-| `klim prompts <action>` | Manage reusable prompts (`list`, `show`, `create`, `delete`) | `--id`, `--title`, `--content`, `--file`, `--json` |
+| `klim jobs <action>` | Manage jobs (`list`, `show`, `create`, `delete`, `enable`, `disable`) | `--id`, `--name`, `--repo`, `--agent`, `--prompt-id`, `--source`, `--json` (`list`/`show`/`create` only) |
+| `klim chains <action>` | Manage and run linear job chains (`list`, `show`, `create`, `delete`, `enable`, `disable`, `run`, `runs`) | `--id`, `--name`, `--steps`, `--cron`, `--handoff`, `--continue-on-error`, `--dry-run`, `--json` (`list`/`show`/`create`/`run`/`runs` only) |
+| `klim prompts <action>` | Manage reusable prompts (`list`, `show`, `create`, `delete`) | `--id`, `--title`, `--content`, `--file`, `--json` (`list`/`show`/`create` only) |
 | `klim agents` | List supported headless agents and local installation status | `--json` |
 | `klim history` | Inspect run history | `--job`, `--status`, `--limit`, `--json` |
 | `klim reports [JOB_ID]` | Print latest report content or list report paths | `--path` |
@@ -41,17 +41,25 @@ Global option: `--lang <en|tr>` (or `KLIM_LANG=en|tr`). Default is canonical Eng
 | GET | `/api/agents` | Supported headless agent profiles and local availability |
 | GET | `/api/prompts` | Saved prompts JSON array |
 | GET | `/api/repo-inspect?path=...` | Inspect local directory Git status, branch, and commit |
-| POST | `/api/script-check` | Validate Bash syntax (`bash -n`) |
+| POST | `/api/script-check` | Validate script syntax (`.sh` via `bash -n`, `.ps1` via the PowerShell parser) |
 | POST | `/api/jobs` | Provision one or more jobs from JSON (human-approved batch creation) |
 | POST | `/api/jobs/draft`, `/api/chains/draft`, `/api/prompts/draft`, `/api/scripts/draft` | Read-only local-agent AI form autofill drafts via `AgentDrafter` |
-| GET/POST | `/jobs`, `/jobs/new`, `/jobs/:id`, `/jobs/:id/toggle`, `/jobs/:id/delete`, `/jobs/:id/run`, `/jobs/run-all` | Job CRUD and background execution |
-| GET/POST | `/chains`, `/chains/new`, `/chains/:id`, `/chains/:id/edit`, `/chains/:id/toggle`, `/chains/:id/delete`, `/chains/:id/run`, `/chains/:id/runs` | Linear chain CRUD, background execution, and step/handoff inspection |
-| GET/POST | `/prompts`, `/prompts/new`, `/prompts/:id`, `/prompts/:id/delete` | Prompt Library CRUD |
-| GET/POST | `/scripts`, `/scripts/new`, `/scripts/:name`, `/scripts/:name/delete` | Script Library CRUD |
-| GET/POST | `/reports`, `/reports?file=...&view=raw&download=1`, `/reports/delete` | Reports Archive, sanitized HTML/raw download viewer, and safe delete |
+| GET | `/jobs/new`, `/jobs/:id/edit` | Job create and edit forms |
+| POST | `/jobs`, `/jobs/:id` | Create or update a job |
+| POST | `/jobs/:id/toggle`, `/jobs/:id/delete`, `/jobs/:id/run`, `/jobs/run-all` | Enable/pause, delete, background run, or run all enabled jobs |
+| GET | `/chains`, `/chains/new`, `/chains/:id/edit`, `/chains/:id/runs` | Chain list, create/edit forms, and run/handoff inspection |
+| POST | `/chains`, `/chains/:id`, `/chains/:id/toggle`, `/chains/:id/delete`, `/chains/:id/run` | Chain create/update, enable/pause, delete, and background run |
+| GET | `/prompts`, `/prompts/new`, `/prompts/:id/edit` | Prompt Library list and create/edit forms |
+| POST | `/prompts`, `/prompts/:id`, `/prompts/:id/delete` | Prompt create, update, and delete |
+| GET | `/scripts`, `/scripts/new`, `/scripts/:name/edit` | Script Library list and create/edit forms |
+| POST | `/scripts`, `/scripts/:name`, `/scripts/:name/delete` | Script create, update, and delete |
+| GET | `/reports`, `/reports?file=...&view=raw&download=1` | Reports Archive and sanitized HTML/raw download viewer |
+| POST | `/reports/delete` | Safe report deletion |
 | GET | `/system` | Environment diagnostics (`klim doctor`) and headless agent availability |
-| GET/POST | `/cron`, `/cron/install`, `/cron/remove` | User-level scheduler management |
-| GET/POST | `/logs`, `/logs/:key/clear` | Tail and clear `ui-spawn` / `cron` logs |
+| GET | `/cron` | User-level scheduler preview and status |
+| POST | `/cron/install`, `/cron/remove` | Install or remove user-level scheduler entries |
+| GET | `/logs` | Tail `ui-spawn` / `cron` logs |
+| POST | `/logs/:key/clear` | Clear a runtime log |
 
 ## Data schemas
 
@@ -61,19 +69,20 @@ Global option: `--lang <en|tr>` (or `KLIM_LANG=en|tr`). Default is canonical Eng
 - `name` (string, required): Display name
 - `enabled` (boolean, default `false`): Included in `klim run --all` and scheduler
 - `repo_dir` (string, required): Target local repository path
-- `workspace_mode` (string, default `read_only`): `read_only`, `worktree_write` (runs in an isolated `klim/<job_id>/<ts>` Git worktree branch, commits changes locally, never pushes, cleans up the worktree directory), or `worktree_autonomous` (opt-in isolated worktree mode that allows pushing the isolated `klim/...` branch and opening/updating/merging PRs via `gh`/`glab` while forbidding force-push and direct push to `main`/`master`; consecutive `worktree_autonomous` steps on the same repo in a chain reuse the existing `klim/...` branch)
+- `workspace_mode` (string, default `read_only`): `read_only`, `worktree_write` (runs in an isolated `klim/<job_id>/<ts>` Git worktree branch, commits changes locally, never pushes, cleans up the worktree directory), or `worktree_autonomous` (opt-in isolated worktree mode whose prompt tells the agent it may push the isolated `klim/...` branch and open/update/merge PRs via `gh`/`glab` but must not force-push or push directly to `main`/`master`; these are prompt instructions, not Git-level enforcement; consecutive `worktree_autonomous` steps on the same repo in a chain reuse the existing `klim/...` branch)
 - `agent_type` (string, default `agy`): `agy`, `claude`, `codex`, `opencode`, `gemini`, `custom`
 - `agent_bin`, `agent_model`, `agent_args` (string, optional)
 - `source_type` (string, default `prompt`): `prompt`, `inline`, or `file`
 - `script_path` (string, optional): Required for `file`, auto-managed for `inline`, `null` for `prompt`
 - `audit_prompt` (string): Prompt text sent to the agent
+- `context_report_path` (string, optional): Saved `.md` report whose body is appended to the prompt at run time (resolved through the report path guard; capped by `KLIM_INLINE_REPORT_MAX_BYTES`)
 - `timeout_sec` (integer, default `300`, range `1..86400`)
 - `report_dir` (string, default `<data_dir>/reports`)
 - `cron_expr` (string, default `0 2 * * *`)
 
 ### HistoryRecord (`<data_dir>/history.jsonl`)
 
-One JSON object per line: `run_id`, `timestamp`, `job_id`, `job_name`, `repo_dir`, `agent_type`, `source_type`, `duration_sec`, `exit_code`, `status` (`ok`, `error`, `timeout`, `skipped_locked`), `dirty_tree`, `commit` (`hash`, `message`), `report_file`, and optional chain fields (`chain_id`, `chain_run_id`, `step_index`) when executed inside a chain.
+One JSON object per line: `run_id`, `timestamp`, `job_id`, `job_name`, `repo_dir`, `workspace_mode` (always emitted, defaults to `read_only`), `agent_type`, `source_type`, `duration_sec`, `exit_code`, `status` (`ok`, `error`, `timeout`, `skipped_locked`), `dirty_tree`, `commit` (`hash`, `message`), `report_file`, optional `worktree_branch` and `changed_files_count` (present when the run kept a worktree branch), and optional chain fields (`chain_id`, `chain_run_id`, `step_index`) when executed inside a chain.
 
 ### Chain (`<data_dir>/chains.json`)
 
@@ -86,7 +95,7 @@ One JSON object per line: `run_id`, `timestamp`, `job_id`, `job_name`, `repo_dir
 - `stop_on_error` (boolean, default `true`): Halt remaining steps on `error`/`timeout`/`skipped_locked`
 - `handoff_mode` (string, default `best_effort`): `best_effort` (fallback to report excerpt) or `strict` (fail step with `invalid_output` if valid `klim-handoff` JSON is missing)
 
-### Structured handoff envelope (` ```json klim-handoff `)
+### Structured handoff envelope (`klim-handoff`)
 
 Agents running inside a chain append a fenced JSON block at the end of their Markdown report:
 

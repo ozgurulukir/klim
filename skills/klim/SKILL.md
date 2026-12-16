@@ -2,7 +2,7 @@
 name: klim
 description: Operates the Klim headless CLI (`klim`) to create, chain, schedule, run, and inspect multi-repo coding-agent jobs, linear job chains (`klim-handoff`), reusable prompts, run history, and Markdown reports across Linux, macOS, and Windows. Use when the user asks to automate repo audits, chain multiple agents (e.g., 2nd opinion / audit-to-action), schedule coding agents (agy, claude, codex, opencode, gemini, custom), run `klim` headless commands, inspect job reports, or diagnose Klim setup.
 license: MIT
-compatibility: Requires Ruby >= 3.1 and the `klim` gem (`gem install klim`).
+compatibility: Requires Ruby >= 3.2 and the `klim` gem (`gem install klim`).
 metadata:
   author: ozgurulukir
   version: "0.6.0"
@@ -43,7 +43,7 @@ Choose `--source` explicitly only when a custom script is needed:
 | `--source` | Stored script | When to use |
 |---|---|---|
 | `prompt` *(default, recommended)* | None | Standard agent tasks. Runs directly in Ruby across Linux, macOS, and Windows (no Bash required). |
-| `inline` | `<data_dir>/scripts/<job_id>.sh` | One-off wrapper script for custom pre/post steps or conditional logic (pass `--inline-file <path>`). |
+| `inline` | `<data_dir>/scripts/<job_id>.sh` (POSIX) / `.ps1` (Windows) | One-off wrapper script for custom pre/post steps or conditional logic (pass `--inline-file <path>`). |
 | `file` | Existing script path | Shared script reused across jobs (`.sh`, `.ps1`, `.bat`, `.cmd`; pass `--script <path>`). |
 
 ```bash

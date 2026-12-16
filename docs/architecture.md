@@ -14,7 +14,7 @@ Klim is a single-user, local-first Ruby application split into a headless core (
 - **`Runner`, `WorktreeManager`, and `ChainRunner` (`lib/audit_manager/`).** Execute `prompt` jobs directly in Ruby and `inline`/`file` scripts via `Open3.popen3` argument arrays, enforce per-job/chain non-blocking `flock` and process-group timeouts, isolate `worktree_write` changes on `klim/<job>/<ts>` branches, and pass `klim-handoff` envelopes across chain steps.
 - **`Scheduler` (`lib/audit_manager/scheduler.rb`).** Manages user-level schedules in `crontab` (Linux), `~/Library/LaunchAgents` `launchd` plists (macOS), and `schtasks.exe` (Windows).
 - **`CLI` and `Completions` (`lib/audit_manager/cli.rb`, `cli_commands.rb`, `cli_chain_commands.rb`, `completions.rb`).** Route headless commands with `--json` output and generate shell completions (`bash`, `zsh`, `fish`, `pwsh`).
-- **`DashboardApp` (`bin/ui.rb`).** Serves an optional loopback-only (`127.0.0.1:4567`) web dashboard with `MarkdownRenderer` HTML/URL sanitization and `File.realpath` report path guards.
+- **`DashboardApp` (`lib/audit_manager/web/dashboard_app.rb`, launched by `bin/ui.rb`).** Serves an optional loopback-only (`127.0.0.1:4567`) web dashboard with `MarkdownRenderer` HTML/URL sanitization and `File.realpath` report path guards.
 
 ## Execution modes (`source_type`): when to use a script
 
@@ -23,7 +23,7 @@ Most jobs do **not** need a script. Klim provides three explicit modes:
 | Mode (`source_type`) | Stored script | When to use | Cross-platform |
 |---|---|---|---|
 | `prompt` *(default, recommended)* | None (`script_path: null`) | Standard agent tasks. Klim collects Git context and invokes the selected agent directly in Ruby. | Linux, macOS, Windows (no Bash required) |
-| `inline` | `<data_dir>/scripts/<job_id>.sh` | Job-specific pre/post processing, conditional checks, or custom wrapper logic unique to one job. | POSIX natively; Windows via `bash` in `PATH` |
+| `inline` | `<data_dir>/scripts/<job_id>.sh` (POSIX) / `.ps1` (Windows) | Job-specific pre/post processing, conditional checks, or custom wrapper logic unique to one job. | Extension from `Config.default_script_ext`: `.sh` on POSIX, `.ps1` on Windows |
 | `file` | Any existing script path | Shared script reused across multiple jobs or maintained inside a repo/library (`.sh`, `.ps1`, `.bat`, `.cmd`). | Linux/macOS (`.sh`), Windows (`.ps1` via `pwsh`, `.bat`/`.cmd` via `cmd.exe`, `.sh` via `bash`) |
 
 **Script contract (`inline` and `file`):**

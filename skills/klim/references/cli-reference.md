@@ -9,12 +9,14 @@
 | `klim doctor` | `--json` | OS, Ruby, data dir writability, Git, scheduler, installed agents |
 | `klim jobs list` | `--json` | Configured jobs |
 | `klim jobs show <id>` | `--json` | Single job definition |
-| `klim jobs create` | `--id`, `--name`, `--repo`, `--agent`, `--bin`, `--model`, `--args`, `--source`, `--workspace`, `--script`, `--inline-file`, `--prompt`, `--prompt-id`, `--cron`, `--timeout`, `--report-dir`, `--disabled`, `--json` | Created job (`--workspace`: `read_only` [default], `worktree_write`, or `worktree_autonomous`) |
+| `klim jobs create` | `--id`, `--name`, `--repo`, `--agent`, `--bin`, `--model`, `--args`, `--source`, `--workspace`, `--script`, `--inline-file`, `--prompt`, `--context-report`, `--prompt-id`, `--cron`, `--timeout`, `--report-dir`, `--disabled`, `--json` | Created job (`--workspace`: `read_only` [default], `worktree_write`, or `worktree_autonomous`) |
 | `klim jobs enable\|disable\|delete <id>` | — | Confirmation line |
-| `klim chains list\|show\|create\|delete\|enable\|disable` | `--id`, `--name`, `--description`, `--steps`, `--cron`, `--handoff`, `--continue-on-error`, `--disabled`, `--json` | Chain definitions |
+| `klim chains list\|show\|create` | `--id`, `--name`, `--description`, `--steps`, `--cron`, `--handoff`, `--continue-on-error`, `--disabled`, `--json` | Chain definitions |
+| `klim chains delete\|enable\|disable <id>` | — | Confirmation line |
 | `klim chains run <id>` | `--dry-run`, `--json` | Chain `manifest.json` with per-step statuses and parsed handoffs |
 | `klim chains runs <id>` | `--limit`, `--json` | Recent chain run manifests |
-| `klim prompts list\|show\|create\|delete` | `--id`, `--title`, `--description`, `--content`, `--file`, `--json` | Prompt records |
+| `klim prompts list\|show\|create` | `--id`, `--title`, `--description`, `--content`, `--file`, `--json` | Prompt records |
+| `klim prompts delete <id>` | — | Confirmation line |
 | `klim agents` | `--json` | Supported providers (`agy`, `claude`, `codex`, `opencode`, `gemini`, `custom`) and `PATH` status |
 | `klim history` | `--job`, `--status`, `--limit`, `--json` | Filtered `history.jsonl` entries |
 | `klim reports [JOB_ID]` | `--path` | Latest Markdown report body or resolved file path |
