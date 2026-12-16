@@ -3984,7 +3984,9 @@ class AuditManagerTest < Minitest::Test
     link = File.join(@config.reports_dir, "escape.md")
     File.symlink(outside, link)
     store.save(base.merge("context_report_path" => link), creating: true)
-    rec = AuditManager::Runner.new(config: @config).run_job("ctx-invalid")
+    rec = AuditManager::AgentRegistry.stub(:resolve_binary, "/fake/agy") do
+      AuditManager::Runner.new(config: @config).run_job("ctx-invalid")
+    end
     assert_equal "error", rec["status"]
     assert_includes File.read(rec["report_file"]), "not an allowed Markdown report"
   end
