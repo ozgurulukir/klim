@@ -3360,6 +3360,205 @@ class AuditManagerTest < Minitest::Test
     assert_equal 403, last_response.status
   end
 
+  def test_corrupt_store_files_raise_instead_of_being_wiped_on_save
+    File.write(@config.jobs_file, "{not json\n")
+    store = AuditManager::JobStore.new(@config)
+    assert_raises(AuditManager::ValidationError) { store.all }
+    assert_raises(AuditManager::ValidationError) do
+      store.save({ "id" => "survivor", "name" => "Survivor", "repo_dir" => @repo_dir,
+                   "source_type" => "prompt", "audit_prompt" => "hi", "timeout_sec" => 30 }, creating: true)
+    end
+    assert_equal "{not json\n", File.read(@config.jobs_file)
+
+    # Wrong top-level shape is corruption too, not an empty store.
+    File.write(@config.prompts_file, JSON.generate({ "id" => "x" }))
+    assert_raises(AuditManager::ValidationError) { AuditManager::PromptStore.new(@config).all }
+
+    File.write(@config.chains_file, JSON.generate([1, 2, 3]))
+    assert_raises(AuditManager::ValidationError) { AuditManager::ChainStore.new(@config).all }
+  end
+
+  def test_stores_use_private_file_modes_and_bootstrap_is_atomic_shape
+    assert_equal 0o700, File.stat(@config.data_dir).mode & 0o777
+    assert_equal 0o600, File.stat(@config.jobs_file).mode & 0o777
+    prompt_store = AuditManager::PromptStore.new(@config)
+    prompt_store.save({ "id" => "mode-prompt", "title" => "Mode", "content" => "body" })
+    assert_equal 0o600, File.stat(@config.prompts_file).mode & 0o777
+  end
+
+  def test_chain_store_tolerates_malformed_run_artifacts_and_delete_cleans_runs
+    create_sample_job("sample-local-audit")
+    chain_store = AuditManager::ChainStore.new(@config)
+    chain_store.save({ "id" => "artifact-chain", "name" => "Artifact", "steps" => ["sample-local-audit"] }, creating: true)
+
+    run_dir = File.join(chain_store.runs_dir("artifact-chain"), "run-1")
+    FileUtils.mkdir_p(run_dir)
+    File.write(File.join(run_dir, "manifest.json"), JSON.generate({ "started_at" => "2026-01-01", "status" => "ok" }))
+    File.write(File.join(chain_store.chain_dir("artifact-chain"), "latest.json"), "null")
+    assert_nil chain_store.latest_run("artifact-chain")
+
+    File.write(File.join(run_dir, "manifest.json"), JSON.generate([1, 2]))
+    assert_nil chain_store.read_run("artifact-chain", "run-1")
+
+    assert_raises(AuditManager::ValidationError) { chain_store.chain_dir(123) }
+
+    File.write(File.join(run_dir, "manifest.json"), JSON.generate({ "started_at" => "2026-01-01" }))
+    assert chain_store.delete("artifact-chain")
+    refute Dir.exist?(chain_store.chain_dir("artifact-chain"))
+    assert_empty chain_store.list_runs("artifact-chain")
+  end
+
+  def test_inline_and_library_scripts_use_separate_namespaces
+    scripts = AuditManager::ScriptStore.new(@config)
+    scripts.save("shared", "#!/usr/bin/env bash\necho library\n")
+
+    jobs = AuditManager::JobStore.new(@config)
+    jobs.save({ "id" => "shared", "name" => "Shared Inline", "repo_dir" => @repo_dir,
+                "source_type" => "inline", "timeout_sec" => 30 },
+              inline_script: "#!/usr/bin/env bash\necho inline-job\n", creating: true)
+
+    assert_includes File.read(File.join(@config.inline_scripts_dir, "shared.sh")), "inline-job"
+    assert_equal "#!/usr/bin/env bash\necho library\n", scripts.find("shared")["content"]
+    assert_equal ["shared"], scripts.all.map { |s| s["name"] }
+
+    # Switching away from inline removes the job script, not the library one.
+    jobs.save({ "id" => "shared", "name" => "Shared Inline", "repo_dir" => @repo_dir,
+                "source_type" => "prompt", "audit_prompt" => "now a prompt", "timeout_sec" => 30 })
+    refute File.exist?(File.join(@config.inline_scripts_dir, "shared.sh"))
+    assert_equal "#!/usr/bin/env bash\necho library\n", scripts.find("shared")["content"]
+  end
+
+  def test_legacy_inline_script_path_migrates_to_inline_namespace
+    jobs = AuditManager::JobStore.new(@config)
+    jobs.save({ "id" => "legacy-job", "name" => "Legacy", "repo_dir" => @repo_dir,
+                "source_type" => "inline", "timeout_sec" => 30 },
+              inline_script: "#!/usr/bin/env bash\necho legacy\n", creating: true)
+
+    legacy = File.join(@config.scripts_dir, "legacy-job.sh")
+    FileUtils.mv(File.join(@config.inline_scripts_dir, "legacy-job.sh"), legacy)
+    records = JSON.parse(File.read(@config.jobs_file))
+    records.first["script_path"] = legacy
+    File.write(@config.jobs_file, JSON.pretty_generate(records))
+
+    migrated = jobs.all.first
+    assert_equal File.join(@config.inline_scripts_dir, "legacy-job.sh"), migrated["script_path"]
+    assert File.exist?(migrated["script_path"])
+    refute File.exist?(legacy)
+    assert_includes jobs.read_inline_script("legacy-job"), "legacy"
+  end
+
+  def test_script_store_rejects_symlink_escape_and_survives_dangling_links
+    scripts = AuditManager::ScriptStore.new(@config)
+    outside = File.join(@tmp_dir, "outside-secret.sh")
+    File.write(outside, "secret\n")
+    File.symlink(outside, File.join(@config.scripts_dir, "leak.sh"))
+    File.symlink(File.join(@tmp_dir, "missing-target.sh"), File.join(@config.scripts_dir, "broken.sh"))
+
+    assert_nil scripts.find("leak")
+    assert_empty scripts.all.select { |s| s["name"] == "leak" }
+    assert_empty scripts.all.select { |s| s["name"] == "broken" }
+
+    assert scripts.delete("broken")
+    refute File.symlink?(File.join(@config.scripts_dir, "broken.sh"))
+  end
+
+  def test_history_tail_count_and_summary_tolerate_bad_lines
+    history = AuditManager::HistoryStore.new(@config)
+    history.append({ "job_id" => "a", "status" => "ok", "timestamp" => "t1" })
+    history.append({ "job_id" => "b", "status" => "error", "timestamp" => "t2" })
+    File.open(@config.history_file, "a") { |f| f.write("123\n\"str\"\nnot json\n") }
+
+    assert_equal %w[b a], history.all(limit: 2).map { |r| r["job_id"] }
+    assert_equal 2, history.all.size
+    summary = history.summary
+    assert_equal 2, summary["total"]
+    assert_equal 1, summary["ok"]
+    assert_equal 5, history.count
+  end
+
+  def test_deleting_file_job_preserves_library_script_at_legacy_path
+    jobs = AuditManager::JobStore.new(@config)
+    legacy = jobs.legacy_script_path_for("file-lib")
+    File.write(legacy, "#!/usr/bin/env bash\necho library\n")
+
+    jobs.save({ "id" => "file-lib", "name" => "File Lib", "repo_dir" => @repo_dir,
+                "source_type" => "file", "script_path" => legacy, "timeout_sec" => 30 }, creating: true)
+    assert File.exist?(legacy)
+    assert jobs.delete("file-lib")
+    assert File.exist?(legacy), "deleting a file job must not remove its library script"
+  end
+
+  def test_deleting_inline_job_removes_legacy_script
+    jobs = AuditManager::JobStore.new(@config)
+    legacy = jobs.legacy_script_path_for("inline-legacy")
+    File.write(legacy, "#!/usr/bin/env bash\necho inline\n")
+    record = { "id" => "inline-legacy", "source_type" => "inline", "script_path" => legacy }
+
+    jobs.stub(:all, [record]) do
+      assert jobs.delete("inline-legacy")
+    end
+    refute File.exist?(legacy), "deleting an inline job must remove its legacy script"
+  end
+
+  def test_history_all_with_non_positive_limit_returns_empty
+    history = AuditManager::HistoryStore.new(@config)
+    history.append({ "job_id" => "a", "status" => "ok" })
+
+    assert_empty history.all(limit: 0)
+    assert_empty history.all(limit: -5)
+  end
+
+  def test_history_trim_keeps_only_newest_records_after_append
+    history = AuditManager::HistoryStore.new(@config)
+    padding = "x" * 1024
+    total = AuditManager::HistoryStore::KEEP_RECORDS + 1_000
+
+    File.open(@config.history_file, "w") do |f|
+      total.times do |i|
+        f.puts(JSON.generate({ "job_id" => "job-#{i}", "status" => "ok", "pad" => padding }))
+      end
+    end
+    assert File.size(@config.history_file) > AuditManager::HistoryStore::MAX_BYTES
+
+    history.append({ "job_id" => "newest", "status" => "ok", "pad" => padding })
+
+    records = history.all
+    assert_equal AuditManager::HistoryStore::KEEP_RECORDS, records.size
+    assert_equal "newest", records.first["job_id"]
+  end
+
+  def test_failed_job_write_rolls_back_inline_script
+    jobs = AuditManager::JobStore.new(@config)
+    inline_path = jobs.script_path_for("rollback-job")
+
+    AuditManager::AtomicFile.stub(:write_json, ->(*_args) { raise "disk full" }) do
+      err = assert_raises(RuntimeError) do
+        jobs.save({ "id" => "rollback-job", "name" => "Rollback", "repo_dir" => @repo_dir,
+                    "source_type" => "inline", "timeout_sec" => 30 },
+                  inline_script: "#!/usr/bin/env bash\necho rollback\n", creating: true)
+      end
+      assert_equal "disk full", err.message
+    end
+    refute File.exist?(inline_path), "inline script must be rolled back when the job write fails"
+  end
+
+  def test_report_latest_copy_fallback_resolves_to_newest_report
+    job = { "id" => "copy-job", "report_dir" => @config.reports_dir }
+    store = AuditManager::ReportStore.new(@config)
+    result = store.write_report(job: job, timestamp_tag: "20260101-000000", report_body: "# Report\n")
+    report_path = result[:report_path]
+    latest_path = result[:latest_path]
+
+    # Simulate the Windows copy fallback: latest-<id>.md is a regular copy.
+    FileUtils.rm_f(latest_path)
+    File.write(latest_path, File.read(report_path))
+
+    assert_equal File.realpath(report_path), store.latest_report_path(job)
+    items = store.list_reports([@config.reports_dir], jobs: [job])
+    latest_item = items.find { |i| i["filename"] == File.basename(report_path) }
+    assert_equal true, latest_item["is_latest"]
+  end
+
   private
 
   def create_sample_job(id = "sample-local-audit")

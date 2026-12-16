@@ -26,6 +26,7 @@ module AuditManager
     def prompts_file = File.join(data_dir, "prompts.json")
     def chains_file = File.join(data_dir, "chains.json")
     def scripts_dir = File.join(data_dir, "scripts")
+    def inline_scripts_dir = File.join(scripts_dir, "inline")
     def reports_dir = File.join(data_dir, "reports")
     def chains_dir = File.join(data_dir, "chains")
     def worktrees_dir = File.join(data_dir, "worktrees")
@@ -56,8 +57,13 @@ module AuditManager
     end
 
     def ensure_directories!
-      [data_dir, scripts_dir, reports_dir, chains_dir, worktrees_dir, locks_dir, logs_dir].each do |dir|
+      [data_dir, scripts_dir, inline_scripts_dir, reports_dir, chains_dir, worktrees_dir, locks_dir, logs_dir].each do |dir|
         FileUtils.mkdir_p(dir)
+        begin
+          File.chmod(0o700, dir)
+        rescue SystemCallError
+          nil
+        end
       end
     end
 
@@ -65,7 +71,9 @@ module AuditManager
       ensure_directories!
       return if File.exist?(jobs_file)
 
-      File.write(jobs_file, "[]\n")
+      AtomicFile.with_lock(File.join(locks_dir, "_bootstrap.lock")) do
+        AtomicFile.write_text(jobs_file, "[]\n", mode: 0o600) unless File.exist?(jobs_file)
+      end
     end
   end
 end

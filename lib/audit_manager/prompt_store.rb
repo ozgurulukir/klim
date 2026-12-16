@@ -24,11 +24,7 @@ module AuditManager
     end
 
     def all
-      return [] unless File.exist?(@config.prompts_file)
-
-      JSON.parse(File.read(@config.prompts_file))
-    rescue JSON::ParserError
-      []
+      AtomicFile.load_records(@config.prompts_file, "prompts.json")
     end
 
     def find(prompt_id)

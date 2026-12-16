@@ -16,11 +16,7 @@ module AuditManager
     end
 
     def all
-      return [] unless File.exist?(@config.jobs_file)
-
-      JSON.parse(File.read(@config.jobs_file)).map { |job| hydrate_defaults(job) }
-    rescue JSON::ParserError
-      []
+      AtomicFile.load_records(@config.jobs_file, "jobs.json").map { |job| hydrate_defaults(job) }
     end
 
     def find(job_id)
@@ -33,14 +29,30 @@ module AuditManager
 
     def script_path_for(job_id)
       validate_job_id!(job_id)
+      File.join(@config.inline_scripts_dir, "#{job_id}#{@config.default_script_ext}")
+    end
+
+    # Legacy location before inline scripts got their own namespace.
+    def legacy_script_path_for(job_id)
+      validate_job_id!(job_id)
       File.join(@config.scripts_dir, "#{job_id}#{@config.default_script_ext}")
     end
 
     def read_inline_script(job_id)
-      path = script_path_for(job_id)
-      return @config.default_inline_script unless File.exist?(path)
+      [script_path_for(job_id), legacy_script_path_for(job_id)].each do |path|
+        next unless File.exist?(path)
 
-      File.read(path)
+        real = File.realpath(path)
+        scripts_root = File.realpath(@config.scripts_dir)
+        unless real.start_with?("#{scripts_root}#{File::SEPARATOR}")
+          raise ValidationError, "Cannot read inline script for job '#{job_id}' because it resolves outside the scripts directory. To fix, remove the escaping symlink."
+        end
+
+        return File.read(real)
+      end
+      @config.default_inline_script
+    rescue SystemCallError
+      @config.default_inline_script
     end
 
     def save(attrs, inline_script: nil, creating: false)
@@ -53,18 +65,34 @@ module AuditManager
           raise ValidationError, "Cannot create job '#{job["id"]}' because it already exists. To fix, choose a unique job ID."
         end
 
-        if job["source_type"] == "inline"
-          write_inline_script!(job["id"], inline_script.to_s)
-          job["script_path"] = script_path_for(job["id"])
+        previous = idx ? jobs[idx] : nil
+        previous_had_inline_file = previous && previous["source_type"] == "inline" &&
+          (File.exist?(script_path_for(job["id"])) || File.exist?(legacy_script_path_for(job["id"])))
+        previous_inline = previous_had_inline_file ? read_inline_script(job["id"]) : nil
+        begin
+          if job["source_type"] == "inline"
+            write_inline_script!(job["id"], inline_script.to_s)
+            job["script_path"] = script_path_for(job["id"])
+          end
+
+          if idx
+            jobs[idx] = job
+          else
+            jobs << job
+          end
+
+          write_jobs!(jobs)
+        rescue StandardError
+          # Roll the inline script back so a failed record write cannot
+          # leave script content diverged from the stored job definition.
+          restore_inline_script!(job["id"], previous_inline) if job["source_type"] == "inline"
+          raise
         end
 
-        if idx
-          jobs[idx] = job
-        else
-          jobs << job
+        # A job that stopped being inline must not leave its old script behind.
+        if previous_had_inline_file && job["source_type"] != "inline"
+          remove_inline_scripts!(job["id"], legacy_owned: previous["script_path"] == legacy_script_path_for(job["id"]))
         end
-
-        write_jobs!(jobs)
       end
 
       job
@@ -80,10 +108,9 @@ module AuditManager
 
         jobs.reject! { |j| j["id"] == job_id }
         write_jobs!(jobs)
-        if target["source_type"] == "inline"
-          inline_path = script_path_for(job_id)
-          FileUtils.rm_f(inline_path) if File.exist?(inline_path)
-        end
+        # Remove the inline script regardless of the current source_type so
+        # stale files from an earlier inline period cannot survive deletion.
+        remove_inline_scripts!(job_id, legacy_owned: target["source_type"] == "inline" && target["script_path"] == legacy_script_path_for(job_id))
         true
       end
     end
@@ -238,13 +265,61 @@ module AuditManager
       workspace_mode = job["workspace_mode"].to_s.strip
       workspace_mode = "read_only" unless ALLOWED_WORKSPACE_MODES.include?(workspace_mode)
 
-      job.reject { |k, _| k == "agy_bin" }.merge(
+      hydrated = job.reject { |k, _| k == "agy_bin" }.merge(
         "workspace_mode" => workspace_mode,
         "agent_type" => agent_type,
         "agent_bin" => agent_bin,
         "agent_model" => job["agent_model"].to_s,
         "agent_args" => job["agent_args"].to_s
       )
+      migrate_legacy_inline_path!(hydrated)
+      hydrated
+    end
+
+    # Inline scripts written before the namespace split live directly under
+    # scripts/. Copy them into scripts/inline/ on first read and report the
+    # new path so the runner executes the migrated file, not the legacy one.
+    def migrate_legacy_inline_path!(job)
+      return unless job["source_type"] == "inline" && job["id"].to_s.match?(JOB_ID_REGEX)
+
+      legacy = legacy_script_path_for(job["id"])
+      current = script_path_for(job["id"])
+      return unless job["script_path"] == legacy
+
+      if File.exist?(current)
+        job["script_path"] = current
+      elsif File.exist?(legacy)
+        begin
+          write_inline_script!(job["id"], File.read(legacy))
+          # Move semantics: the pre-split file belonged to this inline job,
+          # so the legacy copy must not survive as a phantom library script.
+          FileUtils.rm_f(legacy)
+          job["script_path"] = current
+        rescue SystemCallError
+          nil
+        end
+      end
+    end
+
+    def restore_inline_script!(job_id, content)
+      if content.nil?
+        remove_inline_scripts!(job_id)
+      else
+        write_inline_script!(job_id, content)
+      end
+    rescue StandardError
+      nil
+    end
+
+    # Removes the job-owned inline script. The legacy top-level path is only
+    # removed when the stored record still points at it (pre-split file);
+    # otherwise that path is the library namespace and may be a user's
+    # unrelated library script with the same name.
+    def remove_inline_scripts!(job_id, legacy_owned: false)
+      FileUtils.rm_f(script_path_for(job_id))
+      FileUtils.rm_f(legacy_script_path_for(job_id)) if legacy_owned
+    rescue StandardError
+      nil
     end
 
     def validate_job_id!(job_id)
