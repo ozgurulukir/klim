@@ -4412,6 +4412,21 @@ class AuditManagerTest < Minitest::Test
     assert_equal 2, calls
     assert_equal "0.6.1", refreshed["latest_version"]
 
+    # Upgrading installed version past cached latest invalidates freshness immediately
+    upgraded_calls = 0
+    upgraded_checker = AuditManager::UpdateChecker.new(
+      @config,
+      current_version: "0.7.0",
+      ttl_sec: 86_400,
+      fetcher: -> { upgraded_calls += 1; "0.7.0" }
+    )
+    assert upgraded_checker.cached_status(now: t0 + 4010)["stale"]
+    upgraded_res = upgraded_checker.check!(now: t0 + 4010)
+    assert_equal 1, upgraded_calls
+    assert_equal "up_to_date", upgraded_res["status"]
+    assert_equal "0.7.0", upgraded_res["latest_version"]
+    refute upgraded_res["stale"]
+
     # Up-to-date when current >= latest
     up_to_date_checker = AuditManager::UpdateChecker.new(
       @config,

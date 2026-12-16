@@ -78,7 +78,9 @@
           <a class="btn btn-secondary btn-sm" href="<%= h(@update_status["releases_url"]) %>" target="_blank" rel="noopener noreferrer"><%= h(t("ui.system.release_notes_link")) %></a>
         <% elsif @update_status["status"] == "up_to_date" %>
           <span class="badge badge-ok"><%= h(t("ui.system.up_to_date")) %></span>
-          <span class="muted" translate="no">v<%= h(@update_status["latest_version"]) %></span>
+          <% unless AuditManager::UpdateChecker.newer_version?(@update_status["current_version"], @update_status["latest_version"]) %>
+            <span class="muted" translate="no">v<%= h(@update_status["latest_version"]) %></span>
+          <% end %>
         <% elsif @update_status["status"] == "disabled" %>
           <span class="badge badge-neutral"><%= h(t("ui.system.update_disabled")) %></span>
           <code translate="no">KLIM_NO_UPDATE_CHECK=1</code>

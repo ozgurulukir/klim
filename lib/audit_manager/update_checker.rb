@@ -58,11 +58,12 @@ module AuditManager
 
       latest = cache["latest_version"]
       available = self.class.newer_version?(latest, @current_version)
+      upgraded_past_cache = self.class.newer_version?(@current_version, latest)
       result(
         status: available ? "update_available" : "up_to_date",
         latest_version: latest,
         checked_at: cache["checked_at"],
-        stale: stale?(cache["checked_at"], now: now)
+        stale: upgraded_past_cache || stale?(cache["checked_at"], now: now)
       )
     end
 

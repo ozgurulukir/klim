@@ -164,7 +164,11 @@ module AuditManager
       when "update_available"
         "v#{info["latest_version"]} available (run: #{info["update_command"]})"
       when "up_to_date"
-        "up to date (latest: v#{info["latest_version"]})"
+        if UpdateChecker.newer_version?(info["current_version"], info["latest_version"])
+          "up to date"
+        else
+          "up to date (latest: v#{info["latest_version"]})"
+        end
       when "disabled"
         "disabled (KLIM_NO_UPDATE_CHECK)"
       when "error"
