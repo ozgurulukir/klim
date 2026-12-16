@@ -10,11 +10,35 @@ module AuditManager
   class AgentDrafter
     DEFAULT_TIMEOUT_SEC = 60
     FORBIDDEN_ARG_FLAGS = %w[--dir -C --cwd --workdir --add-dir --project-dir].freeze
+    # Draft-generated args must never reconfigure the agent's sandbox or
+    # approval mode: a draft can flow straight into a saved job and run.
+    DANGEROUS_ARG_FLAGS = %w[
+      --dangerously-bypass-approvals-and-sandbox
+      --dangerously-skip-permissions
+      --permission-mode --approval-mode --mode
+      --sandbox -s --yolo -y
+    ].freeze
 
     def initialize(config: Config.new)
       @config = config
     end
 
+    # Shared gate for AI-produced agent_args: drafts and API-ingested jobs
+    # must not carry directory overrides or sandbox/approval bypass flags.
+    def self.validate_draft_agent_args!(raw_args)
+      tokens = raw_args.to_s.strip.empty? ? [] : Shellwords.split(raw_args.to_s)
+      tokens.each do |tok|
+        flag = tok.split("=", 2).first
+        if FORBIDDEN_ARG_FLAGS.include?(flag)
+          raise ValidationError, "Cannot use directory override flag '#{flag}' in AI draft agent_args."
+        end
+        if DANGEROUS_ARG_FLAGS.include?(flag)
+          raise ValidationError, "Cannot use sandbox/approval override flag '#{flag}' in AI draft agent_args."
+        end
+      end
+    rescue ArgumentError => e
+      raise ValidationError, "Invalid agent_args syntax: #{e.message}"
+    end
     def resolve_agent(agent_type)
       chosen = agent_type.to_s.strip
       chosen = @config.default_agent_type if chosen.empty?
@@ -46,7 +70,7 @@ module AuditManager
       if timed_out
         return { ok: false, error: "Agent '#{chosen}' timed out after #{timeout_sec}s while drafting." }
       end
-      if exit_code != 0 && stdout.strip.empty?
+      if exit_code != 0
         return { ok: false, error: "Agent '#{chosen}' exited with code #{exit_code}: #{stderr.strip}" }
       end
 
@@ -119,15 +143,7 @@ module AuditManager
     end
 
     def validate_agent_args!(raw_args)
-      tokens = raw_args.to_s.strip.empty? ? [] : Shellwords.split(raw_args.to_s)
-      tokens.each do |tok|
-        flag = tok.split("=", 2).first
-        if FORBIDDEN_ARG_FLAGS.include?(flag)
-          raise ValidationError, "Cannot use directory override flag '#{flag}' in AI draft agent_args."
-        end
-      end
-    rescue ArgumentError => e
-      raise ValidationError, "Invalid agent_args syntax: #{e.message}"
+      self.class.validate_draft_agent_args!(raw_args)
     end
 
     def execute_readonly(agent_type:, agent_bin:, agent_args:, prompt:, timeout_sec:)

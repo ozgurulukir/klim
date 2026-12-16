@@ -66,6 +66,17 @@ module AuditManager
         @inspector ||= AuditManager::SystemInspector.new(config)
       end
 
+      # Rack/Rack::Test turn `?page[]=1` into an Array; calling to_i/path
+      # helpers on it raises TypeError. Every scalar param is normalized
+      # once in the app's before filter (multi-value `steps` excluded).
+      def scalar_param(value)
+        case value
+        when Array then value.first
+        when Hash then nil
+        else value
+        end
+      end
+
       def parse_json_or_params
         if request.content_type.to_s.include?("application/json")
           JSON.parse(request.body.read.to_s)
@@ -77,6 +88,11 @@ module AuditManager
       def handle_draft_request
         content_type :json
         payload = parse_json_or_params
+        unless payload.is_a?(Hash)
+          status 400
+          return JSON.generate({ "ok" => false, "error" => "Request body must be a JSON object." })
+        end
+
         result = yield(payload)
         status(result["ok"] ? 200 : 422)
         JSON.generate(result)
@@ -220,7 +236,9 @@ module AuditManager
         env["PWD"] = File.expand_path(settings.root)
         env["KLIM_DATA_DIR"] = config.data_dir
         env["AUDIT_DATA_DIR"] = config.data_dir
-        env["AUDIT_DRY_RUN"] = "1" if dry_run
+        # nil unsets the key in the child; leaving it out would inherit an
+        # AUDIT_DRY_RUN=1 from the dashboard process into normal runs.
+        env["AUDIT_DRY_RUN"] = dry_run ? "1" : nil
         env
       end
 

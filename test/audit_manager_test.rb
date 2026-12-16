@@ -3744,6 +3744,114 @@ class AuditManagerTest < Minitest::Test
     assert_includes r.render("- [x] done"), "checked=\"checked\""
   end
 
+  def test_api_jobs_requires_workspace_consent_and_validates_payload_shape
+    post "/api/jobs", JSON.generate([]), "CONTENT_TYPE" => "application/json"
+    assert_equal 400, last_response.status
+    assert_equal false, JSON.parse(last_response.body)["ok"]
+
+    post "/api/jobs", JSON.generate({ "jobs" => [1, "x"] }), "CONTENT_TYPE" => "application/json"
+    assert_equal 422, last_response.status
+    body = JSON.parse(last_response.body)
+    assert_empty body["created"]
+    assert_equal 2, body["errors"].size
+
+    payload = {
+      "jobs" => [{
+        "id" => "api-autonomous", "name" => "API Autonomous", "repo_dir" => @repo_dir,
+        "workspace_mode" => "worktree_autonomous", "source_type" => "prompt",
+        "audit_prompt" => "do work", "agent_type" => "agy"
+      }]
+    }
+    post "/api/jobs", JSON.generate(payload), "CONTENT_TYPE" => "application/json"
+    assert_equal 422, last_response.status
+    assert_includes JSON.parse(last_response.body)["errors"].first, "confirm_workspace_mode"
+    assert_nil AuditManager::JobStore.new(@config).find("api-autonomous")
+
+    post "/api/jobs", JSON.generate(payload.merge("confirm_workspace_mode" => "1")), "CONTENT_TYPE" => "application/json"
+    assert_equal 201, last_response.status
+    assert_equal "worktree_autonomous", AuditManager::JobStore.new(@config).find("api-autonomous")["workspace_mode"]
+  end
+
+  def test_draft_endpoints_reject_non_object_payloads_and_dangerous_agent_args
+    post "/api/jobs/draft", JSON.generate([]), "CONTENT_TYPE" => "application/json"
+    assert_equal 400, last_response.status
+    assert_includes JSON.parse(last_response.body)["error"], "JSON object"
+
+    assert_raises(AuditManager::ValidationError) do
+      AuditManager::AgentDrafter.validate_draft_agent_args!("--dangerously-bypass-approvals-and-sandbox -C /etc")
+    end
+    assert_raises(AuditManager::ValidationError) do
+      AuditManager::AgentDrafter.validate_draft_agent_args!("--dangerously-skip-permissions")
+    end
+    assert_raises(AuditManager::ValidationError) do
+      AuditManager::AgentDrafter.validate_draft_agent_args!("--permission-mode=acceptEdits")
+    end
+    AuditManager::AgentDrafter.validate_draft_agent_args!("--model gpt-5")
+
+    post "/api/jobs", JSON.generate({ "jobs" => [{
+      "id" => "api-dangerous-args", "name" => "Danger", "repo_dir" => @repo_dir,
+      "source_type" => "prompt", "audit_prompt" => "x", "agent_type" => "agy",
+      "agent_args" => "--dangerously-skip-permissions"
+    }] }), "CONTENT_TYPE" => "application/json"
+    assert_equal 422, last_response.status
+    assert_includes JSON.parse(last_response.body)["errors"].first, "sandbox/approval"
+  end
+
+  def test_agent_drafter_treats_nonzero_exit_as_failure_even_with_stdout
+    fake = Object.new
+    def fake.request_json(prompt:, agent_type:, fence_tag: nil, agent_args: "", timeout_sec: nil)
+      { ok: true, parsed: { "id" => "stub" }, stdout: '```json klim-job-draft\n{"id":"stub"}\n```' }
+    end
+    drafter = AuditManager::AgentDrafter.new(config: @config)
+    def drafter.execute_readonly(**)
+      ["{\"wrong\":true}", "not logged in", 1, false]
+    end
+
+    result = drafter.request_json(prompt: "draft", agent_type: "agy")
+    assert_equal false, result[:ok]
+    assert_includes result[:error], "exited with code 1"
+  end
+
+  def test_dry_run_script_escapes_shell_metacharacters
+    ENV["AUDIT_DRY_RUN"] = "1"
+    drafter = AuditManager::ResourceDrafter.new(config: @config)
+    draft = drafter.draft_script(intent: 'audit $(touch MARKER) `touch MARKER2` "quote"')
+    script = draft.dig("draft", "content")
+    assert_includes script, "MARKER"
+    intent_line = script.lines.grep(/Intent:/).first
+    assert_includes intent_line, '\$'
+    assert_includes intent_line, '\`'
+    refute_match(/Intent: [^\\]*\$\(touch/, script)
+  end
+
+  def test_array_query_params_do_not_crash_dashboard_and_reports
+    get "/?page[]=1"
+    assert_equal 200, last_response.status
+
+    get "/reports?file[]=x"
+    assert_equal 403, last_response.status
+  end
+
+  def test_spawn_env_clears_inherited_dry_run_for_normal_runs
+    app = Object.new
+    app.extend(AuditManager::Web::Helpers)
+    def app.settings = Struct.new(:root).new("/tmp")
+    def app.config = @config ||= AuditManager::Config.new(data_dir: ENV["KLIM_DATA_DIR"])
+
+    ENV["AUDIT_DRY_RUN"] = "1"
+    normal = app.build_spawn_env(dry_run: false)
+    assert_equal true, normal.key?("AUDIT_DRY_RUN")
+    assert_nil normal["AUDIT_DRY_RUN"]
+    assert_equal "1", app.build_spawn_env(dry_run: true)["AUDIT_DRY_RUN"]
+  end
+
+  def test_repo_inspect_rejects_arbitrary_existing_paths
+    arbitrary = File.join(@tmp_dir, "arbitrary-dir")
+    FileUtils.mkdir_p(arbitrary)
+    get "/api/repo-inspect", { "path" => arbitrary }
+    assert_equal 403, last_response.status
+  end
+
   private
 
   def create_sample_job(id = "sample-local-audit")

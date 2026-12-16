@@ -10,11 +10,15 @@ module AuditManager
           app.post "/api/jobs" do
             content_type :json
             payload = parse_json_or_params
+            unless payload.is_a?(Hash)
+              status 400
+              return JSON.generate({ "ok" => false, "error" => "Request body must be a JSON object." })
+            end
 
             items =
-              if payload.is_a?(Hash) && payload["jobs"].is_a?(Array)
+              if payload["jobs"].is_a?(Array)
                 payload["jobs"]
-              elsif payload.is_a?(Hash) && payload["id"]
+              elsif payload["id"]
                 [payload]
               else
                 []
@@ -30,7 +34,10 @@ module AuditManager
             errors = []
 
             items.each do |raw|
-              next unless raw.is_a?(Hash)
+              unless raw.is_a?(Hash)
+                errors << "(invalid item): each job must be a JSON object."
+                next
+              end
 
               id = raw["id"].to_s.strip
               if !id.empty? && job_store.find(id)
@@ -55,6 +62,12 @@ module AuditManager
               }
 
               begin
+                if Jobs.requires_workspace_consent?(attrs["workspace_mode"], previous_mode: "read_only") &&
+                   payload["confirm_workspace_mode"] != "1"
+                  raise AuditManager::ValidationError,
+                        "Cannot create job '#{id}' in workspace_mode '#{attrs["workspace_mode"]}' without confirm_workspace_mode=1."
+                end
+                AuditManager::AgentDrafter.validate_draft_agent_args!(attrs["agent_args"])
                 saved = job_store.save(attrs, creating: true)
                 created << saved
               rescue AuditManager::ValidationError => e
@@ -121,7 +134,35 @@ module AuditManager
 
           app.get "/api/repo-inspect" do
             content_type :json
-            JSON.generate(GitInspector.inspect_detailed(params["path"]))
+            requested = params["path"].to_s.strip
+            allowed = ([config.root_dir] + job_store.all.map { |j| j["repo_dir"].to_s }).uniq.filter_map do |dir|
+              File.realpath(dir)
+            rescue SystemCallError
+              nil
+            end
+            if requested.empty?
+              status 403
+              return JSON.generate({ "ok" => false, "error" => "Path is required." })
+            end
+
+            expanded = File.expand_path(requested)
+            real = (File.realpath(requested) rescue expanded)
+            parent = File.dirname(real)
+            contained = allowed.any? do |root|
+              real == root || real.start_with?("#{root}#{File::SEPARATOR}") ||
+                root.start_with?("#{real}#{File::SEPARATOR}") ||
+                root.start_with?("#{parent}#{File::SEPARATOR}")
+            end
+            # The inspector's purpose is to inspect local Git repos, so a
+            # repository root is valid even if not yet configured as a job.
+            # Nonexistent paths are inert (inspect_detailed returns early).
+            repo_root = File.directory?(File.join(real, ".git"))
+            unless contained || repo_root || !File.exist?(real)
+              status 403
+              return JSON.generate({ "ok" => false, "error" => "Path is not a configured local repository." })
+            end
+
+            JSON.generate(GitInspector.inspect_detailed(real))
           end
 
           app.post "/api/script-check" do
