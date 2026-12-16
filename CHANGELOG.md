@@ -2,6 +2,27 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.7.0] - 2026-12-16
+
+### Added
+- **Cache-first RubyGems update check (`AuditManager::UpdateChecker`):**
+  - Added `klim version --check [--json]` and `klim doctor [--json] [--no-update-check]` to check RubyGems (`rubygems.org/api/v1/versions/klim/latest.json`) with short timeouts (`2s` open / `3s` read) and 24-hour local caching (`<data_dir>/update_check.json`).
+  - Added zero-latency passive CLI update notices on TTY `stderr` for interactive non-JSON commands (never emitted on `klim run`, `--json`, or completions) and opt-out via `KLIM_NO_UPDATE_CHECK=1`.
+  - Added Web UI integration: a subtle navigation indicator on **System** when an update is available, non-blocking background refresh with a 10-minute offline cooldown, and an on-demand **Check for Updates** action (`POST /system/check-updates`) with copyable `gem update klim` command on `/system`.
+- **Opt-in inline report context for sandboxed agents:** Added `context_report_path` / `KLIM_INLINE_REPORT_MAX_BYTES` support so sandboxed agents can receive bounded report context safely (#59).
+- **Adaptive Dashboard polling:** Web UI polls `/api/status` adaptively while jobs are running and keeps localized JS strings, accessible chain step controls, and contrast consistent (#57).
+
+### Security & Hardening
+- **Web UI & repo inspection hardening (#56, #62):** Blocked cross-site repo inspection, neutralized untrusted Git config/filters/submodules during inert repo inspection, gated API job writes, tightened request shape validation, and broadened AI draft flag gates.
+- **Markdown renderer hardening (#55):** Sanitized raw HTML and Kramdown IAL attributes, and decoded named HTML entities before validating URL schemes.
+- **Store & file-permission hardening (#52):** Refused to overwrite corrupt JSON stores, isolated inline scripts, tightened file modes (`0600`), and closed a history trim race condition.
+- **Scheduler escaping & validation (#54, #62):** Used domain-correct escaping for `crontab` and Windows `cmd.exe`, validated IDs and env sinks, converged scheduler installs, and fixed Windows env quoting and cron warning reporting.
+
+### Fixed
+- **Runner & scripts (#53):** Preserved failed worktrees for inspection, bounded process drains, accepted fractional timeouts, validated PowerShell agent arguments, and aligned shipped example scripts with default runner flags.
+- **CLI, completions & i18n (#58):** Validated `klim ui` bind and file inputs, fixed i18n interpolation, restored Bash `chains` completion, and added shell completion parity guards.
+- **CI, docs & test isolation (#51, #60):** Pinned GitHub Actions, aligned minimum Ruby version, updated stale documentation, and isolated test env vars (`KLIM_DATA_DIR`, `KLIM_LANG`, `AUDIT_DRY_RUN`, `KLIM_NO_UPDATE_CHECK`).
+
 ## [0.6.0] - 2026-12-15
 
 ### Breaking Changes
