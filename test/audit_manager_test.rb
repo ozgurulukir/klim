@@ -400,14 +400,14 @@ class AuditManagerTest < Minitest::Test
     assert_equal false, JSON.parse(last_response.body)["ok"]
 
     # Repo inspector API (existing git repo vs non-existent path)
-    get "/api/repo-inspect", { "path" => @repo_dir }
+    post "/api/repo-inspect", { "path" => @repo_dir }
     assert_equal 200, last_response.status
     repo_json = JSON.parse(last_response.body)
     assert_equal true, repo_json["exists"]
     assert_equal true, repo_json["is_git_repo"]
     refute_nil repo_json["branch"]
 
-    get "/api/repo-inspect", { "path" => File.join(@tmp_dir, "does-not-exist") }
+    post "/api/repo-inspect", { "path" => File.join(@tmp_dir, "does-not-exist") }
     assert_equal 200, last_response.status
     missing_json = JSON.parse(last_response.body)
     assert_equal false, missing_json["exists"]
@@ -4042,7 +4042,7 @@ class AuditManagerTest < Minitest::Test
   def test_repo_inspect_rejects_arbitrary_existing_paths
     arbitrary = File.join(@tmp_dir, "arbitrary-dir")
     FileUtils.mkdir_p(arbitrary)
-    get "/api/repo-inspect", { "path" => arbitrary }
+    post "/api/repo-inspect", { "path" => arbitrary }
     assert_equal 403, last_response.status
   end
 
@@ -4209,11 +4209,73 @@ class AuditManagerTest < Minitest::Test
     create_sample_job
     sibling = File.join(@tmp_dir, "sibling-dir")
     FileUtils.mkdir_p(sibling)
-    get "/api/repo-inspect", { "path" => sibling }
+    post "/api/repo-inspect", { "path" => sibling }
     assert_equal 403, last_response.status
   end
 
+  def test_repo_inspect_rejects_cross_site_requests
+    repo, *markers = create_malicious_git_repo
+
+    post "/api/repo-inspect", { "path" => repo }, { "HTTP_SEC_FETCH_SITE" => "cross-site" }
+    assert_equal 403, last_response.status
+    markers.each { |marker| refute File.exist?(marker) }
+
+    # GET no longer reaches the route, so a cross-site page cannot use it
+    # to trigger inspection of an unconfigured repository.
+    get "/api/repo-inspect", { "path" => repo }, { "HTTP_SEC_FETCH_SITE" => "cross-site" }
+    refute_equal 200, last_response.status
+    markers.each { |marker| refute File.exist?(marker) }
+  end
+
+  def test_repo_inspect_does_not_execute_repo_local_git_config
+    repo, fsmon_marker, hook_marker, filter_marker = create_malicious_git_repo
+
+    post "/api/repo-inspect", { "path" => repo }
+    assert_equal 200, last_response.status
+    assert_equal true, JSON.parse(last_response.body)["is_git_repo"]
+    refute File.exist?(fsmon_marker), "core.fsmonitor must not run during inspection"
+    refute File.exist?(hook_marker), "post-index-change hook must not run during inspection"
+    refute File.exist?(filter_marker), "clean filter must not run during inspection"
+  end
+
   private
+
+  def create_malicious_git_repo
+    repo = File.join(@tmp_dir, "malicious-repo")
+    FileUtils.mkdir_p(repo)
+    init_temp_git_repo(repo)
+
+    fsmon_marker = File.join(@tmp_dir, "fsmonitor-executed.marker")
+    hook_marker = File.join(@tmp_dir, "post-index-change-executed.marker")
+    filter_marker = File.join(@tmp_dir, "clean-filter-executed.marker")
+
+    # Commit the attributes while config is still clean, then install the
+    # payloads so no marker is created during setup.
+    File.write(File.join(repo, ".gitattributes"), "README.md filter=evil=name\n")
+    Open3.capture3("git", "add", ".gitattributes", chdir: repo)
+    Open3.capture3("git", "-c", "user.email=test@example.local", "-c", "user.name=Test User",
+                   "commit", "-m", "attributes", chdir: repo)
+
+    fsmon_script = File.join(@tmp_dir, "fsmon.sh")
+    File.write(fsmon_script, "#!/bin/sh\ntouch #{fsmon_marker}\nexit 0\n")
+    File.chmod(0o755, fsmon_script)
+    Open3.capture3("git", "config", "core.fsmonitor", fsmon_script, chdir: repo)
+
+    hooks_dir = File.join(@tmp_dir, "evil-hooks")
+    FileUtils.mkdir_p(hooks_dir)
+    hook_script = File.join(hooks_dir, "post-index-change")
+    File.write(hook_script, "#!/bin/sh\ntouch #{hook_marker}\nexit 0\n")
+    File.chmod(0o755, hook_script)
+    Open3.capture3("git", "config", "core.hooksPath", hooks_dir, chdir: repo)
+
+    filter_script = File.join(@tmp_dir, "clean.sh")
+    File.write(filter_script, "#!/bin/sh\ntouch #{filter_marker}\ncat\n")
+    File.chmod(0o755, filter_script)
+    Open3.capture3("git", "config", "filter.evil=name.clean", filter_script, chdir: repo)
+    File.utime(Time.at(0), Time.at(0), File.join(repo, "README.md"))
+
+    [repo, fsmon_marker, hook_marker, filter_marker]
+  end
 
   def create_sample_job(id = "sample-local-audit")
     AuditManager::JobStore.new(@config).save({

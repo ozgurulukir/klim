@@ -759,7 +759,10 @@
       }
       el.className = "helper-status subtle";
       el.textContent = i18n.checkingRepo;
-      fetch("/api/repo-inspect?path=" + encodeURIComponent(path))
+      fetch("/api/repo-inspect", {
+        method: "POST",
+        body: new URLSearchParams({ path: path })
+      })
         .then(function (r) { return r.json(); })
         .then(function (data) {
           if (!data.exists) {

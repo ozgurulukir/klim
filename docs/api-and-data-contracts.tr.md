@@ -40,7 +40,7 @@ Global seçenek: `--lang <en|tr>` (veya `KLIM_LANG=en|tr`). Varsayılan dil kano
 | GET | `/api/status` | Çalışan iş kimlikleri, toplam koşum sayısı, son koşum zamanı |
 | GET | `/api/agents` | Desteklenen headless agent profilleri ve yerel erişilebilirlik |
 | GET | `/api/prompts` | Kayıtlı promptlar JSON dizisi |
-| GET | `/api/repo-inspect?path=...` | Yerel dizinin Git durumunu, branch ve commit bilgisini incele |
+| POST | `/api/repo-inspect` | Yerel dizinin Git durumunu, branch ve commit bilgisini incele (`path` form parametresi; aynı köken gerekir) |
 | POST | `/api/script-check` | Betik sözdizimini doğrula (`.sh` için `bash -n`, `.ps1` için PowerShell ayrıştırıcısı) |
 | POST | `/api/jobs` | JSON'dan bir veya daha fazla iş sağla (insan onaylı toplu oluşturma) |
 | POST | `/api/jobs/draft`, `/api/chains/draft`, `/api/prompts/draft`, `/api/scripts/draft` | `AgentDrafter` ile salt-okunur yerel agent form otomatik doldurma taslakları |

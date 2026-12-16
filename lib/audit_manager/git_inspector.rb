@@ -2,17 +2,60 @@
 
 module AuditManager
   module GitInspector
+    # Repo-local config and .gitattributes can turn read-only inspection into
+    # code execution: core.fsmonitor runs a command, an index refresh can fire
+    # a post-index-change hook, and clean/smudge/process filters run when git
+    # compares file contents. Neutralize discovered filters with environment
+    # overrides (highest precedence) and disable the remaining exec paths. A
+    # repo relying on a clean filter for normalization may read as dirty; that
+    # is the deliberate trade-off for inert inspection of untrusted repos.
+    INERT_GIT_OPTIONS = %w[
+      -c core.fsmonitor=false
+      --no-optional-locks
+      --no-pager
+      -c log.showSignature=false
+    ].freeze
+    FILTER_KEY = /\Afilter\.(.+)\.(clean|smudge|process|required)\z/i
+
     module_function
+
+    # Filter names may contain '=', which a `-c key=value` argument cannot
+    # express. GIT_CONFIG_* passes key and value as separate values so every
+    # discovered driver is neutralized regardless of its name.
+    def inert_git_env(chdir:)
+      out, _err, status = ProcessRunner.capture("git", "config", "--list", "--null", chdir: chdir)
+      return {} unless status.success?
+
+      overrides = out.split("\0").filter_map do |entry|
+        key, _value = entry.split("\n", 2)
+        match = FILTER_KEY.match(key.to_s)
+        next unless match
+
+        setting = match[2].downcase
+        ["filter.#{match[1]}.#{setting}", setting == "required" ? "false" : ""]
+      end
+
+      env = { "GIT_CONFIG_COUNT" => overrides.size.to_s }
+      overrides.each_with_index do |(key, value), index|
+        env["GIT_CONFIG_KEY_#{index}"] = key
+        env["GIT_CONFIG_VALUE_#{index}"] = value
+      end
+      env
+    end
+
+    def capture_inert_git(*args, chdir:)
+      ProcessRunner.capture("git", *INERT_GIT_OPTIONS, *args, chdir: chdir, env: inert_git_env(chdir: chdir))
+    end
 
     def inspect_repo(repo_dir)
       return default_info unless Dir.exist?(repo_dir)
 
-      inside, _err, status = ProcessRunner.capture("git", "rev-parse", "--is-inside-work-tree", chdir: repo_dir)
+      inside, _err, status = capture_inert_git("rev-parse", "--is-inside-work-tree", chdir: repo_dir)
       return default_info unless status.success? && inside.strip == "true"
 
-      hash_out, _err, hash_st = ProcessRunner.capture("git", "rev-parse", "--short", "HEAD", chdir: repo_dir)
-      msg_out, _err, msg_st = ProcessRunner.capture("git", "log", "-1", "--pretty=%s", chdir: repo_dir)
-      porcelain_out, _err, st_st = ProcessRunner.capture("git", "status", "--porcelain", chdir: repo_dir)
+      hash_out, _err, hash_st = capture_inert_git("rev-parse", "--short", "HEAD", chdir: repo_dir)
+      msg_out, _err, msg_st = capture_inert_git("log", "-1", "--pretty=%s", chdir: repo_dir)
+      porcelain_out, _err, st_st = capture_inert_git("status", "--porcelain", chdir: repo_dir)
 
       commit_hash = hash_st.success? ? hash_out.strip : nil
       commit_msg = msg_st.success? ? msg_out.strip : nil
@@ -36,12 +79,12 @@ module AuditManager
       expanded = File.expand_path(raw)
       return { "exists" => false, "is_git_repo" => false, "path" => expanded, "branch" => nil }.merge(default_info) unless Dir.exist?(expanded)
 
-      inside, _err, status = ProcessRunner.capture("git", "rev-parse", "--is-inside-work-tree", chdir: expanded)
+      inside, _err, status = capture_inert_git("rev-parse", "--is-inside-work-tree", chdir: expanded)
       unless status.success? && inside.strip == "true"
         return { "exists" => true, "is_git_repo" => false, "path" => expanded, "branch" => nil }.merge(default_info)
       end
 
-      branch_out, _err, br_st = ProcessRunner.capture("git", "rev-parse", "--abbrev-ref", "HEAD", chdir: expanded)
+      branch_out, _err, br_st = capture_inert_git("rev-parse", "--abbrev-ref", "HEAD", chdir: expanded)
       info = inspect_repo(expanded)
       info.merge(
         "exists" => true,
