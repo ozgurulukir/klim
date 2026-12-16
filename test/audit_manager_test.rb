@@ -3871,6 +3871,20 @@ class AuditManagerTest < Minitest::Test
     assert_equal "Dil", tr_strings.dig("tr", "language")
   end
 
+  def test_js_t_resolves_leaf_bridge_keys_for_turkish
+    # The bridge uses leaf keys (poll_pause); t() must strip the ui.js. prefix
+    # and read them, not just the fully-qualified keys in its built-in dict.
+    bridge = { "en" => { "poll_pause" => "Pause" }, "tr" => { "poll_pause" => "Duraklat" } }
+    assert_equal "Duraklat", run_app_js_t("tr", bridge, "ui.js.poll_pause")
+    assert_equal "Pause", run_app_js_t("en", bridge, "ui.js.poll_pause")
+  end
+
+  def test_renumber_always_assigns_select_id_without_placeholder_guard
+    app_js = File.read(File.expand_path("../public/app.js", __dir__))
+    refute_match(/indexOf\("__INDEX__"\)/, app_js, "renumber must not guard id assignment on the template placeholder")
+    assert_includes app_js, 'sel.id = "chain-step-select-" + idx;'
+  end
+
   private
 
   def create_sample_job(id = "sample-local-audit")
@@ -3892,6 +3906,44 @@ class AuditManagerTest < Minitest::Test
     err = StringIO.new
     code = AuditManager::CLI.new(argv, config: @config, stdout: out, stderr: err).run
     [code, out.string, err.string]
+  end
+
+  # Runs the real browser t() from public/app.js under node with a stubbed
+  # <html> carrying the given locale and data-i18n bridge, and returns t(key).
+  def run_app_js_t(locale, bridge, key)
+    app_js = File.read(File.expand_path("../public/app.js", __dir__))
+    tail = app_js.rindex("})();")
+    raise "unexpected app.js structure" unless tail
+    instrumented = app_js[0...tail] + "  globalThis.__klim_t = t;\n" + app_js[tail..]
+
+    Dir.mktmpdir("klim-js-t-") do |dir|
+      app_path = File.join(dir, "app.js")
+      harness_path = File.join(dir, "harness.js")
+      File.write(app_path, instrumented)
+      File.write(harness_path, <<~JS)
+        var locale = process.argv[2];
+        var bridge = process.argv[3];
+        var key = process.argv[4];
+        var appPath = process.argv[5];
+        global.window = global;
+        global.document = {
+          addEventListener: function () {},
+          documentElement: {
+            getAttribute: function (name) {
+              if (name === "data-locale") return locale;
+              if (name === "data-i18n") return bridge;
+              return null;
+            },
+            lang: locale
+          }
+        };
+        require(appPath);
+        process.stdout.write(String(globalThis.__klim_t(key)));
+      JS
+      out, err, status = Open3.capture3("node", harness_path, locale, JSON.generate(bridge), key, app_path)
+      assert status.success?, "node harness failed: #{err}"
+      out
+    end
   end
 
   def init_temp_git_repo(dir)

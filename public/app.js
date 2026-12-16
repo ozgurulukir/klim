@@ -60,10 +60,13 @@
     } catch (e) {
       serverStrings = {};
     }
-    var dict = serverStrings[locale] || serverStrings.en || I18N_STRINGS[locale] || I18N_STRINGS.en;
-    var text = dict[key];
-    if (text === undefined) text = (serverStrings.en || {})[key];
-    if (text === undefined) text = I18N_STRINGS.en[key];
+    // The bridge carries per-locale leaf keys (e.g. poll_pause) while the
+    // built-in dict is keyed by full names (ui.js.poll_pause); resolve both.
+    var shortKey = key.replace(/^ui\.js\./, "");
+    var text = (serverStrings[locale] || {})[shortKey];
+    if (text === undefined) text = (serverStrings.en || {})[shortKey];
+    if (text === undefined) text = (I18N_STRINGS[locale] || {})[key];
+    if (text === undefined) text = (I18N_STRINGS.en || {})[key];
     if (text === undefined) return key;
     if (vars) {
       Object.keys(vars).forEach(function (name) {
@@ -1096,9 +1099,10 @@
         }
         var sel = row.querySelector("select.chain-step-select");
         if (sel) {
-          // The <template> row carries an __INDEX__ placeholder id; replace
-          // it so the label's `for` keeps pointing at the cloned select.
-          if (sel.id.indexOf("__INDEX__") !== -1) sel.id = "chain-step-select-" + idx;
+          // Always reassign: after a move/remove rows keep their old numeric
+          // ids, so the static <label for="chain-step-select-0"> must be
+          // re-pointed at whichever select now occupies row 0.
+          sel.id = "chain-step-select-" + idx;
           sel.setAttribute("aria-label", t("ui.js.chain_step_select", { step: n }));
         }
       });
