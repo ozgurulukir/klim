@@ -61,6 +61,9 @@ Global seçenek: `--lang <en|tr>` (veya `KLIM_LANG=en|tr`). Varsayılan dil kano
 | GET | `/logs` | `ui-spawn` / `cron` loglarını görüntüle |
 | POST | `/logs/:key/clear` | Bir çalışma zamanı logunu temizle |
 
+`/api/repo-inspect` incelemesi git >= 2.31 gerektirir; güvenlik için submodule
+durumu ve transform-filter (örn. Git LFS) normalizasyonu yok sayılır, bu nedenle bu tür repolar kirli görünebilir.
+
 ## Veri Şemaları
 
 ### Job (`<data_dir>/jobs.json`)

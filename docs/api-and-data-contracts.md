@@ -61,6 +61,9 @@ Global option: `--lang <en|tr>` (or `KLIM_LANG=en|tr`). Default is canonical Eng
 | GET | `/logs` | Tail `ui-spawn` / `cron` logs |
 | POST | `/logs/:key/clear` | Clear a runtime log |
 
+`/api/repo-inspect` inspection requires git >= 2.31; submodule state and
+transform-filter (e.g. Git LFS) normalization are ignored for safety, so such repos may report dirty.
+
 ## Data schemas
 
 ### Job (`<data_dir>/jobs.json`)

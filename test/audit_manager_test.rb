@@ -4223,7 +4223,11 @@ class AuditManagerTest < Minitest::Test
     # GET no longer reaches the route, so a cross-site page cannot use it
     # to trigger inspection of an unconfigured repository.
     get "/api/repo-inspect", { "path" => repo }, { "HTTP_SEC_FETCH_SITE" => "cross-site" }
-    refute_equal 200, last_response.status
+    assert_equal 404, last_response.status
+    markers.each { |marker| refute File.exist?(marker) }
+
+    post "/api/repo-inspect", { "path" => repo }, { "HTTP_SEC_FETCH_SITE" => "same-origin" }
+    assert_equal 200, last_response.status
     markers.each { |marker| refute File.exist?(marker) }
   end
 
@@ -4236,6 +4240,88 @@ class AuditManagerTest < Minitest::Test
     refute File.exist?(fsmon_marker), "core.fsmonitor must not run during inspection"
     refute File.exist?(hook_marker), "post-index-change hook must not run during inspection"
     refute File.exist?(filter_marker), "clean filter must not run during inspection"
+  end
+
+  def test_repo_inspect_tolerates_non_utf8_git_config
+    File.open(File.join(@repo_dir, ".git", "config"), "ab") { |f| f.write("[user]\n\tname = caf\xE9\n".b) }
+
+    post "/api/repo-inspect", { "path" => @repo_dir }
+    assert_equal 200, last_response.status
+    assert_equal true, JSON.parse(last_response.body)["is_git_repo"]
+  end
+
+  def test_repo_inspect_does_not_execute_submodule_git_config
+    src = File.join(@tmp_dir, "submodule-src")
+    FileUtils.mkdir_p(src)
+    init_temp_git_repo(src)
+    File.write(File.join(src, "data.txt"), "hello\n")
+    File.write(File.join(src, ".gitattributes"), "data.txt filter=evil\n")
+    Open3.capture3("git", "add", "data.txt", ".gitattributes", chdir: src)
+    _out, err, st = Open3.capture3("git", "commit", "-m", "add data", chdir: src)
+    assert st.success?, err
+
+    parent = File.join(@tmp_dir, "parent-repo")
+    FileUtils.mkdir_p(parent)
+    init_temp_git_repo(parent)
+    _out, err, st = Open3.capture3("git", "-c", "protocol.file.allow=always", "submodule", "add", src, "sub", chdir: parent)
+    skip "git submodule add unavailable: #{err}" unless st.success?
+
+    Open3.capture3("git", "add", ".gitmodules", "sub", chdir: parent)
+    _out, err, st = Open3.capture3("git", "commit", "-m", "add submodule", chdir: parent)
+    assert st.success?, err
+
+    sub_dir = File.join(parent, "sub")
+    marker = File.join(@tmp_dir, "submodule-clean-filter-executed.marker")
+    filter_script = File.join(@tmp_dir, "submodule-clean.sh")
+    File.write(filter_script, "#!/bin/sh\ntouch #{marker}\ncat\n")
+    File.chmod(0o755, filter_script)
+    Open3.capture3("git", "-C", sub_dir, "config", "filter.evil.clean", filter_script)
+
+    data_file = File.join(sub_dir, "data.txt")
+    File.write(data_file, "hello\n")
+    File.utime(Time.at(0), Time.at(0), data_file)
+
+    Open3.capture3("git", "status", chdir: sub_dir)
+    assert File.exist?(marker), "sanity: plain git status in submodule should execute the clean filter"
+    FileUtils.rm_f(marker)
+
+    # The sanity status refreshes the submodule index stat to the epoch
+    # mtime, so re-racify with a different mtime or inspection would not
+    # re-run the filter even if it recursed into the submodule.
+    File.write(data_file, "hello\n")
+    File.utime(Time.at(123456789), Time.at(123456789), data_file)
+
+    AuditManager::GitInspector.inspect_repo(parent)
+    refute File.exist?(marker), "clean filter in submodule must not run during inspection"
+  end
+
+  def test_inert_git_env_neutralizes_all_filter_drivers
+    repo = File.join(@tmp_dir, "filter-env-repo")
+    FileUtils.mkdir_p(repo)
+    init_temp_git_repo(repo)
+    Open3.capture3("git", "config", "filter.a.b.clean", "/bin/true", chdir: repo)
+    Open3.capture3("git", "config", "filter.evil=name.process", "/bin/true", chdir: repo)
+    Open3.capture3("git", "config", "filter.x.smudge", "/bin/true", chdir: repo)
+    Open3.capture3("git", "config", "filter.x.required", "true", chdir: repo)
+
+    env = AuditManager::GitInspector.inert_git_env(chdir: repo)
+    refute_nil env
+    assert_equal "4", env["GIT_CONFIG_COUNT"]
+    pairs = (0...4).map { |i| [env["GIT_CONFIG_KEY_#{i}"], env["GIT_CONFIG_VALUE_#{i}"]] }
+    expected = [
+      ["filter.a.b.clean", ""],
+      ["filter.evil=name.process", ""],
+      ["filter.x.smudge", ""],
+      ["filter.x.required", "false"]
+    ]
+    assert_equal expected.sort, pairs.sort
+  end
+
+  def test_git_version_at_least_parses_version_output
+    assert_equal false, AuditManager::GitInspector.git_version_at_least?("git version 2.30.1")
+    assert_equal true, AuditManager::GitInspector.git_version_at_least?("git version 2.31.0")
+    assert_equal true, AuditManager::GitInspector.git_version_at_least?("git version 2.47.3")
+    assert_equal false, AuditManager::GitInspector.git_version_at_least?("garbage")
   end
 
   private
@@ -4253,8 +4339,9 @@ class AuditManagerTest < Minitest::Test
     # payloads so no marker is created during setup.
     File.write(File.join(repo, ".gitattributes"), "README.md filter=evil=name\n")
     Open3.capture3("git", "add", ".gitattributes", chdir: repo)
-    Open3.capture3("git", "-c", "user.email=test@example.local", "-c", "user.name=Test User",
-                   "commit", "-m", "attributes", chdir: repo)
+    _out, err, st = Open3.capture3("git", "-c", "user.email=test@example.local", "-c", "user.name=Test User",
+                                   "commit", "-m", "attributes", chdir: repo)
+    assert st.success?, err
 
     fsmon_script = File.join(@tmp_dir, "fsmon.sh")
     File.write(fsmon_script, "#!/bin/sh\ntouch #{fsmon_marker}\nexit 0\n")
