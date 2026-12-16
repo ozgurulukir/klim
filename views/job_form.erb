@@ -196,6 +196,12 @@
         <% end %>
         <textarea id="audit_prompt" name="audit_prompt" rows="9" spellcheck="true"><%= h(@job["audit_prompt"]) %></textarea>
         <small class="field-hint"><%= h(t("ui.jobs.hint_prompt")) %></small>
+        <div class="field">
+          <label for="context_report_path"><%= h(t("ui.jobs.field_context_report")) %></label>
+          <input id="context_report_path" name="context_report_path" type="text" autocomplete="off" spellcheck="false"
+                 placeholder="<%= h(@config.reports_dir) %>/report.md" value="<%= h(@job["context_report_path"]) %>">
+          <small class="field-hint"><%= h(t("ui.jobs.hint_context_report")) %></small>
+        </div>
       </div>
     </fieldset>
 

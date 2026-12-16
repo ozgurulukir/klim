@@ -290,6 +290,9 @@ module AuditManager
         worktree: worktree,
         workspace_mode: workspace_mode
       )
+      inline_report = inline_context_report(job)
+      full_prompt = "#{full_prompt}\n#{inline_report}" if inline_report
+
       if chain_context && !chain_context[:prompt_suffix].to_s.strip.empty?
         full_prompt = "#{full_prompt}\n#{chain_context[:prompt_suffix]}"
       end
@@ -303,6 +306,26 @@ module AuditManager
         workdir: repo_dir
       )
       execute_with_timeout(env, cmd, repo_dir, timeout_sec)
+    end
+
+    # Resolves the opt-in context_report_path through the same realpath +
+    # allowed-roots + extension guard used by GET /reports, then truncates
+    # it so a huge report cannot blow up the agent prompt.
+    def inline_context_report(job)
+      requested = job["context_report_path"].to_s.strip
+      return nil if requested.empty?
+
+      safe = @report_store.resolve_safe_path(requested, allowed_roots: @report_store.allowed_roots(@job_store.all))
+      unless safe && safe.end_with?(".md")
+        raise ValidationError, "Cannot run job '#{job["id"]}' because context_report_path '#{requested}' is not an allowed Markdown report. To fix, choose a report under the configured report directories."
+      end
+
+      limit = Integer(ENV.fetch("KLIM_INLINE_REPORT_MAX_BYTES", 16_384), exception: false) || 16_384
+      limit = 16_384 unless limit.positive?
+      body = ChainHandoff.truncate_bytes(@report_store.read_safe_text(safe).strip, limit)
+      "---\nReferenced Report Context (#{File.basename(safe)}):\n#{body}\n---"
+    rescue SystemCallError => e
+      raise ValidationError, "Cannot run job '#{job["id"]}' because context_report_path could not be read (#{e.message}). To fix, check the path and permissions."
     end
 
     def build_contextual_prompt(prompt, repo_dir, git_info, worktree: nil, workspace_mode: "read_only")

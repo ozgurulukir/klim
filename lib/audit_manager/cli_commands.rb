@@ -200,6 +200,7 @@ module AuditManager
         o.on("--script PATH", "Script file path (for --source file)") { |v| opts["script_path"] = v }
         o.on("--inline-file PATH", "Read inline script body from file") { |v| inline_script = read_text_file!(v, "inline script") }
         o.on("--prompt TEXT", "Task prompt text") { |v| opts["audit_prompt"] = v }
+        o.on("--context-report PATH", "Inline a saved Markdown report into the prompt") { |v| opts["context_report_path"] = v }
         o.on("--prompt-id ID", "Load prompt content from PromptStore by ID") { |v| prompt_id = v }
         o.on("--cron EXPR", "Cron expression") { |v| opts["cron_expr"] = v }
         o.on("--timeout SEC", Integer, "Timeout in seconds") { |v| opts["timeout_sec"] = v }

@@ -164,12 +164,24 @@ module AuditManager
         "agent_model" => attrs["agent_model"].to_s.strip,
         "agent_args" => attrs["agent_args"].to_s.strip,
         "audit_prompt" => audit_prompt,
+        "context_report_path" => validate_context_report_path!(attrs["context_report_path"]),
         "source_type" => source_type,
         "script_path" => script_path,
         "timeout_sec" => timeout_sec,
         "report_dir" => report_dir,
         "cron_expr" => cron_expr
       }
+    end
+
+    # Opt-in: a previously generated report whose Markdown is appended to
+    # the prompt. Stored as a path only; resolution/containment happens at
+    # run time via ReportStore#resolve_safe_path.
+    def validate_context_report_path!(raw)
+      path = raw.to_s.strip
+      return "" if path.empty?
+      raise ValidationError, "Cannot save job because context_report_path must be a .md file. To fix, use a report path ending in .md." unless path.end_with?(".md")
+
+      path
     end
 
     def require_present!(raw, message)
