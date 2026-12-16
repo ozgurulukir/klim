@@ -28,6 +28,16 @@ module AuditManager
     # single-line log in the error handler below.
     set :dump_errors, false
 
+    # Normalize array-shaped query params once at the boundary so route
+    # handlers never call to_i / Pathname / File.join on an Array.
+    before do
+      params.each do |key, value|
+        next if key == "steps" # chain form submits multiple step IDs
+
+        params[key] = scalar_param(value) if value.is_a?(Array) || value.is_a?(Hash)
+      end
+    end
+
     SECURITY_HEADERS = {
       "X-Frame-Options" => "DENY",
       "X-Content-Type-Options" => "nosniff",

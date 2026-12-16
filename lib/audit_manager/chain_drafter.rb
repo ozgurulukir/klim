@@ -185,7 +185,7 @@ module AuditManager
           "agent_type" => agent,
           "agent_bin" => AgentRegistry.default_bin_for(agent),
           "agent_model" => item["agent_model"].to_s.strip,
-          "agent_args" => item["agent_args"].to_s.strip,
+          "agent_args" => validated_draft_args(item["agent_args"]),
           "source_type" => "prompt",
           "audit_prompt" => prompt,
           "timeout_sec" => timeout,
@@ -193,6 +193,11 @@ module AuditManager
           "enabled" => false
         }
       end
+    end
+
+    def validated_draft_args(raw)
+      AuditManager::AgentDrafter.validate_draft_agent_args!(raw)
+      raw.to_s.strip
     end
 
     def build_dry_run_response(intent, agent_type, jobs)

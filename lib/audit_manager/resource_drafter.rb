@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "json"
+require "shellwords"
 
 module AuditManager
   # Uses the shared AgentDrafter seam to draft jobs, prompts, and wrapper scripts on the fly.
@@ -124,6 +125,11 @@ module AuditManager
       PROMPT
     end
 
+    def validated_draft_args(raw)
+      AuditManager::AgentDrafter.validate_draft_agent_args!(raw)
+      raw.to_s.strip
+    end
+
     def normalize_job_draft(p, chosen, default_repo)
       slug = @agent_drafter.slugify(p["id"].to_s)
       slug = "ai-draft-job" if slug.empty?
@@ -145,7 +151,7 @@ module AuditManager
           "agent_type" => target_agent,
           "agent_bin" => AgentRegistry.default_bin_for(target_agent),
           "agent_model" => p["agent_model"].to_s.strip,
-          "agent_args" => p["agent_args"].to_s.strip,
+          "agent_args" => validated_draft_args(p["agent_args"]),
           "repo_dir" => repo,
           "workspace_mode" => workspace_mode,
           "cron_expr" => p["cron_expr"].to_s.strip.empty? ? Config::DEFAULT_CRON_EXPR : p["cron_expr"].to_s.strip,
@@ -327,7 +333,7 @@ module AuditManager
         echo "# Wrapper Report (${AUDIT_JOB_ID:-local})"
         echo "- Repo: ${AUDIT_REPO_DIR:-$(pwd)}"
         echo "- Branch: $(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo N/A)"
-        echo "- Intent: #{intent.gsub('"', "'")}"
+        echo "- Intent: #{Shellwords.escape(intent)}"
       SH
       {
         "ok" => true,

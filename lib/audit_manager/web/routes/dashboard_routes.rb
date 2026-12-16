@@ -63,12 +63,13 @@ module AuditManager
           app.get "/api/status" do
             content_type :json
             jobs = job_store.all
-            runs = history_store.all
+            total = history_store.count
+            last = history_store.all(limit: 1).first
             JSON.generate(
               {
                 running_job_ids: running_job_ids(jobs),
-                total_runs: runs.size,
-                last_run_at: runs.first&.dig("timestamp")
+                total_runs: total,
+                last_run_at: last&.dig("timestamp")
               }
             )
           end
@@ -77,7 +78,7 @@ module AuditManager
             if params["file"].to_s.strip.empty?
               @page_title = t("ui.reports.title")
               @jobs = job_store.all
-              all_reports = inspector.list_reports(allowed_report_roots, jobs: @jobs, runs: history_store.all)
+              all_reports = inspector.list_reports(allowed_report_roots, jobs: @jobs, runs: history_store.all(limit: 200))
 
               @reports_total = all_reports.size
               @reports_total_bytes = all_reports.sum { |r| r["size"].to_i }
