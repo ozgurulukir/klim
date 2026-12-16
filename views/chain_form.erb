@@ -106,7 +106,7 @@
     </div>
 
     <div class="field">
-      <label><%= h(t("ui.chains.field_steps")) %></label>
+      <label for="chain-step-select-0"><%= h(t("ui.chains.field_steps")) %></label>
       <small class="field-hint"><%= h(t("ui.chains.hint_steps")) %></small>
 
       <% if @jobs.empty? %>
@@ -115,7 +115,8 @@
       <template id="chain-step-template">
         <div class="chain-step-row">
           <span class="chain-step-num">1</span>
-          <select name="steps[]" class="chain-step-select" required>
+          <select name="steps[]" id="chain-step-select-__INDEX__" data-chain-step-select class="chain-step-select"
+                  aria-label="<%= h(t("ui.js.chain_step_select", step: 1)) %>" required>
             <option value=""><%= h(t("ui.chains.select_job_placeholder")) %></option>
             <% @jobs.each do |job| %>
               <option value="<%= h(job["id"]) %>">
@@ -123,9 +124,12 @@
               </option>
             <% end %>
           </select>
-          <button type="button" class="btn btn-secondary btn-sm" data-chain-move="-1" aria-label="Move step up" title="Up">↑</button>
-          <button type="button" class="btn btn-secondary btn-sm" data-chain-move="1" aria-label="Move step down" title="Down">↓</button>
-          <button type="button" class="btn btn-danger-ghost btn-sm" data-chain-remove aria-label="Remove step" title="Remove">×</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-chain-move="-1"
+                  aria-label="<%= h(t("ui.js.chain_move_up", step: 1)) %>" title="<%= h(t("ui.js.chain_move_up", step: 1)) %>">↑</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-chain-move="1"
+                  aria-label="<%= h(t("ui.js.chain_move_down", step: 1)) %>" title="<%= h(t("ui.js.chain_move_down", step: 1)) %>">↓</button>
+          <button type="button" class="btn btn-danger-ghost btn-sm" data-chain-remove
+                  aria-label="<%= h(t("ui.js.chain_remove", step: 1)) %>" title="<%= h(t("ui.js.chain_remove", step: 1)) %>">×</button>
         </div>
       </template>
       <div id="chain-steps-container" class="chain-steps-builder">
@@ -133,7 +137,8 @@
         <% initial_steps.each_with_index do |selected_job_id, idx| %>
           <div class="chain-step-row">
             <span class="chain-step-num"><%= idx + 1 %></span>
-            <select name="steps[]" class="chain-step-select" required>
+            <select name="steps[]" id="chain-step-select-<%= idx %>" data-chain-step-select class="chain-step-select"
+                    aria-label="<%= h(t("ui.js.chain_step_select", step: idx + 1)) %>" required>
               <option value=""<%= selected_job_id.to_s.empty? ? " selected" : "" %>><%= h(t("ui.chains.select_job_placeholder")) %></option>
               <% @jobs.each do |job| %>
                 <option value="<%= h(job["id"]) %>"<%= job["id"] == selected_job_id ? " selected" : "" %>>
@@ -141,9 +146,12 @@
                 </option>
               <% end %>
             </select>
-            <button type="button" class="btn btn-secondary btn-sm" data-chain-move="-1" aria-label="Move step up" title="Up">↑</button>
-            <button type="button" class="btn btn-secondary btn-sm" data-chain-move="1" aria-label="Move step down" title="Down">↓</button>
-            <button type="button" class="btn btn-danger-ghost btn-sm" data-chain-remove aria-label="Remove step" title="Remove">×</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-chain-move="-1"
+                    aria-label="<%= h(t("ui.js.chain_move_up", step: idx + 1)) %>" title="<%= h(t("ui.js.chain_move_up", step: idx + 1)) %>">↑</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-chain-move="1"
+                    aria-label="<%= h(t("ui.js.chain_move_down", step: idx + 1)) %>" title="<%= h(t("ui.js.chain_move_down", step: idx + 1)) %>">↓</button>
+            <button type="button" class="btn btn-danger-ghost btn-sm" data-chain-remove
+                    aria-label="<%= h(t("ui.js.chain_remove", step: idx + 1)) %>" title="<%= h(t("ui.js.chain_remove", step: idx + 1)) %>">×</button>
           </div>
         <% end %>
       </div>

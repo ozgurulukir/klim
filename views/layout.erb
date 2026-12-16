@@ -1,5 +1,6 @@
 <!DOCTYPE html>
-<html lang="<%= h(current_locale) %>" data-locale="<%= h(current_locale) %>">
+<html lang="<%= h(current_locale) %>" data-locale="<%= h(current_locale) %>"
+      data-i18n="<%= h(JSON.generate(AuditManager::I18n.translations.transform_values { |v| v.dig("ui", "js") || {} })) %>">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -30,7 +31,7 @@
         <a href="/cron" class="nav-link<%= nav_active?("/cron") ? " is-active" : "" %>"<%= nav_active?("/cron") ? ' aria-current="page"' : "" %>><%= h(t("nav.schedule")) %></a>
         <a href="/logs" class="nav-link<%= nav_active?("/logs") ? " is-active" : "" %>"<%= nav_active?("/logs") ? ' aria-current="page"' : "" %>><%= h(t("nav.logs")) %></a>
         <a href="/system" class="nav-link<%= nav_active?("/system") ? " is-active" : "" %>"<%= nav_active?("/system") ? ' aria-current="page"' : "" %>><%= h(t("nav.system")) %></a>
-        <span class="lang-switch" translate="no" aria-label="Language">
+        <span class="lang-switch" translate="no" aria-label="<%= h(t("ui.js.language")) %>">
           <a href="/lang/en" class="lang-link<%= current_locale == "en" ? " is-active" : "" %>">EN</a>
           <span aria-hidden="true">/</span>
           <a href="/lang/tr" class="lang-link<%= current_locale == "tr" ? " is-active" : "" %>">TR</a>

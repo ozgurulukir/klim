@@ -3852,6 +3852,25 @@ class AuditManagerTest < Minitest::Test
     assert_equal 403, last_response.status
   end
 
+  def test_browser_strings_are_localized_from_locale_files_without_inline_scripts
+    get "/"
+    assert_equal 200, last_response.status
+    raw = last_response.body
+    match = raw.match(/data-i18n="([^"]+)"/)
+    refute_nil match, "expected locale bridge on <html>"
+    strings = JSON.parse(CGI.unescapeHTML(match[1]))
+    assert_equal "Pause", strings.dig("en", "poll_pause")
+    assert_equal "Duraklat", strings.dig("tr", "poll_pause")
+    refute_match(/<script(?![^>]*\bsrc\s*=)/i, raw)
+
+    get "/?lang=tr"
+    tr_match = last_response.body.match(/data-i18n="([^"]+)"/)
+    refute_nil tr_match
+    tr_strings = JSON.parse(CGI.unescapeHTML(tr_match[1]))
+    assert_equal "Duraklat", tr_strings.dig("tr", "poll_pause")
+    assert_equal "Dil", tr_strings.dig("tr", "language")
+  end
+
   private
 
   def create_sample_job(id = "sample-local-audit")

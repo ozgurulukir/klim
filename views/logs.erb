@@ -88,7 +88,7 @@
       </div>
 
       <div class="log-toolbar-actions">
-        <div class="log-segmented" role="group" aria-label="View mode">
+        <div class="log-segmented" role="group" aria-label="<%= h(t("ui.js.view_mode")) %>">
           <button type="button" class="log-seg-btn is-active" data-log-mode="structured" aria-pressed="true"><%= h(t("ui.logs.view_structured")) %></button>
           <button type="button" class="log-seg-btn" data-log-mode="raw" aria-pressed="false"><%= h(t("ui.logs.view_raw")) %></button>
         </div>
@@ -161,7 +161,7 @@
             <div class="log-entry-detail">
               <% if entry[:repo_dir] && !entry[:repo_dir].empty? %>
                 <div class="log-entry-path">
-                  <span class="muted">Repo:</span>
+                  <span class="muted"><%= h(t("ui.dashboard.col_repo")) %>:</span>
                   <code translate="no"><%= h(entry[:repo_dir]) %></code>
                 </div>
               <% end %>
