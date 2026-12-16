@@ -198,7 +198,7 @@ module AuditManager
         o.on("--source TYPE", "Execution source: prompt, inline, file") { |v| opts["source_type"] = v }
         o.on("--workspace MODE", "Workspace mode: read_only (default), worktree_write, or worktree_autonomous") { |v| opts["workspace_mode"] = v }
         o.on("--script PATH", "Script file path (for --source file)") { |v| opts["script_path"] = v }
-        o.on("--inline-file PATH", "Read inline script body from file") { |v| inline_script = File.read(v) }
+        o.on("--inline-file PATH", "Read inline script body from file") { |v| inline_script = read_text_file!(v, "inline script") }
         o.on("--prompt TEXT", "Task prompt text") { |v| opts["audit_prompt"] = v }
         o.on("--prompt-id ID", "Load prompt content from PromptStore by ID") { |v| prompt_id = v }
         o.on("--cron EXPR", "Cron expression") { |v| opts["cron_expr"] = v }
@@ -307,7 +307,7 @@ module AuditManager
         o.on("--title TITLE", "Prompt title") { |v| opts["title"] = v }
         o.on("--description DESC", "Short description") { |v| opts["description"] = v }
         o.on("--content TEXT", "Prompt body") { |v| opts["content"] = v }
-        o.on("--file PATH", "Read prompt body from file") { |v| opts["content"] = File.read(v) }
+        o.on("--file PATH", "Read prompt body from file") { |v| opts["content"] = read_text_file!(v, "prompt body") }
         o.on("-j", "--json", "Emit JSON output") { json_mode = true }
       end
       parser.parse!(args)
@@ -361,7 +361,7 @@ module AuditManager
       records = @history_store.all
       records = records.select { |r| r["job_id"] == opts[:job] } if opts[:job]
       records = records.select { |r| r["status"] == opts[:status] } if opts[:status]
-      records = records.first(opts[:limit]) if opts[:limit] && opts[:limit] > 0
+      records = records.first([opts[:limit].to_i, 1].max) if opts[:limit]
 
       if opts[:json]
         @stdout.puts JSON.pretty_generate(records)
@@ -464,6 +464,9 @@ module AuditManager
       # default instead of propagating "" into the exec env for bin/ui.rb.
       host = Platform.ui_host(override: host_override)
       port = Platform.ui_port(override: port_override)
+      validate_ui_bind!(host, port)
+
+      lang = I18n.locale
 
       ui_script = File.join(@config.root_dir, "bin", "ui.rb")
       exec(
@@ -473,11 +476,29 @@ module AuditManager
           "AUDIT_UI_HOST" => host,
           "AUDIT_UI_PORT" => port,
           "KLIM_DATA_DIR" => @config.data_dir,
-          "AUDIT_DATA_DIR" => @config.data_dir
+          "AUDIT_DATA_DIR" => @config.data_dir,
+          "KLIM_LANG" => lang
         },
         RbConfig.ruby,
         ui_script
       )
+    end
+
+    def read_text_file!(path, label)
+      File.read(path)
+    rescue SystemCallError => e
+      raise ValidationError, "Cannot read #{label} from '#{path}' because #{e.message}. To fix, check the path and permissions."
+    end
+
+    def validate_ui_bind!(host, port)
+      unless host.to_s.match?(/\A(?:[A-Za-z0-9_.-]+|\[[0-9A-Fa-f:.]+\])\z/)
+        raise ValidationError, "Cannot start UI because --host '#{host}' is invalid. To fix, use a hostname, IPv4, or bracketed IPv6 address."
+      end
+
+      number = Integer(port.to_s, exception: false)
+      unless number && number.between?(1, 65_535)
+        raise ValidationError, "Cannot start UI because --port '#{port}' is invalid. To fix, use a port between 1 and 65535."
+      end
     end
   end
 end
