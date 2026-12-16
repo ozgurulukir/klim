@@ -3731,11 +3731,21 @@ class AuditManagerTest < Minitest::Test
     assert_includes ial, "<a href=\"foo\">x</a>"
     refute_includes ial, "onclick"
 
-    %w[javascript: &#106;avascript: java\tscript: java\nscript: vbscript: data:].each do |scheme|
+    ["javascript:", "&#106;avascript:", "java\tscript:", "java\nscript:", "vbscript:", "data:"].each do |scheme|
       out = r.render("[x](#{scheme}alert(1))")
       assert_includes out, "href=\"#\"", "scheme #{scheme.inspect} bypassed: #{out}"
     end
     assert_includes r.render("![i](data:text/html,x)"), "src=\"#\""
+
+    # Named HTML5 entities can hide the scheme separator or whitespace.
+    ["javascript&colon;alert(1)", "&#106;avascript&colon;alert(1)"].each do |url|
+      out = r.render("[x](#{url})")
+      assert_includes out, "href=\"#\"", "named-entity url #{url.inspect} bypassed: #{out}"
+    end
+    img = r.render("![i](data&colon;image/svg+xml,x)")
+    assert_includes img, "src=\"#\""
+    refute_includes img, "data&colon;"
+    assert_includes r.render("[ok](https://example.test/safe)"), "href=\"https://example.test/safe\""
 
     # Inner text survives unwrapping and legitimate URLs still render.
     assert_includes r.render("<b>bold</b> and <i>italic</i>"), "bold and italic"

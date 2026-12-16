@@ -13,6 +13,16 @@ module AuditManager
   # and only a small allowlist of attributes and URL schemes survives.
   module MarkdownRenderer
     ALLOWED_URL_SCHEMES = %w[http https mailto].freeze
+    # Named HTML5 entities that can hide a scheme separator or whitespace.
+    # CGI.unescapeHTML decodes numeric entities but not these named ones.
+    NAMED_URL_ENTITIES = {
+      "colon" => ":",
+      "tab" => "\t",
+      "newline" => "\n",
+      "sol" => "/",
+      "bsol" => "\\"
+    }.freeze
+    NAMED_URL_ENTITY_PATTERN = /&(colon|tab|newline|sol|bsol);/i.freeze
     COMMON_ATTRS = %w[id class title].freeze
     ALLOWED_ATTRS = {
       a: %w[href].freeze,
@@ -95,6 +105,7 @@ module AuditManager
       text = raw.to_s
       3.times do
         decoded = CGI.unescapeHTML(text)
+        decoded = decoded.gsub(NAMED_URL_ENTITY_PATTERN) { NAMED_URL_ENTITIES[$1.downcase] }
         break if decoded == text
 
         text = decoded
