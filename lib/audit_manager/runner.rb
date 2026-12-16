@@ -177,8 +177,8 @@ module AuditManager
     # JobStore validation; fall back to the default instead of an
     # immediate Thread#join(0) timeout.
     def sanitize_timeout_sec(raw)
-      parsed = Integer(raw.to_s.strip, exception: false)
-      return parsed if parsed && parsed.positive? && parsed <= 86_400
+      parsed = Float(raw.to_s.strip, exception: false)
+      return parsed if parsed && parsed.finite? && parsed.positive? && parsed <= 86_400
 
       Config::DEFAULT_TIMEOUT_SEC
     end

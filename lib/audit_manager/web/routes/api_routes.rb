@@ -147,11 +147,9 @@ module AuditManager
 
             expanded = File.expand_path(requested)
             real = (File.realpath(requested) rescue expanded)
-            parent = File.dirname(real)
             contained = allowed.any? do |root|
               real == root || real.start_with?("#{root}#{File::SEPARATOR}") ||
-                root.start_with?("#{real}#{File::SEPARATOR}") ||
-                root.start_with?("#{parent}#{File::SEPARATOR}")
+                root.start_with?("#{real}#{File::SEPARATOR}")
             end
             # The inspector's purpose is to inspect local Git repos, so a
             # repository root is valid even if not yet configured as a job.

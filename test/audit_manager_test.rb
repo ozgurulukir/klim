@@ -3486,6 +3486,72 @@ class AuditManagerTest < Minitest::Test
     assert_equal 5, history.count
   end
 
+  def test_deleting_file_job_preserves_library_script_at_legacy_path
+    jobs = AuditManager::JobStore.new(@config)
+    legacy = jobs.legacy_script_path_for("file-lib")
+    File.write(legacy, "#!/usr/bin/env bash\necho library\n")
+
+    jobs.save({ "id" => "file-lib", "name" => "File Lib", "repo_dir" => @repo_dir,
+                "source_type" => "file", "script_path" => legacy, "timeout_sec" => 30 }, creating: true)
+    assert File.exist?(legacy)
+    assert jobs.delete("file-lib")
+    assert File.exist?(legacy), "deleting a file job must not remove its library script"
+  end
+
+  def test_deleting_inline_job_removes_legacy_script
+    jobs = AuditManager::JobStore.new(@config)
+    legacy = jobs.legacy_script_path_for("inline-legacy")
+    File.write(legacy, "#!/usr/bin/env bash\necho inline\n")
+    record = { "id" => "inline-legacy", "source_type" => "inline", "script_path" => legacy }
+
+    jobs.stub(:all, [record]) do
+      assert jobs.delete("inline-legacy")
+    end
+    refute File.exist?(legacy), "deleting an inline job must remove its legacy script"
+  end
+
+  def test_history_all_with_non_positive_limit_returns_empty
+    history = AuditManager::HistoryStore.new(@config)
+    history.append({ "job_id" => "a", "status" => "ok" })
+
+    assert_empty history.all(limit: 0)
+    assert_empty history.all(limit: -5)
+  end
+
+  def test_history_trim_keeps_only_newest_records_after_append
+    history = AuditManager::HistoryStore.new(@config)
+    padding = "x" * 1024
+    total = AuditManager::HistoryStore::KEEP_RECORDS + 1_000
+
+    File.open(@config.history_file, "w") do |f|
+      total.times do |i|
+        f.puts(JSON.generate({ "job_id" => "job-#{i}", "status" => "ok", "pad" => padding }))
+      end
+    end
+    assert File.size(@config.history_file) > AuditManager::HistoryStore::MAX_BYTES
+
+    history.append({ "job_id" => "newest", "status" => "ok", "pad" => padding })
+
+    records = history.all
+    assert_equal AuditManager::HistoryStore::KEEP_RECORDS, records.size
+    assert_equal "newest", records.first["job_id"]
+  end
+
+  def test_failed_job_write_rolls_back_inline_script
+    jobs = AuditManager::JobStore.new(@config)
+    inline_path = jobs.script_path_for("rollback-job")
+
+    AuditManager::AtomicFile.stub(:write_json, ->(*_args) { raise "disk full" }) do
+      err = assert_raises(RuntimeError) do
+        jobs.save({ "id" => "rollback-job", "name" => "Rollback", "repo_dir" => @repo_dir,
+                    "source_type" => "inline", "timeout_sec" => 30 },
+                  inline_script: "#!/usr/bin/env bash\necho rollback\n", creating: true)
+      end
+      assert_equal "disk full", err.message
+    end
+    refute File.exist?(inline_path), "inline script must be rolled back when the job write fails"
+  end
+
   def test_report_latest_copy_fallback_resolves_to_newest_report
     job = { "id" => "copy-job", "report_dir" => @config.reports_dir }
     store = AuditManager::ReportStore.new(@config)
@@ -3539,6 +3605,18 @@ class AuditManagerTest < Minitest::Test
 
     rec = AuditManager::Runner.new(config: @config).run_job("bad-timeout-job")
     assert_equal "ok", rec["status"]
+  end
+
+  def test_runner_sanitize_timeout_sec_preserves_fractional_values
+    runner = AuditManager::Runner.new(config: @config)
+    assert_equal 0.5, runner.send(:sanitize_timeout_sec, 0.5)
+    assert_equal 30.0, runner.send(:sanitize_timeout_sec, "30.0")
+    assert_equal 86_400.0, runner.send(:sanitize_timeout_sec, "86400")
+
+    fallback = AuditManager::Config::DEFAULT_TIMEOUT_SEC
+    ["abc", 0, -5, "NaN", "Infinity", "90000"].each do |raw|
+      assert_equal fallback, runner.send(:sanitize_timeout_sec, raw)
+    end
   end
 
   def test_worktree_write_with_symlinked_data_dir
@@ -3707,6 +3785,86 @@ class AuditManagerTest < Minitest::Test
     assert_includes args, "\\Klim\\win-job"
   end
 
+  def test_windows_task_command_env_assignment_does_not_store_literal_quotes
+    # cmd.exe `set VAR="value"` keeps the quotes in the value; the whole
+    # assignment must be quoted instead, including for backslash paths.
+    windows_dir = "C:\\Users\\Alice\\AppData\\Local\\klim"
+    scheduler = AuditManager::Scheduler.new(@config, os: :windows)
+    @config.stub(:data_dir, windows_dir) do
+      args = scheduler.build_schtasks_create_args({ "id" => "win-job", "cron_expr" => "0 2 * * *" }, :job)
+      tr = args[args.index("/TR") + 1]
+      assert_includes tr, "set \"KLIM_DATA_DIR=#{windows_dir}\""
+      refute_includes tr, "set KLIM_DATA_DIR=\""
+      assert_includes tr, "set \"PATH="
+    end
+  end
+
+  def test_cron_natively_supported_windows_fields
+    scheduler = AuditManager::Scheduler.new(@config, os: :windows)
+    refute scheduler.cron_natively_supported?("0 2 1 12 *", :windows)
+    assert scheduler.cron_natively_supported?("*/15 * * * *", :windows)
+    assert scheduler.cron_natively_supported?("0 2 * * 1-5", :windows)
+  end
+
+  def test_install_macos_reports_unsupported_cron_warning
+    create_sample_job("sample-local-audit")
+    jobs = JSON.parse(File.read(@config.jobs_file))
+    jobs.each { |j| j["cron_expr"] = "*/15 * * * *" }
+    File.write(@config.jobs_file, JSON.generate(jobs))
+
+    agents_dir = File.join(@tmp_dir, "launch-agents")
+    status = Struct.new(:success?).new(true)
+    capture = ->(*_args, **_kwargs) { ["", "", status] }
+    Open3.stub(:capture3, capture) do
+      scheduler = AuditManager::Scheduler.new(@config, os: :macos)
+      scheduler.stub(:launch_agents_dir, agents_dir) do
+        result = scheduler.install!
+        assert_includes result[:stderr], "cron_expr"
+        assert_includes result[:stderr], "*/15 * * * *"
+        refute result[:ok]
+      end
+    end
+  end
+
+  def test_install_linux_marks_invalid_id_warning_as_failure
+    create_sample_job("sample-local-audit")
+    jobs = JSON.parse(File.read(@config.jobs_file))
+    jobs << { "id" => "bad\nid", "name" => "Evil", "enabled" => true,
+              "cron_expr" => "0 2 * * *", "source_type" => "prompt", "agent_type" => "agy" }
+    File.write(@config.jobs_file, JSON.generate(jobs))
+
+    write_result = { ok: true, exit_code: 0, stdout: "Updated user crontab.\n", stderr: "",
+                     backend: :crontab, platform: :linux }
+    scheduler = AuditManager::Scheduler.new(@config, os: :linux)
+    scheduler.stub(:read_user_crontab, { ok: true, content: "" }) do
+      scheduler.stub(:write_user_crontab, ->(_content) { write_result }) do
+        result = scheduler.install!
+        refute result[:ok]
+        assert_equal 1, result[:exit_code]
+        assert_includes result[:stderr], "invalid id"
+      end
+    end
+  end
+
+  def test_preview_and_install_windows_report_invalid_id_warnings
+    create_sample_job("sample-local-audit")
+    jobs = JSON.parse(File.read(@config.jobs_file))
+    jobs << { "id" => "bad\nid", "name" => "Evil", "enabled" => true,
+              "cron_expr" => "0 2 * * *", "source_type" => "prompt", "agent_type" => "agy" }
+    File.write(@config.jobs_file, JSON.generate(jobs))
+
+    preview = AuditManager::Scheduler.new(@config, os: :windows).preview
+    refute preview[:ok]
+    assert_includes preview[:stderr], "invalid id"
+
+    status = Struct.new(:success?).new(true)
+    capture = ->(*_args, **_kwargs) { ["", "", status] }
+    Open3.stub(:capture3, capture) do
+      result = AuditManager::Scheduler.new(@config, os: :windows).install!
+      assert_includes result[:stderr], "invalid id"
+    end
+  end
+
   def test_platform_blank_home_does_not_resolve_to_root
     assert_equal "/home/u", AuditManager::Platform.resolve_home({ "HOME" => "", "USERPROFILE" => "/home/u" })
     assert_equal "/home/u/.local/share/klim",
@@ -3731,11 +3889,21 @@ class AuditManagerTest < Minitest::Test
     assert_includes ial, "<a href=\"foo\">x</a>"
     refute_includes ial, "onclick"
 
-    %w[javascript: &#106;avascript: java\tscript: java\nscript: vbscript: data:].each do |scheme|
+    ["javascript:", "&#106;avascript:", "java\tscript:", "java\nscript:", "vbscript:", "data:"].each do |scheme|
       out = r.render("[x](#{scheme}alert(1))")
       assert_includes out, "href=\"#\"", "scheme #{scheme.inspect} bypassed: #{out}"
     end
     assert_includes r.render("![i](data:text/html,x)"), "src=\"#\""
+
+    # Named HTML5 entities can hide the scheme separator or whitespace.
+    ["javascript&colon;alert(1)", "&#106;avascript&colon;alert(1)"].each do |url|
+      out = r.render("[x](#{url})")
+      assert_includes out, "href=\"#\"", "named-entity url #{url.inspect} bypassed: #{out}"
+    end
+    img = r.render("![i](data&colon;image/svg+xml,x)")
+    assert_includes img, "src=\"#\""
+    refute_includes img, "data&colon;"
+    assert_includes r.render("[ok](https://example.test/safe)"), "href=\"https://example.test/safe\""
 
     # Inner text survives unwrapping and legitimate URLs still render.
     assert_includes r.render("<b>bold</b> and <i>italic</i>"), "bold and italic"
@@ -3797,19 +3965,26 @@ class AuditManagerTest < Minitest::Test
     assert_includes JSON.parse(last_response.body)["errors"].first, "sandbox/approval"
   end
 
-  def test_agent_drafter_treats_nonzero_exit_as_failure_even_with_stdout
-    fake = Object.new
-    def fake.request_json(prompt:, agent_type:, fence_tag: nil, agent_args: "", timeout_sec: nil)
-      { ok: true, parsed: { "id" => "stub" }, stdout: '```json klim-job-draft\n{"id":"stub"}\n```' }
+  def test_validate_draft_agent_args_rejects_prefix_and_attached_short_forms
+    ["--dangerously-bypass-hook-trust", "-sdanger-full-access", "-C/etc"].each do |args|
+      assert_raises(AuditManager::ValidationError, "expected rejection of #{args}") do
+        AuditManager::AgentDrafter.validate_draft_agent_args!(args)
+      end
     end
+    AuditManager::AgentDrafter.validate_draft_agent_args!("--model m1")
+  end
+
+  def test_agent_drafter_treats_nonzero_exit_as_failure_even_with_stdout
     drafter = AuditManager::AgentDrafter.new(config: @config)
     def drafter.execute_readonly(**)
       ["{\"wrong\":true}", "not logged in", 1, false]
     end
 
-    result = drafter.request_json(prompt: "draft", agent_type: "agy")
-    assert_equal false, result[:ok]
-    assert_includes result[:error], "exited with code 1"
+    AuditManager::AgentRegistry.stub(:resolve_binary, "/fake/agy") do
+      result = drafter.request_json(prompt: "draft", agent_type: "agy")
+      assert_equal false, result[:ok]
+      assert_includes result[:error], "exited with code 1"
+    end
   end
 
   def test_dry_run_script_escapes_shell_metacharacters
@@ -3921,6 +4096,12 @@ class AuditManagerTest < Minitest::Test
   end
 
   def test_completion_scripts_match_cli_surface
+    bash = AuditManager::Completions.generate("bash")
+    assert_includes bash, "COMPREPLY"
+    assert_includes bash, 'compgen -W "list show create delete enable disable run runs"'
+    refute_includes bash, "CURRENT"
+    refute_includes bash, "_describe"
+
     zsh = AuditManager::Completions.generate("zsh")
     refute_includes zsh, "COMP_CWORD"
     refute_includes zsh, "COMPREPLY"
@@ -3991,6 +4172,28 @@ class AuditManagerTest < Minitest::Test
     assert_includes File.read(rec["report_file"]), "not an allowed Markdown report"
   end
 
+  def test_js_t_resolves_leaf_bridge_keys_for_turkish
+    # The bridge uses leaf keys (poll_pause); t() must strip the ui.js. prefix
+    # and read them, not just the fully-qualified keys in its built-in dict.
+    bridge = { "en" => { "poll_pause" => "Pause" }, "tr" => { "poll_pause" => "Duraklat" } }
+    assert_equal "Duraklat", run_app_js_t("tr", bridge, "ui.js.poll_pause")
+    assert_equal "Pause", run_app_js_t("en", bridge, "ui.js.poll_pause")
+  end
+
+  def test_renumber_always_assigns_select_id_without_placeholder_guard
+    app_js = File.read(File.expand_path("../public/app.js", __dir__))
+    refute_match(/indexOf\("__INDEX__"\)/, app_js, "renumber must not guard id assignment on the template placeholder")
+    assert_includes app_js, 'sel.id = "chain-step-select-" + idx;'
+  end
+
+  def test_repo_inspect_rejects_sibling_of_configured_repo
+    create_sample_job
+    sibling = File.join(@tmp_dir, "sibling-dir")
+    FileUtils.mkdir_p(sibling)
+    get "/api/repo-inspect", { "path" => sibling }
+    assert_equal 403, last_response.status
+  end
+
   private
 
   def create_sample_job(id = "sample-local-audit")
@@ -4012,6 +4215,44 @@ class AuditManagerTest < Minitest::Test
     err = StringIO.new
     code = AuditManager::CLI.new(argv, config: @config, stdout: out, stderr: err).run
     [code, out.string, err.string]
+  end
+
+  # Runs the real browser t() from public/app.js under node with a stubbed
+  # <html> carrying the given locale and data-i18n bridge, and returns t(key).
+  def run_app_js_t(locale, bridge, key)
+    app_js = File.read(File.expand_path("../public/app.js", __dir__))
+    tail = app_js.rindex("})();")
+    raise "unexpected app.js structure" unless tail
+    instrumented = app_js[0...tail] + "  globalThis.__klim_t = t;\n" + app_js[tail..]
+
+    Dir.mktmpdir("klim-js-t-") do |dir|
+      app_path = File.join(dir, "app.js")
+      harness_path = File.join(dir, "harness.js")
+      File.write(app_path, instrumented)
+      File.write(harness_path, <<~JS)
+        var locale = process.argv[2];
+        var bridge = process.argv[3];
+        var key = process.argv[4];
+        var appPath = process.argv[5];
+        global.window = global;
+        global.document = {
+          addEventListener: function () {},
+          documentElement: {
+            getAttribute: function (name) {
+              if (name === "data-locale") return locale;
+              if (name === "data-i18n") return bridge;
+              return null;
+            },
+            lang: locale
+          }
+        };
+        require(appPath);
+        process.stdout.write(String(globalThis.__klim_t(key)));
+      JS
+      out, err, status = Open3.capture3("node", harness_path, locale, JSON.generate(bridge), key, app_path)
+      assert status.success?, "node harness failed: #{err}"
+      out
+    end
   end
 
   def init_temp_git_repo(dir)

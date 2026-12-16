@@ -110,7 +110,7 @@ module AuditManager
         write_jobs!(jobs)
         # Remove the inline script regardless of the current source_type so
         # stale files from an earlier inline period cannot survive deletion.
-        remove_inline_scripts!(job_id, legacy_owned: target["script_path"] == legacy_script_path_for(job_id))
+        remove_inline_scripts!(job_id, legacy_owned: target["source_type"] == "inline" && target["script_path"] == legacy_script_path_for(job_id))
         true
       end
     end

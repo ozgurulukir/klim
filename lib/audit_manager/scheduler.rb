@@ -84,7 +84,8 @@ module AuditManager
         %i[minute hour day month weekday].all? { |k| cron[k].match?(/\A(?:\d+|\*)\z/) }
       when :windows
         cron[:minute].match?(/\A(?:\d+|\*\/\d+)\z/) &&
-          cron[:hour].match?(/\A(?:\d+|\*\/\d+)\z/) &&
+          cron[:hour].match?(/\A(?:\d+|\*|\*\/\d+)\z/) &&
+          cron[:day] == "*" && cron[:month] == "*" &&
           (cron[:weekday] == "*" || cron[:weekday].match?(/\A[0-6](?:-[0-6])?\z/))
       else
         true
@@ -274,6 +275,10 @@ module AuditManager
       updated = cleaned.strip.empty? ? block : "#{cleaned.rstrip}\n\n#{block}"
       result = write_user_crontab(updated)
       result[:stderr] = [result[:stderr], *schedule_warnings].reject { |s| s.to_s.strip.empty? }.join("\n")
+      unless schedule_warnings.empty?
+        result[:ok] = false
+        result[:exit_code] = 1
+      end
       result
     rescue ValidationError => e
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :crontab, platform: :linux }
@@ -435,6 +440,8 @@ module AuditManager
           errors << invalid_launchd_id_message(item, kind)
           next
         end
+        warning = cron_warning(item, kind, :macos)
+        errors << warning if warning
         desired_paths << path
         File.write(path, build_launchd_plist(item, kind))
         Open3.capture3("launchctl", "unload", path)
@@ -519,7 +526,15 @@ module AuditManager
       # Windows /TR is a command-line string, not an argv array: quote every
       # argument that can be misparsed (spaces, quotes, backslashes, %).
       quoted = argv.map { |a| windows_quote_arg(a) }.join(" ")
-      "cmd.exe /c set KLIM_DATA_DIR=#{windows_quote_arg(@config.data_dir)} && set PATH=#{windows_quote_arg(ENV.fetch("PATH", ""))} && #{quoted}"
+      "cmd.exe /c #{windows_env_assignment("KLIM_DATA_DIR", @config.data_dir)} && " \
+        "#{windows_env_assignment("PATH", ENV.fetch("PATH", ""))} && #{quoted}"
+    end
+
+    # cmd.exe `set VAR="value"` stores the quotes literally, unlike argv
+    # quoting. Quote the whole assignment instead so the value stays clean.
+    def windows_env_assignment(name, value)
+      text = value.to_s.gsub(/[\r\n\p{Cc}"]/, "")
+      "set \"#{name}=#{text.gsub("%", "^%")}\""
     end
 
     # Minimal cmd.exe quoting: wrap in quotes when the token contains a
@@ -571,6 +586,7 @@ module AuditManager
     end
 
     def preview_windows
+      @schedule_warnings = []
       lines = []
       warnings = []
       scheduled_items.each do |item, kind|
@@ -580,12 +596,14 @@ module AuditManager
 
         lines << build_schtasks_create_args(item, kind).map { |a| a.include?(" ") ? "\"#{a}\"" : a }.join(" ")
       end
+      warnings = (warnings + schedule_warnings).uniq
       out = lines.empty? ? "REM No enabled jobs or chains.\n" : lines.join("\n") + "\n"
       ok = warnings.empty?
       { ok: ok, exit_code: ok ? 0 : 1, stdout: out, stderr: warnings.join("\n"), backend: :task_scheduler, platform: :windows }
     end
 
     def install_windows!
+      @schedule_warnings = []
       outputs = []
       errors = []
       desired_names = []
@@ -606,6 +624,7 @@ module AuditManager
           errors << "#{item["id"]}: #{err.strip}"
         end
       end
+      errors = (errors + schedule_warnings).uniq
 
       # Convergent install: query all tasks in our folder and delete those
       # that no longer have a scheduled definition (disabled/deleted jobs).

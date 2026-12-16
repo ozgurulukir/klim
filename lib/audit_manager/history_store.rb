@@ -28,6 +28,7 @@ module AuditManager
     def all(limit: nil)
       return [] unless File.exist?(@config.history_file)
 
+      return [] if limit && limit <= 0
       return tail(limit) if limit
 
       entries = []
@@ -115,11 +116,15 @@ module AuditManager
       return unless File.exist?(@config.history_file) && File.size(@config.history_file) > MAX_BYTES
 
       AtomicFile.with_lock(File.join(@config.locks_dir, "_history_store.lock")) do
-        lines = File.readlines(@config.history_file)
-        next if lines.size <= KEEP_RECORDS
-
-        File.open(@config.history_file, File::WRONLY | File::TRUNC) do |f|
+        # Hold the history file's own lock across read -> truncate -> write so a
+        # concurrent append cannot land between the read and the truncation.
+        File.open(@config.history_file, File::RDWR) do |f|
           f.flock(File::LOCK_EX)
+          lines = f.readlines
+          next if lines.size <= KEEP_RECORDS
+
+          f.rewind
+          f.truncate(0)
           f.write(lines.last(KEEP_RECORDS).join)
           f.flush
         ensure

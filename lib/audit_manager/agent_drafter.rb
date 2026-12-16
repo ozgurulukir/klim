@@ -29,10 +29,14 @@ module AuditManager
       tokens = raw_args.to_s.strip.empty? ? [] : Shellwords.split(raw_args.to_s)
       tokens.each do |tok|
         flag = tok.split("=", 2).first
-        if FORBIDDEN_ARG_FLAGS.include?(flag)
+        # Attached short forms hide a single-letter flag behind a value with no
+        # separating space (e.g. -sdanger-full-access, -C/etc).
+        short_flag = flag.match?(/\A-[A-Za-z]/) && !flag.start_with?("--") ? flag[0, 2] : nil
+        effective_flags = [flag, short_flag].compact
+        if effective_flags.any? { |f| FORBIDDEN_ARG_FLAGS.include?(f) }
           raise ValidationError, "Cannot use directory override flag '#{flag}' in AI draft agent_args."
         end
-        if DANGEROUS_ARG_FLAGS.include?(flag)
+        if flag.start_with?("--dangerously-") || effective_flags.any? { |f| DANGEROUS_ARG_FLAGS.include?(f) }
           raise ValidationError, "Cannot use sandbox/approval override flag '#{flag}' in AI draft agent_args."
         end
       end
