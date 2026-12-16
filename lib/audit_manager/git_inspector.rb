@@ -35,13 +35,20 @@ module AuditManager
     end
 
     def git_supports_env_config?
-      # Benign thread race: concurrent callers compute the same result.
-      return @git_supports_env_config unless @git_supports_env_config.nil?
+      # Key memoization by PATH and never cache ENOENT so a transient PATH
+      # change (or installing git while the UI runs) does not permanently disable
+      # inert inspection for the process lifetime.
+      current_path = ENV["PATH"].to_s
+      if !@git_supports_env_config.nil? && @git_supports_env_config_path == current_path
+        return @git_supports_env_config
+      end
 
       out, _err, status = ProcessRunner.capture("git", "version", chdir: ".")
-      @git_supports_env_config = status.success? && git_version_at_least?(out)
+      supported = status.success? && git_version_at_least?(out)
+      @git_supports_env_config_path = current_path
+      @git_supports_env_config = supported
     rescue Errno::ENOENT, SystemCallError
-      @git_supports_env_config = false
+      false
     end
 
     def inert_unavailable_result
