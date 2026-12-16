@@ -19,6 +19,9 @@ begin
   failed = results.any? { |r| %w[error timeout].include?(r["status"]) }
   exit(failed ? 1 : 0)
 rescue AuditManager::ValidationError => e
-  warn "Hata: #{AuditManager::LogSanitizer.sanitize_message(e.message)}"
+  warn "Error: #{AuditManager::LogSanitizer.sanitize_message(e.message)}"
   exit 2
+rescue StandardError => e
+  warn "Error: #{AuditManager::LogSanitizer.sanitize_message(e.message)}"
+  exit 1
 end

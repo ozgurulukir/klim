@@ -29,7 +29,7 @@ module AuditManager
 
       @config.ensure_directories!
       lock_path = File.join(@config.locks_dir, "chain-#{chain["id"]}.lock")
-      lock_file = File.open(lock_path, File::RDWR | File::CREAT, 0o644)
+      lock_file = File.open(lock_path, File::RDWR | File::CREAT, 0o600)
 
       unless lock_file.flock(File::LOCK_EX | File::LOCK_NB)
         lock_file.close
@@ -168,7 +168,7 @@ module AuditManager
       write_handoff_envelope(handoff_path, chain: chain, chain_run_id: chain_run_id, step_index: step_index, job_id: job_id, run_record: run_record, extracted: extracted)
 
       if run_record["worktree_branch"] && !run_record["repo_dir"].to_s.strip.empty?
-        latest_worktree_by_repo[File.expand_path(run_record["repo_dir"])] = run_record["worktree_branch"]
+        latest_worktree_by_repo[canonical_path(run_record["repo_dir"])] = run_record["worktree_branch"]
       end
 
       step_status = run_record["status"]
@@ -195,8 +195,14 @@ module AuditManager
       [step_entry, extracted]
     end
 
+    def canonical_path(path)
+      File.realpath(path)
+    rescue SystemCallError
+      File.expand_path(path)
+    end
+
     def resolve_prev_worktree(step_job, prev_step, latest_worktree_by_repo)
-      step_repo_key = step_job && !step_job["repo_dir"].to_s.strip.empty? ? File.expand_path(step_job["repo_dir"]) : nil
+      step_repo_key = step_job && !step_job["repo_dir"].to_s.strip.empty? ? canonical_path(step_job["repo_dir"]) : nil
       inherited_branch = step_repo_key ? latest_worktree_by_repo[step_repo_key] : nil
       branch = inherited_branch || (prev_step ? prev_step["worktree_branch"] : nil)
       repo = inherited_branch ? step_job["repo_dir"] : (prev_step ? prev_step["repo_dir"] : nil)
@@ -230,7 +236,7 @@ module AuditManager
       run_record = @runner.run_job(job_id, chain_context: chain_context)
       report_body = run_record["report_file"] && File.file?(run_record["report_file"]) ? @report_store.read_safe_text(run_record["report_file"]) : ""
       [run_record, ChainHandoff.extract(report_body)]
-    rescue ValidationError => e
+    rescue StandardError => e
       failed_record = {
         "run_id" => nil,
         "status" => "error",
@@ -240,7 +246,7 @@ module AuditManager
         "repo_dir" => step_job ? step_job["repo_dir"] : nil,
         "worktree_branch" => nil
       }
-      [failed_record, { found: false, valid: false, error: e.message, data: nil }]
+      [failed_record, { found: false, valid: false, error: LogSanitizer.sanitize_message(e.message), data: nil }]
     end
 
     def write_handoff_envelope(handoff_path, chain:, chain_run_id:, step_index:, job_id:, run_record:, extracted:)
@@ -322,7 +328,10 @@ module AuditManager
       path = prev_step["report_file"]
       return nil unless path && File.file?(path)
 
-      @report_store.read_safe_text(path)
+      safe = @report_store.resolve_safe_path(path, allowed_roots: @report_store.allowed_roots(@job_store.all))
+      return nil unless safe
+
+      @report_store.read_safe_text(safe)
     rescue StandardError
       nil
     end

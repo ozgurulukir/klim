@@ -3493,6 +3493,161 @@ class AuditManagerTest < Minitest::Test
     assert_equal true, latest_item["is_latest"]
   end
 
+  def test_process_runner_rejects_nonpositive_timeout
+    assert_raises(ArgumentError) do
+      AuditManager::ProcessRunner.run(["true"], chdir: @repo_dir, timeout_sec: 0)
+    end
+    assert_raises(ArgumentError) do
+      AuditManager::ProcessRunner.run(["true"], chdir: @repo_dir, timeout_sec: "abc")
+    end
+  end
+
+  def test_process_runner_timeout_with_detached_descendant_returns_promptly
+    skip "setsid not available" unless system("command -v setsid >/dev/null 2>&1")
+
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    # setsid child inherits the stdout pipe and keeps it open after the
+    # parent is killed, so .value on the reader thread would block forever.
+    res = AuditManager::ProcessRunner.run(
+      ["bash", "-c", "setsid sh -c 'sleep 30' & wait"],
+      chdir: @repo_dir, timeout_sec: 1
+    )
+    elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+    assert_equal "timeout", res[:status]
+    assert_operator elapsed, :<, 8, "timeout must not wait for detached descendants (took #{elapsed.round(1)}s)"
+  end
+
+  def test_runner_invalid_hand_edited_timeout_falls_back_to_default
+    jobs = JSON.parse(File.read(@config.jobs_file)) rescue []
+    store = AuditManager::JobStore.new(@config)
+    store.save({ "id" => "bad-timeout-job", "name" => "Bad Timeout", "enabled" => true,
+                 "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 30 },
+               inline_script: "#!/usr/bin/env bash\necho quick\n", creating: true)
+    records = JSON.parse(File.read(@config.jobs_file))
+    records.each { |r| r["timeout_sec"] = 0 if r["id"] == "bad-timeout-job" }
+    File.write(@config.jobs_file, JSON.pretty_generate(records))
+
+    rec = AuditManager::Runner.new(config: @config).run_job("bad-timeout-job")
+    assert_equal "ok", rec["status"]
+  end
+
+  def test_worktree_write_with_symlinked_data_dir
+    link_dir = File.join(@tmp_dir, "data-link")
+    File.symlink(@data_dir, link_dir)
+    linked_config = AuditManager::Config.new(data_dir: link_dir)
+
+    store = AuditManager::JobStore.new(linked_config)
+    store.save({ "id" => "symlink-wt-job", "name" => "Symlink WT", "enabled" => true,
+                 "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 60,
+                 "workspace_mode" => "worktree_write" },
+               inline_script: "#!/usr/bin/env bash\necho changed > wt_file.txt\n", creating: true)
+
+    rec = AuditManager::Runner.new(config: linked_config).run_job("symlink-wt-job")
+    assert_equal "ok", rec["status"], rec.inspect
+    assert File.exist?(File.join(@repo_dir, "wt_file.txt")) == false
+  end
+
+  def test_worktree_commit_failure_preserves_branch_and_marks_error
+    hook = File.join(@repo_dir, ".git", "hooks", "pre-commit")
+    File.write(hook, "#!/usr/bin/env bash\necho rejected >&2\nexit 1\n")
+    File.chmod(0o755, hook)
+
+    store = AuditManager::JobStore.new(@config)
+    store.save({ "id" => "hook-job", "name" => "Hook Job", "enabled" => true,
+                 "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 60,
+                 "workspace_mode" => "worktree_write" },
+               inline_script: "#!/usr/bin/env bash\necho changed > hook_file.txt\n", creating: true)
+
+    rec = AuditManager::Runner.new(config: @config).run_job("hook-job")
+    assert_equal "error", rec["status"]
+    assert_includes File.read(rec["report_file"]), "git commit"
+
+    branches, _err, st = Open3.capture3("git", "branch", "--list", "klim/hook-job/*", chdir: @repo_dir)
+    assert st.success?
+    refute_empty branches.strip, "failed commit must preserve the klim branch instead of deleting it"
+  end
+
+  def test_runner_missing_git_worktree_records_error_history
+    store = AuditManager::JobStore.new(@config)
+    store.save({ "id" => "nogit-job", "name" => "NoGit", "enabled" => true,
+                 "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 60,
+                 "workspace_mode" => "worktree_write" },
+               inline_script: "#!/usr/bin/env bash\necho hi\n", creating: true)
+
+    empty_bin = File.join(@tmp_dir, "empty-bin")
+    FileUtils.mkdir_p(empty_bin)
+    prev_path = ENV["PATH"]
+    begin
+      ENV["PATH"] = empty_bin
+      rec = AuditManager::Runner.new(config: @config).run_job("nogit-job")
+    ensure
+      ENV["PATH"] = prev_path
+    end
+    assert_equal "error", rec["status"]
+    refute_nil rec["report_file"]
+    assert AuditManager::HistoryStore.new(@config).all.any? { |r| r["job_id"] == "nogit-job" && r["status"] == "error" }
+  end
+
+  def test_default_runner_script_quoted_args_and_chain_suffix
+    fake_bin = File.join(@tmp_dir, "fake-agent")
+    File.write(fake_bin, "#!/usr/bin/env bash\nprintf 'ARG<%s>\\n' \"$@\"\n")
+    File.chmod(0o755, fake_bin)
+
+    env = {
+      "AUDIT_AGENT_TYPE" => "custom", "AUDIT_AGENT_BIN" => fake_bin,
+      "AUDIT_REPO_DIR" => @repo_dir, "AUDIT_PROMPT" => "base prompt",
+      "AUDIT_AGENT_ARGS" => '--add-dir "/path with space"',
+      "KLIM_CHAIN_PROMPT_SUFFIX" => "CHAIN-SUFFIX-MARKER"
+    }
+    out, err, st = Open3.capture3(env, "bash", File.join(@config.root_dir, "bin", "default_agent_runner.sh"), chdir: @repo_dir)
+    assert st.success?, err
+    assert_includes out, "ARG</path with space>"
+    assert_includes out, "CHAIN-SUFFIX-MARKER"
+  end
+
+  def test_sample_script_leading_dash_prompt_and_dir_flags
+    fake_bin = File.join(@tmp_dir, "fake-codex")
+    File.write(fake_bin, "#!/usr/bin/env bash\nprintf 'ARG<%s>\\n' \"$@\"\n")
+    File.chmod(0o755, fake_bin)
+
+    env = {
+      "AUDIT_AGENT_TYPE" => "codex", "AUDIT_AGENT_BIN" => fake_bin,
+      "AUDIT_REPO_DIR" => @repo_dir, "AUDIT_PROMPT" => "-leading-dash prompt"
+    }
+    out, err, st = Open3.capture3(env, "bash", File.join(@config.root_dir, "examples", "sample_file_audit.sh"), chdir: @repo_dir)
+    assert st.success?, err
+    assert_includes out, "ARG<-->"
+    assert_includes out, "ARG<-C>"
+    assert_includes out, "-leading-dash prompt"
+  end
+
+  def test_strict_inline_chain_with_default_runner_template
+    fake_bin = File.join(@tmp_dir, "fake-chain-agent")
+    File.write(fake_bin, <<~BASH)
+      #!/usr/bin/env bash
+      printf '%s\\n' "$@"
+      printf '\\n```json klim-handoff\\n{"continue": true, "severity": "info", "summary": "ok", "next_focus": [], "data": {}}\\n```\\n'
+    BASH
+    File.chmod(0o755, fake_bin)
+
+    template = File.read(File.join(@config.root_dir, "bin", "default_agent_runner.sh"))
+    store = AuditManager::JobStore.new(@config)
+    %w[chain-step-one chain-step-two].each do |id|
+      store.save({ "id" => id, "name" => id, "enabled" => true, "repo_dir" => @repo_dir,
+                   "source_type" => "inline", "agent_type" => "custom", "agent_bin" => fake_bin,
+                   "audit_prompt" => "do the thing", "timeout_sec" => 60 },
+                 inline_script: template, creating: true)
+    end
+    AuditManager::ChainStore.new(@config).save({
+      "id" => "strict-template-chain", "name" => "Strict Template",
+      "steps" => %w[chain-step-one chain-step-two], "enabled" => true, "handoff_mode" => "strict"
+    }, creating: true)
+
+    manifest = AuditManager::ChainRunner.new(config: @config).run_chain("strict-template-chain")
+    assert_equal "ok", manifest["status"], manifest.inspect
+    assert manifest["steps"].all? { |s| s["handoff_valid"] }
+  end
+
   private
 
   def create_sample_job(id = "sample-local-audit")
