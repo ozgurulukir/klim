@@ -20,26 +20,26 @@ Gem::Specification.new do |spec|
   spec.metadata["rubygems_mfa_required"] = "true"
 
   spec.files = Dir.glob([
-    "lib/**/*.rb",
-    "locales/**/*.yml",
-    "exe/klim",
-    "bin/klim",
-    "bin/runner.rb",
-    "bin/ui.rb",
-    "bin/default_agent_runner.sh",
-    "bin/default_agent_runner.ps1",
-    "bin/setup_cron.sh",
-    "views/**/*.erb",
-    "public/**/*",
-    "examples/**/*",
-    "docs/**/*.md",
-    "docs/screenshots/*.png",
-    "skills/**/*",
-    "README.md",
-    "README.tr.md",
-    "CHANGELOG.md",
-    "LICENSE"
-  ]).select { |f| File.file?(f) }
+                          "lib/**/*.rb",
+                          "locales/**/*.yml",
+                          "exe/klim",
+                          "bin/klim",
+                          "bin/runner.rb",
+                          "bin/ui.rb",
+                          "bin/default_agent_runner.sh",
+                          "bin/default_agent_runner.ps1",
+                          "bin/setup_cron.sh",
+                          "views/**/*.erb",
+                          "public/**/*",
+                          "examples/**/*",
+                          "docs/**/*.md",
+                          "docs/screenshots/*.png",
+                          "skills/**/*",
+                          "README.md",
+                          "README.tr.md",
+                          "CHANGELOG.md",
+                          "LICENSE"
+                        ]).select { |f| File.file?(f) }
 
   spec.bindir = "exe"
   spec.executables = ["klim"]

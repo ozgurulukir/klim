@@ -47,7 +47,7 @@ module AuditManager
       supported = status.success? && git_version_at_least?(out)
       @git_supports_env_config_path = current_path
       @git_supports_env_config = supported
-    rescue Errno::ENOENT, SystemCallError
+    rescue SystemCallError
       false
     end
 
@@ -78,17 +78,17 @@ module AuditManager
         env["GIT_CONFIG_VALUE_#{index}"] = value
       end
       env
-    rescue Errno::ENOENT, SystemCallError
+    rescue SystemCallError
       nil
     end
 
-    def capture_inert_git(*args, chdir:, env: UNSET_ENV)
+    def capture_inert_git(*, chdir:, env: UNSET_ENV)
       return inert_unavailable_result unless git_supports_env_config?
 
       resolved_env = env.equal?(UNSET_ENV) ? inert_git_env(chdir: chdir) : env
       return inert_unavailable_result if resolved_env.nil?
 
-      ProcessRunner.capture("git", *INERT_GIT_OPTIONS, *args, chdir: chdir, env: resolved_env)
+      ProcessRunner.capture("git", *INERT_GIT_OPTIONS, *, chdir: chdir, env: resolved_env)
     end
 
     def inspect_repo(repo_dir)
@@ -113,7 +113,7 @@ module AuditManager
           "message" => commit_msg
         }
       }
-    rescue Errno::ENOENT, SystemCallError
+    rescue SystemCallError
       default_info
     end
 
@@ -138,7 +138,7 @@ module AuditManager
         "path" => expanded,
         "branch" => br_st.success? ? branch_out.strip : nil
       )
-    rescue Errno::ENOENT, SystemCallError
+    rescue SystemCallError
       { "exists" => Dir.exist?(expanded), "is_git_repo" => false, "path" => expanded, "branch" => nil }.merge(default_info)
     end
 

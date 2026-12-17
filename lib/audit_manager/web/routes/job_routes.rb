@@ -70,26 +70,24 @@ module AuditManager
           end
 
           app.post "/jobs" do
-            begin
-              if Jobs.requires_workspace_consent?(params["workspace_mode"], previous_mode: "read_only") && params["confirm_workspace_mode"] != "1"
-                raise AuditManager::ValidationError, t("ui.jobs.error_workspace_consent")
-              end
-
-              job = job_store.save(AuditManager::JobStore.sanitize_web_attrs(params),
-                                   inline_script: params["inline_script"], creating: true)
-              redirect "/?notice=#{URI.encode_www_form_component(t("ui.jobs.notice_created", name: job["name"]))}"
-            rescue AuditManager::ValidationError => e
-              @page_title = t("ui.jobs.new_title")
-              @creating = true
-              @initial_workspace_mode = "read_only"
-              @confirm_workspace_mode = params["confirm_workspace_mode"] == "1"
-              load_job_form_helpers
-              @job = params
-              @inline_script = params["inline_script"].to_s
-              @error = e.message
-              status 422
-              erb :job_form
+            if Jobs.requires_workspace_consent?(params["workspace_mode"], previous_mode: "read_only") && params["confirm_workspace_mode"] != "1"
+              raise AuditManager::ValidationError, t("ui.jobs.error_workspace_consent")
             end
+
+            job = job_store.save(AuditManager::JobStore.sanitize_web_attrs(params),
+                                 inline_script: params["inline_script"], creating: true)
+            redirect "/?notice=#{URI.encode_www_form_component(t("ui.jobs.notice_created", name: job["name"]))}"
+          rescue AuditManager::ValidationError => e
+            @page_title = t("ui.jobs.new_title")
+            @creating = true
+            @initial_workspace_mode = "read_only"
+            @confirm_workspace_mode = params["confirm_workspace_mode"] == "1"
+            load_job_form_helpers
+            @job = params
+            @inline_script = params["inline_script"].to_s
+            @error = e.message
+            status 422
+            erb :job_form
           end
 
           app.post "/jobs/run-all" do

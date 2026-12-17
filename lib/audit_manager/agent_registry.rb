@@ -159,7 +159,7 @@ module AuditManager
 
     def flag_present?(args, *names)
       args.any? do |arg|
-        (normalize_arg_flags(arg) & names).any?
+        normalize_arg_flags(arg).intersect?(names)
       end
     end
 

@@ -9,7 +9,7 @@ module AuditManager
     ROOT_DIR = File.expand_path("../..", __dir__)
     DEFAULT_TIMEOUT_SEC = 300
     DEFAULT_CRON_EXPR = "0 2 * * *"
-    BARE_BIN_REGEX = /\A[A-Za-z0-9._+\-]+\z/
+    BARE_BIN_REGEX = /\A[A-Za-z0-9._+-]+\z/
 
     attr_reader :root_dir, :data_dir
 
@@ -17,10 +17,10 @@ module AuditManager
       @root_dir = File.expand_path(root_dir)
       explicit = data_dir.to_s.strip
       @data_dir =
-        if !explicit.empty?
-          File.expand_path(explicit)
-        else
+        if explicit.empty?
           Platform.default_data_dir
+        else
+          File.expand_path(explicit)
         end
     end
 
@@ -36,6 +36,7 @@ module AuditManager
     def logs_dir = File.join(data_dir, "logs")
     def history_file = File.join(data_dir, "history.jsonl")
     def update_check_file = File.join(data_dir, "update_check.json")
+
     def default_script_ext(windows: Platform.windows?)
       windows ? ".ps1" : ".sh"
     end
@@ -99,14 +100,14 @@ module AuditManager
       return if value.match?(BARE_BIN_REGEX) && !%w[. ..].include?(value)
 
       separated = value.include?(File::SEPARATOR) || (File::ALT_SEPARATOR && value.include?(File::ALT_SEPARATOR))
-      if !separated || !File.absolute_path?(value) || !trusted_agent_bin_root?(value)
-        raise ValidationError, "Cannot use agent binary override '#{LogSanitizer.sanitize_message(value)}' because it is not a bare executable name or an absolute path under a trusted root. To fix, use a PATH directory, the Klim data dir, or the Klim install dir."
-      end
+      return unless !separated || !File.absolute_path?(value) || !trusted_agent_bin_root?(value)
+
+      raise ValidationError, "Cannot use agent binary override '#{LogSanitizer.sanitize_message(value)}' because it is not a bare executable name or an absolute path under a trusted root. To fix, use a PATH directory, the Klim data dir, or the Klim install dir."
     end
 
     def trusted_agent_bin_root?(path)
       roots = ENV.fetch("PATH", "").split(File::PATH_SEPARATOR).map { |dir| File.expand_path(dir) }
-      roots.concat([data_dir, root_dir])
+      roots.push(data_dir, root_dir)
       separators = [File::SEPARATOR, File::ALT_SEPARATOR].compact.uniq
       candidate = File.expand_path(path)
       roots.any? do |root|

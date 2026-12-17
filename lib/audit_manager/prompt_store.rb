@@ -77,6 +77,7 @@ module AuditManager
 
       content = attrs["content"].to_s.gsub("\r\n", "\n")
       raise ValidationError, "Cannot save prompt because content is empty. To fix, enter prompt instructions." if content.strip.empty?
+
       content += "\n" unless content.end_with?("\n")
 
       description = attrs["description"].to_s.strip
@@ -101,9 +102,9 @@ module AuditManager
       AtomicFile.write_json(@config.prompts_file, prompts)
     end
 
-    def with_lock(&block)
+    def with_lock(&)
       @config.ensure_directories!
-      AtomicFile.with_lock(File.join(@config.locks_dir, "_prompts_store.lock"), &block)
+      AtomicFile.with_lock(File.join(@config.locks_dir, "_prompts_store.lock"), &)
     end
   end
 end

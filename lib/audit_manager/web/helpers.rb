@@ -203,7 +203,7 @@ module AuditManager
         @agents = AgentRegistry.all_with_status
       end
 
-      def spawn_runner(*args, dry_run: false)
+      def spawn_runner(*, dry_run: false)
         runner_path = File.join(settings.root, "bin", "runner.rb")
         spawn_log = File.join(config.logs_dir, "ui-spawn.log")
         config.ensure_directories!
@@ -215,7 +215,7 @@ module AuditManager
           env,
           RbConfig.ruby,
           runner_path,
-          *args,
+          *,
           chdir: settings.root,
           out: [spawn_log, "a"],
           err: [spawn_log, "a"]
@@ -248,7 +248,7 @@ module AuditManager
       end
 
       def build_spawn_env(dry_run: false)
-        env = AuditManager::ProcessRunner::CONTEXT_UNSET_ENV_KEYS.each_with_object({}) { |key, h| h[key] = nil }
+        env = AuditManager::ProcessRunner::CONTEXT_UNSET_ENV_KEYS.to_h { |key| [key, nil] }
         env["PWD"] = File.expand_path(settings.root)
         env["KLIM_DATA_DIR"] = config.data_dir
         env["AUDIT_DATA_DIR"] = config.data_dir

@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "English"
 require "fileutils"
 require "securerandom"
 require_relative "log_sanitizer"
@@ -9,7 +10,7 @@ module AuditManager
   # `worktree_autonomous` job runs. Never touches the user's active branch or working tree.
   class WorktreeManager
     SAFE_TAG_REGEX = /\A[a-zA-Z0-9_-]{1,64}\z/
-    KLIM_BRANCH_REGEX = /\Aklim\/[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\/[a-zA-Z0-9_-]{1,64}\z/
+    KLIM_BRANCH_REGEX = %r{\Aklim/[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}/[a-zA-Z0-9_-]{1,64}\z}
     WORKTREE_MODES = %w[worktree_write worktree_autonomous].freeze
 
     def self.worktree_mode?(mode)
@@ -80,7 +81,7 @@ module AuditManager
         yield({ path: worktree_path, branch: branch, base_commit: base_commit, reused_branch: reused_branch })
         finalize_changes!(worktree_path, base_commit, job_id, timestamp_tag, result)
       ensure
-        pending_error = $!
+        pending_error = $ERROR_INFO
         # On finalize failure the worktree is preserved for inspection
         # instead of being force-removed with the agent's changes in it.
         unless result["preserve_worktree"]
@@ -127,6 +128,7 @@ module AuditManager
       unless st.success?
         raise ValidationError, "Cannot create worktree because '#{repo_dir}' has no valid commit for '#{ref}': #{err.strip}"
       end
+
       base_commit = base_commit.strip
 
       _out, add_err, add_st = ProcessRunner.capture("git", "worktree", "add", "-b", branch, worktree_path, base_commit, chdir: repo_dir)
@@ -143,7 +145,7 @@ module AuditManager
       porcelain, status_err, st = ProcessRunner.capture("git", "status", "--porcelain", chdir: worktree_path)
       preserve_and_raise!(result, worktree_path, branch: result["branch"], action: "git status", detail: status_err) unless st.success?
 
-      if !porcelain.strip.empty?
+      unless porcelain.strip.empty?
         _o, add_err, add_st = ProcessRunner.capture("git", "add", "-A", chdir: worktree_path)
         preserve_and_raise!(result, worktree_path, branch: result["branch"], action: "git add -A", detail: add_err) unless add_st.success?
 
@@ -212,6 +214,7 @@ module AuditManager
         unless File.expand_path(worktree_path).start_with?("#{expanded_root}#{File::SEPARATOR}")
           raise CleanupError, "Cannot clean up worktree because '#{LogSanitizer.sanitize_message(worktree_path)}' is outside '#{expanded_root}'. To fix, use a path under the configured worktrees directory."
         end
+
         FileUtils.rm_rf(worktree_path)
         return true
       end
@@ -219,7 +222,8 @@ module AuditManager
       unless remove_status.success?
         raise CleanupError, "Cannot clean up worktree because git worktree remove failed: #{LogSanitizer.sanitize_message(remove_err)}. To fix, inspect the worktree at '#{LogSanitizer.sanitize_message(worktree_path)}'."
       end
-      FileUtils.rm_rf(worktree_path) if Dir.exist?(worktree_path)
+
+      FileUtils.rm_rf(worktree_path)
       ProcessRunner.capture("git", "worktree", "prune", chdir: repo_dir)
       ProcessRunner.capture("git", "branch", "-D", branch, chdir: repo_dir) unless keep_branch
       true

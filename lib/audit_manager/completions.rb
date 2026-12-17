@@ -24,7 +24,7 @@ module AuditManager
     end
 
     def bash_script
-      <<~'BASH'
+      <<~BASH
         # bash completion for klim
         # Source with: eval "$(klim completion bash)"
         _klim_completions() {
@@ -379,7 +379,7 @@ module AuditManager
     end
 
     def fish_script
-      <<~'FISH'
+      <<~FISH
         # fish completion for klim
         # Load with: klim completion fish | source
 
@@ -488,7 +488,7 @@ module AuditManager
     end
 
     def pwsh_script
-      <<~'PWSH'
+      <<~PWSH
         # PowerShell (pwsh) completion for klim
         # Load with: klim completion pwsh | Out-String | Invoke-Expression
 

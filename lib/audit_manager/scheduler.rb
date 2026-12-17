@@ -93,14 +93,16 @@ module AuditManager
         unless %i[minute hour day month weekday].all? { |k| cron[k].match?(/\A(?:\d+|\*)\z/) }
           return "launchd StartCalendarInterval supports only single numbers or '*' per field; steps, ranges and lists are not exact"
         end
+
         nil
       when :windows
-        unless cron[:minute].match?(/\A(?:\d+|\*\/\d+)\z/) &&
-               cron[:hour].match?(/\A(?:\d+|\*|\*\/\d+)\z/) &&
+        unless cron[:minute].match?(%r{\A(?:\d+|\*/\d+)\z}) &&
+               cron[:hour].match?(%r{\A(?:\d+|\*|\*/\d+)\z}) &&
                cron[:day] == "*" && cron[:month] == "*" &&
                (cron[:weekday] == "*" || cron[:weekday].match?(/\A[0-6](?:-[0-6])?\z/))
           return "schtasks supports only numeric or step minute/hour values and a single or ascending weekday range, with '*' day and month"
         end
+
         # A daily/weekly task fires once at a fixed /ST time, so a wildcard
         # hour is replaced by 02:00: an hourly job would silently become a
         # once-daily/once-weekly job. Minute/step schedules cover every hour
@@ -109,6 +111,7 @@ module AuditManager
         if %i[daily weekly].include?(kind) && cron[:hour] == "*"
           return "schtasks would silently drop hour when converted to the #{kind} schedule"
         end
+
         # A step schedule encodes only one field; the daily/weekly schedules
         # encode hour/minute (and weekday). Any other constrained field is
         # silently discarded by the conversion, so it must be reported.
@@ -119,8 +122,7 @@ module AuditManager
         unless dropped.empty?
           return "schtasks would silently drop #{dropped.join(" and ")} when converted to the #{schtasks_schedule_kind(cron)} schedule"
         end
-        nil
-      else
+
         nil
       end
     rescue ValidationError => e
@@ -216,9 +218,9 @@ module AuditManager
       end
 
       parts.each_with_index do |field, index|
-        unless field.match?(/\A[\d*\/,\-]+\z/)
+        unless field.match?(%r{\A[\d*/,-]+\z})
           raise ValidationError, "cron_expr field #{index + 1} ('#{field}') has invalid characters; " \
-            "only digits, '*', '/', ',' and '-' are allowed (values like 'L' or '?' are not supported)."
+                                 "only digits, '*', '/', ',' and '-' are allowed (values like 'L' or '?' are not supported)."
         end
         field.split(",").each do |segment|
           segment.split("-").each_cons(2) do |start, finish|
@@ -431,7 +433,7 @@ module AuditManager
       end_count = lines.count { |l| managed_end?(l) }
       if begin_count != end_count
         raise ValidationError, "Cannot modify crontab because KLIM managed block markers are unbalanced " \
-          "(#{begin_count} BEGIN / #{end_count} END). To fix, edit the crontab manually and remove the stray marker."
+                               "(#{begin_count} BEGIN / #{end_count} END). To fix, edit the crontab manually and remove the stray marker."
       end
 
       in_block = false
@@ -660,6 +662,7 @@ module AuditManager
       return :minute if cron[:minute].match?(%r{\A\*/\d+\z})
       return :hour if cron[:hour].match?(%r{\A\*/\d+\z})
       return :weekly if cron[:weekday] != "*" && cron[:weekday].match?(/\A[0-6](?:-[0-6])?\z/)
+
       :daily
     end
 

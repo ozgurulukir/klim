@@ -2,7 +2,6 @@
 
 require "fileutils"
 require "pathname"
-require "set"
 
 module AuditManager
   # Single source of truth for report persistence, latest-pointer management,
@@ -38,10 +37,10 @@ module AuditManager
         link_latest_report(report_path, latest_path)
 
         stderr_text = stderr.to_s
-        if !stderr_text.empty?
-          AtomicFile.write_text(err_log_path, sanitize_utf8(stderr_text))
-        else
+        if stderr_text.empty?
           err_log_path = nil
+        else
+          AtomicFile.write_text(err_log_path, sanitize_utf8(stderr_text))
         end
 
         {
@@ -131,7 +130,7 @@ module AuditManager
     end
 
     def list_reports(roots, jobs: [], runs: [])
-      jobs_by_id = jobs.each_with_object({}) { |j, h| h[j["id"]] = j }
+      jobs_by_id = jobs.to_h { |j| [j["id"], j] }
       runs_by_path = index_runs_by_realpath(runs)
       latest_targets = jobs.filter_map { |job| latest_report_path(job) }.to_set
 
@@ -188,11 +187,8 @@ module AuditManager
     end
 
     def infer_job_id_from_filename(filename)
-      if (m = filename.match(REPORT_FILENAME_REGEX))
-        m[1]
-      elsif (m = filename.match(LATEST_FILENAME_REGEX))
-        m[1]
-      end
+      m = filename.match(REPORT_FILENAME_REGEX) || filename.match(LATEST_FILENAME_REGEX)
+      m&.[](1)
     end
 
     def link_latest_report(report_path, latest_path)
@@ -290,7 +286,7 @@ module AuditManager
       return unless Dir.exist?(dir)
 
       job_id = infer_job_id_from_filename(deleted_basename)
-      if job_id && job_id.match?(JobStore::JOB_ID_REGEX)
+      if job_id&.match?(JobStore::JOB_ID_REGEX)
         reconcile_job_latest!(dir, job_id, deleted_path)
       end
 

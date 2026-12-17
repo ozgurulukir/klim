@@ -38,9 +38,9 @@ module AuditManager
       rescue EncodingError
         sanitized = text.dup.force_encoding(Encoding::UTF_8).scrub(" ")
       end
-      sanitized = sanitized.gsub(/\x1B(?:\[[0-?]*+[ -\/]*+[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\)?|[ -\/]*+[0-~])/, "")
+      sanitized = sanitized.gsub(%r{\x1B(?:\[[0-?]*+[ -/]*+[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\)?|[ -/]*+[0-~])}, "")
       sanitized = sanitized.gsub(/[\r\n\u0085\u2028\u2029]+/, " ")
-      sanitized = sanitized.gsub(/[\p{Cc}]/) { |char| char == "\t" ? " " : "" }
+      sanitized = sanitized.gsub(/\p{Cc}/) { |char| char == "\t" ? " " : "" }
       sanitized = sanitized.gsub(BIDI_CONTROLS, "")
       return sanitized if sanitized.length <= MAX_CHARS
 

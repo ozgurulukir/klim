@@ -77,11 +77,11 @@ module AuditManager
 
             status(errors.empty? ? 201 : 422)
             JSON.generate({
-              "ok" => errors.empty?,
-              "created" => created,
-              "skipped_existing" => skipped_existing,
-              "errors" => errors
-            })
+                            "ok" => errors.empty?,
+                            "created" => created,
+                            "skipped_existing" => skipped_existing,
+                            "errors" => errors
+                          })
           rescue JSON::ParserError
             status 400
             JSON.generate({ "ok" => false, "error" => "Invalid JSON request body." })
@@ -148,7 +148,11 @@ module AuditManager
             end
 
             expanded = File.expand_path(requested)
-            real = (File.realpath(requested) rescue expanded)
+            real = begin
+              File.realpath(requested)
+            rescue StandardError
+              expanded
+            end
             contained = allowed.any? do |root|
               real == root || real.start_with?("#{root}#{File::SEPARATOR}") ||
                 root.start_with?("#{real}#{File::SEPARATOR}")

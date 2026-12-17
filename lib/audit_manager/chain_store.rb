@@ -207,9 +207,9 @@ module AuditManager
       AtomicFile.write_json(@config.chains_file, chains)
     end
 
-    def with_lock(&block)
+    def with_lock(&)
       @config.ensure_directories!
-      AtomicFile.with_lock(File.join(@config.locks_dir, "chains.json.lock"), &block)
+      AtomicFile.with_lock(File.join(@config.locks_dir, "chains.json.lock"), &)
     end
   end
 end

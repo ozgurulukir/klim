@@ -71,7 +71,7 @@ module AuditManager
     # middleware runs before routing (including static files) and checks
     # both the raw Host and any forwarded host. Intentional non-loopback
     # binds (0.0.0.0, a LAN address, ...) keep permitting every host.
-    set :host_authorization, ->() do
+    set :host_authorization, lambda {
       if DashboardApp.loopback_bind?(bind)
         {
           permitted_hosts: [
@@ -86,7 +86,7 @@ module AuditManager
       else
         {}
       end
-    end
+    }
 
     def self.loopback_bind?(value)
       host = value.to_s.strip.downcase.sub(/\A\[/, "").sub(/\]\z/, "").sub(/\.\z/, "")

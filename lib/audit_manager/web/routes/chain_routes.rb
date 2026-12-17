@@ -10,8 +10,8 @@ module AuditManager
           app.get "/chains" do
             @page_title = t("ui.chains.page_title")
             @chains = chain_store.all
-            @jobs_by_id = job_store.all.each_with_object({}) { |j, h| h[j["id"]] = j }
-            @latest_runs = @chains.each_with_object({}) { |c, h| h[c["id"]] = chain_store.latest_run(c["id"]) }
+            @jobs_by_id = job_store.all.to_h { |j| [j["id"], j] }
+            @latest_runs = @chains.to_h { |c| [c["id"], chain_store.latest_run(c["id"])] }
             @notice = params["notice"]
             erb :chains
           end
@@ -37,38 +37,36 @@ module AuditManager
           end
 
           app.post "/chains" do
-            begin
-              attrs = {
-                "id" => params["id"],
-                "name" => params["name"],
-                "description" => params["description"],
-                "enabled" => params["enabled"] == "on",
-                "steps" => Array(params["steps"]).reject(&:empty?),
-                "cron_expr" => params["cron_expr"],
-                "stop_on_error" => params["stop_on_error"] == "on",
-                "handoff_mode" => params["handoff_mode"]
-              }
-              saved = chain_store.save(attrs, creating: true)
-              redirect "/chains?notice=#{URI.encode_www_form_component(t("ui.chains.notice_created", name: saved["name"]))}"
-            rescue AuditManager::ValidationError => e
-              @page_title = t("ui.chains.new_title")
-              @creating = true
-              @jobs = job_store.all
-              @agents = AgentRegistry.all_with_status
-              @chain = {
-                "id" => params["id"].to_s,
-                "name" => params["name"].to_s,
-                "description" => params["description"].to_s,
-                "enabled" => params["enabled"] == "on",
-                "steps" => Array(params["steps"]).reject(&:empty?),
-                "cron_expr" => params["cron_expr"].to_s,
-                "stop_on_error" => params["stop_on_error"] == "on",
-                "handoff_mode" => params["handoff_mode"].to_s
-              }
-              @error = e.message
-              status 422
-              erb :chain_form
-            end
+            attrs = {
+              "id" => params["id"],
+              "name" => params["name"],
+              "description" => params["description"],
+              "enabled" => params["enabled"] == "on",
+              "steps" => Array(params["steps"]).reject(&:empty?),
+              "cron_expr" => params["cron_expr"],
+              "stop_on_error" => params["stop_on_error"] == "on",
+              "handoff_mode" => params["handoff_mode"]
+            }
+            saved = chain_store.save(attrs, creating: true)
+            redirect "/chains?notice=#{URI.encode_www_form_component(t("ui.chains.notice_created", name: saved["name"]))}"
+          rescue AuditManager::ValidationError => e
+            @page_title = t("ui.chains.new_title")
+            @creating = true
+            @jobs = job_store.all
+            @agents = AgentRegistry.all_with_status
+            @chain = {
+              "id" => params["id"].to_s,
+              "name" => params["name"].to_s,
+              "description" => params["description"].to_s,
+              "enabled" => params["enabled"] == "on",
+              "steps" => Array(params["steps"]).reject(&:empty?),
+              "cron_expr" => params["cron_expr"].to_s,
+              "stop_on_error" => params["stop_on_error"] == "on",
+              "handoff_mode" => params["handoff_mode"].to_s
+            }
+            @error = e.message
+            status 422
+            erb :chain_form
           end
 
           app.get "/chains/:id/edit" do

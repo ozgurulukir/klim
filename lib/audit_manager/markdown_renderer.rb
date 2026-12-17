@@ -22,7 +22,7 @@ module AuditManager
       "sol" => "/",
       "bsol" => "\\"
     }.freeze
-    NAMED_URL_ENTITY_PATTERN = /&(colon|tab|newline|sol|bsol);/i.freeze
+    NAMED_URL_ENTITY_PATTERN = /&(colon|tab|newline|sol|bsol);/i
     COMMON_ATTRS = %w[id class title].freeze
     ALLOWED_ATTRS = {
       a: %w[href].freeze,
@@ -87,10 +87,8 @@ module AuditManager
       # For raw HTML elements the tag name (value), not the kramdown node
       # type, decides which attributes are allowed (e.g. task checkboxes).
       allowed = COMMON_ATTRS + ALLOWED_ATTRS.fetch(element.type, []) +
-        ALLOWED_ATTRS.fetch(element.value.to_s.downcase.to_sym, [])
-      element.attr.keys.each do |key|
-        element.attr.delete(key) unless allowed.include?(key.to_s)
-      end
+                ALLOWED_ATTRS.fetch(element.value.to_s.downcase.to_sym, [])
+      element.attr.keep_if { |key, _| allowed.include?(key.to_s) }
       %w[href src].each do |key|
         next unless element.attr.key?(key)
 
@@ -105,7 +103,7 @@ module AuditManager
       text = raw.to_s
       3.times do
         decoded = CGI.unescapeHTML(text)
-        decoded = decoded.gsub(NAMED_URL_ENTITY_PATTERN) { NAMED_URL_ENTITIES[$1.downcase] }
+        decoded = decoded.gsub(NAMED_URL_ENTITY_PATTERN) { NAMED_URL_ENTITIES[::Regexp.last_match(1).downcase] }
         break if decoded == text
 
         text = decoded
@@ -113,7 +111,7 @@ module AuditManager
       text = text.gsub(/[\u0000-\u001F\u007F]/, "").strip
       return true if text.empty? || text.start_with?("#")
 
-      scheme = text[/\A([^:\/?#]*):/, 1]
+      scheme = text[%r{\A([^:/?#]*):}, 1]
       return true if scheme.nil?
 
       ALLOWED_URL_SCHEMES.include?(scheme.downcase)

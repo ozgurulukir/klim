@@ -75,7 +75,7 @@ module AuditManager
 
         previous = idx ? jobs[idx] : nil
         previous_had_inline_file = previous && previous["source_type"] == "inline" &&
-          (File.exist?(script_path_for(job["id"])) || File.exist?(legacy_script_path_for(job["id"])))
+                                   (File.exist?(script_path_for(job["id"])) || File.exist?(legacy_script_path_for(job["id"])))
         previous_inline = previous_had_inline_file ? read_inline_script(job["id"]) : nil
         begin
           if job["source_type"] == "inline"
@@ -242,7 +242,7 @@ module AuditManager
 
     def validate_timeout!(raw)
       timeout_sec = Integer(raw.to_s.strip, exception: false)
-      return timeout_sec if timeout_sec && timeout_sec.positive? && timeout_sec <= 86_400
+      return timeout_sec if timeout_sec&.positive? && timeout_sec <= 86_400
 
       raise ValidationError, "Cannot save job because timeout_sec must be between 1 and 86400. To fix, enter a valid number of seconds."
     end
@@ -252,7 +252,7 @@ module AuditManager
       workspace_mode = "read_only" if workspace_mode.empty?
       return workspace_mode if ALLOWED_WORKSPACE_MODES.include?(workspace_mode)
 
-      raise ValidationError, "Cannot save job because workspace_mode '#{workspace_mode}' is invalid. To fix, choose one of: #{ALLOWED_WORKSPACE_MODES.join(', ')}."
+      raise ValidationError, "Cannot save job because workspace_mode '#{workspace_mode}' is invalid. To fix, choose one of: #{ALLOWED_WORKSPACE_MODES.join(", ")}."
     end
 
     def resolve_script_path(source_type, id:, attrs:, inline_script:)
@@ -263,12 +263,14 @@ module AuditManager
         if inline_script.to_s.strip.empty?
           raise ValidationError, "Cannot save inline job because script content is empty. To fix, provide a bash script."
         end
+
         script_path_for(id)
       else
         raw_path = attrs["script_path"].to_s.strip
         if raw_path.empty?
           raise ValidationError, "Cannot save file job because script_path is empty. To fix, provide an existing script path."
         end
+
         File.expand_path(raw_path)
       end
     end
@@ -285,7 +287,7 @@ module AuditManager
       workspace_mode = job["workspace_mode"].to_s.strip
       workspace_mode = "read_only" unless ALLOWED_WORKSPACE_MODES.include?(workspace_mode)
 
-      hydrated = job.reject { |k, _| k == "agy_bin" }.merge(
+      hydrated = job.except("agy_bin").merge(
         "workspace_mode" => workspace_mode,
         "agent_type" => agent_type,
         "agent_bin" => agent_bin,
@@ -349,7 +351,7 @@ module AuditManager
     end
 
     def parse_bool(val)
-      return val if val == true || val == false
+      return val if [true, false].include?(val)
 
       %w[true 1 on yes].include?(val.to_s.strip.downcase)
     end
@@ -367,9 +369,9 @@ module AuditManager
       AtomicFile.write_json(@config.jobs_file, jobs)
     end
 
-    def with_lock(&block)
+    def with_lock(&)
       @config.ensure_directories!
-      AtomicFile.with_lock(File.join(@config.locks_dir, "_jobs_store.lock"), &block)
+      AtomicFile.with_lock(File.join(@config.locks_dir, "_jobs_store.lock"), &)
     end
   end
 end

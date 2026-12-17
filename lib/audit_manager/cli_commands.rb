@@ -19,6 +19,7 @@ module AuditManager
       rest = parser.parse(args)
       unexpected = opts[:all] ? rest : rest.drop(1)
       raise ValidationError, "Unexpected arguments: #{unexpected.join(" ")}" unless unexpected.empty?
+
       job_id = rest.first
 
       results = with_dry_run(opts[:dry_run]) do
@@ -461,6 +462,7 @@ module AuditManager
       end
       rest = parser.parse(args)
       raise ValidationError, "Unexpected arguments: #{rest.drop(1).join(" ")}" if rest.length > 1
+
       job_id = rest.first
 
       report_store = ReportStore.new(@config)
@@ -570,9 +572,9 @@ module AuditManager
       end
 
       number = Integer(port.to_s, exception: false)
-      unless number && number.between?(1, 65_535)
-        raise ValidationError, "Cannot start UI because --port '#{port}' is invalid. To fix, use a port between 1 and 65535."
-      end
+      return if number&.between?(1, 65_535)
+
+      raise ValidationError, "Cannot start UI because --port '#{port}' is invalid. To fix, use a port between 1 and 65535."
     end
   end
 end

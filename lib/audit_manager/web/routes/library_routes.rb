@@ -27,22 +27,20 @@ module AuditManager
           end
 
           app.post "/prompts" do
-            begin
-              saved = prompt_store.save(params, creating: true)
-              redirect "/prompts?notice=#{URI.encode_www_form_component(t("ui.prompts.notice_created", title: saved["title"]))}"
-            rescue AuditManager::ValidationError => e
-              @page_title = t("ui.prompts.new_title")
-              @creating = true
-              @prompt = {
-                "id" => params["id"].to_s,
-                "title" => params["title"].to_s,
-                "description" => params["description"].to_s,
-                "content" => params["content"].to_s
-              }
-              @error = e.message
-              status 422
-              erb :prompt_form
-            end
+            saved = prompt_store.save(params, creating: true)
+            redirect "/prompts?notice=#{URI.encode_www_form_component(t("ui.prompts.notice_created", title: saved["title"]))}"
+          rescue AuditManager::ValidationError => e
+            @page_title = t("ui.prompts.new_title")
+            @creating = true
+            @prompt = {
+              "id" => params["id"].to_s,
+              "title" => params["title"].to_s,
+              "description" => params["description"].to_s,
+              "content" => params["content"].to_s
+            }
+            @error = e.message
+            status 422
+            erb :prompt_form
           end
 
           app.get "/prompts/:id/edit" do
@@ -115,18 +113,16 @@ module AuditManager
           end
 
           app.post "/scripts" do
-            begin
-              saved = script_store.save(params["name"].to_s.strip, params["content"], creating: true)
-              redirect "/scripts?notice=#{URI.encode_www_form_component(t("ui.scripts.notice_created", name: saved["filename"]))}"
-            rescue AuditManager::ValidationError => e
-              @page_title = t("ui.scripts.new_title")
-              @creating = true
-              @templates = script_store.templates
-              @script = { "name" => params["name"].to_s, "content" => params["content"].to_s }
-              @error = e.message
-              status 422
-              erb :script_form
-            end
+            saved = script_store.save(params["name"].to_s.strip, params["content"], creating: true)
+            redirect "/scripts?notice=#{URI.encode_www_form_component(t("ui.scripts.notice_created", name: saved["filename"]))}"
+          rescue AuditManager::ValidationError => e
+            @page_title = t("ui.scripts.new_title")
+            @creating = true
+            @templates = script_store.templates
+            @script = { "name" => params["name"].to_s, "content" => params["content"].to_s }
+            @error = e.message
+            status 422
+            erb :script_form
           end
 
           app.get "/scripts/:name/edit" do

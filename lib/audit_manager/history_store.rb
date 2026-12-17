@@ -68,7 +68,7 @@ module AuditManager
     end
 
     def summary(records = nil)
-      runs = (records || all).select { |run| run.is_a?(Hash) }
+      runs = (records || all).grep(Hash)
       total = runs.size
       counts = { "ok" => 0, "error" => 0, "timeout" => 0, "skipped_locked" => 0 }
       durations = []

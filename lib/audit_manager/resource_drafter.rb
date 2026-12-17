@@ -269,6 +269,7 @@ module AuditManager
       if clean.empty?
         raise ValidationError, "Cannot draft #{kind} because intent is empty. To fix, describe what you want to create."
       end
+
       clean
     end
 

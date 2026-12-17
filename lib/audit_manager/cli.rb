@@ -60,13 +60,7 @@ module AuditManager
 
       maybe_print_update_notice(cmd, json_requested: json_requested) if code == 0
       code
-    rescue OptionParser::ParseError => e
-      @stderr.puts "Error: #{LogSanitizer.sanitize_message(e.message)}"
-      2
-    rescue AuditManager::ValidationError => e
-      @stderr.puts "Error: #{LogSanitizer.sanitize_message(e.message)}"
-      2
-    rescue SystemCallError => e
+    rescue OptionParser::ParseError, AuditManager::ValidationError, SystemCallError => e
       @stderr.puts "Error: #{LogSanitizer.sanitize_message(e.message)}"
       2
     end
@@ -82,6 +76,7 @@ module AuditManager
           if value.to_s.empty? || value.to_s.start_with?("-")
             raise ValidationError, "--lang requires a value. To fix, pass --lang en or --lang=tr."
           end
+
           @argv.slice!(index, 2)
           I18n.locale = value
         elsif token.start_with?("--lang=")

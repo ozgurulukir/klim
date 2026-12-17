@@ -36,7 +36,7 @@ module AuditManager
       end
       return nil if ranked.empty?
 
-      ranked.sort_by { |quality, index, _locale| [-quality, index] }.first.last
+      ranked.min_by { |quality, index, _locale| [-quality, index] }.last
     end
 
     # RFC 9110 quality values: an absent q means 1.0 and q=0 is unacceptable.
@@ -70,8 +70,8 @@ module AuditManager
     end
 
     def translations
-      @translations ||= SUPPORTED_LOCALES.each_with_object({}) do |loc, map|
-        map[loc] = load_locale(loc)
+      @translations ||= SUPPORTED_LOCALES.to_h do |loc|
+        [loc, load_locale(loc)]
       end
     end
 
@@ -79,7 +79,7 @@ module AuditManager
       path = File.join(LOCALES_DIR, "#{loc}.yml")
       return {} unless File.file?(path)
 
-      data = YAML.safe_load(File.read(path), aliases: true)
+      data = YAML.safe_load_file(path, aliases: true)
       data.is_a?(Hash) ? data : {}
     rescue Psych::Exception, SystemCallError
       {}

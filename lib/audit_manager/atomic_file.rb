@@ -32,7 +32,7 @@ module AuditManager
     # would otherwise let a second writer overwrite the first one's file.
     # Returns true for the caller that created the file, false if it existed.
     def reserve_path(path)
-      File.open(path, File::WRONLY | File::CREAT | File::EXCL, 0o600) { |_f| }
+      File.open(path, File::WRONLY | File::CREAT | File::EXCL, 0o600) { |_f| nil }
       true
     rescue Errno::EEXIST
       false
@@ -46,7 +46,7 @@ module AuditManager
       return [] unless File.exist?(path)
 
       parsed = JSON.parse(File.read(path))
-      unless parsed.is_a?(Array) && parsed.all? { |entry| entry.is_a?(Hash) }
+      unless parsed.is_a?(Array) && parsed.all?(Hash)
         raise ValidationError, "Cannot read #{label} because it does not contain a JSON array of objects. To fix, restore #{label} from a backup or remove the file to start empty."
       end
 

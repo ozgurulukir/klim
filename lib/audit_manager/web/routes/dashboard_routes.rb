@@ -13,7 +13,9 @@ module AuditManager
             response.set_cookie("klim_lang", value: loc, path: "/", same_site: :lax)
             ref = request.referer.to_s
             target =
-              if !ref.empty?
+              if ref.empty?
+                "/"
+              else
                 uri = URI.parse(ref)
                 safe_path = uri.path.to_s
                 if safe_path.start_with?("/") && !safe_path.start_with?("//")
@@ -21,8 +23,6 @@ module AuditManager
                 else
                   "/"
                 end
-              else
-                "/"
               end
             redirect target
           rescue URI::InvalidURIError
@@ -46,7 +46,7 @@ module AuditManager
             @per_page = [25, 50, 100].include?(params["per_page"].to_i) ? params["per_page"].to_i : 25
             @total_filtered_runs = filtered.size
             @total_pages = [(@total_filtered_runs.to_f / @per_page).ceil, 1].max
-            @page = [[params["page"].to_i, 1].max, @total_pages].min
+            @page = params["page"].to_i.clamp(1, @total_pages)
             offset = (@page - 1) * @per_page
             @runs = filtered.slice(offset, @per_page) || []
 

@@ -33,18 +33,16 @@ module AuditManager
 
       @config.ensure_directories!
       lock_path = File.join(@config.locks_dir, "#{job["id"]}.lock")
-      lock_file = File.open(lock_path, File::RDWR | File::CREAT, 0o600)
+      File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |lock_file|
+        unless lock_file.flock(File::LOCK_EX | File::LOCK_NB)
+          return record_skipped_locked(job, chain_context: chain_context)
+        end
 
-      unless lock_file.flock(File::LOCK_EX | File::LOCK_NB)
-        lock_file.close
-        return record_skipped_locked(job, chain_context: chain_context)
-      end
-
-      begin
-        execute_locked_job(job, chain_context: chain_context)
-      ensure
-        lock_file.flock(File::LOCK_UN)
-        lock_file.close
+        begin
+          execute_locked_job(job, chain_context: chain_context)
+        ensure
+          lock_file.flock(File::LOCK_UN)
+        end
       end
     end
 
@@ -179,7 +177,7 @@ module AuditManager
     # immediate Thread#join(0) timeout.
     def sanitize_timeout_sec(raw)
       parsed = Float(raw.to_s.strip, exception: false)
-      return parsed if parsed && parsed.finite? && parsed.positive? && parsed <= 86_400
+      return parsed if parsed&.finite? && parsed.positive? && parsed <= 86_400
 
       Config::DEFAULT_TIMEOUT_SEC
     end
@@ -317,7 +315,7 @@ module AuditManager
       return nil if requested.empty?
 
       safe = @report_store.resolve_safe_path(requested, allowed_roots: @report_store.allowed_roots(@job_store.all))
-      unless safe && safe.end_with?(".md")
+      unless safe&.end_with?(".md")
         raise ValidationError, "Cannot run job '#{job["id"]}' because context_report_path '#{requested}' is not an allowed Markdown report. To fix, choose a report under the configured report directories."
       end
 
@@ -378,6 +376,7 @@ module AuditManager
           return [ps_bin, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", script_path]
         end
         return ["cmd.exe", "/c", script_path] if %w[.bat .cmd].include?(ext)
+
         return ["bash", script_path]
       end
 
@@ -394,9 +393,7 @@ module AuditManager
 
     def format_report_body(job, stdout, stderr, status, exit_code, duration_sec, git_info, worktree_result: nil)
       base =
-        if !stdout.to_s.strip.empty?
-          stdout.to_s
-        else
+        if stdout.to_s.strip.empty?
           <<~MD
             # #{job["name"]} (`#{job["id"]}`)
 
@@ -409,8 +406,10 @@ module AuditManager
             ## Output
             No standard output was produced.
 
-            #{stderr.to_s.strip.empty? ? "" : "## Error Output (stderr)\n```text\n#{stderr.strip}\n```\n"}
+            #{"## Error Output (stderr)\n```text\n#{stderr.strip}\n```\n" unless stderr.to_s.strip.empty?}
           MD
+        else
+          stdout.to_s
         end
 
       return base unless worktree_result

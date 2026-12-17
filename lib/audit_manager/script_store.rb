@@ -15,7 +15,7 @@ module AuditManager
     end
 
     def all
-      Dir.glob(File.join(@config.scripts_dir, "*.{sh,ps1}")).sort.filter_map do |path|
+      Dir.glob(File.join(@config.scripts_dir, "*.{sh,ps1}")).filter_map do |path|
         real = contained_realpath(path)
         next unless real
 
@@ -108,7 +108,7 @@ module AuditManager
       if windows
         {
           "agy_readonly" => @config.default_inline_script(windows: true),
-          "quick_git_summary" => <<~'PS1'
+          "quick_git_summary" => <<~PS1
             $ErrorActionPreference = "Stop"
 
             $RepoDir = if ($env:AUDIT_REPO_DIR) { $env:AUDIT_REPO_DIR } else { (Get-Location).Path }

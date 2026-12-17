@@ -8,6 +8,7 @@
 |------|---------|
 | Install gems | `bundle install` |
 | Run test suite | `bundle exec ruby test/audit_manager_test.rb` |
+| Lint Ruby (RuboCop) | `bundle exec rubocop` |
 | Syntax check (Ruby) | `for f in exe/klim bin/*.rb bin/klim lib/*.rb lib/audit_manager/*.rb test/*.rb klim.gemspec; do ruby -c "$f"; done` |
 | Build Ruby gem | `gem build klim.gemspec` |
 | Lint shell scripts | `shellcheck bin/setup_cron.sh bin/default_agent_runner.sh examples/sample_file_audit.sh` |

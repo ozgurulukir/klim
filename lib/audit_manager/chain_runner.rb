@@ -29,18 +29,16 @@ module AuditManager
 
       @config.ensure_directories!
       lock_path = File.join(@config.locks_dir, "chain-#{chain["id"]}.lock")
-      lock_file = File.open(lock_path, File::RDWR | File::CREAT, 0o600)
+      File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |lock_file|
+        unless lock_file.flock(File::LOCK_EX | File::LOCK_NB)
+          return build_locked_manifest(chain)
+        end
 
-      unless lock_file.flock(File::LOCK_EX | File::LOCK_NB)
-        lock_file.close
-        return build_locked_manifest(chain)
-      end
-
-      begin
-        execute_locked_chain(chain)
-      ensure
-        lock_file.flock(File::LOCK_UN)
-        lock_file.close
+        begin
+          execute_locked_chain(chain)
+        ensure
+          lock_file.flock(File::LOCK_UN)
+        end
       end
     end
 
@@ -205,7 +203,11 @@ module AuditManager
       step_repo_key = step_job && !step_job["repo_dir"].to_s.strip.empty? ? canonical_path(step_job["repo_dir"]) : nil
       inherited_branch = step_repo_key ? latest_worktree_by_repo[step_repo_key] : nil
       branch = inherited_branch || (prev_step ? prev_step["worktree_branch"] : nil)
-      repo = inherited_branch ? step_job["repo_dir"] : (prev_step ? prev_step["repo_dir"] : nil)
+      repo = if inherited_branch
+               step_job["repo_dir"]
+             else
+               (prev_step ? prev_step["repo_dir"] : nil)
+             end
       [branch, repo]
     end
 
@@ -251,17 +253,17 @@ module AuditManager
 
     def write_handoff_envelope(handoff_path, chain:, chain_run_id:, step_index:, job_id:, run_record:, extracted:)
       AtomicFile.write_json(handoff_path, {
-        "chain_id" => chain["id"],
-        "chain_run_id" => chain_run_id,
-        "step_index" => step_index,
-        "job_id" => job_id,
-        "status" => run_record["status"],
-        "report_file" => run_record["report_file"],
-        "found" => extracted[:found],
-        "valid" => extracted[:valid],
-        "error" => extracted[:error],
-        "data" => extracted[:data]
-      })
+                              "chain_id" => chain["id"],
+                              "chain_run_id" => chain_run_id,
+                              "step_index" => step_index,
+                              "job_id" => job_id,
+                              "status" => run_record["status"],
+                              "report_file" => run_record["report_file"],
+                              "found" => extracted[:found],
+                              "valid" => extracted[:valid],
+                              "error" => extracted[:error],
+                              "data" => extracted[:data]
+                            })
     end
 
     def apply_step_outcome!(state, chain:, step_entry:, extracted:, total_steps:)
@@ -327,6 +329,7 @@ module AuditManager
 
     def read_prev_excerpt(prev_step)
       return nil unless prev_step && prev_step["handoff"].nil?
+
       path = prev_step["report_file"]
       return nil unless path && File.file?(path)
 

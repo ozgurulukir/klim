@@ -137,6 +137,7 @@ module AuditManager
       end
       rest = parser.parse(args)
       raise ValidationError, "Unexpected arguments: #{rest.drop(1).join(" ")}" if rest.length > 1
+
       chain_id = rest.first
       raise ValidationError, "Cannot run chain because CHAIN_ID is missing. Usage: klim chains run <CHAIN_ID>." if chain_id.to_s.empty?
 
@@ -154,7 +155,11 @@ module AuditManager
           manifest["stop_reason"] ? " stop_reason=#{manifest["stop_reason"]}" : ""
         )
         Array(manifest["steps"]).each do |step|
-          handoff_tag = step["handoff_valid"] ? "handoff=ok" : (step["handoff_error"] ? "handoff=invalid" : "handoff=none")
+          handoff_tag = if step["handoff_valid"]
+                          "handoff=ok"
+                        else
+                          (step["handoff_error"] ? "handoff=invalid" : "handoff=none")
+                        end
           @stdout.puts format(
             "  [%d] %-20s status=%-18s duration=%-6s %s report=%s",
             step["step_index"],
@@ -179,6 +184,7 @@ module AuditManager
       end
       rest = parser.parse(args)
       raise ValidationError, "Unexpected arguments: #{rest.drop(1).join(" ")}" if rest.length > 1
+
       chain_id = rest.first
       raise ValidationError, "Cannot list chain runs because CHAIN_ID is missing. Usage: klim chains runs <CHAIN_ID>." if chain_id.to_s.empty?
 

@@ -71,11 +71,11 @@ module AuditManager
       content = text.to_s
       tag = fence_tag.to_s.strip
       fenced =
-        if !tag.empty?
+        if tag.empty?
+          ChainHandoff.extract_last_fenced_json(content)
+        else
           ChainHandoff.extract_last_fenced_json(content, required_tag: tag) ||
             ChainHandoff.extract_last_fenced_json(content)
-        else
-          ChainHandoff.extract_last_fenced_json(content)
         end
 
       candidate =
