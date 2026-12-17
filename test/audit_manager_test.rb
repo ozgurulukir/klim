@@ -9,6 +9,7 @@ require "tmpdir"
 require "fileutils"
 require "open3"
 require "stringio"
+require "timeout"
 require_relative "../lib/audit_manager"
 require_relative "../bin/ui"
 
@@ -4325,6 +4326,141 @@ class AuditManagerTest < Minitest::Test
     assert_equal true, AuditManager::GitInspector.git_version_at_least?("git version 2.31.0")
     assert_equal true, AuditManager::GitInspector.git_version_at_least?("git version 2.47.3")
     assert_equal false, AuditManager::GitInspector.git_version_at_least?("garbage")
+  end
+
+  def test_report_store_allocates_report_paths_atomically_under_concurrent_writes
+    store = AuditManager::ReportStore.new(@config)
+    job = { "id" => "race-job", "report_dir" => @config.reports_dir }
+    tag = "20261215-120000"
+
+    original_write_text = AuditManager::AtomicFile.method(:write_text)
+    first_writer_at_write = Queue.new
+    release_first_writer = Queue.new
+    calls = 0
+    calls_lock = Mutex.new
+
+    # Pause the first content write until a second writer has also passed the
+    # path-allocation step. Without an atomic reservation both writers pick
+    # the same path and the second rename silently overwrites the first.
+    blocking_write = lambda do |path, content, **kwargs|
+      is_first = calls_lock.synchronize do
+        calls += 1
+        calls == 1
+      end
+      if is_first
+        first_writer_at_write << true
+        release_first_writer.pop
+      end
+      original_write_text.call(path, content, **kwargs)
+    end
+
+    results = [nil, nil]
+    errors = [nil, nil]
+
+    AuditManager::AtomicFile.stub(:write_text, blocking_write) do
+      writer_one = Thread.new do
+        begin
+          results[0] = store.write_report(job: job, timestamp_tag: tag, report_body: "# Writer One\n")
+        rescue StandardError => e
+          errors[0] = e
+        end
+      end
+
+      Timeout.timeout(5) { first_writer_at_write.pop }
+
+      writer_two = Thread.new do
+        begin
+          results[1] = store.write_report(job: job, timestamp_tag: tag, report_body: "# Writer Two\n")
+        rescue StandardError => e
+          errors[1] = e
+        end
+      end
+
+      release_first_writer << true
+      [writer_one, writer_two].each(&:join)
+    end
+
+    assert_nil errors[0], errors[0]&.full_message.to_s
+    assert_nil errors[1], errors[1]&.full_message.to_s
+    refute_nil results[0]
+    refute_nil results[1]
+    refute_equal results[0][:report_path], results[1][:report_path],
+                 "simultaneous writes must not receive the same report path"
+    assert_includes File.read(results[0][:report_path]), "Writer One"
+    assert_includes File.read(results[1][:report_path]), "Writer Two"
+  end
+
+  def test_report_store_rejects_traversal_in_job_id_and_timestamp_tag
+    store = AuditManager::ReportStore.new(@config)
+    job = { "id" => "traversal-job", "report_dir" => @config.reports_dir }
+
+    escaped_tag = File.expand_path(File.join(@config.reports_dir, "audit-traversal-job-../../../PWNED.md"))
+    bad_utf8 = "\xFFbad".dup.force_encoding("UTF-8")
+    ["../../../PWNED", "../../PWNED", "/abs/PWNED", "sub/PWNED", "..", bad_utf8].each do |bad_tag|
+      err = assert_raises(AuditManager::ValidationError, "expected rejection of tag #{bad_tag.inspect}") do
+        store.write_report(job: job, timestamp_tag: bad_tag, report_body: "# Bad\n")
+      end
+      assert_includes err.message, "timestamp"
+    end
+    refute File.exist?(escaped_tag), "traversal tag must not create files outside report_dir"
+
+    escaped_id = File.expand_path(File.join(@config.reports_dir, "audit-../../../evil-20261215-120000.md"))
+    ["../../../evil", "../../evil", "/abs/evil", "a/b", "..", bad_utf8].each do |bad_id|
+      err = assert_raises(AuditManager::ValidationError, "expected rejection of id #{bad_id.inspect}") do
+        store.write_report(job: job.merge("id" => bad_id), timestamp_tag: "20261215-120000", report_body: "# Bad\n")
+      end
+      assert_includes err.message, "job id"
+    end
+    refute File.exist?(escaped_id), "traversal id must not create files outside report_dir"
+    assert_empty Dir.glob(File.join(@config.reports_dir, "*")), "no reports should be written for rejected inputs"
+  end
+
+  def test_history_readers_hold_shared_lock_while_writer_rewrites
+    [[:all, ->(h) { h.all }], [:tail, ->(h) { h.tail(5) }]].each do |label, reader_fn|
+      FileUtils.rm_f(@config.history_file)
+      history = AuditManager::HistoryStore.new(@config)
+      history.append({ "job_id" => "kept-#{label}", "status" => "ok", "timestamp" => "t1" })
+      good_content = File.binread(@config.history_file)
+
+      # Hold the exclusive lock and leave a partial JSON line on disk, the
+      # exact window a trim rewind/truncate/create creates. A reader must
+      # wait for the writer instead of parsing (and silently dropping) it.
+      File.open(@config.history_file, File::RDWR) do |writer|
+        writer.flock(File::LOCK_EX)
+        writer.truncate(0)
+        writer.write('{"job_id":"partial",')
+        writer.flush
+
+        reader_started = Queue.new
+        result = Queue.new
+        reader = Thread.new do
+          reader_started << true
+          result << reader_fn.call(history)
+        end
+        reader_started.pop
+
+        completed_early = false
+        begin
+          Timeout.timeout(0.2) do
+            sleep 0.01 until !result.empty?
+            completed_early = true
+          end
+        rescue Timeout::Error
+          # Expected: a locked reader waits for the writer to release LOCK_EX.
+        end
+        refute completed_early, "#{label} must wait for the writer's LOCK_EX instead of reading a partial line"
+
+        writer.truncate(0)
+        writer.write(good_content)
+        writer.flush
+        writer.flock(File::LOCK_UN)
+
+        records = result.pop
+        assert_equal 1, records.size, "#{label} must return the complete record"
+        assert_equal "kept-#{label}", records.first["job_id"]
+        reader.join
+      end
+    end
   end
 
   private
