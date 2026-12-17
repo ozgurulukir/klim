@@ -66,38 +66,66 @@ module AuditManager
       end
     end
 
-    # Parse 5-field cron expression into structured parts.
+    # Parse 5-field cron expression into structured parts. Invalid input is
+    # rejected rather than coerced to a default, so callers can never install
+    # a schedule the operator did not intend.
     def parse_cron(expr)
-      parts = expr.to_s.strip.split(/\s+/)
-      parts = %w[0 2 * * *] unless parts.size == 5
+      parts = validate_cron_fields(expr.to_s.strip.split(/\s+/))
       { minute: parts[0], hour: parts[1], day: parts[2], month: parts[3], weekday: parts[4] }
     end
 
-    # Cron expressions that cannot be expressed natively on a platform must
-    # be reported, not silently downgraded (e.g. */15 -> hourly on launchd).
-    def cron_natively_supported?(expr, platform)
+    # Returns nil when expr is exactly representable on platform, otherwise a
+    # short reason naming the limitation (including validation failures).
+    def cron_limitation(expr, platform)
       cron = parse_cron(expr)
       case platform
       when :macos
-        # launchd StartCalendarInterval with only minute/hour set means
-        # "every day", so "*" is exact for the day/month/weekday fields.
-        %i[minute hour day month weekday].all? { |k| cron[k].match?(/\A(?:\d+|\*)\z/) }
+        if cron.values.all? { |v| v == "*" }
+          return "all five fields are '*'; launchd would run it only once a day at 00:00 instead of every minute"
+        end
+        # launchd ANDs Day+Weekday while cron ORs them. Two calendar entries
+        # would express OR but would also double-run on overlap and complicate
+        # convergent install, so warn and let the operator split the schedule.
+        if cron[:day] != "*" && cron[:weekday] != "*"
+          return "day-of-month and day-of-week are both set; launchd requires both to match (AND) whereas cron matches either (OR)"
+        end
+        unless %i[minute hour day month weekday].all? { |k| cron[k].match?(/\A(?:\d+|\*)\z/) }
+          return "launchd StartCalendarInterval supports only single numbers or '*' per field; steps, ranges and lists are not exact"
+        end
+        nil
       when :windows
-        cron[:minute].match?(/\A(?:\d+|\*\/\d+)\z/) &&
-          cron[:hour].match?(/\A(?:\d+|\*|\*\/\d+)\z/) &&
-          cron[:day] == "*" && cron[:month] == "*" &&
-          (cron[:weekday] == "*" || cron[:weekday].match?(/\A[0-6](?:-[0-6])?\z/))
+        unless cron[:minute].match?(/\A(?:\d+|\*\/\d+)\z/) &&
+               cron[:hour].match?(/\A(?:\d+|\*|\*\/\d+)\z/) &&
+               cron[:day] == "*" && cron[:month] == "*" &&
+               (cron[:weekday] == "*" || cron[:weekday].match?(/\A[0-6](?:-[0-6])?\z/))
+          return "schtasks supports only numeric or step minute/hour values and a single or ascending weekday range, with '*' day and month"
+        end
+        nil
       else
-        true
+        nil
       end
+    rescue ValidationError => e
+      e.message
+    end
+
+    def cron_natively_supported?(expr, platform)
+      cron_limitation(expr, platform).nil?
+    end
+
+    def valid_cron_expr?(expr)
+      parse_cron(expr)
+      true
+    rescue ValidationError
+      false
     end
 
     def cron_warning(item, kind, platform)
-      return nil if cron_natively_supported?(item["cron_expr"], platform)
+      reason = cron_limitation(item["cron_expr"], platform)
+      return nil unless reason
 
       LogSanitizer.sanitize_message(
-        "Warning: #{kind} '#{item["id"]}' cron_expr '#{item["cron_expr"]}' is not fully supported by #{platform}; " \
-        "the schedule was approximated. Use a fixed five-field numeric schedule for exact timing."
+        "Warning: #{kind} '#{item["id"]}' cron_expr '#{item["cron_expr"]}' is not fully supported by #{platform}: " \
+        "#{reason.delete_suffix(".")}. Use a fixed five-field numeric schedule for exact timing."
       )
     end
 
@@ -159,6 +187,30 @@ module AuditManager
 
     private
 
+    # Single source of truth for cron field validation. Raises ValidationError
+    # with a specific reason; callers decide whether to skip, warn or fall
+    # back. Rejects non-five-field input, alphabetic junk (including L and ?)
+    # and descending ranges instead of silently substituting defaults.
+    def validate_cron_fields(parts)
+      unless parts.size == 5
+        raise ValidationError, "cron_expr must have exactly five fields (minute hour day month weekday); got #{parts.size}."
+      end
+
+      parts.each_with_index do |field, index|
+        unless field.match?(/\A[\d*\/,\-]+\z/)
+          raise ValidationError, "cron_expr field #{index + 1} ('#{field}') has invalid characters; " \
+            "only digits, '*', '/', ',' and '-' are allowed (values like 'L' or '?' are not supported)."
+        end
+        field.scan(/(\d+)-(\d+)/) do |start, finish|
+          if start.to_i > finish.to_i
+            raise ValidationError, "cron_expr field #{index + 1} ('#{field}') has a descending range #{start}-#{finish}; ranges must be ascending."
+          end
+        end
+      end
+
+      parts
+    end
+
     def enabled_jobs
       @job_store.enabled_jobs
     end
@@ -197,16 +249,20 @@ module AuditManager
     # --- Linux (user crontab) ---
 
     # Stored cron_expr is hand-editable jobs.json data, so it must never
-    # reach the crontab raw: a newline would inject extra cron lines
-    # into the installed block. Emit only the five-field shape parse_cron
-    # enforces on the other platforms, with each field limited to cron
-    # field characters; anything else falls back to the default schedule.
-    def validated_cron_expr(raw)
+    # reach the crontab raw. Validate with the same rules as the other
+    # backends; invalid input falls back to the default schedule and emits a
+    # warning, never a silent substitution.
+    def validated_cron_expr(raw, item: nil, kind: nil)
       parts = raw.to_s.strip.split(/\s+/)
-      return Config::DEFAULT_CRON_EXPR unless parts.size == 5
-      return Config::DEFAULT_CRON_EXPR unless parts.all? { |field| field.match?(/\A[\d*\/,\-A-Za-z]+\z/) }
-
+      validate_cron_fields(parts)
       parts.join(" ")
+    rescue ValidationError => e
+      label = item.is_a?(Hash) ? "#{kind} '#{item["id"]}' " : ""
+      cron_warnings << LogSanitizer.sanitize_message(
+        "Warning: #{label}cron_expr '#{raw}' is invalid: #{e.message} " \
+        "Fell back to the default schedule #{Config::DEFAULT_CRON_EXPR}."
+      )
+      Config::DEFAULT_CRON_EXPR
     end
 
     def render_linux_block
@@ -219,7 +275,7 @@ module AuditManager
       scheduled_items.each do |item, kind|
         next unless valid_scheduled_id?(item, kind, :linux)
 
-        expr = validated_cron_expr(item["cron_expr"])
+        expr = validated_cron_expr(item["cron_expr"], item: item, kind: kind)
         argv = kind == :chain ? chain_command_argv(item["id"]) : job_command_argv(item["id"])
         # "%" is a newline delimiter in crontab command fields: escaping it
         # keeps hand-edited paths containing % from injecting extra lines.
@@ -247,6 +303,13 @@ module AuditManager
       @schedule_warnings ||= []
     end
 
+    # Invalid cron_expr falls back to a safe default rather than blocking the
+    # whole crontab, so these warnings are reported but do not fail preview or
+    # install (unlike invalid ids/env values, which do).
+    def cron_warnings
+      @cron_warnings ||= []
+    end
+
     # Rejects CR/LF and control characters in env assignments. Values with
     # spaces are fine because the assignment is a single crontab line.
     def cron_env_value(raw)
@@ -260,9 +323,11 @@ module AuditManager
 
     def preview_linux
       @schedule_warnings = []
+      @cron_warnings = []
       block = render_linux_block
-      stderr = schedule_warnings.join("\n")
-      { ok: stderr.empty?, exit_code: stderr.empty? ? 0 : 1, stdout: block, stderr: stderr, backend: :crontab, platform: :linux }
+      stderr = (schedule_warnings + cron_warnings).join("\n")
+      ok = schedule_warnings.empty?
+      { ok: ok, exit_code: ok ? 0 : 1, stdout: block, stderr: stderr, backend: :crontab, platform: :linux }
     end
 
     def install_linux!
@@ -270,11 +335,12 @@ module AuditManager
       return crontab_read_failure(crontab) unless crontab[:ok]
 
       @schedule_warnings = []
+      @cron_warnings = []
       cleaned = strip_managed_block(crontab[:content])
       block = render_linux_block
       updated = cleaned.strip.empty? ? block : "#{cleaned.rstrip}\n\n#{block}"
       result = write_user_crontab(updated)
-      result[:stderr] = [result[:stderr], *schedule_warnings].reject { |s| s.to_s.strip.empty? }.join("\n")
+      result[:stderr] = [result[:stderr], *schedule_warnings, *cron_warnings].reject { |s| s.to_s.strip.empty? }.join("\n")
       unless schedule_warnings.empty?
         result[:ok] = false
         result[:exit_code] = 1
@@ -413,6 +479,8 @@ module AuditManager
 
         warning = cron_warning(item, kind, :macos)
         skipped << warning if warning
+        next unless valid_cron_expr?(item["cron_expr"])
+
         chunks << "# #{path}\n#{build_launchd_plist(item, kind)}"
       end
       out =
@@ -442,6 +510,8 @@ module AuditManager
         end
         warning = cron_warning(item, kind, :macos)
         errors << warning if warning
+        next unless valid_cron_expr?(item["cron_expr"])
+
         desired_paths << path
         File.write(path, build_launchd_plist(item, kind))
         Open3.capture3("launchctl", "unload", path)
@@ -594,6 +664,7 @@ module AuditManager
         warning = cron_warning(item, kind, :windows)
         warnings << warning if warning
         next unless windows_task_slug(item, kind)
+        next unless valid_cron_expr?(item["cron_expr"])
 
         lines << build_schtasks_create_args(item, kind).map { |a| a.include?(" ") ? "\"#{a}\"" : a }.join(" ")
       end
@@ -616,6 +687,8 @@ module AuditManager
         end
         warning = cron_warning(item, kind, :windows)
         errors << warning if warning
+        next unless valid_cron_expr?(item["cron_expr"])
+
         desired_names << "\\#{WINDOWS_FOLDER}\\#{slug}"
         cmd = build_schtasks_create_args(item, kind)
         out, err, st = Open3.capture3(*cmd)
