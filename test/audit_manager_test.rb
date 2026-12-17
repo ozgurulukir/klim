@@ -4259,7 +4259,12 @@ class AuditManagerTest < Minitest::Test
       ["garbage", false, "five fields", :validation_error],
       ["0 2 * * *", true, nil, ["/SC", "DAILY", "/ST", "02:00"]],
       ["*/15 * * * *", true, nil, ["/SC", "MINUTE", "/MO", "15"]],
-      ["0 9 * * 1-5", true, nil, ["/SC", "WEEKLY", "/D", "MON,TUE,WED,THU,FRI", "/ST", "09:00"]]
+      ["0 9 * * 1-5", true, nil, ["/SC", "WEEKLY", "/D", "MON,TUE,WED,THU,FRI", "/ST", "09:00"]],
+      # A wildcard hour in a daily/weekly schedule is replaced with 02:00,
+      # collapsing an hourly job into one run per day/week.
+      ["0 * * * *", false, "silently drop hour when converted to the daily schedule", ["/SC", "DAILY", "/ST", "02:00"]],
+      ["30 * * * 1", false, "silently drop hour when converted to the weekly schedule", ["/SC", "WEEKLY", "/D", "MON", "/ST", "02:30"]],
+      ["0 * * * 1-5", false, "silently drop hour when converted to the weekly schedule", ["/SC", "WEEKLY", "/D", "MON,TUE,WED,THU,FRI", "/ST", "02:00"]]
     ]
 
     cases.each do |expr, supported, warning_fragment, schedule|
