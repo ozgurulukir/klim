@@ -32,16 +32,11 @@ module AuditManager
       return tail(limit) if limit
 
       entries = []
-      File.foreach(@config.history_file) do |line|
-        stripped = line.strip
-        next if stripped.empty?
-
-        begin
-          parsed = JSON.parse(stripped)
-        rescue JSON::ParserError
-          next
+      with_shared_lock do |file|
+        file.each_line do |line|
+          parsed = parse_record_line(line)
+          entries << parsed if parsed
         end
-        entries << parsed if parsed.is_a?(Hash)
       end
 
       entries.reverse!
@@ -52,17 +47,14 @@ module AuditManager
     # the end and stops once `limit` valid records are collected.
     def tail(limit)
       entries = []
-      File.readlines(@config.history_file).reverse_each do |line|
-        stripped = line.strip
-        next if stripped.empty?
+      with_shared_lock do |file|
+        file.readlines.reverse_each do |line|
+          parsed = parse_record_line(line)
+          next unless parsed
 
-        begin
-          parsed = JSON.parse(stripped)
-        rescue JSON::ParserError
-          next
+          entries << parsed
+          break if entries.size >= limit
         end
-        entries << parsed if parsed.is_a?(Hash)
-        break if entries.size >= limit
       end
       entries
     end
@@ -108,6 +100,29 @@ module AuditManager
     end
 
     private
+
+    # Hold LOCK_SH across the entire read+parse window, matching the LOCK_EX
+    # used by append and trim. A reader can no longer observe a line being
+    # rewound/truncated mid-write; any parse failure left is genuine stored
+    # corruption, which callers tolerate as before.
+    def with_shared_lock
+      File.open(@config.history_file, File::RDONLY) do |file|
+        file.flock(File::LOCK_SH)
+        yield file
+      ensure
+        file.flock(File::LOCK_UN)
+      end
+    end
+
+    def parse_record_line(line)
+      stripped = line.strip
+      return nil if stripped.empty?
+
+      parsed = JSON.parse(stripped)
+      parsed if parsed.is_a?(Hash)
+    rescue JSON::ParserError
+      nil
+    end
 
     # Retention: once the file grows past MAX_BYTES, rewrite it in place
     # (same inode, under the append lock file) keeping only the newest

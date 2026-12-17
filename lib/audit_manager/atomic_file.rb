@@ -27,6 +27,17 @@ module AuditManager
       write_text(path, "#{JSON.pretty_generate(payload)}\n", mode: 0o600)
     end
 
+    # Claim a path with a single atomic O_EXCL create. Concurrent callers
+    # can never both succeed, so this closes the check-then-write gap that
+    # would otherwise let a second writer overwrite the first one's file.
+    # Returns true for the caller that created the file, false if it existed.
+    def reserve_path(path)
+      File.open(path, File::WRONLY | File::CREAT | File::EXCL, 0o600) { |_f| }
+      true
+    rescue Errno::EEXIST
+      false
+    end
+
     # Reads a JSON store file that must contain an array of objects.
     # Missing files read as empty; corrupt or mis-shaped files raise
     # ValidationError so callers refuse to overwrite them on the next save

@@ -268,8 +268,10 @@ module AuditManager
       step_status = step_entry["status"]
       if step_status == "invalid_output"
         state[:overall_status] = "error"
-        state[:stop_reason] = "invalid_handoff"
-        state[:stopped] = true
+        if chain["stop_on_error"]
+          state[:stop_reason] = "invalid_handoff"
+          state[:stopped] = true
+        end
       elsif %w[error timeout skipped_locked].include?(step_status)
         state[:overall_status] = step_status == "timeout" ? "timeout" : "error"
         if chain["stop_on_error"]

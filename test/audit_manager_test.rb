@@ -9,6 +9,7 @@ require "tmpdir"
 require "fileutils"
 require "open3"
 require "stringio"
+require "timeout"
 require_relative "../lib/audit_manager"
 require_relative "../bin/ui"
 
@@ -48,6 +49,10 @@ class AuditManagerTest < Minitest::Test
     Thread.current[:klim_locale] = nil
     @config = AuditManager::Config.new(data_dir: @data_dir)
     @config.bootstrap!
+
+    # Unsafe requests must carry a trusted Origin now that CSRF validation
+    # fails closed; drive web tests as a same-origin browser would.
+    header "Origin", "http://127.0.0.1"
   end
 
   def teardown
@@ -400,7 +405,8 @@ class AuditManagerTest < Minitest::Test
     assert_equal 200, last_response.status
     assert_equal false, JSON.parse(last_response.body)["ok"]
 
-    # Repo inspector API (existing git repo vs non-existent path)
+    # Repo inspector API (configured git repo vs non-existent path)
+    create_sample_job
     post "/api/repo-inspect", { "path" => @repo_dir }
     assert_equal 200, last_response.status
     repo_json = JSON.parse(last_response.body)
@@ -935,6 +941,93 @@ class AuditManagerTest < Minitest::Test
     end
   end
 
+  def test_i18n_detect_from_accept_language_respects_quality_values
+    detect = AuditManager::I18n.method(:detect_from_accept_language)
+
+    # q=0 means explicitly unacceptable; the highest-ranked supported locale wins.
+    assert_equal "en", detect.call("tr;q=0,en;q=1")
+    assert_equal "tr", detect.call("en;q=0.2,tr;q=0.9")
+    assert_equal "en", detect.call("de,tr;q=0.5,en;q=0.8")
+    assert_equal "tr", detect.call("tr-TR;q=0.7,en-US;q=0.3")
+
+    # A missing q defaults to 1.0, which outranks an explicit lower weight.
+    assert_equal "en", detect.call("tr;q=0.9,en")
+
+    # Malformed and out-of-range q values are treated as unacceptable.
+    assert_equal "en", detect.call("tr;q=abc,en;q=1")
+    assert_equal "en", detect.call("tr;q=1.5,en;q=0.5")
+    assert_nil detect.call("fr;q=0")
+    assert_nil detect.call("en;q=0,tr;q=0")
+    assert_equal "en", detect.call("en")
+  end
+
+  def test_dashboard_honors_accept_language_quality_values
+    get "/", {}, { "HTTP_ACCEPT_LANGUAGE" => "tr;q=0,en;q=1" }
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, '<html lang="en"'
+    assert_includes last_response.body, "Multi-Repo Job Dashboard"
+
+    get "/", {}, { "HTTP_ACCEPT_LANGUAGE" => "en;q=0.2,tr;q=0.9" }
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, '<html lang="tr"'
+    assert_includes last_response.body, "Çoklu Repo İş Paneli"
+  end
+
+  def test_i18n_reload_survives_yaml_alias_in_locale
+    alias_yml = <<~YAML
+      ui:
+        dashboard:
+          heading: &heading "Alias Heading"
+          title: *heading
+    YAML
+    with_temp_locales("en" => alias_yml, "tr" => alias_yml) do
+      assert_equal "Alias Heading", AuditManager::I18n.t("ui.dashboard.heading", locale: "en")
+      assert_equal "Alias Heading", AuditManager::I18n.t("ui.dashboard.title", locale: "en")
+      assert_equal "Alias Heading", AuditManager::I18n.t("ui.dashboard.heading", locale: "tr")
+    end
+  end
+
+  def test_i18n_reload_degrades_single_malformed_locale_to_english_fallback
+    good_yml = <<~YAML
+      ui:
+        dashboard:
+          heading: "Good Heading"
+    YAML
+    with_temp_locales("en" => good_yml, "tr" => "ui: [unclosed\n") do
+      # The broken Turkish file must not take down the English locale.
+      assert_equal "Good Heading", AuditManager::I18n.t("ui.dashboard.heading", locale: "en")
+      # Turkish degrades to {} and falls back to the English value.
+      assert_equal "Good Heading", AuditManager::I18n.t("ui.dashboard.heading", locale: "tr")
+    end
+  end
+
+  def test_en_and_tr_locales_have_identical_keys_and_placeholders
+    AuditManager::I18n.reload!
+    en = AuditManager::I18n.translations["en"]
+    tr = AuditManager::I18n.translations["tr"]
+
+    flatten = lambda do |hash, prefix = ""|
+      hash.each_with_object({}) do |(key, value), out|
+        full = prefix.empty? ? key.to_s : "#{prefix}.#{key}"
+        if value.is_a?(Hash)
+          out.merge!(flatten.call(value, full))
+        else
+          out[full] = value.to_s
+        end
+      end
+    end
+    en_flat = flatten.call(en)
+    tr_flat = flatten.call(tr)
+
+    assert_equal en_flat.keys.sort, tr_flat.keys.sort, "en/tr locale key sets diverged"
+
+    placeholders = ->(text) { text.scan(/%\{(\w+)\}/).flatten.sort }
+    (en_flat.keys & tr_flat.keys).each do |key|
+      assert_equal placeholders.call(en_flat[key]), placeholders.call(tr_flat[key]),
+                   "placeholder names/arity diverged for #{key}"
+    end
+  end
+
   def test_ui_reports_archive_download_delete_and_traversal_guard
     create_sample_job("sample-local-audit")
     ENV["AUDIT_DRY_RUN"] = "1"
@@ -977,6 +1070,63 @@ class AuditManagerTest < Minitest::Test
     assert_equal 302, last_response.status
     refute File.exist?(report_file)
     refute File.exist?(err_file)
+  end
+
+  def test_post_jobs_ignores_caller_report_dir_and_reports_cannot_escape_configured_roots
+    external = File.join(@tmp_dir, "external-reports")
+    FileUtils.mkdir_p(external)
+    secret = File.join(external, "secret.md")
+    File.write(secret, "# External secret\n")
+
+    post "/jobs", {
+      "id" => "external-report-job",
+      "name" => "External Report Job",
+      "repo_dir" => @repo_dir,
+      "source_type" => "prompt",
+      "agent_type" => "agy",
+      "audit_prompt" => "Check",
+      "timeout_sec" => "60",
+      "report_dir" => external
+    }
+    assert_equal 302, last_response.status
+    job = AuditManager::JobStore.new(@config).find("external-report-job")
+    assert_equal File.expand_path(@config.reports_dir), job["report_dir"]
+
+    # The edit path must strip it too.
+    post "/jobs/external-report-job", {
+      "id" => "external-report-job",
+      "name" => "External Report Job Updated",
+      "repo_dir" => @repo_dir,
+      "source_type" => "prompt",
+      "agent_type" => "agy",
+      "audit_prompt" => "Check",
+      "timeout_sec" => "60",
+      "report_dir" => external
+    }
+    assert_equal 302, last_response.status
+    job = AuditManager::JobStore.new(@config).find("external-report-job")
+    assert_equal "External Report Job Updated", job["name"]
+    assert_equal File.expand_path(@config.reports_dir), job["report_dir"]
+
+    # A job that does store an external report_dir (e.g. created via CLI)
+    # must not widen the web report-access allowlist either.
+    AuditManager::JobStore.new(@config).save({
+      "id" => "cli-external-report",
+      "name" => "CLI External Report",
+      "repo_dir" => @repo_dir,
+      "source_type" => "prompt",
+      "agent_type" => "agy",
+      "audit_prompt" => "Check",
+      "timeout_sec" => "60",
+      "report_dir" => external
+    })
+
+    get "/reports", { "file" => secret, "view" => "raw" }
+    assert_equal 403, last_response.status
+
+    post "/reports/delete", { "file" => secret }
+    assert_equal 403, last_response.status
+    assert File.exist?(secret)
   end
 
   def test_ui_system_page_clone_job_pagination_and_localized_errors
@@ -1508,6 +1658,95 @@ class AuditManagerTest < Minitest::Test
     assert_equal manifest["chain_run_id"], chain_store.latest_run("resilient-chain")["chain_run_id"]
   end
 
+  def test_chain_step_outcomes_honor_stop_on_error
+    runner = AuditManager::ChainRunner.new(config: @config)
+
+    # outcome => [overall_status, stop_reason used only when the chain stops]
+    expectations = {
+      "error" => ["error", "step_failed"],
+      "timeout" => ["timeout", "step_failed"],
+      "invalid_output" => ["error", "invalid_handoff"],
+      "ok" => ["ok", nil]
+    }
+
+    expectations.each do |outcome, (expected_overall, expected_stop_reason)|
+      [false, true].each do |stop_on_error|
+        state = {
+          step_records: [],
+          prev_step: nil,
+          latest_worktree_by_repo: {},
+          overall_status: "ok",
+          stop_reason: nil,
+          stopped: false
+        }
+        chain = { "stop_on_error" => stop_on_error }
+        step_entry = { "status" => outcome, "step_index" => 1 }
+        extracted = { valid: true, data: { "continue" => true } }
+
+        runner.send(
+          :apply_step_outcome!,
+          state,
+          chain: chain,
+          step_entry: step_entry,
+          extracted: extracted,
+          total_steps: 2
+        )
+
+        label = "#{outcome}/stop_on_error=#{stop_on_error}"
+        should_stop = stop_on_error && outcome != "ok"
+        assert_equal expected_overall, state[:overall_status], "#{label}: overall_status"
+        assert_equal should_stop, state[:stopped], "#{label}: stopped"
+        if should_stop
+          assert_equal expected_stop_reason, state[:stop_reason], "#{label}: stop_reason"
+        else
+          assert_nil state[:stop_reason], "#{label}: stop_reason"
+        end
+      end
+    end
+  end
+
+  def test_chain_continues_after_invalid_output_when_stop_on_error_false
+    job_store = AuditManager::JobStore.new(@config)
+    chain_store = AuditManager::ChainStore.new(@config)
+
+    plain_script = "#!/usr/bin/env bash\necho '# plain markdown, no handoff'\n"
+    ok_script = <<~SH
+      #!/usr/bin/env bash
+      echo "# Continued OK"
+      echo '```json klim-handoff'
+      echo '{"continue": true, "severity": "info", "summary": "continued", "next_focus": [], "data": {}}'
+      echo '```'
+    SH
+
+    job_store.save(
+      { "id" => "bad-handoff", "name" => "Bad Handoff", "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 15 },
+      inline_script: plain_script,
+      creating: true
+    )
+    job_store.save(
+      { "id" => "after-bad", "name" => "After Bad", "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 15 },
+      inline_script: ok_script,
+      creating: true
+    )
+    chain_store.save(
+      {
+        "id" => "lenient-strict-chain",
+        "name" => "Lenient Strict Chain",
+        "enabled" => true,
+        "steps" => %w[bad-handoff after-bad],
+        "handoff_mode" => "strict",
+        "stop_on_error" => false
+      },
+      creating: true
+    )
+
+    manifest = AuditManager::ChainRunner.new(config: @config).run_chain("lenient-strict-chain")
+    assert_equal "invalid_output", manifest["steps"][0]["status"]
+    assert_equal "ok", manifest["steps"][1]["status"]
+    assert_equal "error", manifest["status"]
+    assert_nil manifest["stop_reason"]
+  end
+
   def test_chain_runner_preserves_worktree_branch_across_intermediate_read_only_step
     job_store = AuditManager::JobStore.new(@config)
     chain_store = AuditManager::ChainStore.new(@config)
@@ -1767,7 +2006,8 @@ class AuditManagerTest < Minitest::Test
     post "/api/script-check", { content: "#!/usr/bin/env bash\necho ok\n" }, { "HTTP_ORIGIN" => "null" }
     assert_equal 403, last_response.status
 
-    post "/api/script-check", { content: "#!/usr/bin/env bash\necho ok\n" }, { "HTTP_REFERER" => "https://evil.example/form" }
+    post "/api/script-check", { content: "#!/usr/bin/env bash\necho ok\n" },
+         { "HTTP_ORIGIN" => nil, "HTTP_REFERER" => "https://evil.example/form" }
     assert_equal 403, last_response.status
 
     post "/api/script-check", { content: "#!/usr/bin/env bash\necho ok\n" }, { "HTTP_SEC_FETCH_SITE" => "cross-site" }
@@ -1781,9 +2021,10 @@ class AuditManagerTest < Minitest::Test
     post "/api/script-check", { content: "#!/usr/bin/env bash\necho ok\n" }, { "HTTP_SEC_FETCH_SITE" => "same-origin" }
     assert_equal 200, last_response.status
 
-    # No Origin/Referer/Sec-Fetch-Site at all (CLI/test clients) must still succeed
-    post "/api/script-check", { content: "#!/usr/bin/env bash\necho ok\n" }
-    assert_equal 200, last_response.status
+    # No Origin/Referer/Sec-Fetch-Site at all must fail closed
+    post "/api/script-check", { content: "#!/usr/bin/env bash\necho ok\n" },
+         { "HTTP_ORIGIN" => nil, "HTTP_REFERER" => nil, "HTTP_SEC_FETCH_SITE" => nil }
+    assert_equal 403, last_response.status
 
     # Different port on loopback must also be blocked
     post "/api/script-check", { content: "#!/usr/bin/env bash\necho ok\n" },
@@ -1817,6 +2058,26 @@ class AuditManagerTest < Minitest::Test
     get "/api/nonexistent-endpoint"
     assert_equal 404, last_response.status
     assert_equal false, JSON.parse(last_response.body)["ok"]
+  end
+
+  def test_unsafe_request_without_origin_headers_is_rejected
+    no_headers = { "HTTP_ORIGIN" => nil, "HTTP_REFERER" => nil, "HTTP_SEC_FETCH_SITE" => nil }
+
+    post "/api/script-check", { content: "#!/usr/bin/env bash\necho ok\n" }, no_headers
+    assert_equal 403, last_response.status
+
+    # A valid same-origin Referer is still accepted as a fallback.
+    post "/api/script-check", { content: "#!/usr/bin/env bash\necho ok\n" },
+         { "HTTP_ORIGIN" => nil, "HTTP_SEC_FETCH_SITE" => nil, "HTTP_REFERER" => "http://127.0.0.1/form" }
+    assert_equal 200, last_response.status
+  end
+
+  def test_unsafe_request_with_unknown_fetch_site_is_rejected
+    %w[none bogus].each do |site|
+      post "/api/script-check", { content: "#!/usr/bin/env bash\necho ok\n" },
+           { "HTTP_SEC_FETCH_SITE" => site }
+      assert_equal 403, last_response.status
+    end
   end
 
   def test_ui_static_assets_carry_security_headers
@@ -3919,6 +4180,195 @@ class AuditManagerTest < Minitest::Test
     end
   end
 
+  # Cron conversion semantics: each expression is checked on all three
+  # backends for native-support reporting, warnings, and the generated
+  # schedule. Conversions that change meaning must emit a clear warning.
+  def cron_conversion_result(platform, expr)
+    scheduler = AuditManager::Scheduler.new(@config, os: platform)
+    item = { "id" => "cron-case", "cron_expr" => expr }
+    schedule =
+      begin
+        case platform
+        when :macos
+          scheduler.send(:cron_to_launchd_calendar, scheduler.parse_cron(expr))
+        when :windows
+          scheduler.send(:cron_to_schtasks_schedule, scheduler.parse_cron(expr))
+        else
+          scheduler.send(:validated_cron_expr, expr)
+        end
+      rescue AuditManager::ValidationError
+        :validation_error
+      end
+    warning =
+      if platform == :linux
+        scheduler.send(:cron_warnings).last
+      else
+        scheduler.cron_warning(item, :job, platform)
+      end
+    {
+      supported: platform == :linux ? nil : scheduler.cron_natively_supported?(expr, platform),
+      warning: warning,
+      schedule: schedule
+    }
+  end
+
+  def test_scheduler_cron_conversion_semantics_macos
+    cases = [
+      # expr, native?, warning fragment, calendar
+      ["* * * * *", false, "once a day", { "Minute" => 0 }],
+      ["0 2 1 * 1", false, "AND", { "Minute" => 0, "Hour" => 2, "Day" => 1, "Weekday" => 1 }],
+      ["JUNK * * * *", false, "invalid", :validation_error],
+      ["0 2 L * #", false, "invalid", :validation_error],
+      ["0 2 ? * *", false, "invalid", :validation_error],
+      ["0 2 * * 6-1", false, "descending", :validation_error],
+      ["0 2 * * 6-5", false, "descending", :validation_error],
+      ["", false, "five fields", :validation_error],
+      ["0 2 *", false, "five fields", :validation_error],
+      ["0 2 * * * *", false, "five fields", :validation_error],
+      ["garbage", false, "five fields", :validation_error],
+      ["0 2 * * *", true, nil, { "Minute" => 0, "Hour" => 2 }],
+      ["*/15 * * * *", false, "steps", { "Minute" => 0 }]
+    ]
+
+    cases.each do |expr, supported, warning_fragment, calendar|
+      result = cron_conversion_result(:macos, expr)
+      assert_equal supported, result[:supported], "native support for #{expr.inspect}"
+      if warning_fragment
+        refute_nil result[:warning], "expected a warning for #{expr.inspect}"
+        assert_includes result[:warning], warning_fragment
+      else
+        assert_nil result[:warning], "unexpected warning for #{expr.inspect}: #{result[:warning]}"
+      end
+      assert_equal calendar, result[:schedule], "calendar for #{expr.inspect}"
+    end
+  end
+
+  def test_scheduler_cron_conversion_semantics_windows
+    cases = [
+      # expr, native?, warning fragment, schtasks schedule
+      ["* * * * *", false, "schtasks", ["/SC", "DAILY", "/ST", "02:00"]],
+      ["0 2 1 * 1", false, "schtasks", ["/SC", "WEEKLY", "/D", "MON", "/ST", "02:00"]],
+      ["JUNK * * * *", false, "invalid", :validation_error],
+      ["0 2 L * #", false, "invalid", :validation_error],
+      ["0 2 ? * *", false, "invalid", :validation_error],
+      ["0 2 * * 6-1", false, "descending", :validation_error],
+      ["0 2 * * 6-5", false, "descending", :validation_error],
+      ["", false, "five fields", :validation_error],
+      ["0 2 *", false, "five fields", :validation_error],
+      ["0 2 * * * *", false, "five fields", :validation_error],
+      ["garbage", false, "five fields", :validation_error],
+      ["0 2 * * *", true, nil, ["/SC", "DAILY", "/ST", "02:00"]],
+      ["*/15 * * * *", true, nil, ["/SC", "MINUTE", "/MO", "15"]],
+      ["0 9 * * 1-5", true, nil, ["/SC", "WEEKLY", "/D", "MON,TUE,WED,THU,FRI", "/ST", "09:00"]]
+    ]
+
+    cases.each do |expr, supported, warning_fragment, schedule|
+      result = cron_conversion_result(:windows, expr)
+      assert_equal supported, result[:supported], "native support for #{expr.inspect}"
+      if warning_fragment
+        refute_nil result[:warning], "expected a warning for #{expr.inspect}"
+        assert_includes result[:warning], warning_fragment
+      else
+        assert_nil result[:warning], "unexpected warning for #{expr.inspect}: #{result[:warning]}"
+      end
+      assert_equal schedule, result[:schedule], "schedule for #{expr.inspect}"
+      refute_includes result[:schedule].to_a, "", "empty /D for #{expr.inspect}" if result[:schedule].is_a?(Array)
+    end
+  end
+
+  def test_windows_step_conversions_warn_when_dropping_constrained_fields
+    # Each of these conversions silently discards a constrained field: the
+    # generated schtasks schedule runs more often than the cron expression.
+    {
+      "*/15 * * * 1" => ["weekday", ["/SC", "MINUTE", "/MO", "15"]],
+      "0 */2 * * *" => ["minute", ["/SC", "HOURLY", "/MO", "2"]],
+      "*/15 */2 * * *" => ["hour", ["/SC", "MINUTE", "/MO", "15"]]
+    }.each do |expr, (field, schedule)|
+      result = cron_conversion_result(:windows, expr)
+      refute result[:supported], "expected #{expr.inspect} to be reported as unsupported"
+      refute_nil result[:warning], "expected a warning for #{expr.inspect}"
+      assert_includes result[:warning], "silently drop #{field}"
+      assert_equal schedule, result[:schedule], "schedule for #{expr.inspect}"
+    end
+
+    # Genuinely equivalent expressions must stay warning-free.
+    ["*/15 * * * *", "0 9 * * 1-5", "0 2 * * *"].each do |expr|
+      result = cron_conversion_result(:windows, expr)
+      assert result[:supported], "expected #{expr.inspect} to remain natively supported"
+      assert_nil result[:warning], "unexpected warning for #{expr.inspect}: #{result[:warning]}"
+    end
+  end
+
+  def test_cron_validation_rejects_descending_ranges_inside_comma_lists
+    scheduler = AuditManager::Scheduler.new(@config, os: :windows)
+    ["9-1,2", "1,9-1", "5-1,7-2", "6-1", "9-1"].each do |field|
+      ["#{field} * * * *", "0 2 * * #{field}"].each do |expr|
+        err = assert_raises(AuditManager::ValidationError, "expected #{expr.inspect} to be rejected") do
+          scheduler.parse_cron(expr)
+        end
+        assert_includes err.message, "descending"
+      end
+    end
+
+    ["1-5,7", "1,3,5"].each do |field|
+      assert scheduler.valid_cron_expr?("#{field} * * * *"), "expected #{field} to be a valid minute field"
+      assert scheduler.valid_cron_expr?("0 2 * * #{field}"), "expected #{field} to be a valid weekday field"
+    end
+  end
+
+  def test_scheduler_cron_conversion_semantics_linux
+    default = AuditManager::Config::DEFAULT_CRON_EXPR
+    cases = [
+      # expr, rendered expression, warning fragment
+      ["* * * * *", "* * * * *", nil],
+      ["0 2 1 * 1", "0 2 1 * 1", nil],
+      ["JUNK * * * *", default, "invalid"],
+      ["0 2 L * #", default, "invalid"],
+      ["0 2 ? * *", default, "invalid"],
+      ["0 2 * * 6-1", default, "descending"],
+      ["0 2 * * 6-5", default, "descending"],
+      ["", default, "five fields"],
+      ["0 2 *", default, "five fields"],
+      ["0 2 * * * *", default, "five fields"],
+      ["garbage", default, "five fields"],
+      ["0 2 * * *", "0 2 * * *", nil],
+      ["*/15 * * * *", "*/15 * * * *", nil],
+      ["0 9 * * 1-5", "0 9 * * 1-5", nil]
+    ]
+
+    cases.each do |expr, expected, warning_fragment|
+      result = cron_conversion_result(:linux, expr)
+      assert_equal expected, result[:schedule], "expression for #{expr.inspect}"
+      if warning_fragment
+        refute_nil result[:warning], "expected a warning for #{expr.inspect}"
+        assert_includes result[:warning], warning_fragment
+      else
+        assert_nil result[:warning], "unexpected warning for #{expr.inspect}: #{result[:warning]}"
+      end
+    end
+  end
+
+  def test_scheduler_invalid_cron_previews_do_not_crash_and_report_errors
+    ["JUNK * * * *", "0 2 L * #", "0 2 ? * *", "0 2 * * 6-1", "0 2 * * 6-5",
+     "", "0 2 *", "0 2 * * * *", "garbage"].each do |expr|
+      File.write(@config.jobs_file, JSON.generate([
+        { "id" => "cron-case", "name" => "Case", "enabled" => true,
+          "cron_expr" => expr, "source_type" => "prompt", "agent_type" => "agy" }
+      ]))
+      %i[macos windows linux].each do |platform|
+        result = AuditManager::Scheduler.new(@config, os: platform).preview
+        if platform == :linux
+          # Linux falls back to a safe default and reports a non-blocking warning.
+          assert result[:ok], "Linux preview should fall back safely for #{expr.inspect}"
+        else
+          refute result[:ok], "expected failure for #{expr.inspect} on #{platform}"
+        end
+        assert_includes result[:stderr], "cron_expr", "expected validation error for #{expr.inspect} on #{platform}"
+        refute_includes result[:stdout], "/D \"\"" if platform == :windows
+      end
+    end
+  end
+
   def test_platform_blank_home_does_not_resolve_to_root
     assert_equal "/home/u", AuditManager::Platform.resolve_home({ "HOME" => "", "USERPROFILE" => "/home/u" })
     assert_equal "/home/u/.local/share/klim",
@@ -4078,6 +4528,15 @@ class AuditManagerTest < Minitest::Test
     arbitrary = File.join(@tmp_dir, "arbitrary-dir")
     FileUtils.mkdir_p(arbitrary)
     post "/api/repo-inspect", { "path" => arbitrary }
+    assert_equal 403, last_response.status
+  end
+
+  def test_repo_inspect_rejects_git_repo_outside_allowed_roots
+    outside = File.join(@tmp_dir, "outside-repo")
+    FileUtils.mkdir_p(outside)
+    init_temp_git_repo(outside)
+
+    post "/api/repo-inspect", { "path" => outside }
     assert_equal 403, last_response.status
   end
 
@@ -4273,6 +4732,7 @@ class AuditManagerTest < Minitest::Test
 
   def test_repo_inspect_rejects_cross_site_requests
     repo, *markers = create_malicious_git_repo
+    create_sample_job(repo_dir: repo)
 
     post "/api/repo-inspect", { "path" => repo }, { "HTTP_SEC_FETCH_SITE" => "cross-site" }
     assert_equal 403, last_response.status
@@ -4291,6 +4751,7 @@ class AuditManagerTest < Minitest::Test
 
   def test_repo_inspect_does_not_execute_repo_local_git_config
     repo, fsmon_marker, hook_marker, filter_marker = create_malicious_git_repo
+    create_sample_job(repo_dir: repo)
 
     post "/api/repo-inspect", { "path" => repo }
     assert_equal 200, last_response.status
@@ -4302,6 +4763,7 @@ class AuditManagerTest < Minitest::Test
 
   def test_repo_inspect_tolerates_non_utf8_git_config
     File.open(File.join(@repo_dir, ".git", "config"), "ab") { |f| f.write("[user]\n\tname = caf\xE9\n".b) }
+    create_sample_job
 
     post "/api/repo-inspect", { "path" => @repo_dir }
     assert_equal 200, last_response.status
@@ -4384,6 +4846,140 @@ class AuditManagerTest < Minitest::Test
     assert_equal false, AuditManager::GitInspector.git_version_at_least?("garbage")
   end
 
+  def test_report_store_allocates_report_paths_atomically_under_concurrent_writes
+    store = AuditManager::ReportStore.new(@config)
+    job = { "id" => "race-job", "report_dir" => @config.reports_dir }
+    tag = "20261215-120000"
+
+    original_write_text = AuditManager::AtomicFile.method(:write_text)
+    first_writer_at_write = Queue.new
+    release_first_writer = Queue.new
+    calls = 0
+    calls_lock = Mutex.new
+
+    # Pause the first content write until a second writer has also passed the
+    # path-allocation step. Without an atomic reservation both writers pick
+    # the same path and the second rename silently overwrites the first.
+    blocking_write = lambda do |path, content, **kwargs|
+      is_first = calls_lock.synchronize do
+        calls += 1
+        calls == 1
+      end
+      if is_first
+        first_writer_at_write << true
+        release_first_writer.pop
+      end
+      original_write_text.call(path, content, **kwargs)
+    end
+
+    results = [nil, nil]
+    errors = [nil, nil]
+
+    AuditManager::AtomicFile.stub(:write_text, blocking_write) do
+      writer_one = Thread.new do
+        begin
+          results[0] = store.write_report(job: job, timestamp_tag: tag, report_body: "# Writer One\n")
+        rescue StandardError => e
+          errors[0] = e
+        end
+      end
+
+      Timeout.timeout(5) { first_writer_at_write.pop }
+
+      writer_two = Thread.new do
+        begin
+          results[1] = store.write_report(job: job, timestamp_tag: tag, report_body: "# Writer Two\n")
+        rescue StandardError => e
+          errors[1] = e
+        end
+      end
+
+      release_first_writer << true
+      [writer_one, writer_two].each(&:join)
+    end
+
+    assert_nil errors[0], errors[0]&.full_message.to_s
+    assert_nil errors[1], errors[1]&.full_message.to_s
+    refute_nil results[0]
+    refute_nil results[1]
+    refute_equal results[0][:report_path], results[1][:report_path],
+                 "simultaneous writes must not receive the same report path"
+    assert_includes File.read(results[0][:report_path]), "Writer One"
+    assert_includes File.read(results[1][:report_path]), "Writer Two"
+  end
+
+  def test_report_store_rejects_traversal_in_job_id_and_timestamp_tag
+    store = AuditManager::ReportStore.new(@config)
+    job = { "id" => "traversal-job", "report_dir" => @config.reports_dir }
+
+    escaped_tag = File.expand_path(File.join(@config.reports_dir, "audit-traversal-job-../../../PWNED.md"))
+    bad_utf8 = "\xFFbad".dup.force_encoding("UTF-8")
+    ["../../../PWNED", "../../PWNED", "/abs/PWNED", "sub/PWNED", "..", bad_utf8].each do |bad_tag|
+      err = assert_raises(AuditManager::ValidationError, "expected rejection of tag #{bad_tag.inspect}") do
+        store.write_report(job: job, timestamp_tag: bad_tag, report_body: "# Bad\n")
+      end
+      assert_includes err.message, "timestamp"
+    end
+    refute File.exist?(escaped_tag), "traversal tag must not create files outside report_dir"
+
+    escaped_id = File.expand_path(File.join(@config.reports_dir, "audit-../../../evil-20261215-120000.md"))
+    ["../../../evil", "../../evil", "/abs/evil", "a/b", "..", bad_utf8].each do |bad_id|
+      err = assert_raises(AuditManager::ValidationError, "expected rejection of id #{bad_id.inspect}") do
+        store.write_report(job: job.merge("id" => bad_id), timestamp_tag: "20261215-120000", report_body: "# Bad\n")
+      end
+      assert_includes err.message, "job id"
+    end
+    refute File.exist?(escaped_id), "traversal id must not create files outside report_dir"
+    assert_empty Dir.glob(File.join(@config.reports_dir, "*")), "no reports should be written for rejected inputs"
+  end
+
+  def test_history_readers_hold_shared_lock_while_writer_rewrites
+    [[:all, ->(h) { h.all }], [:tail, ->(h) { h.tail(5) }]].each do |label, reader_fn|
+      FileUtils.rm_f(@config.history_file)
+      history = AuditManager::HistoryStore.new(@config)
+      history.append({ "job_id" => "kept-#{label}", "status" => "ok", "timestamp" => "t1" })
+      good_content = File.binread(@config.history_file)
+
+      # Hold the exclusive lock and leave a partial JSON line on disk, the
+      # exact window a trim rewind/truncate/create creates. A reader must
+      # wait for the writer instead of parsing (and silently dropping) it.
+      File.open(@config.history_file, File::RDWR) do |writer|
+        writer.flock(File::LOCK_EX)
+        writer.truncate(0)
+        writer.write('{"job_id":"partial",')
+        writer.flush
+
+        reader_started = Queue.new
+        result = Queue.new
+        reader = Thread.new do
+          reader_started << true
+          result << reader_fn.call(history)
+        end
+        reader_started.pop
+
+        completed_early = false
+        begin
+          Timeout.timeout(0.2) do
+            sleep 0.01 until !result.empty?
+            completed_early = true
+          end
+        rescue Timeout::Error
+          # Expected: a locked reader waits for the writer to release LOCK_EX.
+        end
+        refute completed_early, "#{label} must wait for the writer's LOCK_EX instead of reading a partial line"
+
+        writer.truncate(0)
+        writer.write(good_content)
+        writer.flush
+        writer.flock(File::LOCK_UN)
+
+        records = result.pop
+        assert_equal 1, records.size, "#{label} must return the complete record"
+        assert_equal "kept-#{label}", records.first["job_id"]
+        reader.join
+      end
+    end
+  end
   def create_malicious_git_repo
     repo = File.join(@tmp_dir, "malicious-repo")
     FileUtils.mkdir_p(repo)
@@ -4422,12 +5018,12 @@ class AuditManagerTest < Minitest::Test
     [repo, fsmon_marker, hook_marker, filter_marker]
   end
 
-  def create_sample_job(id = "sample-local-audit")
+  def create_sample_job(id = "sample-local-audit", repo_dir: @repo_dir)
     AuditManager::JobStore.new(@config).save({
       "id" => id,
       "name" => "Sample Local Repo Audit",
       "enabled" => true,
-      "repo_dir" => @repo_dir,
+      "repo_dir" => repo_dir,
       "source_type" => "prompt",
       "agent_type" => "agy",
       "audit_prompt" => "Perform a read-only audit on this repository.",
@@ -4718,6 +5314,29 @@ class AuditManagerTest < Minitest::Test
   end
 
   private
+
+  # Points I18n at a throwaway locales dir so reload-path tests can inject
+  # aliases/malformed YAML without touching the gem's shipped locale files.
+  def with_temp_locales(files)
+    Dir.mktmpdir("klim-locales-test-") do |dir|
+      files.each { |name, content| File.write(File.join(dir, "#{name}.yml"), content) }
+      original = AuditManager::I18n::LOCALES_DIR
+      verbose = $VERBOSE
+      begin
+        $VERBOSE = nil
+        AuditManager::I18n.send(:remove_const, :LOCALES_DIR)
+        AuditManager::I18n.const_set(:LOCALES_DIR, dir)
+        AuditManager::I18n.reload!
+        yield
+      ensure
+        $VERBOSE = nil
+        AuditManager::I18n.send(:remove_const, :LOCALES_DIR)
+        AuditManager::I18n.const_set(:LOCALES_DIR, original)
+        AuditManager::I18n.reload!
+        $VERBOSE = verbose
+      end
+    end
+  end
 
   def run_cli(argv)
     out = StringIO.new
