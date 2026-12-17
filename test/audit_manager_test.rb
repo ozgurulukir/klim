@@ -4061,6 +4061,195 @@ class AuditManagerTest < Minitest::Test
     end
   end
 
+  # Cron conversion semantics: each expression is checked on all three
+  # backends for native-support reporting, warnings, and the generated
+  # schedule. Conversions that change meaning must emit a clear warning.
+  def cron_conversion_result(platform, expr)
+    scheduler = AuditManager::Scheduler.new(@config, os: platform)
+    item = { "id" => "cron-case", "cron_expr" => expr }
+    schedule =
+      begin
+        case platform
+        when :macos
+          scheduler.send(:cron_to_launchd_calendar, scheduler.parse_cron(expr))
+        when :windows
+          scheduler.send(:cron_to_schtasks_schedule, scheduler.parse_cron(expr))
+        else
+          scheduler.send(:validated_cron_expr, expr)
+        end
+      rescue AuditManager::ValidationError
+        :validation_error
+      end
+    warning =
+      if platform == :linux
+        scheduler.send(:cron_warnings).last
+      else
+        scheduler.cron_warning(item, :job, platform)
+      end
+    {
+      supported: platform == :linux ? nil : scheduler.cron_natively_supported?(expr, platform),
+      warning: warning,
+      schedule: schedule
+    }
+  end
+
+  def test_scheduler_cron_conversion_semantics_macos
+    cases = [
+      # expr, native?, warning fragment, calendar
+      ["* * * * *", false, "once a day", { "Minute" => 0 }],
+      ["0 2 1 * 1", false, "AND", { "Minute" => 0, "Hour" => 2, "Day" => 1, "Weekday" => 1 }],
+      ["JUNK * * * *", false, "invalid", :validation_error],
+      ["0 2 L * #", false, "invalid", :validation_error],
+      ["0 2 ? * *", false, "invalid", :validation_error],
+      ["0 2 * * 6-1", false, "descending", :validation_error],
+      ["0 2 * * 6-5", false, "descending", :validation_error],
+      ["", false, "five fields", :validation_error],
+      ["0 2 *", false, "five fields", :validation_error],
+      ["0 2 * * * *", false, "five fields", :validation_error],
+      ["garbage", false, "five fields", :validation_error],
+      ["0 2 * * *", true, nil, { "Minute" => 0, "Hour" => 2 }],
+      ["*/15 * * * *", false, "steps", { "Minute" => 0 }]
+    ]
+
+    cases.each do |expr, supported, warning_fragment, calendar|
+      result = cron_conversion_result(:macos, expr)
+      assert_equal supported, result[:supported], "native support for #{expr.inspect}"
+      if warning_fragment
+        refute_nil result[:warning], "expected a warning for #{expr.inspect}"
+        assert_includes result[:warning], warning_fragment
+      else
+        assert_nil result[:warning], "unexpected warning for #{expr.inspect}: #{result[:warning]}"
+      end
+      assert_equal calendar, result[:schedule], "calendar for #{expr.inspect}"
+    end
+  end
+
+  def test_scheduler_cron_conversion_semantics_windows
+    cases = [
+      # expr, native?, warning fragment, schtasks schedule
+      ["* * * * *", false, "schtasks", ["/SC", "DAILY", "/ST", "02:00"]],
+      ["0 2 1 * 1", false, "schtasks", ["/SC", "WEEKLY", "/D", "MON", "/ST", "02:00"]],
+      ["JUNK * * * *", false, "invalid", :validation_error],
+      ["0 2 L * #", false, "invalid", :validation_error],
+      ["0 2 ? * *", false, "invalid", :validation_error],
+      ["0 2 * * 6-1", false, "descending", :validation_error],
+      ["0 2 * * 6-5", false, "descending", :validation_error],
+      ["", false, "five fields", :validation_error],
+      ["0 2 *", false, "five fields", :validation_error],
+      ["0 2 * * * *", false, "five fields", :validation_error],
+      ["garbage", false, "five fields", :validation_error],
+      ["0 2 * * *", true, nil, ["/SC", "DAILY", "/ST", "02:00"]],
+      ["*/15 * * * *", true, nil, ["/SC", "MINUTE", "/MO", "15"]],
+      ["0 9 * * 1-5", true, nil, ["/SC", "WEEKLY", "/D", "MON,TUE,WED,THU,FRI", "/ST", "09:00"]]
+    ]
+
+    cases.each do |expr, supported, warning_fragment, schedule|
+      result = cron_conversion_result(:windows, expr)
+      assert_equal supported, result[:supported], "native support for #{expr.inspect}"
+      if warning_fragment
+        refute_nil result[:warning], "expected a warning for #{expr.inspect}"
+        assert_includes result[:warning], warning_fragment
+      else
+        assert_nil result[:warning], "unexpected warning for #{expr.inspect}: #{result[:warning]}"
+      end
+      assert_equal schedule, result[:schedule], "schedule for #{expr.inspect}"
+      refute_includes result[:schedule].to_a, "", "empty /D for #{expr.inspect}" if result[:schedule].is_a?(Array)
+    end
+  end
+
+  def test_windows_step_conversions_warn_when_dropping_constrained_fields
+    # Each of these conversions silently discards a constrained field: the
+    # generated schtasks schedule runs more often than the cron expression.
+    {
+      "*/15 * * * 1" => ["weekday", ["/SC", "MINUTE", "/MO", "15"]],
+      "0 */2 * * *" => ["minute", ["/SC", "HOURLY", "/MO", "2"]],
+      "*/15 */2 * * *" => ["hour", ["/SC", "MINUTE", "/MO", "15"]]
+    }.each do |expr, (field, schedule)|
+      result = cron_conversion_result(:windows, expr)
+      refute result[:supported], "expected #{expr.inspect} to be reported as unsupported"
+      refute_nil result[:warning], "expected a warning for #{expr.inspect}"
+      assert_includes result[:warning], "silently drop #{field}"
+      assert_equal schedule, result[:schedule], "schedule for #{expr.inspect}"
+    end
+
+    # Genuinely equivalent expressions must stay warning-free.
+    ["*/15 * * * *", "0 9 * * 1-5", "0 2 * * *"].each do |expr|
+      result = cron_conversion_result(:windows, expr)
+      assert result[:supported], "expected #{expr.inspect} to remain natively supported"
+      assert_nil result[:warning], "unexpected warning for #{expr.inspect}: #{result[:warning]}"
+    end
+  end
+
+  def test_cron_validation_rejects_descending_ranges_inside_comma_lists
+    scheduler = AuditManager::Scheduler.new(@config, os: :windows)
+    ["9-1,2", "1,9-1", "5-1,7-2", "6-1", "9-1"].each do |field|
+      ["#{field} * * * *", "0 2 * * #{field}"].each do |expr|
+        err = assert_raises(AuditManager::ValidationError, "expected #{expr.inspect} to be rejected") do
+          scheduler.parse_cron(expr)
+        end
+        assert_includes err.message, "descending"
+      end
+    end
+
+    ["1-5,7", "1,3,5"].each do |field|
+      assert scheduler.valid_cron_expr?("#{field} * * * *"), "expected #{field} to be a valid minute field"
+      assert scheduler.valid_cron_expr?("0 2 * * #{field}"), "expected #{field} to be a valid weekday field"
+    end
+  end
+
+  def test_scheduler_cron_conversion_semantics_linux
+    default = AuditManager::Config::DEFAULT_CRON_EXPR
+    cases = [
+      # expr, rendered expression, warning fragment
+      ["* * * * *", "* * * * *", nil],
+      ["0 2 1 * 1", "0 2 1 * 1", nil],
+      ["JUNK * * * *", default, "invalid"],
+      ["0 2 L * #", default, "invalid"],
+      ["0 2 ? * *", default, "invalid"],
+      ["0 2 * * 6-1", default, "descending"],
+      ["0 2 * * 6-5", default, "descending"],
+      ["", default, "five fields"],
+      ["0 2 *", default, "five fields"],
+      ["0 2 * * * *", default, "five fields"],
+      ["garbage", default, "five fields"],
+      ["0 2 * * *", "0 2 * * *", nil],
+      ["*/15 * * * *", "*/15 * * * *", nil],
+      ["0 9 * * 1-5", "0 9 * * 1-5", nil]
+    ]
+
+    cases.each do |expr, expected, warning_fragment|
+      result = cron_conversion_result(:linux, expr)
+      assert_equal expected, result[:schedule], "expression for #{expr.inspect}"
+      if warning_fragment
+        refute_nil result[:warning], "expected a warning for #{expr.inspect}"
+        assert_includes result[:warning], warning_fragment
+      else
+        assert_nil result[:warning], "unexpected warning for #{expr.inspect}: #{result[:warning]}"
+      end
+    end
+  end
+
+  def test_scheduler_invalid_cron_previews_do_not_crash_and_report_errors
+    ["JUNK * * * *", "0 2 L * #", "0 2 ? * *", "0 2 * * 6-1", "0 2 * * 6-5",
+     "", "0 2 *", "0 2 * * * *", "garbage"].each do |expr|
+      File.write(@config.jobs_file, JSON.generate([
+        { "id" => "cron-case", "name" => "Case", "enabled" => true,
+          "cron_expr" => expr, "source_type" => "prompt", "agent_type" => "agy" }
+      ]))
+      %i[macos windows linux].each do |platform|
+        result = AuditManager::Scheduler.new(@config, os: platform).preview
+        if platform == :linux
+          # Linux falls back to a safe default and reports a non-blocking warning.
+          assert result[:ok], "Linux preview should fall back safely for #{expr.inspect}"
+        else
+          refute result[:ok], "expected failure for #{expr.inspect} on #{platform}"
+        end
+        assert_includes result[:stderr], "cron_expr", "expected validation error for #{expr.inspect} on #{platform}"
+        refute_includes result[:stdout], "/D \"\"" if platform == :windows
+      end
+    end
+  end
+
   def test_platform_blank_home_does_not_resolve_to_root
     assert_equal "/home/u", AuditManager::Platform.resolve_home({ "HOME" => "", "USERPROFILE" => "/home/u" })
     assert_equal "/home/u/.local/share/klim",
