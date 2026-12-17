@@ -48,6 +48,10 @@ class AuditManagerTest < Minitest::Test
     Thread.current[:klim_locale] = nil
     @config = AuditManager::Config.new(data_dir: @data_dir)
     @config.bootstrap!
+
+    # Unsafe requests must carry a trusted Origin now that CSRF validation
+    # fails closed; drive web tests as a same-origin browser would.
+    header "Origin", "http://127.0.0.1"
   end
 
   def teardown
@@ -400,7 +404,8 @@ class AuditManagerTest < Minitest::Test
     assert_equal 200, last_response.status
     assert_equal false, JSON.parse(last_response.body)["ok"]
 
-    # Repo inspector API (existing git repo vs non-existent path)
+    # Repo inspector API (configured git repo vs non-existent path)
+    create_sample_job
     post "/api/repo-inspect", { "path" => @repo_dir }
     assert_equal 200, last_response.status
     repo_json = JSON.parse(last_response.body)
@@ -977,6 +982,63 @@ class AuditManagerTest < Minitest::Test
     assert_equal 302, last_response.status
     refute File.exist?(report_file)
     refute File.exist?(err_file)
+  end
+
+  def test_post_jobs_ignores_caller_report_dir_and_reports_cannot_escape_configured_roots
+    external = File.join(@tmp_dir, "external-reports")
+    FileUtils.mkdir_p(external)
+    secret = File.join(external, "secret.md")
+    File.write(secret, "# External secret\n")
+
+    post "/jobs", {
+      "id" => "external-report-job",
+      "name" => "External Report Job",
+      "repo_dir" => @repo_dir,
+      "source_type" => "prompt",
+      "agent_type" => "agy",
+      "audit_prompt" => "Check",
+      "timeout_sec" => "60",
+      "report_dir" => external
+    }
+    assert_equal 302, last_response.status
+    job = AuditManager::JobStore.new(@config).find("external-report-job")
+    assert_equal File.expand_path(@config.reports_dir), job["report_dir"]
+
+    # The edit path must strip it too.
+    post "/jobs/external-report-job", {
+      "id" => "external-report-job",
+      "name" => "External Report Job Updated",
+      "repo_dir" => @repo_dir,
+      "source_type" => "prompt",
+      "agent_type" => "agy",
+      "audit_prompt" => "Check",
+      "timeout_sec" => "60",
+      "report_dir" => external
+    }
+    assert_equal 302, last_response.status
+    job = AuditManager::JobStore.new(@config).find("external-report-job")
+    assert_equal "External Report Job Updated", job["name"]
+    assert_equal File.expand_path(@config.reports_dir), job["report_dir"]
+
+    # A job that does store an external report_dir (e.g. created via CLI)
+    # must not widen the web report-access allowlist either.
+    AuditManager::JobStore.new(@config).save({
+      "id" => "cli-external-report",
+      "name" => "CLI External Report",
+      "repo_dir" => @repo_dir,
+      "source_type" => "prompt",
+      "agent_type" => "agy",
+      "audit_prompt" => "Check",
+      "timeout_sec" => "60",
+      "report_dir" => external
+    })
+
+    get "/reports", { "file" => secret, "view" => "raw" }
+    assert_equal 403, last_response.status
+
+    post "/reports/delete", { "file" => secret }
+    assert_equal 403, last_response.status
+    assert File.exist?(secret)
   end
 
   def test_ui_system_page_clone_job_pagination_and_localized_errors
@@ -1767,7 +1829,8 @@ class AuditManagerTest < Minitest::Test
     post "/api/script-check", { content: "#!/usr/bin/env bash\necho ok\n" }, { "HTTP_ORIGIN" => "null" }
     assert_equal 403, last_response.status
 
-    post "/api/script-check", { content: "#!/usr/bin/env bash\necho ok\n" }, { "HTTP_REFERER" => "https://evil.example/form" }
+    post "/api/script-check", { content: "#!/usr/bin/env bash\necho ok\n" },
+         { "HTTP_ORIGIN" => nil, "HTTP_REFERER" => "https://evil.example/form" }
     assert_equal 403, last_response.status
 
     post "/api/script-check", { content: "#!/usr/bin/env bash\necho ok\n" }, { "HTTP_SEC_FETCH_SITE" => "cross-site" }
@@ -1781,9 +1844,10 @@ class AuditManagerTest < Minitest::Test
     post "/api/script-check", { content: "#!/usr/bin/env bash\necho ok\n" }, { "HTTP_SEC_FETCH_SITE" => "same-origin" }
     assert_equal 200, last_response.status
 
-    # No Origin/Referer/Sec-Fetch-Site at all (CLI/test clients) must still succeed
-    post "/api/script-check", { content: "#!/usr/bin/env bash\necho ok\n" }
-    assert_equal 200, last_response.status
+    # No Origin/Referer/Sec-Fetch-Site at all must fail closed
+    post "/api/script-check", { content: "#!/usr/bin/env bash\necho ok\n" },
+         { "HTTP_ORIGIN" => nil, "HTTP_REFERER" => nil, "HTTP_SEC_FETCH_SITE" => nil }
+    assert_equal 403, last_response.status
 
     # Different port on loopback must also be blocked
     post "/api/script-check", { content: "#!/usr/bin/env bash\necho ok\n" },
@@ -1817,6 +1881,26 @@ class AuditManagerTest < Minitest::Test
     get "/api/nonexistent-endpoint"
     assert_equal 404, last_response.status
     assert_equal false, JSON.parse(last_response.body)["ok"]
+  end
+
+  def test_unsafe_request_without_origin_headers_is_rejected
+    no_headers = { "HTTP_ORIGIN" => nil, "HTTP_REFERER" => nil, "HTTP_SEC_FETCH_SITE" => nil }
+
+    post "/api/script-check", { content: "#!/usr/bin/env bash\necho ok\n" }, no_headers
+    assert_equal 403, last_response.status
+
+    # A valid same-origin Referer is still accepted as a fallback.
+    post "/api/script-check", { content: "#!/usr/bin/env bash\necho ok\n" },
+         { "HTTP_ORIGIN" => nil, "HTTP_SEC_FETCH_SITE" => nil, "HTTP_REFERER" => "http://127.0.0.1/form" }
+    assert_equal 200, last_response.status
+  end
+
+  def test_unsafe_request_with_unknown_fetch_site_is_rejected
+    %w[none bogus].each do |site|
+      post "/api/script-check", { content: "#!/usr/bin/env bash\necho ok\n" },
+           { "HTTP_SEC_FETCH_SITE" => site }
+      assert_equal 403, last_response.status
+    end
   end
 
   def test_ui_static_assets_carry_security_headers
@@ -4047,6 +4131,15 @@ class AuditManagerTest < Minitest::Test
     assert_equal 403, last_response.status
   end
 
+  def test_repo_inspect_rejects_git_repo_outside_allowed_roots
+    outside = File.join(@tmp_dir, "outside-repo")
+    FileUtils.mkdir_p(outside)
+    init_temp_git_repo(outside)
+
+    post "/api/repo-inspect", { "path" => outside }
+    assert_equal 403, last_response.status
+  end
+
   def test_browser_strings_are_localized_from_locale_files_without_inline_scripts
     get "/"
     assert_equal 200, last_response.status
@@ -4216,6 +4309,7 @@ class AuditManagerTest < Minitest::Test
 
   def test_repo_inspect_rejects_cross_site_requests
     repo, *markers = create_malicious_git_repo
+    create_sample_job(repo_dir: repo)
 
     post "/api/repo-inspect", { "path" => repo }, { "HTTP_SEC_FETCH_SITE" => "cross-site" }
     assert_equal 403, last_response.status
@@ -4234,6 +4328,7 @@ class AuditManagerTest < Minitest::Test
 
   def test_repo_inspect_does_not_execute_repo_local_git_config
     repo, fsmon_marker, hook_marker, filter_marker = create_malicious_git_repo
+    create_sample_job(repo_dir: repo)
 
     post "/api/repo-inspect", { "path" => repo }
     assert_equal 200, last_response.status
@@ -4245,6 +4340,7 @@ class AuditManagerTest < Minitest::Test
 
   def test_repo_inspect_tolerates_non_utf8_git_config
     File.open(File.join(@repo_dir, ".git", "config"), "ab") { |f| f.write("[user]\n\tname = caf\xE9\n".b) }
+    create_sample_job
 
     post "/api/repo-inspect", { "path" => @repo_dir }
     assert_equal 200, last_response.status
@@ -4367,12 +4463,12 @@ class AuditManagerTest < Minitest::Test
     [repo, fsmon_marker, hook_marker, filter_marker]
   end
 
-  def create_sample_job(id = "sample-local-audit")
+  def create_sample_job(id = "sample-local-audit", repo_dir: @repo_dir)
     AuditManager::JobStore.new(@config).save({
       "id" => id,
       "name" => "Sample Local Repo Audit",
       "enabled" => true,
-      "repo_dir" => @repo_dir,
+      "repo_dir" => repo_dir,
       "source_type" => "prompt",
       "agent_type" => "agy",
       "audit_prompt" => "Perform a read-only audit on this repository.",

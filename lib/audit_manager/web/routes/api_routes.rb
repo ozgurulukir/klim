@@ -153,11 +153,10 @@ module AuditManager
               real == root || real.start_with?("#{root}#{File::SEPARATOR}") ||
                 root.start_with?("#{real}#{File::SEPARATOR}")
             end
-            # The inspector's purpose is to inspect local Git repos, so a
-            # repository root is valid even if not yet configured as a job.
             # Nonexistent paths are inert (inspect_detailed returns early).
-            repo_root = File.directory?(File.join(real, ".git"))
-            unless contained || repo_root || !File.exist?(real)
+            # Existing paths must stay inside an allowed root even when they
+            # are Git repositories: a .git directory alone is not authority.
+            unless contained || !File.exist?(real)
               status 403
               return JSON.generate({ "ok" => false, "error" => "Path is not a configured local repository." })
             end
