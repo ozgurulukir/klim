@@ -55,7 +55,7 @@ module AuditManager
 
     # Agent args are untrusted job data: these flags reconfigure the sandbox,
     # approval mode, or working directory that Klim enforces for a run.
-    FORBIDDEN_ARG_FLAGS = %w[--dir -C --cwd --workdir --add-dir --project-dir].freeze
+    FORBIDDEN_ARG_FLAGS = %w[--dir -C --cd --cwd --workdir --add-dir --project-dir].freeze
     DANGEROUS_ARG_FLAGS = %w[
       --dangerously-bypass-approvals-and-sandbox
       --dangerously-skip-permissions

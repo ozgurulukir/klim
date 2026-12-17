@@ -4492,6 +4492,15 @@ class AuditManagerTest < Minitest::Test
     AuditManager::AgentDrafter.validate_draft_agent_args!("--model m1")
   end
 
+  def test_validate_draft_agent_args_rejects_cd_directory_override
+    ["--cd /tmp/evil", "--cd=/tmp/evil"].each do |args|
+      err = assert_raises(AuditManager::ValidationError, "expected rejection of #{args}") do
+        AuditManager::AgentDrafter.validate_draft_agent_args!(args)
+      end
+      assert_includes err.message, "directory override flag"
+    end
+  end
+
   def test_agent_drafter_treats_nonzero_exit_as_failure_even_with_stdout
     drafter = AuditManager::AgentDrafter.new(config: @config)
     def drafter.execute_readonly(**)
@@ -5013,6 +5022,16 @@ class AuditManagerTest < Minitest::Test
     reg.validate_agent_args!("--model m1")
   end
 
+  def test_agent_registry_validation_rejects_cd_directory_override
+    reg = AuditManager::AgentRegistry
+    ["--cd /tmp/evil", "--cd=/tmp/evil"].each do |args|
+      err = assert_raises(AuditManager::ValidationError, "expected rejection of #{args}") do
+        reg.validate_agent_args!(args)
+      end
+      assert_includes err.message, "directory override flag"
+    end
+  end
+
   def test_runner_rejects_agent_args_overriding_isolation_flags
     jobs = [{
       "id" => "tampered-args-job", "name" => "Tampered Args", "enabled" => true,
@@ -5039,6 +5058,22 @@ class AuditManagerTest < Minitest::Test
     File.write(@config.jobs_file, JSON.pretty_generate(jobs))
 
     rec = AuditManager::Runner.new(config: @config).run_job("combined-args-job")
+    assert_equal "error", rec["status"]
+    report = File.read(rec["report_file"])
+    assert_includes report, "agent_args"
+    assert_includes report, "directory override flag"
+  end
+
+  def test_runner_rejects_agent_args_with_cd_directory_override
+    jobs = [{
+      "id" => "cd-args-job", "name" => "CD Args", "enabled" => true,
+      "repo_dir" => @repo_dir, "source_type" => "prompt", "agent_type" => "codex",
+      "audit_prompt" => "hi", "timeout_sec" => 30,
+      "agent_args" => "--cd /tmp/evil"
+    }]
+    File.write(@config.jobs_file, JSON.pretty_generate(jobs))
+
+    rec = AuditManager::Runner.new(config: @config).run_job("cd-args-job")
     assert_equal "error", rec["status"]
     report = File.read(rec["report_file"])
     assert_includes report, "agent_args"
