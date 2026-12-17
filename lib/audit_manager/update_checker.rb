@@ -186,7 +186,7 @@ module AuditManager
         "status" => status,
         "current_version" => @current_version,
         "latest_version" => latest_version,
-        "update_available" => status == "update_available" || (status == "error" && latest_version && self.class.newer_version?(latest_version, @current_version)),
+        "update_available" => status == "update_available" || (status == "error" && self.class.newer_version?(latest_version, @current_version)),
         "checked_at" => checked_at,
         "stale" => stale,
         "update_command" => UPDATE_COMMAND,

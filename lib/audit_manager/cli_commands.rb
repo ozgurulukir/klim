@@ -17,6 +17,8 @@ module AuditManager
         o.on("-j", "--json", "Emit JSON output") { opts[:json] = true }
       end
       rest = parser.parse(args)
+      unexpected = opts[:all] ? rest : rest.drop(1)
+      raise ValidationError, "Unexpected arguments: #{unexpected.join(" ")}" unless unexpected.empty?
       job_id = rest.first
 
       results = with_dry_run(opts[:dry_run]) do
@@ -56,7 +58,7 @@ module AuditManager
         "version" => AuditManager::VERSION,
         "data_dir" => @config.data_dir,
         "jobs_total" => jobs.size,
-        "jobs_enabled" => jobs.count { |j| j["enabled"] },
+        "jobs_enabled" => jobs.count { |j| j["enabled"] == true },
         "summary" => summary
       }
 
@@ -205,7 +207,7 @@ module AuditManager
           @stdout.puts format(
             "%-22s %-8s %-10s %-8s %-16s %s",
             job["id"],
-            job["enabled"] ? "enabled" : "paused",
+            job["enabled"] == true ? "enabled" : "paused",
             job["agent_type"],
             job["source_type"],
             job["cron_expr"].to_s.empty? ? "-" : job["cron_expr"],
@@ -287,6 +289,9 @@ module AuditManager
     end
 
     def jobs_delete(args)
+      parse_json_flag(args, "Usage: klim jobs delete <JOB_ID> [--json]", keep_rest: true)
+      raise ValidationError, "Unexpected arguments: #{args.drop(1).join(" ")}" if args.length > 1
+
       job_id = args.first
       raise ValidationError, "Cannot delete job because JOB_ID is missing. To fix, pass a job ID." if job_id.to_s.empty?
 
@@ -298,6 +303,10 @@ module AuditManager
     end
 
     def jobs_toggle(args, enabled)
+      action = enabled ? "enable" : "disable"
+      parse_json_flag(args, "Usage: klim jobs #{action} <JOB_ID> [--json]", keep_rest: true)
+      raise ValidationError, "Unexpected arguments: #{args.drop(1).join(" ")}" if args.length > 1
+
       job_id = args.first
       raise ValidationError, "Cannot update job because JOB_ID is missing. To fix, pass a job ID." if job_id.to_s.empty?
 
@@ -451,6 +460,7 @@ module AuditManager
         o.on("--path", "Print latest report file path only") { path_only = true }
       end
       rest = parser.parse(args)
+      raise ValidationError, "Unexpected arguments: #{rest.drop(1).join(" ")}" if rest.length > 1
       job_id = rest.first
 
       report_store = ReportStore.new(@config)
@@ -483,18 +493,18 @@ module AuditManager
       case action
       when "preview"
         res = manager.preview
-        @stdout.write res[:stdout]
-        @stderr.write res[:stderr] unless res[:stderr].empty?
+        @stdout.write sanitize_stream(res[:stdout])
+        @stderr.write LogSanitizer.sanitize_message(res[:stderr]) unless res[:stderr].empty?
         res[:ok] ? 0 : 1
       when "install"
         res = manager.install!
-        @stdout.write res[:stdout]
-        @stderr.write res[:stderr] unless res[:stderr].empty?
+        @stdout.write sanitize_stream(res[:stdout])
+        @stderr.write LogSanitizer.sanitize_message(res[:stderr]) unless res[:stderr].empty?
         res[:ok] ? 0 : 1
       when "remove"
         res = manager.remove!
-        @stdout.write res[:stdout]
-        @stderr.write res[:stderr] unless res[:stderr].empty?
+        @stdout.write sanitize_stream(res[:stdout])
+        @stderr.write LogSanitizer.sanitize_message(res[:stderr]) unless res[:stderr].empty?
         res[:ok] ? 0 : 1
       when "status"
         res = manager.status
@@ -542,6 +552,10 @@ module AuditManager
         RbConfig.ruby,
         ui_script
       )
+    end
+
+    def sanitize_stream(text)
+      text.to_s.split("\n", -1).map { |line| LogSanitizer.sanitize_message(line) }.join("\n")
     end
 
     def read_text_file!(path, label)
