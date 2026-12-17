@@ -101,6 +101,14 @@ module AuditManager
                (cron[:weekday] == "*" || cron[:weekday].match?(/\A[0-6](?:-[0-6])?\z/))
           return "schtasks supports only numeric or step minute/hour values and a single or ascending weekday range, with '*' day and month"
         end
+        # A daily/weekly task fires once at a fixed /ST time, so a wildcard
+        # hour is replaced by 02:00: an hourly job would silently become a
+        # once-daily/once-weekly job. Minute/step schedules cover every hour
+        # and do not drop it.
+        kind = schtasks_schedule_kind(cron)
+        if %i[daily weekly].include?(kind) && cron[:hour] == "*"
+          return "schtasks would silently drop hour when converted to the #{kind} schedule"
+        end
         # A step schedule encodes only one field; the daily/weekly schedules
         # encode hour/minute (and weekday). Any other constrained field is
         # silently discarded by the conversion, so it must be reported.
