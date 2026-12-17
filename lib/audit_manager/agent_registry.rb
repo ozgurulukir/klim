@@ -148,7 +148,8 @@ module AuditManager
     # `=value`, attached short forms (`-C/path`, `-sdanger`), and the leading
     # short flag of a combined group (`-yC/path` exposes `-y`).
     def normalize_arg_flags(token)
-      head = token.to_s.split("=", 2).first
+      head = token.to_s.split("=", 2).first.to_s
+      return [] if head.empty?
       return [head] if head.start_with?("--")
       return [] unless head.match?(/\A-[A-Za-z]/)
 

@@ -4418,6 +4418,7 @@ class AuditManagerTest < Minitest::Test
     assert reg.flag_present?(["--dir=/tmp/evil"], "--dir")
     assert reg.flag_present?(["-yC/tmp/evil"], "-y")
     refute reg.flag_present?(["--model", "m1"], "-C", "--cd")
+    refute reg.flag_present?(["", "="], "-C", "--cd")
   end
 
   def test_runner_rejects_agent_args_overriding_isolation_flags
