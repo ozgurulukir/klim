@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "shellwords"
+require_relative "log_sanitizer"
 
 module AuditManager
   # Single source of truth for supported headless coding-agent CLIs.
@@ -52,6 +53,16 @@ module AuditManager
 
     ALLOWED_IDS = PROFILES.keys.freeze
 
+    # Agent args are untrusted job data: these flags reconfigure the sandbox,
+    # approval mode, or working directory that Klim enforces for a run.
+    FORBIDDEN_ARG_FLAGS = %w[--dir -C --cwd --workdir --add-dir --project-dir].freeze
+    DANGEROUS_ARG_FLAGS = %w[
+      --dangerously-bypass-approvals-and-sandbox
+      --dangerously-skip-permissions
+      --permission-mode --approval-mode --mode
+      --sandbox -s --yolo -y
+    ].freeze
+
     module_function
 
     def valid?(agent_type)
@@ -64,6 +75,10 @@ module AuditManager
 
     def default_bin_for(agent_type)
       profile(agent_type)["default_bin"]
+    end
+
+    def default_bins
+      PROFILES.values.map { |item| item["default_bin"] }.reject(&:empty?).freeze
     end
 
     def all_with_status
@@ -89,55 +104,78 @@ module AuditManager
       write_mode = WorktreeManager.worktree_mode?(workspace_mode)
       target_dir = workdir.to_s.strip
 
+      # Isolation flags are appended after extra args so a last-flag-wins
+      # agent cannot be reconfigured by job data even if validation is bypassed.
       case agent_type.to_s
       when "agy"
         cmd = [bin, "--disable-slash-commands"]
-        if write_mode && !flag_present?(extra, "--mode", "--dangerously-skip-permissions")
-          cmd += ["--mode", "accept-edits"]
-        end
         cmd += ["--model", model] unless model.empty?
-        cmd + extra + ["-p=#{prompt}"]
+        cmd += extra
+        cmd += ["--mode", "accept-edits"] if write_mode && !flag_present?(extra, "--mode", "--dangerously-skip-permissions")
+        cmd + ["-p=#{prompt}"]
       when "claude"
         cmd = [bin]
-        if write_mode && !flag_present?(extra, "--permission-mode", "--dangerously-skip-permissions")
-          cmd += ["--permission-mode", "acceptEdits"]
-        end
         cmd += ["--model", model] unless model.empty?
-        cmd + extra + ["-p", "--", prompt]
+        cmd += extra
+        cmd += ["--permission-mode", "acceptEdits"] if write_mode && !flag_present?(extra, "--permission-mode", "--dangerously-skip-permissions")
+        cmd + ["-p", "--", prompt]
       when "gemini"
         cmd = [bin]
-        if write_mode && !flag_present?(extra, "--approval-mode", "--yolo", "-y")
-          cmd += ["--approval-mode", "auto_edit"]
-        end
         cmd += ["--model", model] unless model.empty?
-        cmd + extra + ["-p", prompt]
+        cmd += extra
+        cmd += ["--approval-mode", "auto_edit"] if write_mode && !flag_present?(extra, "--approval-mode", "--yolo", "-y")
+        cmd + ["-p", prompt]
       when "codex"
         sandbox = write_mode ? "workspace-write" : "read-only"
         cmd = [bin, "exec"]
-        unless flag_present?(extra, "-s", "--sandbox", "--dangerously-bypass-approvals-and-sandbox", "--yolo")
-          cmd += ["-s", sandbox]
-        end
-        if !target_dir.empty? && !flag_present?(extra, "-C", "--cd")
-          cmd += ["-C", target_dir]
-        end
         cmd += ["--model", model] unless model.empty?
-        cmd + extra + ["--", prompt]
+        cmd += extra
+        cmd += ["-s", sandbox] unless flag_present?(extra, "-s", "--sandbox", "--dangerously-bypass-approvals-and-sandbox", "--yolo")
+        cmd += ["-C", target_dir] if !target_dir.empty? && !flag_present?(extra, "-C", "--cd")
+        cmd + ["--", prompt]
       when "opencode"
         cmd = [bin, "run"]
-        if !target_dir.empty? && !flag_present?(extra, "--dir")
-          cmd += ["--dir", target_dir]
-        end
         cmd += ["--model", model] unless model.empty?
-        cmd + extra + ["--", prompt]
+        cmd += extra
+        cmd += ["--dir", target_dir] if !target_dir.empty? && !flag_present?(extra, "--dir")
+        cmd + ["--", prompt]
       else
         [bin] + extra + [prompt]
       end
     end
 
+    # Normalizes one token into the flags it could represent: long flags with
+    # `=value`, attached short forms (`-C/path`, `-sdanger`), and the leading
+    # short flag of a combined group (`-yC/path` exposes `-y`).
+    def normalize_arg_flags(token)
+      head = token.to_s.split("=", 2).first
+      return [head] if head.start_with?("--")
+      return [] unless head.match?(/\A-[A-Za-z]/)
+
+      short = head[0, 2]
+      head == short ? [head] : [head, short]
+    end
+
     def flag_present?(args, *names)
       args.any? do |arg|
-        names.any? { |name| arg == name || arg.start_with?("#{name}=") }
+        (normalize_arg_flags(arg) & names).any?
       end
+    end
+
+    def validate_agent_args!(raw_args)
+      tokens = raw_args.to_s.strip.empty? ? [] : Shellwords.split(raw_args.to_s)
+      tokens.each do |token|
+        flags = normalize_arg_flags(token)
+        flag = flags.first
+        if flags.any? { |f| FORBIDDEN_ARG_FLAGS.include?(f) }
+          raise ValidationError, "Cannot use directory override flag '#{LogSanitizer.sanitize_message(flag)}' in agent_args. To fix, remove it from the job's agent_args."
+        end
+        if flag.to_s.start_with?("--dangerously-") || flags.any? { |f| DANGEROUS_ARG_FLAGS.include?(f) }
+          raise ValidationError, "Cannot use sandbox/approval override flag '#{LogSanitizer.sanitize_message(flag)}' in agent_args. To fix, remove it from the job's agent_args."
+        end
+      end
+    rescue ArgumentError => e
+      raise ValidationError, "Invalid agent_args syntax: #{e.message}"
     end
 
     def resolve_binary(name)

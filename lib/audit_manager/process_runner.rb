@@ -87,9 +87,9 @@ module AuditManager
 
         if wait_thr.join(timeout).nil?
           timed_out = true
-          terminate_process_group(wait_thr.pid)
+          terminate_tree(wait_thr.pid)
           unless wait_thr.join(2)
-            terminate_process_group(wait_thr.pid)
+            terminate_tree(wait_thr.pid)
             wait_thr.join(2)
           end
         end
@@ -100,7 +100,17 @@ module AuditManager
         # the caller holds the job lock. Drain with bounded deadlines.
         stdout_str = drain_reader(out_reader, stdout)
         stderr_str = drain_reader(err_reader, stderr)
-        exit_code = timed_out ? nil : wait_thr.value&.exitstatus
+        # Always reap, including the timeout path, so no zombie is left behind.
+        # A child stuck in uninterruptible sleep cannot be reaped; stop waiting
+        # and record the documented unknown status instead of hanging.
+        if wait_thr.join(1)
+          final_status = wait_thr.value
+          exit_code = timed_out ? nil : final_status&.exitstatus
+        else
+          wait_thr.kill
+          wait_thr.join(1)
+          exit_code = nil
+        end
       end
 
       status =
@@ -142,6 +152,69 @@ module AuditManager
       ""
     rescue StandardError
       ""
+    end
+
+    # Kills the direct child's process group plus any descendant that escaped
+    # into its own group/session (setsid, daemonized agents). Parentage survives
+    # setsid, so enumerating descendants before signalling reaches those too.
+    def terminate_tree(root_pid)
+      descendants = descendant_pids(root_pid)
+      terminate_process_group(root_pid)
+      descendants.each { |pid| signal_pid(pid, "TERM") }
+      sleep 0.3
+      descendants.each { |pid| signal_pid(pid, "KILL") }
+    end
+
+    def descendant_pids(root_pid)
+      return [] if Platform.windows? || root_pid.nil?
+
+      children = File.directory?("/proc") ? proc_child_map : nil
+      found = []
+      queue = [root_pid]
+      until queue.empty?
+        parent = queue.shift
+        kids = children ? (children[parent] || []) : pgrep_children(parent)
+        kids.each do |pid|
+          next if pid == root_pid || found.include?(pid)
+
+          found << pid
+          queue << pid
+        end
+      end
+      found
+    rescue StandardError
+      []
+    end
+
+    def proc_child_map
+      map = {}
+      Dir.glob("/proc/[0-9]*/stat").each do |path|
+        content = begin
+          File.read(path)
+        rescue SystemCallError
+          next
+        end
+        close_idx = content.rindex(")")
+        next unless close_idx
+
+        pid = File.basename(File.dirname(path)).to_i
+        ppid = content[(close_idx + 1)..].to_s.split[1].to_i
+        (map[ppid] ||= []) << pid if ppid.positive?
+      end
+      map
+    end
+
+    def pgrep_children(parent)
+      out, status = Open3.capture2("pgrep", "-P", parent.to_s)
+      status.success? ? out.split.map(&:to_i) : []
+    rescue SystemCallError
+      []
+    end
+
+    def signal_pid(pid, signal)
+      Process.kill(signal, pid)
+    rescue Errno::ESRCH, Errno::EPERM, Errno::ENOENT
+      nil
     end
 
     def terminate_process_group(pid)
