@@ -43,6 +43,7 @@ module AuditManager
     end
 
     def install!
+      LogWriter.rotate_if_needed!(File.join(@config.logs_dir, "cron.log"))
       case backend
       when :task_scheduler then install_windows!
       when :launchd        then install_macos!

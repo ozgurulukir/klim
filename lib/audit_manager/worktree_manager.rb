@@ -2,6 +2,7 @@
 
 require "fileutils"
 require "securerandom"
+require_relative "log_sanitizer"
 
 module AuditManager
   # Manages ephemeral Git worktrees for isolated `worktree_write` and
@@ -79,9 +80,17 @@ module AuditManager
         yield({ path: worktree_path, branch: branch, base_commit: base_commit, reused_branch: reused_branch })
         finalize_changes!(worktree_path, base_commit, job_id, timestamp_tag, result)
       ensure
+        pending_error = $!
         # On finalize failure the worktree is preserved for inspection
         # instead of being force-removed with the agent's changes in it.
-        cleanup_worktree!(repo_dir, worktree_path, branch, keep_branch: result["kept_branch"]) unless result["preserve_worktree"]
+        unless result["preserve_worktree"]
+          begin
+            cleanup_worktree!(repo_dir, worktree_path, branch, keep_branch: result["kept_branch"])
+          rescue CleanupError => e
+            warn("Klim: #{LogSanitizer.sanitize_message(e.message)}")
+            raise e unless pending_error
+          end
+        end
       end
 
       result
@@ -197,19 +206,27 @@ module AuditManager
       begin
         ensure_within_worktrees_dir!(worktree_path)
       rescue ValidationError
-        # Never silently orphan a worktree: if canonical containment fails,
-        # fall back to removing the expanded path when it is textually
-        # under the configured worktrees directory.
+        # Fall back to removing the expanded path when it is textually under
+        # the configured worktrees directory; anything else is a real failure.
         expanded_root = File.expand_path(@config.worktrees_dir)
-        FileUtils.rm_rf(worktree_path) if File.expand_path(worktree_path).start_with?("#{expanded_root}#{File::SEPARATOR}")
-        return
+        unless File.expand_path(worktree_path).start_with?("#{expanded_root}#{File::SEPARATOR}")
+          raise CleanupError, "Cannot clean up worktree because '#{LogSanitizer.sanitize_message(worktree_path)}' is outside '#{expanded_root}'. To fix, use a path under the configured worktrees directory."
+        end
+        FileUtils.rm_rf(worktree_path)
+        return true
       end
-      ProcessRunner.capture("git", "worktree", "remove", "--force", worktree_path, chdir: repo_dir)
+      _out, remove_err, remove_status = ProcessRunner.capture("git", "worktree", "remove", "--force", worktree_path, chdir: repo_dir)
+      unless remove_status.success?
+        raise CleanupError, "Cannot clean up worktree because git worktree remove failed: #{LogSanitizer.sanitize_message(remove_err)}. To fix, inspect the worktree at '#{LogSanitizer.sanitize_message(worktree_path)}'."
+      end
       FileUtils.rm_rf(worktree_path) if Dir.exist?(worktree_path)
       ProcessRunner.capture("git", "worktree", "prune", chdir: repo_dir)
       ProcessRunner.capture("git", "branch", "-D", branch, chdir: repo_dir) unless keep_branch
-    rescue StandardError
-      nil
+      true
+    rescue CleanupError
+      raise
+    rescue StandardError => e
+      raise CleanupError, "Cannot clean up worktree because #{e.class}: #{LogSanitizer.sanitize_message(e.message)}. To fix, check permissions and retry the run."
     end
   end
 end

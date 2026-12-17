@@ -207,6 +207,7 @@ module AuditManager
         runner_path = File.join(settings.root, "bin", "runner.rb")
         spawn_log = File.join(config.logs_dir, "ui-spawn.log")
         config.ensure_directories!
+        LogWriter.rotate_if_needed!(spawn_log)
 
         env = build_spawn_env(dry_run: dry_run)
 
@@ -227,6 +228,7 @@ module AuditManager
         cli_path = File.join(settings.root, "exe", "klim")
         spawn_log = File.join(config.logs_dir, "ui-spawn.log")
         config.ensure_directories!
+        LogWriter.rotate_if_needed!(spawn_log)
 
         env = build_spawn_env(dry_run: dry_run)
 

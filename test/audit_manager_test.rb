@@ -3077,7 +3077,7 @@ class AuditManagerTest < Minitest::Test
     dash_prompt = "---\n- Review changes"
 
     assert_equal(
-      ["agy", "--disable-slash-commands", "--mode", "accept-edits", "--model", "m1", "-p=#{dash_prompt}"],
+      ["agy", "--disable-slash-commands", "--model", "m1", "--mode", "accept-edits", "-p=#{dash_prompt}"],
       AuditManager::AgentRegistry.build_command(agent_type: "agy", agent_bin: "agy", prompt: dash_prompt, agent_model: "m1", workspace_mode: "worktree_write")
     )
     assert_equal(
@@ -3086,7 +3086,7 @@ class AuditManagerTest < Minitest::Test
     )
 
     assert_equal(
-      ["claude", "--permission-mode", "acceptEdits", "--model", "sonnet", "-p", "--", dash_prompt],
+      ["claude", "--model", "sonnet", "--permission-mode", "acceptEdits", "-p", "--", dash_prompt],
       AuditManager::AgentRegistry.build_command(agent_type: "claude", agent_bin: "claude", prompt: dash_prompt, agent_model: "sonnet", workspace_mode: "worktree_write")
     )
     assert_equal(
@@ -3095,7 +3095,7 @@ class AuditManagerTest < Minitest::Test
     )
 
     assert_equal(
-      ["gemini", "--approval-mode", "auto_edit", "--model", "gemini-2.5-pro", "-p", dash_prompt],
+      ["gemini", "--model", "gemini-2.5-pro", "--approval-mode", "auto_edit", "-p", dash_prompt],
       AuditManager::AgentRegistry.build_command(agent_type: "gemini", agent_bin: "gemini", prompt: dash_prompt, agent_model: "gemini-2.5-pro", workspace_mode: "worktree_write")
     )
     assert_equal(
@@ -3113,7 +3113,7 @@ class AuditManagerTest < Minitest::Test
       AuditManager::AgentRegistry.build_command(agent_type: "opencode", agent_bin: "opencode", prompt: dash_prompt, agent_model: "openai/gpt-5", workspace_mode: "read_only")
     )
     assert_equal(
-      ["opencode", "run", "--dir", "/tmp/target-repo", "--model", "openai/gpt-5", "--", dash_prompt],
+      ["opencode", "run", "--model", "openai/gpt-5", "--dir", "/tmp/target-repo", "--", dash_prompt],
       AuditManager::AgentRegistry.build_command(agent_type: "opencode", agent_bin: "opencode", prompt: dash_prompt, agent_model: "openai/gpt-5", workdir: "/tmp/target-repo")
     )
     assert_equal(
@@ -3125,7 +3125,7 @@ class AuditManagerTest < Minitest::Test
       AuditManager::AgentRegistry.build_command(agent_type: "codex", agent_bin: "codex", prompt: dash_prompt, workdir: "/tmp/target-repo")
     )
     assert_equal(
-      ["codex", "exec", "-s", "read-only", "-C", "/custom/dir", "--", dash_prompt],
+      ["codex", "exec", "-C", "/custom/dir", "-s", "read-only", "--", dash_prompt],
       AuditManager::AgentRegistry.build_command(agent_type: "codex", agent_bin: "codex", prompt: dash_prompt, agent_args: "-C /custom/dir", workdir: "/tmp/target-repo")
     )
   end
@@ -4846,6 +4846,248 @@ class AuditManagerTest < Minitest::Test
     assert_equal false, AuditManager::GitInspector.git_version_at_least?("garbage")
   end
 
+  def test_config_default_agent_bin_validates_and_logs_environment_override
+    saved_bin = ENV["AUDIT_DEFAULT_AGENT_BIN"]
+    saved_legacy = ENV["AUDIT_DEFAULT_AGY_BIN"]
+    begin
+      ENV.delete("AUDIT_DEFAULT_AGENT_BIN")
+      ENV.delete("AUDIT_DEFAULT_AGY_BIN")
+      assert_equal "agy", @config.default_agent_bin
+
+      ENV["AUDIT_DEFAULT_AGENT_BIN"] = "my-agent"
+      _out, err = capture_io { assert_equal "my-agent", @config.default_agent_bin }
+      assert_includes err, "my-agent"
+
+      ENV.delete("AUDIT_DEFAULT_AGENT_BIN")
+      ENV["AUDIT_DEFAULT_AGY_BIN"] = "legacy-agent"
+      capture_io { assert_equal "legacy-agent", @config.default_agent_bin }
+
+      trusted = File.join(@data_dir, "bin", "agent")
+      ENV.delete("AUDIT_DEFAULT_AGY_BIN")
+      ENV["AUDIT_DEFAULT_AGENT_BIN"] = trusted
+      capture_io { assert_equal trusted, @config.default_agent_bin }
+
+      ["agent --flag", "agent\t--flag", "../agent", "/opt/arbitrary/agent", "agent;rm"].each do |bad|
+        ENV["AUDIT_DEFAULT_AGENT_BIN"] = bad
+        assert_raises(AuditManager::ValidationError, "expected rejection of #{bad.inspect}") do
+          @config.default_agent_bin
+        end
+      end
+    ensure
+      saved_bin.nil? ? ENV.delete("AUDIT_DEFAULT_AGENT_BIN") : ENV["AUDIT_DEFAULT_AGENT_BIN"] = saved_bin
+      saved_legacy.nil? ? ENV.delete("AUDIT_DEFAULT_AGY_BIN") : ENV["AUDIT_DEFAULT_AGY_BIN"] = saved_legacy
+    end
+  end
+
+  def test_system_inspector_read_log_uses_bounded_tail
+    @config.ensure_directories!
+    path = File.join(@config.logs_dir, "cron.log")
+    File.open(path, "wb") do |f|
+      5_000.times { |i| f.puts("line-#{i} " + ("x" * 40)) }
+    end
+
+    inspector = AuditManager::SystemInspector.new(@config)
+    result = File.stub(:binread, ->(*) { raise "full-file read detected" }) do
+      inspector.read_log("cron", tail_lines: 5)
+    end
+    assert_equal 5, result[:lines].size
+    assert_equal "line-4999 " + ("x" * 40), result[:lines].last
+    assert_equal 5_000, result[:total_lines]
+    assert_equal File.size(path), result[:size_bytes]
+  end
+
+  def test_log_writer_rotates_oversized_log
+    @config.ensure_directories!
+    path = File.join(@config.logs_dir, "ui-spawn.log")
+    File.write(path, "a" * 128)
+    AuditManager::LogWriter.rotate_if_needed!(path, max_bytes: 64)
+    assert_equal 0, File.size(path)
+    assert_equal 128, File.size("#{path}.1")
+  end
+
+  def test_system_inspector_job_running_distinguishes_contended_from_unavailable_lock
+    skip "chmod-based permission checks do not apply to root" if Process.uid.zero?
+
+    @config.ensure_directories!
+    job_id = "lock-probe"
+    lock_path = File.join(@config.locks_dir, "#{job_id}.lock")
+    File.write(lock_path, "")
+    inspector = AuditManager::SystemInspector.new(@config)
+
+    File.open(lock_path, File::RDWR) do |holder|
+      holder.flock(File::LOCK_EX)
+      assert_equal true, inspector.job_running?(job_id)
+    end
+    assert_equal false, inspector.job_running?(job_id)
+
+    begin
+      File.chmod(0o400, lock_path)
+      assert_equal :unknown, inspector.job_running?(job_id)
+    ensure
+      File.chmod(0o600, lock_path)
+    end
+  end
+
+  def test_agent_registry_flag_present_recognizes_attached_and_combined_forms
+    reg = AuditManager::AgentRegistry
+    assert reg.flag_present?(["-C/tmp/evil"], "-C", "--cd")
+    assert reg.flag_present?(["-sdanger-full-access"], "-s", "--sandbox")
+    assert reg.flag_present?(["--sandbox=read-only"], "-s", "--sandbox")
+    assert reg.flag_present?(["--cd=/tmp/evil"], "-C", "--cd")
+    assert reg.flag_present?(["--dir=/tmp/evil"], "--dir")
+    assert reg.flag_present?(["-yC/tmp/evil"], "-y")
+    refute reg.flag_present?(["--model", "m1"], "-C", "--cd")
+    refute reg.flag_present?(["", "="], "-C", "--cd")
+  end
+
+  def test_runner_rejects_agent_args_overriding_isolation_flags
+    jobs = [{
+      "id" => "tampered-args-job", "name" => "Tampered Args", "enabled" => true,
+      "repo_dir" => @repo_dir, "source_type" => "prompt", "agent_type" => "codex",
+      "audit_prompt" => "hi", "timeout_sec" => 30,
+      "agent_args" => "-C/tmp/evil -sdanger-full-access"
+    }]
+    File.write(@config.jobs_file, JSON.pretty_generate(jobs))
+
+    rec = AuditManager::Runner.new(config: @config).run_job("tampered-args-job")
+    assert_equal "error", rec["status"]
+    report = File.read(rec["report_file"])
+    assert_includes report, "agent_args"
+    assert_includes report, "directory override flag"
+  end
+
+  def test_worktree_manager_cleanup_surfaces_permission_and_out_of_path_failures
+    wm = AuditManager::WorktreeManager.new(@config)
+    @config.ensure_directories!
+
+    outside = File.join(@tmp_dir, "outside-worktree")
+    FileUtils.mkdir_p(outside)
+    err = assert_raises(AuditManager::CleanupError) do
+      wm.send(:cleanup_worktree!, @repo_dir, outside, "klim/any/branch", keep_branch: false)
+    end
+    assert_includes err.message, "outside"
+    assert Dir.exist?(outside)
+
+    inside = File.join(@config.worktrees_dir, "probe")
+    FileUtils.mkdir_p(inside)
+    boom = Errno::EACCES.new(inside)
+    AuditManager::ProcessRunner.stub(:capture, ->(*_args, **_kwargs) { raise boom }) do
+      err2 = assert_raises(AuditManager::CleanupError) do
+        wm.send(:cleanup_worktree!, @repo_dir, inside, "klim/any/branch", keep_branch: false)
+      end
+      assert_includes err2.message, "EACCES"
+    end
+
+    failure = AuditManager::CleanupError.new("cleanup exploded")
+    wm.stub(:cleanup_worktree!, ->(*) { raise failure }) do
+      _out, err3_log = capture_io do
+        err3 = assert_raises(AuditManager::CleanupError) do
+          wm.with_isolated_worktree(repo_dir: @repo_dir, job_id: "cleanup-probe", timestamp_tag: "20261217-120000") { |_wt| }
+        end
+        assert_includes err3.message, "cleanup exploded"
+      end
+      assert_includes err3_log, "cleanup exploded"
+    end
+  end
+
+  def test_process_runner_timeout_kills_detached_descendants_and_reaps
+    skip "setsid not available" unless system("command -v setsid >/dev/null 2>&1")
+
+    marker = File.join(@tmp_dir, "detached-survivor.marker")
+    FileUtils.rm_f(marker)
+    script = "setsid sh -c 'sleep 2; touch #{Shellwords.escape(marker)}' >/dev/null 2>&1 & wait"
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    res = AuditManager::ProcessRunner.run(["bash", "-c", script], chdir: @repo_dir, timeout_sec: 0.5)
+    elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+    assert_equal "timeout", res[:status]
+    assert_operator elapsed, :<, 6, "timeout must not wait for detached descendants (took #{elapsed.round(1)}s)"
+
+    sleep 2.5
+    refute File.exist?(marker), "detached descendant survived timeout"
+  end
+
+  def test_worktree_dry_run_skips_repo_inspection_and_real_identifiers
+    commit = Open3.capture3("git", "rev-parse", "--short", "HEAD", chdir: @repo_dir).first.strip
+    jobs = [{
+      "id" => "wt-dry-job", "name" => "WT Dry", "enabled" => true,
+      "repo_dir" => @repo_dir, "source_type" => "prompt",
+      "workspace_mode" => "worktree_write", "agent_type" => "codex",
+      "audit_prompt" => "hi", "timeout_sec" => 30
+    }]
+    File.write(@config.jobs_file, JSON.pretty_generate(jobs))
+
+    ENV["AUDIT_DRY_RUN"] = "1"
+    begin
+      result = AuditManager::GitInspector.stub(:inspect_repo, ->(*) { raise "inspect_repo must be skipped in dry-run" }) do
+        AuditManager::Runner.new(config: @config).run_job("wt-dry-job")
+      end
+    ensure
+      ENV.delete("AUDIT_DRY_RUN")
+    end
+    assert_equal "ok", result["status"]
+    report = File.read(result["report_file"])
+    refute_includes report, @repo_dir
+    refute_includes report, commit
+    assert_includes report, "Dry-Run Report"
+  end
+
+  def test_config_agent_bin_override_rejects_path_that_escapes_trusted_root
+    saved_bin = ENV["AUDIT_DEFAULT_AGENT_BIN"]
+    saved_legacy = ENV["AUDIT_DEFAULT_AGY_BIN"]
+    saved_path = ENV["PATH"]
+    begin
+      ENV.delete("AUDIT_DEFAULT_AGY_BIN")
+      ENV["PATH"] = File.join(@data_dir, "bin") # single, controlled trusted root
+
+      legit = File.join(@data_dir, "bin", "agent")
+      ENV["AUDIT_DEFAULT_AGENT_BIN"] = legit
+      capture_io { assert_equal legit, @config.default_agent_bin }
+
+      # Textually under the trusted root, but resolves outside it via "..".
+      escaping = File.join(@data_dir, "bin", "..", "..", "escape-agent")
+      assert_equal File.join(@tmp_dir, "escape-agent"), File.expand_path(escaping)
+      ENV["AUDIT_DEFAULT_AGENT_BIN"] = escaping
+      assert_raises(AuditManager::ValidationError, "expected rejection of #{escaping.inspect}") do
+        @config.default_agent_bin
+      end
+    ensure
+      saved_bin.nil? ? ENV.delete("AUDIT_DEFAULT_AGENT_BIN") : ENV["AUDIT_DEFAULT_AGENT_BIN"] = saved_bin
+      saved_legacy.nil? ? ENV.delete("AUDIT_DEFAULT_AGY_BIN") : ENV["AUDIT_DEFAULT_AGY_BIN"] = saved_legacy
+      saved_path.nil? ? ENV.delete("PATH") : ENV["PATH"] = saved_path
+    end
+  end
+
+  def test_runner_dry_run_lock_contention_does_not_inspect_repo
+    store = AuditManager::JobStore.new(@config)
+    store.save(
+      {
+        "id" => "dry-locked-job",
+        "name" => "Dry Locked Job",
+        "enabled" => true,
+        "repo_dir" => @repo_dir,
+        "source_type" => "inline",
+        "timeout_sec" => "30"
+      },
+      inline_script: "#!/usr/bin/env bash\necho 'never runs'\n",
+      creating: true
+    )
+
+    runner = AuditManager::Runner.new(config: @config)
+    lock_path = File.join(@config.locks_dir, "dry-locked-job.lock")
+    ENV["AUDIT_DRY_RUN"] = "1"
+    begin
+      File.open(lock_path, File::RDWR | File::CREAT, 0o644) do |f|
+        assert f.flock(File::LOCK_EX | File::LOCK_NB)
+        result = AuditManager::GitInspector.stub(:inspect_repo, ->(*) { raise "inspect_repo must be skipped in dry-run" }) do
+          runner.run_job("dry-locked-job")
+        end
+        assert_equal "skipped_locked", result["status"]
+        assert_nil result["report_file"]
+      end
+    ensure
+      ENV.delete("AUDIT_DRY_RUN")
+    end
+  end
   def test_report_store_allocates_report_paths_atomically_under_concurrent_writes
     store = AuditManager::ReportStore.new(@config)
     job = { "id" => "race-job", "report_dir" => @config.reports_dir }
