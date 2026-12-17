@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.7.1] - 2026-12-17
+
+### Security & Hardening
+- **Agent & CLI flag guards (#93):** Rejected `--cd` directory override flags in `agent_args` and flags embedded in combined short-option tokens; handled empty tokens during agent argument normalization and hardened CLI argument parsing and diagnostic output (#66-#69).
+- **Web & store isolation (#70, #71, #78-#80):** Enforced origin checks, `repo-inspect` containment, and report-root isolation in the Web UI; made report allocation atomic and locked history reads.
+- **Runtime & config hardening (#64, #65, #72-#75):** Normalized `agent_bin` paths, skipped repo inspection on dry-run lock contention, and hardened agent overrides, log reads, worktree cleanup, and timeouts.
+
+### Fixed
+- **Scheduler validation & warnings (#77, #94):** Validated cron fields without backtracking regexes, rejected descending ranges in lists, and emitted warnings on lossy step conversions or when Windows conversion drops a wildcard hour.
+- **Chains & i18n (#63, #76):** Honored `stop_on_error` for `invalid_output` handoff failures; enabled YAML aliases, ranked `Accept-Language` by `q`-value, and added locale parity guards.
+- **Update check & docs (#81, #82):** Invalidated cached update status when the installed version is newer than the cached `latest_version`, aligned documented CLI contracts and skill versions with code, and activated doc-consistency tests.
+
+### Chore & Tooling
+- **RuboCop & CI lint:** Added a pragmatic `.rubocop.yml` (`TargetRubyVersion: 3.2`, `rubocop-minitest`, all `Security/*` and shadowing cops enabled), fixed existing offenses (including shadowed exceptions, duplicate branches, and blockless `File.open` lock handling), and added a dedicated `lint` job to CI.
+
 ## [0.7.0] - 2026-12-16
 
 ### Added
