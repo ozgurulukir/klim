@@ -163,11 +163,32 @@ module AuditManager
       end
     end
 
+    # Validation-only expansion of a combined short-option token: every leading
+    # short flag is checked, not just the first one (`-vC/path` exposes `-C`).
+    # Expansion stops at the first non-letter, which begins an attached value
+    # (`-C/tmp/evil` -> `-C`, never `/`, `t`, `m`, ...). Kept separate from
+    # normalize_arg_flags so flag_present? keeps its leading-flag semantics:
+    # treating attached values as flags there would suppress the isolation
+    # flags build_command appends as a last line of defence.
+    def expand_short_flags(token)
+      head = token.to_s.split("=", 2).first.to_s
+      return [] unless head.match?(/\A-[A-Za-z]/)
+
+      flags = []
+      index = 1
+      while index < head.length && head[index].match?(/[A-Za-z]/)
+        flags << "-#{head[index]}"
+        index += 1
+      end
+      flags
+    end
+
     def validate_agent_args!(raw_args)
       tokens = raw_args.to_s.strip.empty? ? [] : Shellwords.split(raw_args.to_s)
       tokens.each do |token|
-        flags = normalize_arg_flags(token)
-        flag = flags.first
+        normalized = normalize_arg_flags(token)
+        flag = normalized.first
+        flags = (normalized + expand_short_flags(token)).uniq
         if flags.any? { |f| FORBIDDEN_ARG_FLAGS.include?(f) }
           raise ValidationError, "Cannot use directory override flag '#{LogSanitizer.sanitize_message(flag)}' in agent_args. To fix, remove it from the job's agent_args."
         end
