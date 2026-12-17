@@ -1508,6 +1508,95 @@ class AuditManagerTest < Minitest::Test
     assert_equal manifest["chain_run_id"], chain_store.latest_run("resilient-chain")["chain_run_id"]
   end
 
+  def test_chain_step_outcomes_honor_stop_on_error
+    runner = AuditManager::ChainRunner.new(config: @config)
+
+    # outcome => [overall_status, stop_reason used only when the chain stops]
+    expectations = {
+      "error" => ["error", "step_failed"],
+      "timeout" => ["timeout", "step_failed"],
+      "invalid_output" => ["error", "invalid_handoff"],
+      "ok" => ["ok", nil]
+    }
+
+    expectations.each do |outcome, (expected_overall, expected_stop_reason)|
+      [false, true].each do |stop_on_error|
+        state = {
+          step_records: [],
+          prev_step: nil,
+          latest_worktree_by_repo: {},
+          overall_status: "ok",
+          stop_reason: nil,
+          stopped: false
+        }
+        chain = { "stop_on_error" => stop_on_error }
+        step_entry = { "status" => outcome, "step_index" => 1 }
+        extracted = { valid: true, data: { "continue" => true } }
+
+        runner.send(
+          :apply_step_outcome!,
+          state,
+          chain: chain,
+          step_entry: step_entry,
+          extracted: extracted,
+          total_steps: 2
+        )
+
+        label = "#{outcome}/stop_on_error=#{stop_on_error}"
+        should_stop = stop_on_error && outcome != "ok"
+        assert_equal expected_overall, state[:overall_status], "#{label}: overall_status"
+        assert_equal should_stop, state[:stopped], "#{label}: stopped"
+        if should_stop
+          assert_equal expected_stop_reason, state[:stop_reason], "#{label}: stop_reason"
+        else
+          assert_nil state[:stop_reason], "#{label}: stop_reason"
+        end
+      end
+    end
+  end
+
+  def test_chain_continues_after_invalid_output_when_stop_on_error_false
+    job_store = AuditManager::JobStore.new(@config)
+    chain_store = AuditManager::ChainStore.new(@config)
+
+    plain_script = "#!/usr/bin/env bash\necho '# plain markdown, no handoff'\n"
+    ok_script = <<~SH
+      #!/usr/bin/env bash
+      echo "# Continued OK"
+      echo '```json klim-handoff'
+      echo '{"continue": true, "severity": "info", "summary": "continued", "next_focus": [], "data": {}}'
+      echo '```'
+    SH
+
+    job_store.save(
+      { "id" => "bad-handoff", "name" => "Bad Handoff", "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 15 },
+      inline_script: plain_script,
+      creating: true
+    )
+    job_store.save(
+      { "id" => "after-bad", "name" => "After Bad", "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 15 },
+      inline_script: ok_script,
+      creating: true
+    )
+    chain_store.save(
+      {
+        "id" => "lenient-strict-chain",
+        "name" => "Lenient Strict Chain",
+        "enabled" => true,
+        "steps" => %w[bad-handoff after-bad],
+        "handoff_mode" => "strict",
+        "stop_on_error" => false
+      },
+      creating: true
+    )
+
+    manifest = AuditManager::ChainRunner.new(config: @config).run_chain("lenient-strict-chain")
+    assert_equal "invalid_output", manifest["steps"][0]["status"]
+    assert_equal "ok", manifest["steps"][1]["status"]
+    assert_equal "error", manifest["status"]
+    assert_nil manifest["stop_reason"]
+  end
+
   def test_chain_runner_preserves_worktree_branch_across_intermediate_read_only_step
     job_store = AuditManager::JobStore.new(@config)
     chain_store = AuditManager::ChainStore.new(@config)
