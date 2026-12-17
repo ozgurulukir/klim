@@ -9,6 +9,14 @@ module AuditManager
     JOB_ID_REGEX = /\A[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\z/
     ALLOWED_SOURCE_TYPES = %w[prompt inline file].freeze
     ALLOWED_WORKSPACE_MODES = %w[read_only worktree_write worktree_autonomous].freeze
+    # report_dir is server-controlled. Persisting a client-supplied value
+    # would register it as a report-access root and allow reads/deletes
+    # outside the configured reports directory.
+    WEB_IGNORED_ATTRS = %w[report_dir].freeze
+
+    def self.sanitize_web_attrs(attrs)
+      attrs.reject { |key, _| WEB_IGNORED_ATTRS.include?(key.to_s) }
+    end
 
     def initialize(config)
       @config = config
