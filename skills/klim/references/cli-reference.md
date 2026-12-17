@@ -6,7 +6,7 @@
 |---|---|---|
 | `klim run [JOB_ID]` | `--all`, `--dry-run`, `--json` | NDJSON run records with `--json`, table otherwise |
 | `klim status` | `--json` | Version, data dir, enabled/total jobs, run summary |
-| `klim doctor` | `--json` | OS, Ruby, data dir writability, Git, scheduler, installed agents |
+| `klim doctor` | `--json`, `--no-update-check` | OS, Ruby, data dir writability, Git, scheduler, installed agents |
 | `klim jobs list` | `--json` | Configured jobs |
 | `klim jobs show <id>` | `--json` | Single job definition |
 | `klim jobs create` | `--id`, `--name`, `--repo`, `--agent`, `--bin`, `--model`, `--args`, `--source`, `--workspace`, `--script`, `--inline-file`, `--prompt`, `--context-report`, `--prompt-id`, `--cron`, `--timeout`, `--report-dir`, `--disabled`, `--json` | Created job (`--workspace`: `read_only` [default], `worktree_write`, or `worktree_autonomous`) |
@@ -23,6 +23,7 @@
 | `klim schedule <preview\|install\|remove\|status>` | — | OS-native user scheduler (`crontab`, `launchd`, `schtasks`) |
 | `klim ui` | `--host`, `--port` | Starts local Web UI (default `127.0.0.1:4567`) |
 | `klim completion <bash\|zsh\|fish\|pwsh>` | — | Shell completion script |
+| `klim version` | `--check`, `--json` | Version string; with `--check`, RubyGems update-check result |
 
 ## Custom Script Contract (`--source inline` / `--source file`)
 

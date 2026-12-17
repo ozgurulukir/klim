@@ -5,7 +5,7 @@ license: MIT
 compatibility: Requires Ruby >= 3.2 and the `klim` gem (`gem install klim`).
 metadata:
   author: ozgurulukir
-  version: "0.6.0"
+  version: "0.7.0"
   homepage: https://github.com/ozgurulukir/klim
 ---
 
