@@ -12,7 +12,7 @@ Global option: `--lang <en|tr>` (or `KLIM_LANG=en|tr`). Default is canonical Eng
 |---|---|---|
 | `klim run [JOB_ID]` | Run one job or all enabled jobs | `--all`, `--dry-run`, `--json` |
 | `klim status` | Show summary metrics and active data directory | `--json` |
-| `klim doctor` | Diagnose OS, Ruby, data dir, Git, scheduler, and agents | `--json` |
+| `klim doctor` | Diagnose OS, Ruby, data dir, Git, scheduler, and agents | `--json`, `--no-update-check` |
 | `klim jobs <action>` | Manage jobs (`list`, `show`, `create`, `delete`, `enable`, `disable`) | `--id`, `--name`, `--repo`, `--agent`, `--prompt-id`, `--source`, `--json` (`list`/`show`/`create` only) |
 | `klim chains <action>` | Manage and run linear job chains (`list`, `show`, `create`, `delete`, `enable`, `disable`, `run`, `runs`) | `--id`, `--name`, `--steps`, `--cron`, `--handoff`, `--continue-on-error`, `--dry-run`, `--json` (`list`/`show`/`create`/`run`/`runs` only) |
 | `klim prompts <action>` | Manage reusable prompts (`list`, `show`, `create`, `delete`) | `--id`, `--title`, `--content`, `--file`, `--json` (`list`/`show`/`create` only) |
@@ -22,7 +22,7 @@ Global option: `--lang <en|tr>` (or `KLIM_LANG=en|tr`). Default is canonical Eng
 | `klim schedule <action>` (alias: `cron`) | Manage user-level scheduler (`preview`, `install`, `remove`, `status`) | None |
 | `klim ui` | Start optional local Web UI | `--host`, `--port` |
 | `klim completion <shell>` | Print shell completion script | `bash`, `zsh`, `fish`, `pwsh` |
-| `klim version` | Print version | None |
+| `klim version` | Print version, or check RubyGems for a newer release | `--check`, `--json` |
 
 ### Exit codes
 
@@ -56,6 +56,7 @@ Global option: `--lang <en|tr>` (or `KLIM_LANG=en|tr`). Default is canonical Eng
 | GET | `/reports`, `/reports?file=...&view=raw&download=1` | Reports Archive and sanitized HTML/raw download viewer |
 | POST | `/reports/delete` | Safe report deletion |
 | GET | `/system` | Environment diagnostics (`klim doctor`) and headless agent availability |
+| POST | `/system/check-updates` | Force a RubyGems update check and redirect with a status notice |
 | GET | `/cron` | User-level scheduler preview and status |
 | POST | `/cron/install`, `/cron/remove` | Install or remove user-level scheduler entries |
 | GET | `/logs` | Tail `ui-spawn` / `cron` logs |

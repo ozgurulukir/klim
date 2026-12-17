@@ -12,7 +12,7 @@ Global seçenek: `--lang <en|tr>` (veya `KLIM_LANG=en|tr`). Varsayılan dil kano
 |---|---|---|
 | `klim run [JOB_ID]` | Tek bir işi veya tüm aktif işleri çalıştır | `--all`, `--dry-run`, `--json` |
 | `klim status` | Özet metrikleri ve aktif veri dizinini göster | `--json` |
-| `klim doctor` | OS, Ruby, veri dizini, Git, zamanlayıcı ve agent durumunu kontrol et | `--json` |
+| `klim doctor` | OS, Ruby, veri dizini, Git, zamanlayıcı ve agent durumunu kontrol et | `--json`, `--no-update-check` |
 | `klim jobs <action>` | İş yönetimi (`list`, `show`, `create`, `delete`, `enable`, `disable`) | `--id`, `--name`, `--repo`, `--agent`, `--prompt-id`, `--source`, `--json` (yalnızca `list`/`show`/`create`) |
 | `klim chains <action>` | Lineer iş zincirlerini yönetme ve çalıştırma (`list`, `show`, `create`, `delete`, `enable`, `disable`, `run`, `runs`) | `--id`, `--name`, `--steps`, `--cron`, `--handoff`, `--continue-on-error`, `--dry-run`, `--json` (yalnızca `list`/`show`/`create`/`run`/`runs`) |
 | `klim prompts <action>` | Yeniden kullanılabilir prompt yönetimi (`list`, `show`, `create`, `delete`) | `--id`, `--title`, `--content`, `--file`, `--json` (yalnızca `list`/`show`/`create`) |
@@ -22,7 +22,7 @@ Global seçenek: `--lang <en|tr>` (veya `KLIM_LANG=en|tr`). Varsayılan dil kano
 | `klim schedule <action>` (alias: `cron`) | Kullanıcı seviyesi zamanlayıcı yönetimi (`preview`, `install`, `remove`, `status`) | Yok |
 | `klim ui` | İsteğe bağlı yerel Web UI'yi başlat | `--host`, `--port` |
 | `klim completion <shell>` | Kabuk tamamlama betiğini yazdır | `bash`, `zsh`, `fish`, `pwsh` |
-| `klim version` | Sürümü yazdır | Yok |
+| `klim version` | Sürümü yazdır veya RubyGems'de yeni sürüm olup olmadığını kontrol et | `--check`, `--json` |
 
 ### Çıkış Kodları
 
@@ -56,6 +56,7 @@ Global seçenek: `--lang <en|tr>` (veya `KLIM_LANG=en|tr`). Varsayılan dil kano
 | GET | `/reports`, `/reports?file=...&view=raw&download=1` | Rapor Arşivi ve temizlenmiş HTML/ham indirme görüntüleyici |
 | POST | `/reports/delete` | Güvenli rapor silme |
 | GET | `/system` | Ortam tanılaması (`klim doctor`) ve headless agent erişilebilirliği |
+| POST | `/system/check-updates` | RubyGems güncelleme kontrolünü zorla ve durum bildirimiyle yönlendir |
 | GET | `/cron` | Kullanıcı seviyesi zamanlayıcı önizleme ve durumu |
 | POST | `/cron/install`, `/cron/remove` | Kullanıcı seviyesi zamanlayıcı kayıtlarını ekleme veya kaldırma |
 | GET | `/logs` | `ui-spawn` / `cron` loglarını görüntüle |

@@ -34,7 +34,9 @@ bundle exec exe/klim status
 bundle exec exe/klim ui
 ```
 
-The optional Web UI listens on `http://127.0.0.1:4567`. On first run, Klim initializes empty user-level stores (`jobs.json`, `prompts.json`, `chains.json`) in your user data directory so you author only the prompts and jobs you explicitly want.
+The optional Web UI listens on `http://127.0.0.1:4567`. On first run, `bootstrap!` creates empty
+`jobs.json` and `prompts.json` in your user data directory; `chains.json` is created lazily on the
+first chain save. You author only the prompts, chains, and jobs you explicitly want.
 
 ## Screenshots
 

@@ -4528,6 +4528,64 @@ class AuditManagerTest < Minitest::Test
     assert_includes last_response.headers["Location"], "/system?notice="
   end
 
+  def test_documented_cli_flags_match_implementation
+    %w[version doctor].each do |command|
+      flags = cli_command_flags(command)
+      refute_empty flags, "no flags found for cmd_#{command}"
+
+      ["docs/api-and-data-contracts.md", "docs/api-and-data-contracts.tr.md",
+       "skills/klim/references/cli-reference.md"].each do |doc|
+        row = documented_command_row(doc, "klim #{command}")
+        flags.each do |flag|
+          assert_includes row, flag, "#{doc} must document #{flag} for klim #{command}"
+        end
+      end
+    end
+  end
+
+  def test_documented_http_endpoints_match_implemented_routes
+    route_files = Dir[File.expand_path("../lib/audit_manager/web/routes/*.rb", __dir__)]
+    routes_source = route_files.map { |file| File.read(file) }.join("\n")
+    implemented = routes_source.scan(/app\.(get|post|put|delete|patch)\s+"([^"]+)"/).uniq
+    refute_empty implemented
+
+    ["docs/api-and-data-contracts.md", "docs/api-and-data-contracts.tr.md"].each do |doc|
+      text = File.read(File.expand_path("../#{doc}", __dir__))
+      implemented.each do |method, path|
+        assert_includes text, path, "#{doc} must document #{method.upcase} #{path}"
+      end
+    end
+  end
+
+  def test_skill_frontmatter_versions_match_gem_version
+    %w[skills/klim/SKILL.md skills/klim-scheduling/SKILL.md].each do |relative|
+      content = File.read(File.expand_path("../#{relative}", __dir__))
+      frontmatter = content[/\A---\s*\n(.*?)\n---/, 1]
+      assert frontmatter, "#{relative} has no YAML frontmatter"
+
+      match = frontmatter.match(/^\s*version:\s*"([^"]+)"/)
+      assert match, "#{relative} frontmatter has no version"
+      assert_equal AuditManager::VERSION, match[1], "#{relative} frontmatter version must match gem version"
+    end
+  end
+
+  # Long flags declared by cmd_<name> in the CLI implementation.
+  def cli_command_flags(name)
+    source = File.read(File.expand_path("../lib/audit_manager/cli_commands.rb", __dir__))
+    body = source[/^    def cmd_#{name}\b.*?(?=^    def |\z)/m]
+    raise "cmd_#{name} not found" unless body
+
+    body.scan(/--[a-z][a-z-]*/).uniq
+  end
+
+  def documented_command_row(doc, command)
+    text = File.read(File.expand_path("../#{doc}", __dir__))
+    row = text.lines.find { |line| line.start_with?("| `#{command}`") }
+    raise "no table row for #{command} in #{doc}" unless row
+
+    row
+  end
+
   def run_cli(argv)
     out = StringIO.new
     err = StringIO.new
