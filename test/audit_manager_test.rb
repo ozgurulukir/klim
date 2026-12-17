@@ -4512,6 +4512,64 @@ class AuditManagerTest < Minitest::Test
     assert_includes report, "Dry-Run Report"
   end
 
+  def test_config_agent_bin_override_rejects_path_that_escapes_trusted_root
+    saved_bin = ENV["AUDIT_DEFAULT_AGENT_BIN"]
+    saved_legacy = ENV["AUDIT_DEFAULT_AGY_BIN"]
+    saved_path = ENV["PATH"]
+    begin
+      ENV.delete("AUDIT_DEFAULT_AGY_BIN")
+      ENV["PATH"] = File.join(@data_dir, "bin") # single, controlled trusted root
+
+      legit = File.join(@data_dir, "bin", "agent")
+      ENV["AUDIT_DEFAULT_AGENT_BIN"] = legit
+      capture_io { assert_equal legit, @config.default_agent_bin }
+
+      # Textually under the trusted root, but resolves outside it via "..".
+      escaping = File.join(@data_dir, "bin", "..", "..", "escape-agent")
+      assert_equal File.join(@tmp_dir, "escape-agent"), File.expand_path(escaping)
+      ENV["AUDIT_DEFAULT_AGENT_BIN"] = escaping
+      assert_raises(AuditManager::ValidationError, "expected rejection of #{escaping.inspect}") do
+        @config.default_agent_bin
+      end
+    ensure
+      saved_bin.nil? ? ENV.delete("AUDIT_DEFAULT_AGENT_BIN") : ENV["AUDIT_DEFAULT_AGENT_BIN"] = saved_bin
+      saved_legacy.nil? ? ENV.delete("AUDIT_DEFAULT_AGY_BIN") : ENV["AUDIT_DEFAULT_AGY_BIN"] = saved_legacy
+      saved_path.nil? ? ENV.delete("PATH") : ENV["PATH"] = saved_path
+    end
+  end
+
+  def test_runner_dry_run_lock_contention_does_not_inspect_repo
+    store = AuditManager::JobStore.new(@config)
+    store.save(
+      {
+        "id" => "dry-locked-job",
+        "name" => "Dry Locked Job",
+        "enabled" => true,
+        "repo_dir" => @repo_dir,
+        "source_type" => "inline",
+        "timeout_sec" => "30"
+      },
+      inline_script: "#!/usr/bin/env bash\necho 'never runs'\n",
+      creating: true
+    )
+
+    runner = AuditManager::Runner.new(config: @config)
+    lock_path = File.join(@config.locks_dir, "dry-locked-job.lock")
+    ENV["AUDIT_DRY_RUN"] = "1"
+    begin
+      File.open(lock_path, File::RDWR | File::CREAT, 0o644) do |f|
+        assert f.flock(File::LOCK_EX | File::LOCK_NB)
+        result = AuditManager::GitInspector.stub(:inspect_repo, ->(*) { raise "inspect_repo must be skipped in dry-run" }) do
+          runner.run_job("dry-locked-job")
+        end
+        assert_equal "skipped_locked", result["status"]
+        assert_nil result["report_file"]
+      end
+    ensure
+      ENV.delete("AUDIT_DRY_RUN")
+    end
+  end
+
   private
 
   def create_malicious_git_repo

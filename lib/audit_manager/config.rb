@@ -108,8 +108,9 @@ module AuditManager
       roots = ENV.fetch("PATH", "").split(File::PATH_SEPARATOR).map { |dir| File.expand_path(dir) }
       roots.concat([data_dir, root_dir])
       separators = [File::SEPARATOR, File::ALT_SEPARATOR].compact.uniq
+      candidate = File.expand_path(path)
       roots.any? do |root|
-        separators.any? { |sep| path.start_with?(root.end_with?(sep) ? root : "#{root}#{sep}") }
+        separators.any? { |sep| candidate.start_with?(root.end_with?(sep) ? root : "#{root}#{sep}") }
       end
     end
   end

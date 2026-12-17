@@ -57,7 +57,7 @@ module AuditManager
     end
 
     def record_skipped_locked(job, chain_context: nil)
-      git_info = GitInspector.inspect_repo(job["repo_dir"])
+      git_info = ENV["AUDIT_DRY_RUN"] == "1" ? {} : GitInspector.inspect_repo(job["repo_dir"])
       record = build_history_record(
         job: job,
         duration_sec: 0.0,
