@@ -4478,6 +4478,15 @@ class AuditManagerTest < Minitest::Test
     AuditManager::AgentDrafter.validate_draft_agent_args!("--model m1")
   end
 
+  def test_validate_draft_agent_args_rejects_flags_embedded_in_combined_short_tokens
+    ["-vC/tmp/evil", "-vsdanger", "-vy"].each do |args|
+      assert_raises(AuditManager::ValidationError, "expected rejection of #{args}") do
+        AuditManager::AgentDrafter.validate_draft_agent_args!(args)
+      end
+    end
+    AuditManager::AgentDrafter.validate_draft_agent_args!("--model m1")
+  end
+
   def test_agent_drafter_treats_nonzero_exit_as_failure_even_with_stdout
     drafter = AuditManager::AgentDrafter.new(config: @config)
     def drafter.execute_readonly(**)
@@ -4981,6 +4990,22 @@ class AuditManagerTest < Minitest::Test
     assert reg.flag_present?(["-yC/tmp/evil"], "-y")
     refute reg.flag_present?(["--model", "m1"], "-C", "--cd")
     refute reg.flag_present?(["", "="], "-C", "--cd")
+    # Attached alphabetic values must not be mistaken for isolation flags:
+    # build_command relies on this to append its own safe isolation flags.
+    refute reg.flag_present?(["-mYes"], "-s")
+    refute reg.flag_present?(["-mcody"], "-y")
+  end
+
+  def test_agent_registry_validation_rejects_flags_embedded_in_combined_short_tokens
+    reg = AuditManager::AgentRegistry
+    ["-vC/tmp/evil", "-vsdanger", "-vy", "-yvC/tmp/evil"].each do |args|
+      assert_raises(AuditManager::ValidationError, "expected rejection of #{args}") do
+        reg.validate_agent_args!(args)
+      end
+    end
+    # The attached value after a short flag is not itself treated as a flag.
+    reg.validate_agent_args!("-v/tmp/evil")
+    reg.validate_agent_args!("--model m1")
   end
 
   def test_runner_rejects_agent_args_overriding_isolation_flags
@@ -4993,6 +5018,22 @@ class AuditManagerTest < Minitest::Test
     File.write(@config.jobs_file, JSON.pretty_generate(jobs))
 
     rec = AuditManager::Runner.new(config: @config).run_job("tampered-args-job")
+    assert_equal "error", rec["status"]
+    report = File.read(rec["report_file"])
+    assert_includes report, "agent_args"
+    assert_includes report, "directory override flag"
+  end
+
+  def test_runner_rejects_agent_args_with_flags_embedded_in_combined_short_tokens
+    jobs = [{
+      "id" => "combined-args-job", "name" => "Combined Args", "enabled" => true,
+      "repo_dir" => @repo_dir, "source_type" => "prompt", "agent_type" => "codex",
+      "audit_prompt" => "hi", "timeout_sec" => 30,
+      "agent_args" => "-vC/tmp/evil"
+    }]
+    File.write(@config.jobs_file, JSON.pretty_generate(jobs))
+
+    rec = AuditManager::Runner.new(config: @config).run_job("combined-args-job")
     assert_equal "error", rec["status"]
     report = File.read(rec["report_file"])
     assert_includes report, "agent_args"
