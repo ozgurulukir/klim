@@ -3981,6 +3981,46 @@ class AuditManagerTest < Minitest::Test
     end
   end
 
+  def test_windows_step_conversions_warn_when_dropping_constrained_fields
+    # Each of these conversions silently discards a constrained field: the
+    # generated schtasks schedule runs more often than the cron expression.
+    {
+      "*/15 * * * 1" => ["weekday", ["/SC", "MINUTE", "/MO", "15"]],
+      "0 */2 * * *" => ["minute", ["/SC", "HOURLY", "/MO", "2"]],
+      "*/15 */2 * * *" => ["hour", ["/SC", "MINUTE", "/MO", "15"]]
+    }.each do |expr, (field, schedule)|
+      result = cron_conversion_result(:windows, expr)
+      refute result[:supported], "expected #{expr.inspect} to be reported as unsupported"
+      refute_nil result[:warning], "expected a warning for #{expr.inspect}"
+      assert_includes result[:warning], "silently drop #{field}"
+      assert_equal schedule, result[:schedule], "schedule for #{expr.inspect}"
+    end
+
+    # Genuinely equivalent expressions must stay warning-free.
+    ["*/15 * * * *", "0 9 * * 1-5", "0 2 * * *"].each do |expr|
+      result = cron_conversion_result(:windows, expr)
+      assert result[:supported], "expected #{expr.inspect} to remain natively supported"
+      assert_nil result[:warning], "unexpected warning for #{expr.inspect}: #{result[:warning]}"
+    end
+  end
+
+  def test_cron_validation_rejects_descending_ranges_inside_comma_lists
+    scheduler = AuditManager::Scheduler.new(@config, os: :windows)
+    ["9-1,2", "1,9-1", "5-1,7-2", "6-1", "9-1"].each do |field|
+      ["#{field} * * * *", "0 2 * * #{field}"].each do |expr|
+        err = assert_raises(AuditManager::ValidationError, "expected #{expr.inspect} to be rejected") do
+          scheduler.parse_cron(expr)
+        end
+        assert_includes err.message, "descending"
+      end
+    end
+
+    ["1-5,7", "1,3,5"].each do |field|
+      assert scheduler.valid_cron_expr?("#{field} * * * *"), "expected #{field} to be a valid minute field"
+      assert scheduler.valid_cron_expr?("0 2 * * #{field}"), "expected #{field} to be a valid weekday field"
+    end
+  end
+
   def test_scheduler_cron_conversion_semantics_linux
     default = AuditManager::Config::DEFAULT_CRON_EXPR
     cases = [

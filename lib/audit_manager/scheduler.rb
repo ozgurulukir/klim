@@ -100,6 +100,16 @@ module AuditManager
                (cron[:weekday] == "*" || cron[:weekday].match?(/\A[0-6](?:-[0-6])?\z/))
           return "schtasks supports only numeric or step minute/hour values and a single or ascending weekday range, with '*' day and month"
         end
+        # A step schedule encodes only one field; the daily/weekly schedules
+        # encode hour/minute (and weekday). Any other constrained field is
+        # silently discarded by the conversion, so it must be reported.
+        represented = schtasks_represented_fields(cron)
+        dropped = %i[minute hour day month weekday].reject do |field|
+          represented.include?(field) || cron[field] == "*"
+        end
+        unless dropped.empty?
+          return "schtasks would silently drop #{dropped.join(" and ")} when converted to the #{schtasks_schedule_kind(cron)} schedule"
+        end
         nil
       else
         nil
@@ -201,10 +211,12 @@ module AuditManager
           raise ValidationError, "cron_expr field #{index + 1} ('#{field}') has invalid characters; " \
             "only digits, '*', '/', ',' and '-' are allowed (values like 'L' or '?' are not supported)."
         end
-        field.split("-").each_cons(2) do |start, finish|
-          next unless start.match?(/\A\d+\z/) && finish.match?(/\A\d+\z/)
-          if start.to_i > finish.to_i
-            raise ValidationError, "cron_expr field #{index + 1} ('#{field}') has a descending range #{start}-#{finish}; ranges must be ascending."
+        field.split(",").each do |segment|
+          segment.split("-").each_cons(2) do |start, finish|
+            next unless start.match?(/\A\d+\z/) && finish.match?(/\A\d+\z/)
+            if start.to_i > finish.to_i
+              raise ValidationError, "cron_expr field #{index + 1} ('#{field}') has a descending range #{start}-#{finish}; ranges must be ascending."
+            end
           end
         end
       end
@@ -632,29 +644,50 @@ module AuditManager
       File.exist?(rubyw) ? rubyw : ruby_bin
     end
 
+    # Which schedule kind cron_to_schtasks_schedule emits for a parsed cron.
+    # Shared with cron_limitation so a field dropped by the conversion is
+    # always reported instead of silently changing the run frequency.
+    def schtasks_schedule_kind(cron)
+      return :minute if cron[:minute].match?(%r{\A\*/\d+\z})
+      return :hour if cron[:hour].match?(%r{\A\*/\d+\z})
+      return :weekly if cron[:weekday] != "*" && cron[:weekday].match?(/\A[0-6](?:-[0-6])?\z/)
+      :daily
+    end
+
+    # Cron fields actually encoded by the chosen schtasks schedule.
+    def schtasks_represented_fields(cron)
+      case schtasks_schedule_kind(cron)
+      when :minute then [:minute]
+      when :hour then [:hour]
+      when :weekly then %i[weekday hour minute]
+      else %i[hour minute]
+      end
+    end
+
     def cron_to_schtasks_schedule(cron)
-      if cron[:minute] =~ %r{\A\*/(\d+)\z}
-        return ["/SC", "MINUTE", "/MO", Regexp.last_match(1)]
-      end
-      if cron[:hour] =~ %r{\A\*/(\d+)\z}
-        return ["/SC", "HOURLY", "/MO", Regexp.last_match(1)]
-      end
-
-      hour = cron[:hour] =~ /\A\d+\z/ ? format("%02d", cron[:hour].to_i) : "02"
-      minute = cron[:minute] =~ /\A\d+\z/ ? format("%02d", cron[:minute].to_i) : "00"
-      start_time = "#{hour}:#{minute}"
-
-      if cron[:weekday] != "*" && cron[:weekday] =~ /\A([0-6])(?:-([0-6]))?\z/
+      case schtasks_schedule_kind(cron)
+      when :minute
+        ["/SC", "MINUTE", "/MO", cron[:minute].match(%r{\A\*/(\d+)\z})[1]]
+      when :hour
+        ["/SC", "HOURLY", "/MO", cron[:hour].match(%r{\A\*/(\d+)\z})[1]]
+      when :weekly
+        match = cron[:weekday].match(/\A([0-6])(?:-([0-6]))?\z/)
         days =
-          if Regexp.last_match(2)
-            (Regexp.last_match(1).to_i..Regexp.last_match(2).to_i).map { |d| DAYS_OF_WEEK[d] }.join(",")
+          if match[2]
+            (match[1].to_i..match[2].to_i).map { |d| DAYS_OF_WEEK[d] }.join(",")
           else
-            DAYS_OF_WEEK[Regexp.last_match(1).to_i]
+            DAYS_OF_WEEK[match[1].to_i]
           end
-        return ["/SC", "WEEKLY", "/D", days, "/ST", start_time]
+        ["/SC", "WEEKLY", "/D", days, "/ST", schtasks_start_time(cron)]
+      else
+        ["/SC", "DAILY", "/ST", schtasks_start_time(cron)]
       end
+    end
 
-      ["/SC", "DAILY", "/ST", start_time]
+    def schtasks_start_time(cron)
+      hour = cron[:hour].match?(/\A\d+\z/) ? format("%02d", cron[:hour].to_i) : "02"
+      minute = cron[:minute].match?(/\A\d+\z/) ? format("%02d", cron[:minute].to_i) : "00"
+      "#{hour}:#{minute}"
     end
 
     def preview_windows
