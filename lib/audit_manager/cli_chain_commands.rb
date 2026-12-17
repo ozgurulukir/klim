@@ -136,6 +136,7 @@ module AuditManager
         o.on("-j", "--json", "Emit JSON output") { opts[:json] = true }
       end
       rest = parser.parse(args)
+      raise ValidationError, "Unexpected arguments: #{rest.drop(1).join(" ")}" if rest.length > 1
       chain_id = rest.first
       raise ValidationError, "Cannot run chain because CHAIN_ID is missing. Usage: klim chains run <CHAIN_ID>." if chain_id.to_s.empty?
 
@@ -177,6 +178,7 @@ module AuditManager
         o.on("-j", "--json", "Emit JSON output") { opts[:json] = true }
       end
       rest = parser.parse(args)
+      raise ValidationError, "Unexpected arguments: #{rest.drop(1).join(" ")}" if rest.length > 1
       chain_id = rest.first
       raise ValidationError, "Cannot list chain runs because CHAIN_ID is missing. Usage: klim chains runs <CHAIN_ID>." if chain_id.to_s.empty?
 
@@ -199,7 +201,7 @@ module AuditManager
           )
         end
       end
-      0
+      runs.empty? ? 1 : 0
     end
   end
 end

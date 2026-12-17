@@ -10,10 +10,6 @@ module AuditManager
     include CLICommands
     include CLIChainCommands
 
-    TOP_COMMANDS = %w[
-      run status doctor jobs chains prompts agents history reports cron schedule ui completion version help
-    ].freeze
-
     PASSIVE_NOTICE_COMMANDS = %w[
       status jobs chains chain prompts agents history reports cron schedule
     ].freeze
@@ -70,16 +66,33 @@ module AuditManager
     rescue AuditManager::ValidationError => e
       @stderr.puts "Error: #{LogSanitizer.sanitize_message(e.message)}"
       2
+    rescue SystemCallError => e
+      @stderr.puts "Error: #{LogSanitizer.sanitize_message(e.message)}"
+      2
     end
 
     private
 
     def extract_global_locale!
-      if @argv[0] == "--lang" && @argv[1]
-        @argv.shift
-        I18n.locale = @argv.shift
-      elsif @argv[0].to_s.start_with?("--lang=")
-        I18n.locale = @argv.shift.split("=", 2).last
+      index = 0
+      while index < @argv.length
+        token = @argv[index].to_s
+        if token == "--lang"
+          value = @argv[index + 1]
+          if value.to_s.empty? || value.to_s.start_with?("-")
+            raise ValidationError, "--lang requires a value. To fix, pass --lang en or --lang=tr."
+          end
+          @argv.slice!(index, 2)
+          I18n.locale = value
+        elsif token.start_with?("--lang=")
+          value = token.split("=", 2).last
+          raise ValidationError, "--lang requires a value. To fix, pass --lang en or --lang=tr." if value.to_s.empty?
+
+          @argv.slice!(index, 1)
+          I18n.locale = value
+        else
+          index += 1
+        end
       end
     end
 
@@ -170,6 +183,7 @@ module AuditManager
           doctor             Check OS, Ruby, data dir, git, scheduler, and agents (--json)
           jobs               Manage jobs (list, show, create, delete, enable, disable)
           chains             Manage & run linear job chains (list, show, create, delete, enable, disable, run, runs)
+          chain              Alias for chains (same subcommands)
           prompts            Manage reusable prompts (list, show, create, delete)
           agents             List supported headless agents and local availability (--json)
           history            Inspect run history (--job, --status, --limit, --json)

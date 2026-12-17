@@ -23,12 +23,34 @@ module AuditManager
     def detect_from_accept_language(header)
       return nil if header.to_s.strip.empty?
 
-      header.to_s.split(",").each do |part|
-        tag = part.split(";").first
-        matched = normalize_locale(tag)
-        return matched if matched
+      ranked = []
+      header.to_s.split(",").each_with_index do |part, index|
+        tag, *params = part.split(";")
+        locale = normalize_locale(tag)
+        next unless locale
+
+        quality = quality_value(params)
+        next unless quality.positive?
+
+        ranked << [quality, index, locale]
       end
-      nil
+      return nil if ranked.empty?
+
+      ranked.sort_by { |quality, index, _locale| [-quality, index] }.first.last
+    end
+
+    # RFC 9110 quality values: an absent q means 1.0 and q=0 is unacceptable.
+    # Malformed or out-of-range values are treated as unacceptable.
+    def quality_value(params)
+      q_param = params.map(&:strip).find { |param| param.downcase.start_with?("q=") }
+      return 1.0 unless q_param
+
+      value = Float(q_param.split("=", 2).last.strip)
+      return 0.0 unless value.finite? && value.between?(0.0, 1.0)
+
+      value
+    rescue ArgumentError, TypeError
+      0.0
     end
 
     def locale
@@ -49,9 +71,18 @@ module AuditManager
 
     def translations
       @translations ||= SUPPORTED_LOCALES.each_with_object({}) do |loc, map|
-        path = File.join(LOCALES_DIR, "#{loc}.yml")
-        map[loc] = File.file?(path) ? (YAML.safe_load(File.read(path)) || {}) : {}
+        map[loc] = load_locale(loc)
       end
+    end
+
+    def load_locale(loc)
+      path = File.join(LOCALES_DIR, "#{loc}.yml")
+      return {} unless File.file?(path)
+
+      data = YAML.safe_load(File.read(path), aliases: true)
+      data.is_a?(Hash) ? data : {}
+    rescue Psych::Exception, SystemCallError
+      {}
     end
 
     def reload!

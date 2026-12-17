@@ -75,7 +75,8 @@ module AuditManager
                 raise AuditManager::ValidationError, t("ui.jobs.error_workspace_consent")
               end
 
-              job = job_store.save(params, inline_script: params["inline_script"], creating: true)
+              job = job_store.save(AuditManager::JobStore.sanitize_web_attrs(params),
+                                   inline_script: params["inline_script"], creating: true)
               redirect "/?notice=#{URI.encode_www_form_component(t("ui.jobs.notice_created", name: job["name"]))}"
             rescue AuditManager::ValidationError => e
               @page_title = t("ui.jobs.new_title")
@@ -132,7 +133,7 @@ module AuditManager
                 raise AuditManager::ValidationError, t("ui.jobs.error_workspace_consent")
               end
 
-              merged = params.merge("id" => existing["id"])
+              merged = AuditManager::JobStore.sanitize_web_attrs(params).merge("id" => existing["id"])
               job = job_store.save(merged, inline_script: params["inline_script"], creating: false)
               redirect "/?notice=#{URI.encode_www_form_component(t("ui.jobs.notice_updated", name: job["name"]))}"
             rescue AuditManager::ValidationError => e

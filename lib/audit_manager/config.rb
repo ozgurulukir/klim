@@ -2,12 +2,14 @@
 
 require "fileutils"
 require "json"
+require_relative "log_sanitizer"
 
 module AuditManager
   class Config
     ROOT_DIR = File.expand_path("../..", __dir__)
     DEFAULT_TIMEOUT_SEC = 300
     DEFAULT_CRON_EXPR = "0 2 * * *"
+    BARE_BIN_REGEX = /\A[A-Za-z0-9._+\-]+\z/
 
     attr_reader :root_dir, :data_dir
 
@@ -48,9 +50,19 @@ module AuditManager
       AgentRegistry.valid?(env_type) ? env_type : "agy"
     end
 
+    # Environment overrides are trusted input, but they are also hand-edited:
+    # reject values that smuggle arguments or point outside known roots, and
+    # make a non-registry override visible instead of silently changing argv[0].
     def default_agent_bin
-      env_bin = ENV["AUDIT_DEFAULT_AGENT_BIN"] || ENV["AUDIT_DEFAULT_AGY_BIN"]
-      env_bin && !env_bin.strip.empty? ? env_bin.strip : AgentRegistry.default_bin_for(default_agent_type)
+      raw = ENV["AUDIT_DEFAULT_AGENT_BIN"] || ENV["AUDIT_DEFAULT_AGY_BIN"]
+      override = raw.to_s.strip
+      return AgentRegistry.default_bin_for(default_agent_type) if override.empty?
+
+      validate_agent_bin_override!(override)
+      unless AgentRegistry.default_bins.include?(override)
+        warn("Klim: using agent binary override '#{LogSanitizer.sanitize_message(override)}' from AUDIT_DEFAULT_AGENT_BIN/AUDIT_DEFAULT_AGY_BIN.")
+      end
+      override
     end
 
     def default_inline_script(windows: Platform.windows?)
@@ -74,6 +86,31 @@ module AuditManager
 
       AtomicFile.with_lock(File.join(locks_dir, "_bootstrap.lock")) do
         AtomicFile.write_text(jobs_file, "[]\n", mode: 0o600) unless File.exist?(jobs_file)
+      end
+    end
+
+    private
+
+    def validate_agent_bin_override!(value)
+      if value.match?(/\s/)
+        raise ValidationError, "Cannot use agent binary override '#{LogSanitizer.sanitize_message(value)}' because it contains whitespace or arguments. To fix, set a bare executable name or a single absolute path."
+      end
+
+      return if value.match?(BARE_BIN_REGEX) && !%w[. ..].include?(value)
+
+      separated = value.include?(File::SEPARATOR) || (File::ALT_SEPARATOR && value.include?(File::ALT_SEPARATOR))
+      if !separated || !File.absolute_path?(value) || !trusted_agent_bin_root?(value)
+        raise ValidationError, "Cannot use agent binary override '#{LogSanitizer.sanitize_message(value)}' because it is not a bare executable name or an absolute path under a trusted root. To fix, use a PATH directory, the Klim data dir, or the Klim install dir."
+      end
+    end
+
+    def trusted_agent_bin_root?(path)
+      roots = ENV.fetch("PATH", "").split(File::PATH_SEPARATOR).map { |dir| File.expand_path(dir) }
+      roots.concat([data_dir, root_dir])
+      separators = [File::SEPARATOR, File::ALT_SEPARATOR].compact.uniq
+      candidate = File.expand_path(path)
+      roots.any? do |root|
+        separators.any? { |sep| candidate.start_with?(root.end_with?(sep) ? root : "#{root}#{sep}") }
       end
     end
   end

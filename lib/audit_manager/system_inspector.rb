@@ -30,7 +30,9 @@ module AuditManager
         end
       end
     rescue SystemCallError
-      false
+      # A lock we cannot even open is not evidence of an idle job. Callers
+      # treat :unknown as busy so a duplicate run is never started.
+      :unknown
     end
 
     def latest_report_path(job)
@@ -95,19 +97,53 @@ module AuditManager
       end
 
       stat = File.stat(path)
-      lines = File.binread(path).force_encoding("UTF-8").scrub.lines(chomp: true)
-      tail = lines.last(tail_lines)
+      count = tail_lines.to_i.clamp(0, 2_000)
+      tail = read_tail_lines(path, count)
       {
         key: key,
         filename: filename,
         exists: true,
-        total_lines: lines.size,
+        total_lines: count_lines(path),
         shown_lines: tail.size,
         size_bytes: stat.size,
         updated_at: stat.mtime,
         lines: tail,
         content: tail.join("\n")
       }
+    end
+
+    # Walks backwards from EOF in bounded chunks, so a multi-gigabyte log
+    # never allocates more than one chunk plus the requested tail.
+    def read_tail_lines(path, count)
+      return [] if count <= 0
+
+      chunk_size = 64 * 1024
+      position = File.size(path)
+      buffer = +""
+      newlines = 0
+      while position.positive? && newlines <= count
+        length = [chunk_size, position].min
+        position -= length
+        File.open(path, "rb") do |f|
+          f.seek(position)
+          chunk = f.read(length).to_s
+          newlines += chunk.count("\n")
+          buffer = chunk + buffer
+        end
+      end
+      buffer.force_encoding(Encoding::UTF_8).scrub.lines(chomp: true).last(count) || []
+    end
+
+    def count_lines(path)
+      newlines = 0
+      last_byte = nil
+      File.open(path, "rb") do |f|
+        while (chunk = f.read(64 * 1024))
+          newlines += chunk.count("\n")
+          last_byte = chunk.getbyte(-1)
+        end
+      end
+      newlines + (last_byte && last_byte != 0x0A ? 1 : 0)
     end
 
     def clear_log!(key)

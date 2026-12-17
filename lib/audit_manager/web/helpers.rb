@@ -157,7 +157,9 @@ module AuditManager
       end
 
       def allowed_report_roots
-        report_store.allowed_roots(job_store.all)
+        # Only server-configured roots grant report access. Job attributes
+        # are client-influenced and must never widen this allowlist.
+        report_store.allowed_roots
       end
 
       def resolve_safe_report_path(requested_path)
@@ -205,6 +207,7 @@ module AuditManager
         runner_path = File.join(settings.root, "bin", "runner.rb")
         spawn_log = File.join(config.logs_dir, "ui-spawn.log")
         config.ensure_directories!
+        LogWriter.rotate_if_needed!(spawn_log)
 
         env = build_spawn_env(dry_run: dry_run)
 
@@ -225,6 +228,7 @@ module AuditManager
         cli_path = File.join(settings.root, "exe", "klim")
         spawn_log = File.join(config.logs_dir, "ui-spawn.log")
         config.ensure_directories!
+        LogWriter.rotate_if_needed!(spawn_log)
 
         env = build_spawn_env(dry_run: dry_run)
 
@@ -257,8 +261,15 @@ module AuditManager
       def verify_same_origin!
         return if SAFE_HTTP_METHODS.include?(request.request_method)
 
+        # Fetch Metadata is authoritative when present: only same-origin is
+        # trustworthy for a state-changing request. cross-site, same-site,
+        # none, and unknown values are rejected rather than falling back to
+        # client-supplied Origin/Referer.
         fetch_site = request.env["HTTP_SEC_FETCH_SITE"].to_s.strip.downcase
-        halt_csrf!("Cross-site request blocked.") if %w[cross-site same-site].include?(fetch_site)
+        unless fetch_site.empty?
+          halt_csrf!("Cross-site request blocked.") unless fetch_site == "same-origin"
+          return
+        end
 
         origin = request.env["HTTP_ORIGIN"]
         if origin
@@ -267,9 +278,13 @@ module AuditManager
         end
 
         referer = request.env["HTTP_REFERER"]
-        return if referer.nil? || referer.empty?
+        if referer && !referer.empty?
+          halt_csrf!("Cross-origin referer blocked.") unless trusted_origin?(referer)
+          return
+        end
 
-        halt_csrf!("Cross-origin referer blocked.") unless trusted_origin?(referer)
+        # No trustworthy signal: fail closed instead of accepting the mutation.
+        halt_csrf!("Origin or Referer header required for state-changing requests.")
       end
 
       def trusted_origin?(raw_url)

@@ -10,6 +10,7 @@ module AuditManager
   class ReportStore
     REPORT_FILENAME_REGEX = /\Aaudit-(.+)-(\d{8}-\d{6})(?:-(\d+))?\.md\z/
     LATEST_FILENAME_REGEX = /\Alatest-(.+)\.md\z/
+    TIMESTAMP_TAG_REGEX = /\A\d{8}-\d{6}\z/
     ALLOWED_EXTENSIONS = [".md", ".err.log"].freeze
 
     def initialize(config)
@@ -22,27 +23,38 @@ module AuditManager
     end
 
     def write_report(job:, timestamp_tag:, report_body:, stderr: "")
+      validate_report_identity!(job, timestamp_tag)
       report_dir = resolve_report_dir(job)
       FileUtils.mkdir_p(report_dir)
 
       report_path, err_log_path = allocate_report_paths(report_dir, job["id"], timestamp_tag)
-      latest_path = File.join(report_dir, "latest-#{job["id"]}.md")
+      committed = false
+      begin
+        verify_reserved_path!(report_path, report_dir)
+        latest_path = File.join(report_dir, "latest-#{job["id"]}.md")
 
-      AtomicFile.write_text(report_path, sanitize_utf8(report_body.to_s))
-      link_latest_report(report_path, latest_path)
+        AtomicFile.write_text(report_path, sanitize_utf8(report_body.to_s))
+        committed = true
+        link_latest_report(report_path, latest_path)
 
-      stderr_text = stderr.to_s
-      if !stderr_text.empty?
-        AtomicFile.write_text(err_log_path, sanitize_utf8(stderr_text))
-      else
-        err_log_path = nil
+        stderr_text = stderr.to_s
+        if !stderr_text.empty?
+          AtomicFile.write_text(err_log_path, sanitize_utf8(stderr_text))
+        else
+          err_log_path = nil
+        end
+
+        {
+          report_path: report_path,
+          err_log_path: err_log_path,
+          latest_path: latest_path
+        }
+      rescue StandardError
+        # Until the atomic rename lands the reserved path is an empty
+        # placeholder; drop it so a failed write cannot look like a report.
+        FileUtils.rm_f(report_path) unless committed
+        raise
       end
-
-      {
-        report_path: report_path,
-        err_log_path: err_log_path,
-        latest_path: latest_path
-      }
     end
 
     def latest_report_path(job)
@@ -202,13 +214,32 @@ module AuditManager
 
     private
 
+    def validate_report_identity!(job, timestamp_tag)
+      id = job.is_a?(Hash) ? job["id"] : nil
+      unless id.is_a?(String) && id.valid_encoding? && id.match?(JobStore::JOB_ID_REGEX)
+        raise ValidationError, "Cannot write report because job id is invalid. To fix, use only letters, digits, '-' or '_' (max 64 chars)."
+      end
+      return if timestamp_tag.is_a?(String) && timestamp_tag.valid_encoding? && timestamp_tag.match?(TIMESTAMP_TAG_REGEX)
+
+      raise ValidationError, "Cannot write report because timestamp_tag is invalid. To fix, use the YYYYMMDD-HHMMSS format."
+    end
+
+    def verify_reserved_path!(report_path, report_dir)
+      real_dir = File.realpath(report_dir)
+      return if inside_root?(File.realpath(report_path), real_dir)
+
+      raise ValidationError, "Cannot write report because the report path resolves outside report_dir. To fix, check report_dir for escaping symlinks."
+    end
+
     def allocate_report_paths(report_dir, job_id, timestamp_tag)
       suffix = 1
       loop do
         stem = suffix == 1 ? "audit-#{job_id}-#{timestamp_tag}" : "audit-#{job_id}-#{timestamp_tag}-#{suffix}"
         md_path = File.join(report_dir, "#{stem}.md")
         err_path = File.join(report_dir, "#{stem}.err.log")
-        return [md_path, err_path] unless File.exist?(md_path) || File.exist?(err_path)
+        # Reserve the .md path atomically. Two concurrent writers can never
+        # claim the same stem, so no report is silently overwritten.
+        return [md_path, err_path] if AtomicFile.reserve_path(md_path)
 
         suffix += 1
       end

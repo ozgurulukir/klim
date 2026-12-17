@@ -9,15 +9,6 @@ module AuditManager
   # to draft structured JSON payloads (chains, jobs, prompts, etc.) without touching any repo files.
   class AgentDrafter
     DEFAULT_TIMEOUT_SEC = 60
-    FORBIDDEN_ARG_FLAGS = %w[--dir -C --cwd --workdir --add-dir --project-dir].freeze
-    # Draft-generated args must never reconfigure the agent's sandbox or
-    # approval mode: a draft can flow straight into a saved job and run.
-    DANGEROUS_ARG_FLAGS = %w[
-      --dangerously-bypass-approvals-and-sandbox
-      --dangerously-skip-permissions
-      --permission-mode --approval-mode --mode
-      --sandbox -s --yolo -y
-    ].freeze
 
     def initialize(config: Config.new)
       @config = config
@@ -26,23 +17,9 @@ module AuditManager
     # Shared gate for AI-produced agent_args: drafts and API-ingested jobs
     # must not carry directory overrides or sandbox/approval bypass flags.
     def self.validate_draft_agent_args!(raw_args)
-      tokens = raw_args.to_s.strip.empty? ? [] : Shellwords.split(raw_args.to_s)
-      tokens.each do |tok|
-        flag = tok.split("=", 2).first
-        # Attached short forms hide a single-letter flag behind a value with no
-        # separating space (e.g. -sdanger-full-access, -C/etc).
-        short_flag = flag.match?(/\A-[A-Za-z]/) && !flag.start_with?("--") ? flag[0, 2] : nil
-        effective_flags = [flag, short_flag].compact
-        if effective_flags.any? { |f| FORBIDDEN_ARG_FLAGS.include?(f) }
-          raise ValidationError, "Cannot use directory override flag '#{flag}' in AI draft agent_args."
-        end
-        if flag.start_with?("--dangerously-") || effective_flags.any? { |f| DANGEROUS_ARG_FLAGS.include?(f) }
-          raise ValidationError, "Cannot use sandbox/approval override flag '#{flag}' in AI draft agent_args."
-        end
-      end
-    rescue ArgumentError => e
-      raise ValidationError, "Invalid agent_args syntax: #{e.message}"
+      AgentRegistry.validate_agent_args!(raw_args)
     end
+
     def resolve_agent(agent_type)
       chosen = agent_type.to_s.strip
       chosen = @config.default_agent_type if chosen.empty?

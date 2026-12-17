@@ -57,7 +57,7 @@ module AuditManager
     end
 
     def record_skipped_locked(job, chain_context: nil)
-      git_info = GitInspector.inspect_repo(job["repo_dir"])
+      git_info = ENV["AUDIT_DRY_RUN"] == "1" ? {} : GitInspector.inspect_repo(job["repo_dir"])
       record = build_history_record(
         job: job,
         duration_sec: 0.0,
@@ -74,7 +74,8 @@ module AuditManager
       started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       timestamp_tag = Time.now.strftime("%Y%m%d-%H%M%S")
 
-      git_info = GitInspector.inspect_repo(job["repo_dir"])
+      dry_run = ENV["AUDIT_DRY_RUN"] == "1"
+      git_info = dry_run ? {} : GitInspector.inspect_repo(job["repo_dir"])
       worktree_result = nil
 
       workspace_mode = job["workspace_mode"].to_s.empty? ? "read_only" : job["workspace_mode"].to_s
@@ -187,6 +188,7 @@ module AuditManager
       repo_dir = worktree ? worktree[:path] : job["repo_dir"]
       workspace_mode = job["workspace_mode"].to_s.empty? ? "read_only" : job["workspace_mode"].to_s
       timeout_sec = sanitize_timeout_sec(job["timeout_sec"])
+      AgentRegistry.validate_agent_args!(job["agent_args"])
 
       unless Dir.exist?(repo_dir)
         return ["", "Cannot run audit because repo_dir does not exist: #{repo_dir}\n", 127, "error"]
@@ -251,17 +253,16 @@ module AuditManager
     end
 
     def run_prompt_directly(job, env, repo_dir, agent_type, agent_bin, timeout_sec, chain_context: nil, worktree: nil)
-      git_info = GitInspector.inspect_repo(repo_dir)
-      if ENV["AUDIT_DRY_RUN"] == "1"
-        commit_hash = git_info.dig("commit", "hash") || "N/A"
+      dry_run = ENV["AUDIT_DRY_RUN"] == "1"
+      git_info = dry_run ? {} : GitInspector.inspect_repo(repo_dir)
+      if dry_run
         body = <<~MD
           # #{I18n.t("defaults.dry_run_title")} (#{job["id"]})
 
-          - **Repo:** `#{repo_dir}`
           - **Workspace Mode:** `#{job["workspace_mode"] || "read_only"}`
           - **Agent:** `#{agent_type}` (`#{agent_bin}`)
-          - **Commit:** `#{commit_hash}` (#{git_info["dirty_tree"] ? "dirty" : "clean"})
           - **Mode:** `#{I18n.t("defaults.dry_run_mode")}`
+          - **Repo Inspection:** Skipped in dry-run mode; no repository state or commit was read.
         MD
         if chain_context
           is_last = chain_context[:step_index].to_i >= chain_context[:total_steps].to_i
