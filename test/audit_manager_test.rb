@@ -2281,6 +2281,40 @@ class AuditManagerTest < Minitest::Test
     assert_includes err, "badid injected red"
   end
 
+  def test_cli_cron_preview_install_remove_sanitize_scheduler_output
+    # preview/install/remove stream a system binary's stdout/stderr straight
+    # to the terminal; those are attacker-influenced and must go through the
+    # same sanitizer as cron status: one inert line, no escapes or bidi.
+    payload = {
+      ok: false,
+      stdout: "ok\u202Eline\nsecond\e[31mred",
+      stderr: "bad\u202Eid\ninjected \e[31mred"
+    }
+    fake_scheduler = Object.new
+    %i[preview install! remove!].each do |method_name|
+      fake_scheduler.define_singleton_method(method_name) { payload }
+    end
+
+    AuditManager::Scheduler.stub(:new, ->(*_args) { fake_scheduler }) do
+      %w[preview install remove].each do |action|
+        out = StringIO.new
+        err = StringIO.new
+        code = AuditManager::CLI.new(["cron", action], config: @config, stdout: out, stderr: err).run
+        assert_equal 1, code, "#{action} exit code"
+        assert_equal 1, err.string.lines.count, "#{action} stderr must be one line"
+        refute_includes err.string, "\u202E"
+        refute_includes err.string, "\e"
+        assert_includes err.string, "badid injected red"
+        # stdout is the rendered crontab/launchd block: keep its line
+        # structure, but strip escapes and bidi controls from each line.
+        assert_equal 2, out.string.lines.count, "#{action} stdout must keep its two lines"
+        refute_includes out.string, "\u202E"
+        refute_includes out.string, "\e"
+        assert_equal "okline\nsecondred", out.string
+      end
+    end
+  end
+
   def test_setup_cron_unknown_option_is_one_inert_line_without_escapes_or_bidi
     # bin/setup_cron.sh sanitizes the unknown-option diagnostic through
     # Ruby's LogSanitizer (ruby/bundle are required before arg parsing),
@@ -4132,6 +4166,29 @@ class AuditManagerTest < Minitest::Test
     fish = AuditManager::Completions.generate("fish")
     %w[workspace bin model timeout report-dir].each { |flag| assert_includes fish, "-l #{flag}" }
     assert_includes fish, "__fish_seen_subcommand_from chains"
+
+    # Every long option declared by the CLI must appear in every completion
+    # script; otherwise tab completion drifts from the accepted surface.
+    scripts = %w[bash zsh fish pwsh].to_h { |shell| [shell, AuditManager::Completions.generate(shell)] }
+    declared_flags = %w[
+      all dry-run json no-update-check check context-report id name repo agent bin model args source
+      workspace script inline-file prompt prompt-id cron timeout report-dir disabled title description
+      content file job status limit path host port steps handoff continue-on-error lang
+    ]
+    declared_flags.each do |flag|
+      scripts.each do |shell, script|
+        assert_includes script, flag, "#{shell} completion is missing --#{flag}"
+      end
+    end
+
+    # The `chain` alias and the version short flag are part of the surface too.
+    scripts.each do |shell, script|
+      assert_includes script, "chain", "#{shell} completion is missing the chain alias"
+    end
+    assert_includes scripts["bash"], "-c"
+    assert_includes scripts["zsh"], "-c"
+    assert_includes scripts["fish"], "-s c"
+    assert_includes scripts["pwsh"], "-c"
   end
 
   def test_opt_in_context_report_is_inlined_into_prompt_with_truncation
@@ -4326,8 +4383,6 @@ class AuditManagerTest < Minitest::Test
     assert_equal true, AuditManager::GitInspector.git_version_at_least?("git version 2.47.3")
     assert_equal false, AuditManager::GitInspector.git_version_at_least?("garbage")
   end
-
-  private
 
   def create_malicious_git_repo
     repo = File.join(@tmp_dir, "malicious-repo")
@@ -4527,6 +4582,142 @@ class AuditManagerTest < Minitest::Test
     assert_equal 302, last_response.status
     assert_includes last_response.headers["Location"], "/system?notice="
   end
+
+  def test_update_check_error_emits_boolean_update_available
+    ENV.delete("KLIM_NO_UPDATE_CHECK")
+    failing = AuditManager::UpdateChecker.new(
+      @config,
+      current_version: "0.6.0",
+      fetcher: -> { raise SocketError, "offline" }
+    )
+    res = failing.check!(force: true)
+    assert_equal "error", res["status"]
+    assert_equal false, res["update_available"], "error result must not emit null"
+
+    out = StringIO.new
+    err = StringIO.new
+    code = AuditManager::CLI.new(["version", "--check", "--json"], config: @config, stdout: out, stderr: err, update_checker: failing).run
+    assert_equal 0, code, err
+    parsed = JSON.parse(out.string)
+    assert_equal "error", parsed["status"]
+    assert_includes [true, false], parsed["update_available"]
+    refute_nil parsed["update_available"]
+  end
+
+  def test_cli_rejects_extra_positional_arguments
+    create_sample_job("extra-args-job-a")
+    create_sample_job("extra-args-job-b")
+
+    [
+      [["run", "extra-args-job-a", "extra-args-job-b", "--dry-run"], "extra-args-job-b"],
+      [["run", "--all", "extra-args-job-a", "--dry-run"], "extra-args-job-a"],
+      [["chains", "run", "chain-a", "chain-b"], "chain-b"],
+      [["chains", "runs", "chain-a", "chain-b"], "chain-b"],
+      [["reports", "extra-args-job-a", "extra-args-job-b"], "extra-args-job-b"]
+    ].each do |argv, unexpected|
+      code, _out, err = run_cli(argv)
+      assert_equal 2, code, "#{argv.inspect}: #{err}"
+      assert_includes err, "Unexpected arguments"
+      assert_includes err, unexpected
+    end
+  end
+
+  def test_cli_enabled_coercion_is_strict_across_status_jobs_and_run_all
+    create_sample_job("string-false-job")
+    jobs = AuditManager::AtomicFile.load_records(@config.jobs_file, "jobs.json")
+    jobs.find { |j| j["id"] == "string-false-job" }["enabled"] = "false"
+    AuditManager::AtomicFile.write_json(@config.jobs_file, jobs)
+
+    code, out, err = run_cli(["status", "--json"])
+    assert_equal 0, code, err
+    assert_equal 0, JSON.parse(out)["jobs_enabled"]
+
+    code, out, err = run_cli(["jobs", "list"])
+    assert_equal 0, code, err
+    line = out.lines.find { |l| l.include?("string-false-job") }
+    refute_nil line
+    assert_includes line, "paused"
+
+    code, out, err = run_cli(["run", "--all", "--dry-run"])
+    assert_equal 0, code, err
+    assert_includes out, "No enabled jobs to run."
+  end
+
+  def test_cli_eacces_is_one_line_without_backtrace
+    bad_store = Object.new
+    def bad_store.all
+      raise Errno::EACCES, "Permission denied - jobs.json"
+    end
+
+    code = nil
+    err = nil
+    AuditManager::JobStore.stub(:new, bad_store) do
+      begin
+        code, _out, err = run_cli(["status"])
+      rescue StandardError => e
+        flunk "CLI leaked #{e.class}: #{e.message}"
+      end
+    end
+    assert_equal 2, code
+    assert_equal 1, err.lines.count
+    assert_includes err, "Permission denied"
+    refute_match(/:\d+:in /, err)
+  end
+
+  def test_cli_lang_flag_is_parsed_anywhere_before_command
+    code, _out, err = run_cli(["status", "--lang", "tr", "--json"])
+    assert_equal 0, code, err
+    assert_equal "tr", AuditManager::I18n.locale
+
+    code, _out, err = run_cli(["--lang=en", "status", "--json"])
+    assert_equal 0, code, err
+    assert_equal "en", AuditManager::I18n.locale
+
+    [[["--lang"], "requires a value"], [["--lang="], "requires a value"]].each do |argv, fragment|
+      code, _out, err = run_cli(argv)
+      assert_equal 2, code, "#{argv.inspect}: #{err}"
+      assert_includes err, "--lang"
+      assert_includes err, fragment
+    end
+  end
+
+  def test_cli_job_subcommands_reject_trailing_args_and_leading_json
+    create_sample_job("toggle-target")
+    create_sample_job("delete-target")
+
+    code, _out, err = run_cli(["jobs", "delete", "delete-target", "extra"])
+    assert_equal 2, code, err
+    assert_includes err, "extra"
+
+    %w[enable disable].each do |action|
+      code, _out, err = run_cli(["jobs", action, "toggle-target", "extra"])
+      assert_equal 2, code, "#{action}: #{err}"
+      assert_includes err, "extra"
+    end
+
+    code, _out, err = run_cli(["jobs", "delete", "--json"])
+    assert_equal 2, code, err
+    refute_includes err, "Job '--json' not found"
+    assert_includes err, "JOB_ID is missing"
+  end
+
+  def test_cli_chains_runs_with_no_data_exits_nonzero
+    create_sample_job("empty-chain-step")
+    code, _out, err = run_cli(["chains", "create", "--id", "empty-chain", "--name", "Empty", "--steps", "empty-chain-step", "--json"])
+    assert_equal 0, code, err
+
+    code, out, _err = run_cli(["chains", "runs", "empty-chain"])
+    assert_includes out, "No runs recorded"
+    refute_equal 0, code
+  end
+
+  def test_cli_help_includes_chain_alias
+    code, out, _err = run_cli(["help"])
+    assert_equal 0, code
+    assert_includes out, "Alias for chains"
+  end
+
+  private
 
   def run_cli(argv)
     out = StringIO.new
