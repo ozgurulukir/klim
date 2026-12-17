@@ -28,20 +28,34 @@ module AuditManager
         # bash completion for klim
         # Source with: eval "$(klim completion bash)"
         _klim_completions() {
-          local cur prev cmd subcmd
+          local cur prev cmd subcmd lang_offset word_idx
           cur="${COMP_WORDS[COMP_CWORD]}"
           prev="${COMP_WORDS[COMP_CWORD-1]}"
-          cmd="${COMP_WORDS[1]:-}"
-          subcmd="${COMP_WORDS[2]:-}"
 
-          local top_cmds="run status doctor jobs chains prompts agents history reports cron schedule ui completion version help"
+          # A leading --lang / --lang=<value> is a global option; skip it when
+          # resolving the command and subcommand words.
+          lang_offset=0
+          if [[ "${COMP_WORDS[1]:-}" == "--lang" ]]; then
+            lang_offset=2
+          elif [[ "${COMP_WORDS[1]:-}" == --lang=* ]]; then
+            lang_offset=1
+          fi
+          word_idx=$((COMP_CWORD - lang_offset))
+          cmd="${COMP_WORDS[$((1 + lang_offset))]:-}"
+          subcmd="${COMP_WORDS[$((2 + lang_offset))]:-}"
 
-          if [[ ${COMP_CWORD} -eq 1 ]]; then
-            COMPREPLY=( $(compgen -W "${top_cmds}" -- "${cur}") )
+          local top_cmds="run status doctor jobs chain chains prompts agents history reports cron schedule ui completion version help"
+
+          if [[ ${word_idx} -eq 1 ]]; then
+            COMPREPLY=( $(compgen -W "${top_cmds} --lang" -- "${cur}") )
             return 0
           fi
 
           case "${prev}" in
+            --lang)
+              COMPREPLY=( $(compgen -W "en tr" -- "${cur}") )
+              return 0
+              ;;
             --agent)
               COMPREPLY=( $(compgen -W "$(klim __complete agents 2>/dev/null)" -- "${cur}") )
               return 0
@@ -80,14 +94,20 @@ module AuditManager
                 COMPREPLY=( $(compgen -W "$(klim __complete jobs 2>/dev/null)" -- "${cur}") )
               fi
               ;;
-            status|doctor|agents)
+            status|agents)
               COMPREPLY=( $(compgen -W "--json -j" -- "${cur}") )
               ;;
+            doctor)
+              COMPREPLY=( $(compgen -W "--json -j --no-update-check" -- "${cur}") )
+              ;;
+            version)
+              COMPREPLY=( $(compgen -W "--check -c --json -j" -- "${cur}") )
+              ;;
             jobs)
-              if [[ ${COMP_CWORD} -eq 2 ]]; then
+              if [[ ${word_idx} -eq 2 ]]; then
                 COMPREPLY=( $(compgen -W "list show create delete enable disable" -- "${cur}") )
               elif [[ "${subcmd}" == "create" ]]; then
-                COMPREPLY=( $(compgen -W "--id --name --repo --agent --bin --model --args --source --workspace --script --inline-file --prompt --prompt-id --cron --timeout --report-dir --disabled --json" -- "${cur}") )
+                COMPREPLY=( $(compgen -W "--id --name --repo --agent --bin --model --args --source --workspace --script --inline-file --prompt --context-report --prompt-id --cron --timeout --report-dir --disabled --json" -- "${cur}") )
               elif [[ "${subcmd}" == "list" ]]; then
                 COMPREPLY=( $(compgen -W "--json -j" -- "${cur}") )
               elif [[ "${cur}" == -* ]]; then
@@ -96,8 +116,8 @@ module AuditManager
                 COMPREPLY=( $(compgen -W "$(klim __complete jobs 2>/dev/null)" -- "${cur}") )
               fi
               ;;
-            chains)
-              if [[ ${COMP_CWORD} -eq 2 ]]; then
+            chains|chain)
+              if [[ ${word_idx} -eq 2 ]]; then
                 COMPREPLY=( $(compgen -W "list show create delete enable disable run runs" -- "${cur}") )
               elif [[ "${subcmd}" == "create" ]]; then
                 COMPREPLY=( $(compgen -W "--id --name --description --steps --cron --handoff --continue-on-error --disabled --json" -- "${cur}") )
@@ -112,7 +132,7 @@ module AuditManager
               fi
               ;;
             prompts)
-              if [[ ${COMP_CWORD} -eq 2 ]]; then
+              if [[ ${word_idx} -eq 2 ]]; then
                 COMPREPLY=( $(compgen -W "list show create delete" -- "${cur}") )
               elif [[ "${subcmd}" == "create" ]]; then
                 COMPREPLY=( $(compgen -W "--id --title --description --content --file --json" -- "${cur}") )
@@ -188,6 +208,7 @@ module AuditManager
             'doctor:Check OS, Ruby, data dir, git, scheduler, and agents'
             'jobs:Manage jobs (list, show, create, delete, enable, disable)'
             'chains:Manage and run linear job chains'
+            'chain:Alias for chains'
             'prompts:Manage reusable prompts'
             'agents:List supported headless agents'
             'history:Inspect run history'
@@ -198,14 +219,27 @@ module AuditManager
             'completion:Print shell completion script'
             'version:Print version'
             'help:Show help'
+            '--lang:Set locale (en, tr)'
           )
 
-          if (( CURRENT == 2 )); then
+          # A leading --lang / --lang=<value> is a global option; skip it when
+          # resolving the command and subcommand words.
+          local lang_offset=0
+          if [[ "$words[2]" == "--lang" ]]; then
+            lang_offset=2
+          elif [[ "$words[2]" == --lang=* ]]; then
+            lang_offset=1
+          fi
+          local cmd_idx=$((2 + lang_offset))
+          local sub_idx=$((3 + lang_offset))
+          local cur_idx=$((CURRENT - lang_offset))
+
+          if (( cur_idx == 2 )); then
             _describe 'command' commands
             return
           fi
 
-          case "$words[2]" in
+          case "$words[cmd_idx]" in
             run)
               _arguments \
                 '(-a --all)'{-a,--all}'[Run all enabled jobs]' \
@@ -213,15 +247,21 @@ module AuditManager
                 '(-j --json)'{-j,--json}'[Emit JSON output]' \
                 '1:job:_klim_jobs'
               ;;
-            status|doctor|agents)
+            status|agents)
               _arguments '(-j --json)'{-j,--json}'[Emit JSON output]'
               ;;
+            doctor)
+              _arguments '(-j --json)'{-j,--json}'[Emit JSON output]' '--no-update-check[Skip RubyGems update check]'
+              ;;
+            version)
+              _arguments '(-c --check)'{-c,--check}'[Check RubyGems for a newer release]' '(-j --json)'{-j,--json}'[Emit JSON output]'
+              ;;
             jobs)
-              if (( CURRENT == 3 )); then
+              if (( cur_idx == 3 )); then
                 local -a subcmds=(list show create delete enable disable)
                 _describe 'jobs subcommand' subcmds
               else
-                case "$words[3]" in
+                case "$words[sub_idx]" in
                   show|delete|enable|disable)
                     _arguments '(-j --json)'{-j,--json}'[Emit JSON output]' '1:job:_klim_jobs'
                     ;;
@@ -239,6 +279,7 @@ module AuditManager
                       '--script[Script path]:file:_files' \
                       '--inline-file[Inline script file]:file:_files' \
                       '--prompt[Prompt text]:text:' \
+                      '--context-report[Inline saved report]:file:_files' \
                       '--prompt-id[Prompt ID]:prompt:_klim_prompts' \
                       '--cron[Cron expression]:cron:' \
                       '--timeout[Timeout in seconds]:sec:' \
@@ -252,12 +293,12 @@ module AuditManager
                 esac
               fi
               ;;
-            chains)
-              if (( CURRENT == 3 )); then
+            chains|chain)
+              if (( cur_idx == 3 )); then
                 local -a subcmds=(list show create delete enable disable run runs)
                 _describe 'chains subcommand' subcmds
               else
-                case "$words[3]" in
+                case "$words[sub_idx]" in
                   create)
                     _arguments \
                       '--id[Unique chain ID]:id:' \
@@ -286,11 +327,11 @@ module AuditManager
               fi
               ;;
             prompts)
-              if (( CURRENT == 3 )); then
+              if (( cur_idx == 3 )); then
                 local -a subcmds=(list show create delete)
                 _describe 'prompts subcommand' subcmds
               else
-                case "$words[3]" in
+                case "$words[sub_idx]" in
                   show|delete)
                     _arguments '(-j --json)'{-j,--json}'[Emit JSON output]' '1:prompt:_klim_prompts'
                     ;;
@@ -350,6 +391,7 @@ module AuditManager
         complete -c klim -n "__fish_use_subcommand" -a "doctor" -d "Check environment and dependencies"
         complete -c klim -n "__fish_use_subcommand" -a "jobs" -d "Manage jobs"
         complete -c klim -n "__fish_use_subcommand" -a "chains" -d "Manage and run linear job chains"
+        complete -c klim -n "__fish_use_subcommand" -a "chain" -d "Alias for chains"
         complete -c klim -n "__fish_use_subcommand" -a "prompts" -d "Manage reusable prompts"
         complete -c klim -n "__fish_use_subcommand" -a "agents" -d "List supported headless agents"
         complete -c klim -n "__fish_use_subcommand" -a "history" -d "Inspect run history"
@@ -360,6 +402,9 @@ module AuditManager
         complete -c klim -n "__fish_use_subcommand" -a "completion" -d "Print shell completion script"
         complete -c klim -n "__fish_use_subcommand" -a "version" -d "Print version"
         complete -c klim -n "__fish_use_subcommand" -a "help" -d "Show help"
+        # --lang / --lang=<value> is global; fish's subcommand builtins skip it
+        # when resolving the command word (e.g. `klim --lang tr jobs <TAB>`).
+        complete -c klim -n "__fish_use_subcommand" -l lang -r -a "en tr" -d "Locale (en, tr)"
 
         # run
         complete -c klim -n "__fish_seen_subcommand_from run" -s a -l all -d "Run all enabled jobs"
@@ -368,7 +413,13 @@ module AuditManager
         complete -c klim -n "__fish_seen_subcommand_from run" -a "(klim __complete jobs 2>/dev/null)"
 
         # status, doctor & agents
-        complete -c klim -n "__fish_seen_subcommand_from status doctor agents" -s j -l json -d "Emit JSON output"
+        complete -c klim -n "__fish_seen_subcommand_from status agents" -s j -l json -d "Emit JSON output"
+        complete -c klim -n "__fish_seen_subcommand_from doctor" -s j -l json -d "Emit JSON output"
+        complete -c klim -n "__fish_seen_subcommand_from doctor" -l no-update-check -d "Skip RubyGems update check"
+
+        # version
+        complete -c klim -n "__fish_seen_subcommand_from version" -s c -l check -d "Check RubyGems for a newer release"
+        complete -c klim -n "__fish_seen_subcommand_from version" -s j -l json -d "Emit JSON output"
 
         # jobs
         complete -c klim -n "__fish_seen_subcommand_from jobs; and not __fish_seen_subcommand_from list show create delete enable disable" -a "list show create delete enable disable"
@@ -385,6 +436,7 @@ module AuditManager
         complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from create" -l script -r -F -d "Script file path"
         complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from create" -l inline-file -r -F -d "Inline script file"
         complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from create" -l prompt -r -d "Task prompt text"
+        complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from create" -l context-report -r -F -d "Inline saved Markdown report"
         complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from create" -l prompt-id -r -a "(klim __complete prompts 2>/dev/null)" -d "Saved prompt ID"
         complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from create" -l cron -r -d "Cron expression"
         complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from create" -l timeout -r -d "Timeout in seconds"
@@ -393,19 +445,19 @@ module AuditManager
         complete -c klim -n "__fish_seen_subcommand_from jobs" -s j -l json -d "Emit JSON output"
 
         # chains
-        complete -c klim -n "__fish_seen_subcommand_from chains; and not __fish_seen_subcommand_from list show create delete enable disable run runs" -a "list show create delete enable disable run runs"
-        complete -c klim -n "__fish_seen_subcommand_from chains; and __fish_seen_subcommand_from show delete enable disable run runs" -a "(klim __complete chains 2>/dev/null)"
-        complete -c klim -n "__fish_seen_subcommand_from chains; and __fish_seen_subcommand_from create" -l id -r -d "Unique chain ID"
-        complete -c klim -n "__fish_seen_subcommand_from chains; and __fish_seen_subcommand_from create" -l name -r -d "Display name"
-        complete -c klim -n "__fish_seen_subcommand_from chains; and __fish_seen_subcommand_from create" -l description -r -d "Description"
-        complete -c klim -n "__fish_seen_subcommand_from chains; and __fish_seen_subcommand_from create" -l steps -r -a "(klim __complete jobs 2>/dev/null)" -d "Job IDs in this chain"
-        complete -c klim -n "__fish_seen_subcommand_from chains; and __fish_seen_subcommand_from create" -l cron -r -d "Cron expression"
-        complete -c klim -n "__fish_seen_subcommand_from chains; and __fish_seen_subcommand_from create" -l handoff -r -a "best_effort strict" -d "Handoff mode"
-        complete -c klim -n "__fish_seen_subcommand_from chains; and __fish_seen_subcommand_from create" -l continue-on-error -d "Continue on step failure"
-        complete -c klim -n "__fish_seen_subcommand_from chains; and __fish_seen_subcommand_from create" -l disabled -d "Create disabled"
-        complete -c klim -n "__fish_seen_subcommand_from chains; and __fish_seen_subcommand_from run" -s n -l dry-run -d "Dry-run without invoking agent"
-        complete -c klim -n "__fish_seen_subcommand_from chains; and __fish_seen_subcommand_from runs" -s l -l limit -r -d "Max records"
-        complete -c klim -n "__fish_seen_subcommand_from chains" -s j -l json -d "Emit JSON output"
+        complete -c klim -n "__fish_seen_subcommand_from chains chain; and not __fish_seen_subcommand_from list show create delete enable disable run runs" -a "list show create delete enable disable run runs"
+        complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from show delete enable disable run runs" -a "(klim __complete chains 2>/dev/null)"
+        complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from create" -l id -r -d "Unique chain ID"
+        complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from create" -l name -r -d "Display name"
+        complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from create" -l description -r -d "Description"
+        complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from create" -l steps -r -a "(klim __complete jobs 2>/dev/null)" -d "Job IDs in this chain"
+        complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from create" -l cron -r -d "Cron expression"
+        complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from create" -l handoff -r -a "best_effort strict" -d "Handoff mode"
+        complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from create" -l continue-on-error -d "Continue on step failure"
+        complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from create" -l disabled -d "Create disabled"
+        complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from run" -s n -l dry-run -d "Dry-run without invoking agent"
+        complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from runs" -s l -l limit -r -d "Max records"
+        complete -c klim -n "__fish_seen_subcommand_from chains chain" -s j -l json -d "Emit JSON output"
 
         # prompts
         complete -c klim -n "__fish_seen_subcommand_from prompts; and not __fish_seen_subcommand_from list show create delete" -a "list show create delete"
@@ -452,9 +504,17 @@ module AuditManager
                 $tokens = if ($tokens.Count -gt 1) { $tokens[0..($tokens.Count - 2)] } else { @() }
             }
 
-            $cmd = if ($tokens.Count -ge 1) { $tokens[0] } else { '' }
-            $subcmd = if ($tokens.Count -ge 2) { $tokens[1] } else { '' }
+            # A leading --lang / --lang=<value> is a global option; skip it
+            # when resolving the command and subcommand words.
+            $langOffset = 0
+            if ($tokens.Count -ge 1) {
+                if ($tokens[0] -eq '--lang') { $langOffset = 2 }
+                elseif ($tokens[0] -like '--lang=*') { $langOffset = 1 }
+            }
+            $cmd = if ($tokens.Count -ge (1 + $langOffset)) { $tokens[$langOffset] } else { '' }
+            $subcmd = if ($tokens.Count -ge (2 + $langOffset)) { $tokens[1 + $langOffset] } else { '' }
             $prev = if ($tokens.Count -ge 1) { $tokens[$tokens.Count - 1] } else { '' }
+            if ($cmd -eq 'chain') { $cmd = 'chains' }
 
             $dynamic = {
                 param($topic)
@@ -466,6 +526,7 @@ module AuditManager
             }
 
             $candidates = switch ($prev) {
+                '--lang'      { @('en', 'tr') }
                 '--agent'     { & $dynamic 'agents' }
                 '--source'    { & $dynamic 'sources' }
                 '--prompt-id' { & $dynamic 'prompts' }
@@ -476,7 +537,7 @@ module AuditManager
 
             if ($null -eq $candidates) {
                 if ($cmd -eq '') {
-                    $candidates = @('run', 'status', 'doctor', 'jobs', 'chains', 'prompts', 'agents', 'history', 'reports', 'cron', 'schedule', 'ui', 'completion', 'version', 'help')
+                    $candidates = @('run', 'status', 'doctor', 'jobs', 'chains', 'chain', 'prompts', 'agents', 'history', 'reports', 'cron', 'schedule', 'ui', 'completion', 'version', 'help', '--lang')
                 } else {
                     $candidates = switch ($cmd) {
                         'run' {
@@ -484,13 +545,14 @@ module AuditManager
                             else { & $dynamic 'jobs' }
                         }
                         'status' { @('--json', '-j') }
-                        'doctor' { @('--json', '-j') }
+                        'doctor' { @('--json', '-j', '--no-update-check') }
                         'agents' { @('--json', '-j') }
+                        'version' { @('--check', '-c', '--json', '-j') }
                         'jobs' {
                             if ($subcmd -eq '') {
                                 @('list', 'show', 'create', 'delete', 'enable', 'disable')
                             } elseif ($subcmd -eq 'create') {
-                                @('--id', '--name', '--repo', '--agent', '--bin', '--model', '--args', '--source', '--workspace', '--script', '--inline-file', '--prompt', '--prompt-id', '--cron', '--timeout', '--report-dir', '--disabled', '--json')
+                                @('--id', '--name', '--repo', '--agent', '--bin', '--model', '--args', '--source', '--workspace', '--script', '--inline-file', '--prompt', '--context-report', '--prompt-id', '--cron', '--timeout', '--report-dir', '--disabled', '--json')
                             } elseif ($subcmd -eq 'list' -or $wordToComplete -like '-*') {
                                 @('--json', '-j')
                             } else {
