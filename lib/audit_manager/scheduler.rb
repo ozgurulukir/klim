@@ -201,7 +201,8 @@ module AuditManager
           raise ValidationError, "cron_expr field #{index + 1} ('#{field}') has invalid characters; " \
             "only digits, '*', '/', ',' and '-' are allowed (values like 'L' or '?' are not supported)."
         end
-        field.scan(/(\d+)-(\d+)/) do |start, finish|
+        field.split("-").each_cons(2) do |start, finish|
+          next unless start.match?(/\A\d+\z/) && finish.match?(/\A\d+\z/)
           if start.to_i > finish.to_i
             raise ValidationError, "cron_expr field #{index + 1} ('#{field}') has a descending range #{start}-#{finish}; ranges must be ascending."
           end
