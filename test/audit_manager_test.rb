@@ -1658,6 +1658,53 @@ class AuditManagerTest < Minitest::Test
     assert_equal manifest["chain_run_id"], chain_store.latest_run("resilient-chain")["chain_run_id"]
   end
 
+  def test_ui_flags_chain_steps_whose_jobs_were_deleted
+    job_store = AuditManager::JobStore.new(@config)
+    %w[ui-step-a ui-step-b].each do |id|
+      job_store.save({ "id" => id, "name" => id, "enabled" => true, "repo_dir" => @repo_dir,
+                       "source_type" => "inline", "timeout_sec" => 15 },
+                     inline_script: "#!/usr/bin/env bash\necho ok\n", creating: true)
+    end
+    AuditManager::ChainStore.new(@config).save({ "id" => "ui-broken", "name" => "UI Broken", "enabled" => true,
+                                                 "steps" => %w[ui-step-a ui-step-b], "handoff_mode" => "best_effort",
+                                                 "stop_on_error" => true }, creating: true)
+
+    get "/"
+    assert_includes last_response.body, "It is used by these chains, which will stop running until edited: UI Broken."
+    assert job_store.delete("ui-step-a")
+
+    get "/chains"
+    assert_predicate last_response, :ok?
+    assert_includes last_response.body, "chain-step-pill is-missing"
+    assert_equal 2, last_response.body.scan('disabled title="Cannot run: one or more steps reference deleted jobs. Edit the chain to fix the steps."').length
+
+    post "/chains/ui-broken/run"
+    assert_predicate last_response, :redirect?
+    assert_includes URI.decode_www_form_component(last_response.location), "no longer exist: ui-step-a"
+  end
+
+  def test_dashboard_disables_bulk_run_without_enabled_jobs
+    job_store = AuditManager::JobStore.new(@config)
+
+    get "/"
+    assert_match(/<button type="submit" class="btn btn-ghost" disabled title=/, last_response.body)
+    assert_match(/<button type="submit" class="btn btn-secondary" disabled title=/, last_response.body)
+
+    job_store.save({ "id" => "disabled-job", "name" => "Disabled Job", "enabled" => false, "repo_dir" => @repo_dir,
+                     "source_type" => "inline", "timeout_sec" => 15 },
+                   inline_script: "#!/usr/bin/env bash\necho ok\n", creating: true)
+    get "/"
+    assert_match(/<button type="submit" class="btn btn-ghost" disabled title=/, last_response.body)
+    assert_match(/<button type="submit" class="btn btn-secondary" disabled title=/, last_response.body)
+
+    job_store.save({ "id" => "enabled-job", "name" => "Enabled Job", "enabled" => true, "repo_dir" => @repo_dir,
+                     "source_type" => "inline", "timeout_sec" => 15 },
+                   inline_script: "#!/usr/bin/env bash\necho ok\n", creating: true)
+    get "/"
+    refute_match(/disabled title="No enabled jobs to run\./, last_response.body)
+    assert_match(/<button type="submit" class="btn btn-secondary">/, last_response.body)
+  end
+
   def test_chain_step_outcomes_honor_stop_on_error
     runner = AuditManager::ChainRunner.new(config: @config)
 

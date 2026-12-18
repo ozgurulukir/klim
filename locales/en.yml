@@ -125,6 +125,7 @@ ui:
     no_runs_title: "No matching runs found"
     no_runs_desc: "Run a job or clear the active filters to inspect execution history."
     confirm_delete_job: "Delete job '%{name}'?"
+    confirm_delete_job_chained: "Delete job '%{name}'? It is used by these chains, which will stop running until edited: %{chains}."
   jobs:
     new_title: "New Repo Job"
     edit_title: "Edit Job: %{name}"
@@ -476,6 +477,10 @@ ui:
     notice_paused: "Chain '%{name}' paused."
     notice_run_started: "Chain '%{name}' started in background (PID: %{pid})."
     notice_dry_run_started: "Chain '%{name}' dry-run started in background (PID: %{pid})."
+    step_missing: "missing"
+    step_missing_title: "Job '%{id}' no longer exists. Edit the chain to replace or remove this step."
+    run_blocked_missing: "Cannot run: one or more steps reference deleted jobs. Edit the chain to fix the steps."
+    error_missing_jobs: "Cannot run chain '%{name}' because these step jobs no longer exist: %{ids}. To fix, edit the chain and replace or remove those steps."
     runs_heading: "Chain Runs"
     no_runs_title: "No runs recorded yet"
     no_runs_body: "Trigger this chain with Run or Dry-Run to inspect step outputs and handoff payloads."

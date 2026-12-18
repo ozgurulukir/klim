@@ -2058,6 +2058,17 @@ textarea.prose-input {
   white-space: nowrap;
 }
 
+.chain-step-pill.is-missing {
+  background: var(--err-bg);
+  border-color: var(--err);
+  border-style: dashed;
+  color: var(--err);
+}
+
+.chain-step-pill.is-missing .chain-step-num {
+  background: var(--err);
+}
+
 .chain-policy-chips {
   margin-top: 6px;
 }
