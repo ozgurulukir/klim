@@ -3,13 +3,15 @@
     <h1><%= h(t("ui.dashboard.heading")) %></h1>
     <p class="page-subtitle"><%= h(t("ui.dashboard.subtitle")) %></p>
   </div>
+  <% has_enabled_jobs = @jobs.any? { |j| j["enabled"] } %>
+  <% bulk_attrs = has_enabled_jobs ? "" : %( disabled title="#{h(t("ui.jobs.error_no_enabled"))}") %>
   <div class="actions">
     <form action="/jobs/run-all" method="post" class="inline-form">
       <input type="hidden" name="dry_run" value="1">
-      <button type="submit" class="btn btn-ghost"><%= h(t("ui.dashboard.dry_run_all")) %></button>
+      <button type="submit" class="btn btn-ghost"<%= bulk_attrs %>><%= h(t("ui.dashboard.dry_run_all")) %></button>
     </form>
     <form action="/jobs/run-all" method="post" class="inline-form">
-      <button type="submit" class="btn btn-secondary"><%= h(t("ui.dashboard.run_all")) %></button>
+      <button type="submit" class="btn btn-secondary"<%= bulk_attrs %>><%= h(t("ui.dashboard.run_all")) %></button>
     </form>
   </div>
 </div>
@@ -177,7 +179,9 @@
                   </form>
                   <a class="btn btn-secondary btn-sm" href="/jobs/<%= h(job["id"]) %>/edit"><%= h(t("ui.common.edit")) %></a>
                   <a class="btn btn-ghost btn-sm" href="/jobs/new?clone_from=<%= URI.encode_www_form_component(job["id"]) %>"><%= h(t("ui.dashboard.duplicate")) %></a>
-                  <form action="/jobs/<%= h(job["id"]) %>/delete" method="post" class="inline-form" data-confirm="<%= h(t("ui.dashboard.confirm_delete_job", name: job["name"])) %>">
+                  <% chain_names = @chain_refs.fetch(job["id"], []) %>
+                  <% delete_msg = chain_names.empty? ? t("ui.dashboard.confirm_delete_job", name: job["name"]) : t("ui.dashboard.confirm_delete_job_chained", name: job["name"], chains: chain_names.join(", ")) %>
+                  <form action="/jobs/<%= h(job["id"]) %>/delete" method="post" class="inline-form" data-confirm="<%= h(delete_msg) %>">
                     <button type="submit" class="btn btn-danger-ghost btn-sm"><%= h(t("ui.common.delete")) %></button>
                   </form>
                 </div>

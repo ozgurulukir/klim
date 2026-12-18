@@ -125,6 +125,7 @@ ui:
     no_runs_title: "Eşleşen koşum bulunamadı"
     no_runs_desc: "Bir işi çalıştırın veya filtreleri temizleyerek geçmişi görüntüleyin."
     confirm_delete_job: "'%{name}' işi silinsin mi?"
+    confirm_delete_job_chained: "'%{name}' işi silinsin mi? Şu zincirler bu işi kullanıyor ve düzenlenene kadar çalışmayacak: %{chains}."
   jobs:
     new_title: "Yeni Repo İşi"
     edit_title: "İşi Düzenle: %{name}"
@@ -476,6 +477,10 @@ ui:
     notice_paused: "'%{name}' zinciri duraklatıldı."
     notice_run_started: "'%{name}' zinciri arka planda başlatıldı (PID: %{pid})."
     notice_dry_run_started: "'%{name}' zinciri dry-run modunda başlatıldı (PID: %{pid})."
+    step_missing: "eksik"
+    step_missing_title: "'%{id}' işi artık mevcut değil. Bu adımı değiştirmek veya kaldırmak için zinciri düzenleyin."
+    run_blocked_missing: "Çalıştırılamaz: bir veya daha fazla adım silinmiş işlere başvuruyor. Adımları düzeltmek için zinciri düzenleyin."
+    error_missing_jobs: "'%{name}' zinciri çalıştırılamıyor çünkü şu adım işleri artık mevcut değil: %{ids}. Düzeltmek için zinciri düzenleyip bu adımları değiştirin veya kaldırın."
     runs_heading: "Zincir Koşumları"
     no_runs_title: "Henüz koşum kaydı yok"
     no_runs_body: "Adım çıktılarını ve handoff verilerini görmek için zinciri Çalıştır veya Dry-Run ile tetikleyin."

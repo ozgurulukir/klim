@@ -13,6 +13,7 @@ module AuditManager
             @jobs_by_id = job_store.all.to_h { |j| [j["id"], j] }
             @latest_runs = @chains.to_h { |c| [c["id"], chain_store.latest_run(c["id"])] }
             @notice = params["notice"]
+            @error = params["error"]
             erb :chains
           end
 
@@ -122,6 +123,12 @@ module AuditManager
           app.post "/chains/:id/run" do
             chain = chain_store.find(params["id"])
             halt 404, t("ui.errors.chain_not_found") unless chain
+
+            missing = chain["steps"].reject { |job_id| job_store.find(job_id) }.uniq
+            unless missing.empty?
+              msg = t("ui.chains.error_missing_jobs", name: chain["name"], ids: missing.join(", "))
+              redirect "/chains?error=#{URI.encode_www_form_component(msg)}"
+            end
 
             dry_run = params["dry_run"] == "1"
             pid = spawn_chain_runner(chain["id"], dry_run: dry_run)

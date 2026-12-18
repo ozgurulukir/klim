@@ -33,6 +33,10 @@ module AuditManager
             @page_title = t("ui.dashboard.title")
             @jobs = job_store.all
             @running_ids = running_job_ids(@jobs)
+            @chain_refs = Hash.new { |hash, key| hash[key] = [] }
+            chain_store.all.each do |chain|
+              chain["steps"].uniq.each { |job_id| @chain_refs[job_id] << chain["name"] }
+            end
             all_runs = history_store.all
             @summary = history_store.summary(all_runs)
 
