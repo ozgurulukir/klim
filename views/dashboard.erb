@@ -3,7 +3,7 @@
     <h1><%= h(t("ui.dashboard.heading")) %></h1>
     <p class="page-subtitle"><%= h(t("ui.dashboard.subtitle")) %></p>
   </div>
-  <% has_enabled_jobs = @jobs.any? { |j| j["enabled"] } %>
+  <% has_enabled_jobs = @jobs.any? { |j| j["enabled"] == true } %>
   <% bulk_attrs = has_enabled_jobs ? "" : %( disabled title="#{h(t("ui.jobs.error_no_enabled"))}") %>
   <div class="actions">
     <form action="/jobs/run-all" method="post" class="inline-form">

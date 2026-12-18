@@ -124,7 +124,8 @@ module AuditManager
             chain = chain_store.find(params["id"])
             halt 404, t("ui.errors.chain_not_found") unless chain
 
-            missing = chain["steps"].reject { |job_id| job_store.find(job_id) }.uniq
+            jobs_by_id = job_store.all.to_h { |job| [job["id"], job] }
+            missing = chain["steps"].reject { |job_id| jobs_by_id.key?(job_id) }.uniq
             unless missing.empty?
               msg = t("ui.chains.error_missing_jobs", name: chain["name"], ids: missing.join(", "))
               redirect "/chains?error=#{URI.encode_www_form_component(msg)}"
