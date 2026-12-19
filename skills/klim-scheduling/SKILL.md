@@ -5,7 +5,7 @@ license: MIT
 compatibility: Requires the `klim` gem (`gem install klim`) and an OS user scheduler (`crontab`, `launchctl`, or `schtasks.exe`).
 metadata:
   author: ozgurulukir
-  version: "0.7.1"
+  version: "0.7.2"
   homepage: https://github.com/ozgurulukir/klim
 ---
 

@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.7.2] - 2026-12-19
+
+### Fixed
+- **Chains & Dashboard bulk runs (#96):** Flagged missing chain step jobs in the Chains view and disabled empty bulk runs; aligned bulk-run enablement with the server-side job-store guard and strict enabled-job checks so disabled-only selections cannot start a run. Added EN/TR locale strings and UI coverage for missing steps, disabled-only jobs, and both bulk-run buttons.
+
+### Changed
+- **Web JSON responses (#97):** Routed all API, draft, and error JSON responses through one helper that sets `application/json` and the intended HTTP status consistently, with explicit 404/500 in error handlers; extended status coverage for CSRF 403, 422, and 201 paths.
+
 ## [0.7.1] - 2026-12-17
 
 ### Security & Hardening
