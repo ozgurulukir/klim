@@ -2107,6 +2107,31 @@ class AuditManagerTest < Minitest::Test
     assert_equal false, JSON.parse(last_response.body)["ok"]
   end
 
+  def test_ui_json_responses_keep_content_type_and_status
+    get "/health"
+    assert_equal 200, last_response.status
+    assert_equal "application/json", last_response.content_type
+    assert_equal({ "status" => "ok", "jobs_count" => 0 }, JSON.parse(last_response.body))
+
+    get "/api/status"
+    assert_equal 200, last_response.status
+    assert_equal "application/json", last_response.content_type
+
+    get "/api/prompts"
+    assert_equal 200, last_response.status
+    assert_equal "application/json", last_response.content_type
+
+    post "/api/jobs", JSON.generate([]), "CONTENT_TYPE" => "application/json"
+    assert_equal 400, last_response.status
+    assert_equal "application/json", last_response.content_type
+    assert_equal "Request body must be a JSON object.", JSON.parse(last_response.body)["error"]
+
+    get "/api/missing"
+    assert_equal 404, last_response.status
+    assert_equal "application/json", last_response.content_type
+    assert_equal "Not found.", JSON.parse(last_response.body)["error"]
+  end
+
   def test_unsafe_request_without_origin_headers_is_rejected
     no_headers = { "HTTP_ORIGIN" => nil, "HTTP_REFERER" => nil, "HTTP_SEC_FETCH_SITE" => nil }
 

@@ -60,16 +60,14 @@ module AuditManager
           end
 
           app.get "/health" do
-            content_type :json
-            JSON.generate({ status: "ok", jobs_count: job_store.all.size })
+            json_response({ status: "ok", jobs_count: job_store.all.size })
           end
 
           app.get "/api/status" do
-            content_type :json
             jobs = job_store.all
             total = history_store.count
             last = history_store.all(limit: 1).first
-            JSON.generate(
+            json_response(
               {
                 running_job_ids: running_job_ids(jobs),
                 total_runs: total,

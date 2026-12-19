@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
 require "ipaddr"
-require "json"
 require "logger"
 require "socket"
 require "sinatra/base"
@@ -172,8 +171,7 @@ module AuditManager
       next existing unless existing.strip.empty?
 
       if request.path_info.start_with?("/api/")
-        content_type :json
-        JSON.generate({ "ok" => false, "error" => "Not found." })
+        json_response({ "ok" => false, "error" => "Not found." }, status: 404)
       else
         content_type :html
         "<!DOCTYPE html><html lang=\"#{h(current_locale)}\"><head><meta charset=\"utf-8\"><title>404</title>" \
@@ -195,8 +193,7 @@ module AuditManager
       end
 
       if request.path_info.start_with?("/api/")
-        content_type :json
-        JSON.generate({ "ok" => false, "error" => "Internal server error." })
+        json_response({ "ok" => false, "error" => "Internal server error." }, status: 500)
       else
         content_type :html
         "<!DOCTYPE html><html lang=\"#{h(current_locale)}\"><head><meta charset=\"utf-8\"><title>500</title>" \
