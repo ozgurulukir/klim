@@ -2072,6 +2072,7 @@ class AuditManagerTest < Minitest::Test
     post "/api/script-check", { content: "#!/usr/bin/env bash\necho ok\n" },
          { "HTTP_ORIGIN" => nil, "HTTP_REFERER" => nil, "HTTP_SEC_FETCH_SITE" => nil }
     assert_equal 403, last_response.status
+    assert_equal "application/json", last_response.content_type
 
     # Different port on loopback must also be blocked
     post "/api/script-check", { content: "#!/usr/bin/env bash\necho ok\n" },
@@ -2105,6 +2106,49 @@ class AuditManagerTest < Minitest::Test
     get "/api/nonexistent-endpoint"
     assert_equal 404, last_response.status
     assert_equal false, JSON.parse(last_response.body)["ok"]
+  end
+
+  def test_ui_json_responses_keep_content_type_and_status
+    get "/health"
+    assert_equal 200, last_response.status
+    assert_equal "application/json", last_response.content_type
+    assert_equal({ "status" => "ok", "jobs_count" => 0 }, JSON.parse(last_response.body))
+
+    get "/api/status"
+    assert_equal 200, last_response.status
+    assert_equal "application/json", last_response.content_type
+
+    get "/api/prompts"
+    assert_equal 200, last_response.status
+    assert_equal "application/json", last_response.content_type
+
+    post "/api/jobs", JSON.generate([]), "CONTENT_TYPE" => "application/json"
+    assert_equal 400, last_response.status
+    assert_equal "application/json", last_response.content_type
+    assert_equal "Request body must be a JSON object.", JSON.parse(last_response.body)["error"]
+
+    post "/api/jobs", JSON.generate({}), "CONTENT_TYPE" => "application/json"
+    assert_equal 422, last_response.status
+    assert_equal "application/json", last_response.content_type
+    assert_equal "No job definitions provided.", JSON.parse(last_response.body)["error"]
+
+    job = {
+      "id" => "json-helper-job",
+      "name" => "JSON Helper Job",
+      "repo_dir" => @repo_dir,
+      "source_type" => "prompt",
+      "audit_prompt" => "Inspect the repository.",
+      "timeout_sec" => 60
+    }
+    post "/api/jobs", JSON.generate({ "jobs" => [job] }), "CONTENT_TYPE" => "application/json"
+    assert_equal 201, last_response.status
+    assert_equal "application/json", last_response.content_type
+    assert_equal true, JSON.parse(last_response.body)["ok"]
+
+    get "/api/missing"
+    assert_equal 404, last_response.status
+    assert_equal "application/json", last_response.content_type
+    assert_equal "Not found.", JSON.parse(last_response.body)["error"]
   end
 
   def test_unsafe_request_without_origin_headers_is_rejected

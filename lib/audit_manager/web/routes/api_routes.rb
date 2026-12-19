@@ -8,11 +8,9 @@ module AuditManager
       module API
         def self.registered(app)
           app.post "/api/jobs" do
-            content_type :json
             payload = parse_json_or_params
             unless payload.is_a?(Hash)
-              status 400
-              return JSON.generate({ "ok" => false, "error" => "Request body must be a JSON object." })
+              return json_response({ "ok" => false, "error" => "Request body must be a JSON object." }, status: 400)
             end
 
             items =
@@ -25,8 +23,7 @@ module AuditManager
               end
 
             if items.empty?
-              status 422
-              return JSON.generate({ "ok" => false, "error" => "No job definitions provided." })
+              return json_response({ "ok" => false, "error" => "No job definitions provided." }, status: 422)
             end
 
             created = []
@@ -75,16 +72,17 @@ module AuditManager
               end
             end
 
-            status(errors.empty? ? 201 : 422)
-            JSON.generate({
-                            "ok" => errors.empty?,
-                            "created" => created,
-                            "skipped_existing" => skipped_existing,
-                            "errors" => errors
-                          })
+            json_response(
+              {
+                "ok" => errors.empty?,
+                "created" => created,
+                "skipped_existing" => skipped_existing,
+                "errors" => errors
+              },
+              status: errors.empty? ? 201 : 422
+            )
           rescue JSON::ParserError
-            status 400
-            JSON.generate({ "ok" => false, "error" => "Invalid JSON request body." })
+            json_response({ "ok" => false, "error" => "Invalid JSON request body." }, status: 400)
           end
 
           app.post "/api/chains/draft" do
@@ -128,14 +126,12 @@ module AuditManager
           end
 
           app.get "/api/agents" do
-            content_type :json
-            JSON.generate(AgentRegistry.all_with_status)
+            json_response(AgentRegistry.all_with_status)
           end
 
           # POST (not GET) so verify_same_origin! applies: a cross-site page
           # must not be able to trigger inspection of an attacker-placed repo.
           app.post "/api/repo-inspect" do
-            content_type :json
             requested = params["path"].to_s.strip
             allowed = ([config.root_dir] + job_store.all.map { |j| j["repo_dir"].to_s }).uniq.filter_map do |dir|
               File.realpath(dir)
@@ -143,8 +139,7 @@ module AuditManager
               nil
             end
             if requested.empty?
-              status 403
-              return JSON.generate({ "ok" => false, "error" => "Path is required." })
+              return json_response({ "ok" => false, "error" => "Path is required." }, status: 403)
             end
 
             expanded = File.expand_path(requested)
@@ -161,17 +156,15 @@ module AuditManager
             # Existing paths must stay inside an allowed root even when they
             # are Git repositories: a .git directory alone is not authority.
             unless contained || !File.exist?(real)
-              status 403
-              return JSON.generate({ "ok" => false, "error" => "Path is not a configured local repository." })
+              return json_response({ "ok" => false, "error" => "Path is not a configured local repository." }, status: 403)
             end
 
-            JSON.generate(GitInspector.inspect_detailed(real))
+            json_response(GitInspector.inspect_detailed(real))
           end
 
           app.post "/api/script-check" do
-            content_type :json
             res = script_store.check_syntax(params["content"].to_s)
-            JSON.generate(res)
+            json_response(res)
           end
         end
       end

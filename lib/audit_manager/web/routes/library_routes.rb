@@ -1,6 +1,5 @@
 # frozen_string_literal: true
 
-require "json"
 require "uri"
 
 module AuditManager
@@ -88,8 +87,7 @@ module AuditManager
           end
 
           app.get "/api/prompts" do
-            content_type :json
-            JSON.generate(prompt_store.all)
+            json_response(prompt_store.all)
           end
 
           app.get "/scripts" do

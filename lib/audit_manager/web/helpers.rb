@@ -97,23 +97,24 @@ module AuditManager
         end
       end
 
-      def handle_draft_request
+      def json_response(payload, status: 200)
         content_type :json
+        self.status(status)
+        JSON.generate(payload)
+      end
+
+      def handle_draft_request
         payload = parse_json_or_params
         unless payload.is_a?(Hash)
-          status 400
-          return JSON.generate({ "ok" => false, "error" => "Request body must be a JSON object." })
+          return json_response({ "ok" => false, "error" => "Request body must be a JSON object." }, status: 400)
         end
 
         result = yield(payload)
-        status(result["ok"] ? 200 : 422)
-        JSON.generate(result)
+        json_response(result, status: result["ok"] ? 200 : 422)
       rescue JSON::ParserError
-        status 400
-        JSON.generate({ "ok" => false, "error" => "Invalid JSON request body." })
+        json_response({ "ok" => false, "error" => "Invalid JSON request body." }, status: 400)
       rescue AuditManager::ValidationError => e
-        status 422
-        JSON.generate({ "ok" => false, "error" => e.message })
+        json_response({ "ok" => false, "error" => e.message }, status: 422)
       end
 
       def status_badge_class(status)
@@ -310,8 +311,7 @@ module AuditManager
 
       def halt_csrf!(message)
         if request.path_info.start_with?("/api/") || request.content_type.to_s.include?("application/json")
-          content_type :json
-          halt 403, JSON.generate({ "ok" => false, "error" => message })
+          halt 403, json_response({ "ok" => false, "error" => message }, status: 403)
         else
           halt 403, message
         end
