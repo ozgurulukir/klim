@@ -72,12 +72,15 @@ module AuditManager
               end
             end
 
-            json_response({
-                            "ok" => errors.empty?,
-                            "created" => created,
-                            "skipped_existing" => skipped_existing,
-                            "errors" => errors
-                          }, status: errors.empty? ? 201 : 422)
+            json_response(
+              {
+                "ok" => errors.empty?,
+                "created" => created,
+                "skipped_existing" => skipped_existing,
+                "errors" => errors
+              },
+              status: errors.empty? ? 201 : 422
+            )
           rescue JSON::ParserError
             json_response({ "ok" => false, "error" => "Invalid JSON request body." }, status: 400)
           end
