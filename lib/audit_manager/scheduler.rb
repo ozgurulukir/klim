@@ -16,6 +16,15 @@ module AuditManager
     LAUNCHD_PREFIX = "io.klim"
     WINDOWS_FOLDER = "Klim"
     DAYS_OF_WEEK = %w[SUN MON TUE WED THU FRI SAT].freeze
+    # Numeric bounds for the five cron fields. Weekday keeps 7 as a valid
+    # Sunday alias (0 and 7 both mean Sunday) so callers can normalize it.
+    CRON_FIELD_LIMITS = [
+      { name: "minute", min: 0, max: 59 },
+      { name: "hour", min: 0, max: 23 },
+      { name: "day-of-month", min: 1, max: 31 },
+      { name: "month", min: 1, max: 12 },
+      { name: "weekday", min: 0, max: 7 }
+    ].freeze
 
     attr_reader :os
 
@@ -210,8 +219,9 @@ module AuditManager
 
     # Single source of truth for cron field validation. Raises ValidationError
     # with a specific reason; callers decide whether to skip, warn or fall
-    # back. Rejects non-five-field input, alphabetic junk (including L and ?)
-    # and descending ranges instead of silently substituting defaults.
+    # back. Rejects non-five-field input, alphabetic junk (including L and ?),
+    # descending ranges and out-of-bounds numbers instead of silently
+    # substituting defaults.
     def validate_cron_fields(parts)
       unless parts.size == 5
         raise ValidationError, "cron_expr must have exactly five fields (minute hour day month weekday); got #{parts.size}."
@@ -230,9 +240,32 @@ module AuditManager
             end
           end
         end
+        validate_cron_field_bounds(field, index, CRON_FIELD_LIMITS[index])
       end
 
       parts
+    end
+
+    # Checks every numeric token in a field against its allowed range: plain
+    # values, comma-list items, range endpoints and step divisors. A step of
+    # zero or larger than the field maximum is rejected so no renderer ever
+    # receives an impossible schedule.
+    def validate_cron_field_bounds(field, index, limit)
+      field.split(",").each do |segment|
+        main, step = segment.split("/", 2)
+        if step && !(step.match?(/\A\d+\z/) && step.to_i.between?(1, limit[:max]))
+          raise ValidationError, "cron_expr field #{index + 1} ('#{field}') has step '#{step}' outside allowed range 1-#{limit[:max]} for #{limit[:name]}."
+        end
+
+        main.split("-").each do |token|
+          next unless token.match?(/\A\d+\z/)
+
+          value = token.to_i
+          next if value.between?(limit[:min], limit[:max])
+
+          raise ValidationError, "cron_expr field #{index + 1} ('#{field}') has value #{token} outside allowed range #{limit[:min]}-#{limit[:max]} for #{limit[:name]}."
+        end
+      end
     end
 
     def enabled_jobs
@@ -354,31 +387,42 @@ module AuditManager
       { ok: ok, exit_code: ok ? 0 : 1, stdout: block, stderr: stderr, backend: :crontab, platform: :linux }
     end
 
-    def install_linux!
-      crontab = read_user_crontab
-      return crontab_read_failure(crontab) unless crontab[:ok]
+    # Shared by install and remove so concurrent Klim processes cannot
+    # interleave their read-modify-write cycles and clobber each other's
+    # managed-block updates or unrelated crontab lines.
+    def linux_crontab_lock_path
+      File.join(@config.locks_dir, "_scheduler_linux_crontab.lock")
+    end
 
-      @schedule_warnings = []
-      @cron_warnings = []
-      cleaned = strip_managed_block(crontab[:content])
-      block = render_linux_block
-      updated = cleaned.strip.empty? ? block : "#{cleaned.rstrip}\n\n#{block}"
-      result = write_user_crontab(updated)
-      result[:stderr] = [result[:stderr], *schedule_warnings, *cron_warnings].reject { |s| s.to_s.strip.empty? }.join("\n")
-      unless schedule_warnings.empty?
-        result[:ok] = false
-        result[:exit_code] = 1
+    def install_linux!
+      AtomicFile.with_lock(linux_crontab_lock_path) do
+        crontab = read_user_crontab
+        return crontab_read_failure(crontab) unless crontab[:ok]
+
+        @schedule_warnings = []
+        @cron_warnings = []
+        cleaned = strip_managed_block(crontab[:content])
+        block = render_linux_block
+        updated = cleaned.strip.empty? ? block : "#{cleaned.rstrip}\n\n#{block}"
+        result = write_user_crontab(updated)
+        result[:stderr] = [result[:stderr], *schedule_warnings, *cron_warnings].reject { |s| s.to_s.strip.empty? }.join("\n")
+        unless schedule_warnings.empty?
+          result[:ok] = false
+          result[:exit_code] = 1
+        end
+        result
       end
-      result
     rescue ValidationError => e
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :crontab, platform: :linux }
     end
 
     def remove_linux!
-      crontab = read_user_crontab
-      return crontab_read_failure(crontab) unless crontab[:ok]
+      AtomicFile.with_lock(linux_crontab_lock_path) do
+        crontab = read_user_crontab
+        return crontab_read_failure(crontab) unless crontab[:ok]
 
-      write_user_crontab(strip_managed_block(crontab[:content]))
+        write_user_crontab(strip_managed_block(crontab[:content]))
+      end
     rescue ValidationError => e
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :crontab, platform: :linux }
     end
@@ -607,7 +651,13 @@ module AuditManager
       cal["Hour"] = cron[:hour].to_i if cron[:hour] =~ /\A\d+\z/
       cal["Day"] = cron[:day].to_i if cron[:day] =~ /\A\d+\z/
       cal["Month"] = cron[:month].to_i if cron[:month] =~ /\A\d+\z/
-      cal["Weekday"] = cron[:weekday].to_i if cron[:weekday] =~ /\A\d+\z/
+      if cron[:weekday] =~ /\A\d+\z/
+        # Cron treats 7 as an alias for Sunday (0); launchd accepts only 0-6.
+        # Normalize at this single rendering sink so preview, install and
+        # status/diff output never emit an out-of-range Weekday key.
+        weekday = cron[:weekday].to_i
+        cal["Weekday"] = weekday == 7 ? 0 : weekday
+      end
       cal["Minute"] = 0 if cal.empty?
       cal
     end

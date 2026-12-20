@@ -4329,6 +4329,90 @@ class AuditManagerTest < Minitest::Test
     assert_includes err.message, "unbalanced"
   end
 
+  def test_scheduler_linux_crontab_updates_hold_shared_lock
+    lock_path = File.join(@config.locks_dir, "_scheduler_linux_crontab.lock")
+    create_sample_job("sample-local-audit")
+    scheduler = AuditManager::Scheduler.new(@config, os: :linux)
+
+    lock_held = lambda do
+      File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |file|
+        !file.flock(File::LOCK_EX | File::LOCK_NB)
+      end
+    end
+    observed = []
+    written = []
+    read = lambda do
+      observed << [:read, lock_held.call]
+      { ok: true, content: "# keep-me\n" }
+    end
+    write = lambda do |content|
+      observed << [:write, lock_held.call]
+      written << content
+      { ok: true, exit_code: 0, stdout: "Updated user crontab.\n", stderr: "",
+        backend: :crontab, platform: :linux }
+    end
+
+    scheduler.stub(:read_user_crontab, read) do
+      scheduler.stub(:write_user_crontab, write) do
+        assert scheduler.install![:ok]
+        assert scheduler.remove![:ok]
+      end
+    end
+
+    assert_equal [[:read, true], [:write, true], [:read, true], [:write, true]], observed
+    assert_path_exists lock_path
+    assert_equal 0o600, File.stat(lock_path).mode & 0o777
+    assert written.all? { |content| content.include?("# keep-me") }, "external crontab lines must survive"
+    assert_includes written.first, AuditManager::Scheduler::CRON_BEGIN
+    refute_includes written.last, AuditManager::Scheduler::CRON_BEGIN
+  end
+
+  def test_scheduler_linux_concurrent_installs_serialize_updates
+    crontab = +"# keep-me\n"
+    crontab_mutex = Mutex.new
+    read = -> { crontab_mutex.synchronize { { ok: true, content: crontab.dup } } }
+    write = lambda do |content|
+      crontab_mutex.synchronize { crontab.replace(content) }
+      { ok: true, exit_code: 0, stdout: "", stderr: "", backend: :crontab, platform: :linux }
+    end
+
+    scheduler_a = AuditManager::Scheduler.new(@config, os: :linux)
+    scheduler_b = AuditManager::Scheduler.new(@config, os: :linux)
+    item_a = { "id" => "job-a", "cron_expr" => "0 1 * * *" }
+    item_b = { "id" => "job-b", "cron_expr" => "0 2 * * *" }
+    a_reading = Queue.new
+    gate = Queue.new
+    a_read = lambda do
+      result = read.call
+      a_reading << :reading
+      gate.pop
+      result
+    end
+
+    scheduler_a.stub(:scheduled_items, [[item_a, :job]]) do
+      scheduler_a.stub(:read_user_crontab, a_read) do
+        scheduler_a.stub(:write_user_crontab, write) do
+          scheduler_b.stub(:scheduled_items, [[item_b, :job]]) do
+            scheduler_b.stub(:read_user_crontab, read) do
+              scheduler_b.stub(:write_user_crontab, write) do
+                thread_a = Thread.new { scheduler_a.install! }
+                a_reading.pop
+                thread_b = Thread.new { scheduler_b.install! }
+                sleep 0.1
+                gate << :go
+                [thread_a, thread_b].each(&:join)
+              end
+            end
+          end
+        end
+      end
+    end
+
+    assert_includes crontab, "# keep-me"
+    assert_includes crontab, "job-b"
+    refute_includes crontab, "job-a"
+  end
+
   def test_windows_task_command_carries_data_dir_and_valid_id
     scheduler = AuditManager::Scheduler.new(@config, os: :windows)
     args = scheduler.build_schtasks_create_args({ "id" => "win-job", "cron_expr" => "0 2 * * *" }, :job)
@@ -4466,7 +4550,10 @@ class AuditManagerTest < Minitest::Test
       ["0 2 * * * *", false, "five fields", :validation_error],
       ["garbage", false, "five fields", :validation_error],
       ["0 2 * * *", true, nil, { "Minute" => 0, "Hour" => 2 }],
-      ["*/15 * * * *", false, "steps", { "Minute" => 0 }]
+      ["*/15 * * * *", false, "steps", { "Minute" => 0 }],
+      ["0 2 * * 7", true, nil, { "Minute" => 0, "Hour" => 2, "Weekday" => 0 }],
+      ["0 2 * * 0", true, nil, { "Minute" => 0, "Hour" => 2, "Weekday" => 0 }],
+      ["0 2 * * 6", true, nil, { "Minute" => 0, "Hour" => 2, "Weekday" => 6 }]
     ]
 
     cases.each do |expr, supported, warning_fragment, calendar|
@@ -4480,6 +4567,27 @@ class AuditManagerTest < Minitest::Test
       end
       assert_equal calendar, result[:schedule], "calendar for #{expr.inspect}"
     end
+  end
+
+  def test_scheduler_launchd_calendar_weekday_never_exceeds_six
+    scheduler = AuditManager::Scheduler.new(@config, os: :macos)
+    (0..7).each do |day|
+      cal = scheduler.send(:cron_to_launchd_calendar, scheduler.parse_cron("0 2 * * #{day}"))
+      assert_equal(day == 7 ? 0 : day, cal.fetch("Weekday"), "weekday #{day}")
+      assert_operator cal.fetch("Weekday"), :<=, 6, "weekday #{day}"
+    end
+  end
+
+  def test_scheduler_macos_preview_never_emits_weekday_seven
+    create_sample_job("sample-local-audit")
+    jobs = JSON.parse(File.read(@config.jobs_file))
+    jobs.each { |j| j["cron_expr"] = "0 2 * * 7" }
+    File.write(@config.jobs_file, JSON.generate(jobs))
+
+    preview = AuditManager::Scheduler.new(@config, os: :macos).preview
+    assert preview[:ok], preview[:stderr]
+    assert_includes preview[:stdout], "<key>Weekday</key>\n      <integer>0</integer>"
+    refute_includes preview[:stdout], "<key>Weekday</key>\n      <integer>7</integer>"
   end
 
   def test_scheduler_cron_conversion_semantics_windows
@@ -4557,6 +4665,70 @@ class AuditManagerTest < Minitest::Test
     ["1-5,7", "1,3,5"].each do |field|
       assert scheduler.valid_cron_expr?("#{field} * * * *"), "expected #{field} to be a valid minute field"
       assert scheduler.valid_cron_expr?("0 2 * * #{field}"), "expected #{field} to be a valid weekday field"
+    end
+  end
+
+  def test_cron_validation_rejects_out_of_bounds_numbers_and_zero_steps
+    scheduler = AuditManager::Scheduler.new(@config, os: :linux)
+
+    {
+      "99 25 * * *" => ["1", "99", "0-59"],
+      "0 2 32 13 *" => ["3", "32", "1-31"],
+      "*/0 * * * *" => ["1", "0", "1-59"],
+      "1-5/0 * * * *" => ["1", "0", "1-59"],
+      "10-2/0 * * * *" => ["1", "0", "1-59"],
+      "1,60 * * * *" => ["1", "60", "0-59"],
+      "0 8-24 * * *" => ["2", "24", "0-23"],
+      "*/61 * * * *" => ["1", "61", "1-59"],
+      "* * * 13-14 *" => ["4", "13", "1-12"],
+      "* * * * 8" => ["5", "8", "0-7"]
+    }.each do |expr, (field_index, value, range)|
+      err = assert_raises(AuditManager::ValidationError, "expected #{expr.inspect} to be rejected") do
+        scheduler.parse_cron(expr)
+      end
+      assert_includes err.message, "field #{field_index}"
+      assert_includes err.message, value
+      assert_includes err.message, range
+    end
+
+    # Weekday 7 remains a valid Sunday alias and every documented fixture parses.
+    ["*/15 * * * *", "0 9 * * 1-5", "*/30 * * * *", "0 2 1 * 1", "1-5,7 * * * *",
+     "1,3,5 * * * *", "30 2 * * 1", "0 3 * * 1", "0 2 * * 7", "0 2 * * 0"].each do |expr|
+      assert scheduler.valid_cron_expr?(expr), "expected #{expr.inspect} to be valid"
+    end
+  end
+
+  def test_cron_validation_accepts_steps_inside_comma_lists
+    scheduler = AuditManager::Scheduler.new(@config, os: :linux)
+
+    ["*/2,3 * * * *", "*/15,0,30 * * * *", "9-17/3,20-23 * * * *"].each do |expr|
+      assert scheduler.valid_cron_expr?(expr), "expected #{expr.inspect} to be valid"
+    end
+
+    {
+      "*/0,3 * * * *" => ["1", "0", "1-59"],
+      "*/99,3 * * * *" => ["1", "99", "1-59"]
+    }.each do |expr, (field_index, value, range)|
+      err = assert_raises(AuditManager::ValidationError, "expected #{expr.inspect} to be rejected") do
+        scheduler.parse_cron(expr)
+      end
+      assert_includes err.message, "field #{field_index}"
+      assert_includes err.message, value
+      assert_includes err.message, range
+    end
+  end
+
+  def test_cron_bounds_errors_are_actionable_in_previews
+    ["99 25 * * *", "*/0 * * * *", "* * * * 8"].each do |expr|
+      File.write(@config.jobs_file, JSON.generate([
+                                                    { "id" => "cron-case", "name" => "Case", "enabled" => true,
+                                                      "cron_expr" => expr, "source_type" => "prompt", "agent_type" => "agy" }
+                                                  ]))
+      %i[macos windows linux].each do |platform|
+        result = AuditManager::Scheduler.new(@config, os: platform).preview
+        assert_includes result[:stderr], "cron_expr", "expected cron error for #{expr.inspect} on #{platform}"
+        assert_includes result[:stderr], "outside allowed range", "expected bounds detail for #{expr.inspect} on #{platform}"
+      end
     end
   end
 
