@@ -5750,6 +5750,24 @@ class AuditManagerTest < Minitest::Test
     assert_equal "tr", AuditManager::I18n.locale
   end
 
+  def test_cli_abbreviated_value_taking_option_keeps_lang_value_token
+    AuditManager::I18n.locale = "en"
+
+    # `--na` is OptionParser's unique abbreviation for `--name`, which takes a
+    # value; the following `--lang=tr` must stay with it, not switch locale.
+    code, out, err = run_cli([
+                               "jobs", "create",
+                               "--na", "--lang=tr",
+                               "--id", "abbrev-lang-job",
+                               "--repo", @repo_dir,
+                               "--prompt", "Test prompt",
+                               "--json"
+                             ])
+    assert_equal 0, code, err
+    assert_equal "--lang=tr", JSON.parse(out)["name"]
+    assert_equal "en", AuditManager::I18n.locale
+  end
+
   def test_cli_bootstrap_error_is_one_sanitized_line_with_exit_two
     blocker = File.join(@tmp_dir, "not-a-directory")
     File.write(blocker, "data")

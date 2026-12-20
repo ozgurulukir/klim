@@ -127,8 +127,13 @@ module AuditManager
     end
 
     def skip_option_value?(token)
-      name = token.split("=", 2).first
-      VALUE_TAKING_OPTIONS.include?(name) && !token.include?("=")
+      return false if token.include?("=")
+      return true if VALUE_TAKING_OPTIONS.include?(token)
+      return false unless token.start_with?("--")
+
+      # OptionParser accepts unique long-option prefixes; mirror that so an
+      # abbreviated value-taking option still keeps its following value token.
+      VALUE_TAKING_OPTIONS.one? { |option| option.start_with?(token) }
     end
 
     def cmd_completion(args)
