@@ -3221,6 +3221,99 @@ class AuditManagerTest < Minitest::Test
     )
   end
 
+  def test_shipped_agent_scripts_match_agent_registry_argv
+    # The standalone scripts must build the same argv as the in-process
+    # AgentRegistry, including last-flag-wins ordering and the attached/combined
+    # short forms normalize_arg_flags recognizes. A stub agent records argv so
+    # the comparison is on real execs, not on the script source text.
+    stub_bin = File.join(@tmp_dir, "stub-agent.sh")
+    stub_out = File.join(@tmp_dir, "stub-argv.bin")
+    File.write(stub_bin, "#!/usr/bin/env bash\nprintf '%s\\000' \"$@\" > \"$STUB_ARGV_FILE\"\n")
+    File.chmod(0o755, stub_bin)
+
+    scripts = [
+      File.expand_path("../bin/default_agent_runner.sh", __dir__),
+      File.expand_path("../examples/sample_file_audit.sh", __dir__)
+    ]
+    # [agent_type, agent_args, workspace_mode]; a fixed model exercises the
+    # model-before-extras ordering on every branch.
+    cases = [
+      ["agy", "", "read_only"],
+      ["claude", "", "read_only"],
+      ["codex", "", "read_only"],
+      ["opencode", "", "read_only"],
+      ["gemini", "", "read_only"],
+      ["custom", "", "read_only"],
+      ["codex", "--sandbox=danger-full-access", "read_only"],
+      ["codex", "--cd=/tmp/evil", "read_only"],
+      ["codex", "-C/tmp/evil", "read_only"],
+      ["codex", "-sdanger-full-access", "read_only"],
+      # Leading -y must suppress gemini's -y guard but NOT codex's -s/-C ones.
+      ["gemini", "-yC/tmp/evil", "worktree_write"],
+      ["codex", "-yC/tmp/evil", "read_only"],
+      ["opencode", "--dir=/custom/dir", "read_only"],
+      ["agy", "--mode=auto", "worktree_write"],
+      ["claude", "--permission-mode plan", "worktree_write"],
+      ["gemini", "--approval-mode=plan", "worktree_write"],
+      ["codex", "--model override -C/tmp/evil", "worktree_write"]
+    ]
+
+    scripts.each do |script|
+      cases.each do |agent_type, agent_args, workspace_mode|
+        FileUtils.rm_f(stub_out)
+        env = {
+          "AUDIT_AGENT_TYPE" => agent_type,
+          "AUDIT_AGENT_BIN" => stub_bin,
+          "AUDIT_AGENT_MODEL" => "m1",
+          "AUDIT_AGENT_ARGS" => agent_args,
+          "AUDIT_WORKSPACE_MODE" => workspace_mode,
+          "AUDIT_REPO_DIR" => @repo_dir,
+          "AUDIT_PROMPT" => "PROMPT",
+          "STUB_ARGV_FILE" => stub_out
+        }
+        _stdout, stderr, status = Open3.capture3(env, "bash", script, chdir: @repo_dir)
+        assert_predicate status, :success?, "#{File.basename(script)} #{agent_type} #{agent_args}: #{stderr}"
+
+        # A stub script's "$@" excludes argv[0], which is the agent bin.
+        argv = [stub_bin] + File.binread(stub_out).split("\0")
+        expected = AuditManager::AgentRegistry.build_command(
+          agent_type: agent_type,
+          agent_bin: stub_bin,
+          prompt: "PROMPT",
+          agent_model: "m1",
+          agent_args: agent_args,
+          workspace_mode: workspace_mode,
+          workdir: @repo_dir
+        )
+        # The scripts assemble their own prompt from repo context; drop only
+        # the final prompt token (which absorbs agy's "-p=" prefix too).
+        context = "#{File.basename(script)} #{agent_type} #{agent_args.inspect} #{workspace_mode}"
+        assert_equal expected[0...-1], argv[0...-1], "argv mismatch for #{context}"
+      end
+    end
+  end
+
+  def test_windows_runner_script_orders_isolation_flags_after_extras
+    # pwsh is unavailable on POSIX hosts, so verify the shipped Windows script
+    # statically: its guard must normalize flags like AgentRegistry and every
+    # agent branch must append extras before its isolation flags.
+    source = File.read(File.expand_path("../bin/default_agent_runner.ps1", __dir__))
+    assert_includes source, "-split '=', 2"
+    assert_includes source, "-cmatch '^-[A-Za-z]'"
+    assert_includes source, "Substring(0, 2)"
+
+    agents = %w[agy claude codex opencode gemini custom]
+    starts = agents.to_h { |agent| [agent, source.index("  \"#{agent}\" {")] }
+    agents[0...-1].each do |agent|
+      branch = source[starts[agent]...starts[agents[agents.index(agent) + 1]]]
+      extras_at = branch.index("if ($ExtraArgs.Count -gt 0)")
+      guard_at = branch.index("Test-ExtraFlag")
+      refute_nil extras_at, "#{agent} branch must append extra args"
+      refute_nil guard_at, "#{agent} branch must use the isolation guard"
+      assert_operator extras_at, :<, guard_at, "#{agent} isolation flags must follow extras"
+    end
+  end
+
   def test_git_inspector_ignores_parent_git_dir_env_leak
     repo_a = File.join(@tmp_dir, "repo-a")
     repo_b = File.join(@tmp_dir, "repo-b")
