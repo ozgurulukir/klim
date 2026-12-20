@@ -2,6 +2,22 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.7.3] - 2026-12-20
+
+### Security & Hardening
+- **Runner scripts & agent argument guards (#117):** Moved injected isolation flags after extra args in all three shipped agent runner scripts so a last-flag-wins agent cannot be reconfigured by job data; normalized guard tokens for long `=value` options and attached/combined short forms to match `AgentRegistry`, with parity tests. Sanitized generic `run_script` errors so CR/ESC/bidi controls cannot reach reports or `.err.log`, and resolved `pwsh`/`bash` interpreters through `AgentRegistry` with an actionable diagnostic when missing.
+- **Store filesystem safety (#118):** Made history retention atomic with a temp file plus rename, enforced the byte budget on cumulative line size, and coordinated all readers and writers on a stable lock file. Kept job reads side-effect free, ran the legacy inline-script migration under the jobs-store lock with rechecks and copy verification, made concurrent script creates atomic under the scripts-store lock, and unlinked in-root error-log symlinks on report deletion instead of deleting their targets.
+- **Scheduler validation & locking (#121):** Validated numeric bounds in cron fields and each comma-list segment independently, mapped cron weekday `7` to launchd Sunday `0`, and locked Linux crontab read-modify-write across install and remove.
+- **CLI robustness (#116):** Mirrored `OptionParser` prefix matching in global `--lang` extraction so abbreviated option values stay with their owning option, and sanitized bootstrap errors and flag parsing diagnostics.
+- **UI & log hardening (#120):** Validated the listen port on both the CLI and direct `bin/ui.rb` load, and stripped invisible Unicode format characters except ZWJ/ZWNJ in the log sanitizer.
+
+### Fixed
+- **Run status survives retention failures (#123):** `HistoryStore#append` now wraps retention filesystem failures in `RetentionError` and logs them as warnings, so a durable run result is not replaced by a duplicate error report and the remaining batch continues. Extended the shared-lock retention test to cover `count`.
+- **Update-check cache freshness (#120):** Treated a future `checked_at` as stale so the cached RubyGems update status refreshes instead of being trusted indefinitely.
+
+### Chore & Tooling
+- **Release workflow (#119):** Restricted the RubyGems release job to the canonical repository, verified the release tag matches the gem version before pushing, and pinned `gem push` to the exact built version. Aligned security, config, and release docs with the supported `0.7.x` line.
+
 ## [0.7.2] - 2026-12-19
 
 ### Fixed
