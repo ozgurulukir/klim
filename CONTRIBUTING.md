@@ -25,7 +25,8 @@ Run the checks that match your change before opening a pull request:
 bundle exec ruby test/audit_manager_test.rb
 
 # Ruby syntax check
-for f in exe/klim bin/*.rb bin/klim lib/*.rb lib/audit_manager/*.rb test/*.rb klim.gemspec; do
+shopt -s globstar
+for f in exe/klim bin/*.rb bin/klim lib/*.rb lib/audit_manager/**/*.rb test/*.rb klim.gemspec; do
   ruby -c "$f"
 done
 

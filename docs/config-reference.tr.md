@@ -48,6 +48,8 @@ $env:KLIM_DATA_DIR = "$env:LOCALAPPDATA\klim"
 | `KLIM_CHAIN_ID`, `KLIM_CHAIN_RUN_ID`, `KLIM_CHAIN_STEP_INDEX`, `KLIM_CHAIN_TOTAL_STEPS` | `ChainRunner` | Yalnızca iş bir zincirin parçası olarak çalıştığında ayarlanır. |
 | `KLIM_CHAIN_INPUT_FILE`, `KLIM_PREV_JOB_ID`, `KLIM_PREV_STATUS`, `KLIM_PREV_REPORT_FILE`, `KLIM_PREV_HANDOFF_FILE`, `KLIM_PREV_WORKTREE_BRANCH` | `ChainRunner` | Önceki zincir adımının girdi/çıktı yapılarının yolları ve meta verileri (`worktree_write` modunda önceki adım değişiklikleri commit ettiğinde `prev_worktree_branch` dahil). |
 | `AUDIT_WORKSPACE_MODE`, `AUDIT_WORKTREE_DIR`, `AUDIT_WORKTREE_BRANCH`, `AUDIT_SOURCE_REPO_DIR` | `Runner` | Çalıştırma sırasında ayarlanır; worktree değişkenleri hem `worktree_write` hem de `worktree_autonomous` modunda doldurulur. |
+| `KLIM_CHAIN_PROMPT_SUFFIX` | `ChainRunner` | Önceki adım bağlamı + betik işlerinin prompt'una eklenen `klim-handoff` sözleşmesi. |
+| `KLIM_INLINE_REPORT_MAX_BYTES` | Ortam (varsayılan `16384`) | `context_report_path` tarafından satır içine alınan rapor gövdesini sınırlar. |
 
 ## Sabit varsayılanlar
 

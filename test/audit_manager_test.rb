@@ -5008,6 +5008,29 @@ class AuditManagerTest < Minitest::Test
     end
   end
 
+  def test_security_policy_current_release_line_matches_gem_version
+    content = File.read(File.expand_path("../SECURITY.md", __dir__))
+    row = content.lines.find { |line| line.start_with?("|") && line.include?("Current release line") }
+    assert row, "SECURITY.md must mark a current release line"
+
+    match = row.match(/`(\d+\.\d+)\.x`/)
+    assert match, "SECURITY.md current release line must name a `major.minor.x` line"
+    expected = AuditManager::VERSION.split(".").first(2).join(".")
+    assert_equal expected, match[1], "SECURITY.md current release line must match gem version"
+  end
+
+  def test_config_reference_env_vars_match_between_english_and_turkish
+    english = documented_env_var_names("docs/config-reference.md")
+    turkish = documented_env_var_names("docs/config-reference.tr.md")
+    refute_empty english, "no env vars found in English config reference"
+
+    separator = ", "
+    assert_equal english, turkish,
+                 "EN/TR config reference env vars drifted: " \
+                 "only EN=#{(english - turkish).join(separator)}, " \
+                 "only TR=#{(turkish - english).join(separator)}"
+  end
+
   def test_config_default_agent_bin_validates_and_logs_environment_override
     saved_bin = ENV["AUDIT_DEFAULT_AGENT_BIN"]
     saved_legacy = ENV["AUDIT_DEFAULT_AGY_BIN"]
@@ -5622,6 +5645,28 @@ class AuditManagerTest < Minitest::Test
     raise "no table row for #{command} in #{doc}" unless row
 
     row
+  end
+
+  # Env-var names in the first cell of the first two tables (app env vars and
+  # script env vars) of a config reference. Aliases in one cell are included;
+  # column counts differ between EN and TR, so they are intentionally ignored.
+  def documented_env_var_names(doc)
+    text = File.read(File.expand_path("../#{doc}", __dir__))
+    tables = []
+    current = []
+    text.each_line do |line|
+      if line.start_with?("|")
+        current << line
+      elsif !current.empty?
+        tables << current
+        current = []
+      end
+    end
+    tables << current unless current.empty?
+
+    tables.first(2).flat_map do |rows|
+      rows.flat_map { |row| row.split("|")[1].to_s.scan(/`((?:AUDIT|KLIM)_[A-Z0-9_]+)`/).flatten }
+    end.uniq.sort
   end
 
   def test_update_check_error_emits_boolean_update_available
