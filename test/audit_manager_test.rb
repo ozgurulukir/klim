@@ -5539,6 +5539,38 @@ class AuditManagerTest < Minitest::Test
     refute disabled_res["update_available"]
   end
 
+  def test_update_checker_treats_future_checked_at_as_stale
+    ENV.delete("KLIM_NO_UPDATE_CHECK")
+    calls = 0
+    checker = AuditManager::UpdateChecker.new(
+      @config,
+      current_version: "0.7.2",
+      ttl_sec: 86_400,
+      fetcher: lambda {
+        calls += 1
+        "0.7.3"
+      }
+    )
+
+    # A cached version newer than current avoids upgraded_past_cache (:61)
+    # marking the entry stale, so only the future timestamp can do it.
+    AuditManager::AtomicFile.write_json(
+      @config.update_check_file,
+      { "latest_version" => "99.0.0", "checked_at" => (Time.now.utc + 3600).iso8601 }
+    )
+
+    now = Time.now.utc
+    status = checker.cached_status(now: now)
+    assert_equal "update_available", status["status"]
+    assert_equal "99.0.0", status["latest_version"]
+    assert status["stale"], "a future checked_at must count as stale"
+
+    refreshed = checker.check!(now: now)
+    assert_equal 1, calls, "a stale cache must trigger a fresh fetch"
+    assert_equal "0.7.3", refreshed["latest_version"]
+    refute refreshed["stale"]
+  end
+
   def test_cli_version_check_doctor_and_passive_tty_notice
     ENV.delete("KLIM_NO_UPDATE_CHECK")
     checker = AuditManager::UpdateChecker.new(

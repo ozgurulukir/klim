@@ -176,7 +176,10 @@ module AuditManager
     def stale?(checked_at_str, now: Time.now)
       return true if checked_at_str.to_s.empty?
 
-      (now.to_f - Time.iso8601(checked_at_str).to_f) >= @ttl_sec
+      age = now.to_f - Time.iso8601(checked_at_str).to_f
+      return true if age.negative?
+
+      age >= @ttl_sec
     rescue ArgumentError
       true
     end
