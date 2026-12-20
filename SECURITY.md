@@ -6,8 +6,9 @@ Only the latest published release line receives security fixes.
 
 | Version | Supported | Notes |
 | --- | --- | --- |
-| `0.6.x` | Yes | Current release line |
-| `< 0.6.0` | No | Upgrade to `0.6.x` for current security fixes (including the `0.5.1+` child-process `PWD`, `GIT_*`, and `BUNDLE_*` repository isolation) |
+| `0.7.x` | Yes | Current release line |
+| `0.6.x` | No | Previous release line; security fixes require upgrading to `0.7.x` |
+| `< 0.7.0` | No | Upgrade to `0.7.x` for current security fixes (including the `0.5.1+` child-process `PWD`, `GIT_*`, and `BUNDLE_*` repository isolation) |
 
 ## Reporting a vulnerability
 

@@ -9,6 +9,7 @@ permissions:
 
 jobs:
   release:
+    if: github.repository == 'ozgurulukir/klim'
     runs-on: ubuntu-latest
     env:
       BUNDLE_WITHOUT: development
@@ -28,6 +29,13 @@ jobs:
       - name: Run test suite
         run: bundle exec ruby test/audit_manager_test.rb
 
+      - name: Verify release tag matches gem version
+        run: |
+          tag_version="${GITHUB_REF_NAME#v}"
+          code_version=$(ruby -Ilib -e 'require "audit_manager/version"; print AuditManager::VERSION')
+          [ "$tag_version" = "$code_version" ] || { echo "Tag $tag_version != gem version $code_version"; exit 1; }
+          echo "code_version=$code_version" >> "$GITHUB_ENV"
+
       - name: Configure RubyGems credentials
         uses: rubygems/configure-rubygems-credentials@c6ca7f4bac0e29c9bde8eeae0a0a986b27efa05f # v2.2.0
         with:
@@ -36,4 +44,4 @@ jobs:
       - name: Build and push gem to RubyGems
         run: |
           gem build klim.gemspec
-          gem push klim-*.gem
+          gem push "klim-${code_version}.gem"
