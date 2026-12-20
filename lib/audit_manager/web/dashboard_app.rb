@@ -18,7 +18,9 @@ module AuditManager
     set :views, File.join(settings.root, "views")
     set :public_folder, File.join(settings.root, "public")
     set :bind, Platform.ui_host
-    set :port, Integer(Platform.ui_port)
+    resolved_port = Platform.ui_port
+    Platform.validate_ui_port!(resolved_port)
+    set :port, Integer(resolved_port)
     set :server, :puma
     set :protection, except: :json_csrf
     set :show_exceptions, false
