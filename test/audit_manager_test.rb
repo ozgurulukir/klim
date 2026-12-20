@@ -3116,6 +3116,41 @@ class AuditManagerTest < Minitest::Test
     refute_path_exists third[:latest_path], "Copy-fallback latest file must be removed when last report is deleted"
   end
 
+  def test_delete_report_unlinks_in_root_err_log_symlink_without_deleting_target
+    store = AuditManager::ReportStore.new(@config)
+    job = { "id" => "symlink-err", "name" => "Symlink Err", "report_dir" => @config.reports_dir }
+    written = store.write_report(job: job, timestamp_tag: "20261215-140000", report_body: "# Report\n", stderr: "err\n")
+
+    victim = File.join(@config.reports_dir, "unrelated-victim.md")
+    File.write(victim, "# keep me\n")
+    err_link = written[:report_path].sub(/\.md\z/, ".err.log")
+    FileUtils.rm_f(err_link)
+    File.symlink(victim, err_link)
+
+    assert store.delete_report!(File.realpath(written[:report_path]))
+
+    refute_path_exists written[:report_path]
+    refute File.symlink?(err_link), "the symlink itself must be unlinked"
+    assert File.file?(victim), "the in-root symlink target must survive deletion"
+    assert_equal "# keep me\n", File.read(victim)
+  end
+
+  def test_delete_report_rejects_err_log_symlink_escaping_report_dir
+    store = AuditManager::ReportStore.new(@config)
+    job = { "id" => "escape-err", "name" => "Escape Err", "report_dir" => @config.reports_dir }
+    written = store.write_report(job: job, timestamp_tag: "20261215-140001", report_body: "# Report\n", stderr: "err\n")
+
+    outside = File.join(@tmp_dir, "outside-victim.md")
+    File.write(outside, "# keep\n")
+    err_link = written[:report_path].sub(/\.md\z/, ".err.log")
+    FileUtils.rm_f(err_link)
+    File.symlink(outside, err_link)
+
+    assert store.delete_report!(File.realpath(written[:report_path]))
+    assert File.symlink?(err_link), "an escaping symlink must not be unlinked"
+    assert_equal "# keep\n", File.read(outside)
+  end
+
   def test_report_store_blocks_symlink_escape_handles_glob_chars_and_validates_report_dir
     store = AuditManager::ReportStore.new(@config)
 
@@ -4000,11 +4035,75 @@ class AuditManagerTest < Minitest::Test
     records.first["script_path"] = legacy
     File.write(@config.jobs_file, JSON.pretty_generate(records))
 
+    jobs.migrate_legacy_inline_scripts!
+
     migrated = jobs.all.first
     assert_equal File.join(@config.inline_scripts_dir, "legacy-job.sh"), migrated["script_path"]
     assert_path_exists migrated["script_path"]
     refute_path_exists legacy
     assert_includes jobs.read_inline_script("legacy-job"), "legacy"
+  end
+
+  def test_job_store_all_does_not_modify_legacy_inline_scripts
+    jobs = AuditManager::JobStore.new(@config)
+    jobs.save({ "id" => "pure-read", "name" => "Pure Read", "repo_dir" => @repo_dir,
+                "source_type" => "inline", "timeout_sec" => 30 },
+              inline_script: "#!/usr/bin/env bash\necho legacy\n", creating: true)
+
+    legacy = jobs.legacy_script_path_for("pure-read")
+    current = jobs.script_path_for("pure-read")
+    FileUtils.mv(current, legacy)
+    records = JSON.parse(File.read(@config.jobs_file))
+    records.first["script_path"] = legacy
+    File.write(@config.jobs_file, JSON.pretty_generate(records))
+
+    jobs.all
+    jobs.find("pure-read")
+    jobs.enabled_jobs
+
+    assert_path_exists legacy, "reads must not delete the legacy script"
+    refute_path_exists current, "reads must not create the inline namespace script"
+  end
+
+  def test_legacy_migration_cannot_clobber_concurrent_save
+    jobs = AuditManager::JobStore.new(@config)
+    jobs.save({ "id" => "migrate-race", "name" => "Migrate Race", "repo_dir" => @repo_dir,
+                "source_type" => "inline", "timeout_sec" => 30 },
+              inline_script: "#!/usr/bin/env bash\necho legacy\n", creating: true)
+
+    legacy = jobs.legacy_script_path_for("migrate-race")
+    FileUtils.mv(jobs.script_path_for("migrate-race"), legacy)
+    records = JSON.parse(File.read(@config.jobs_file))
+    records.first["script_path"] = legacy
+    File.write(@config.jobs_file, JSON.pretty_generate(records))
+
+    original_binread = File.method(:binread)
+    at_legacy_read = Queue.new
+    release_migration = Queue.new
+    paused_binread = lambda do |path, *args|
+      if path == legacy
+        at_legacy_read << true
+        release_migration.pop
+      end
+      original_binread.call(path, *args)
+    end
+
+    File.stub(:binread, paused_binread) do
+      migrator = Thread.new { jobs.migrate_legacy_inline_scripts! }
+      Timeout.timeout(5) { at_legacy_read.pop }
+
+      saver = Thread.new do
+        jobs.save({ "id" => "migrate-race", "name" => "Migrate Race", "repo_dir" => @repo_dir,
+                    "source_type" => "inline", "timeout_sec" => 30 },
+                  inline_script: "#!/usr/bin/env bash\necho NEWVERSION\n")
+      end
+
+      release_migration << true
+      [migrator, saver].each(&:join)
+    end
+
+    assert_includes jobs.read_inline_script("migrate-race"), "NEWVERSION"
+    refute_path_exists legacy
   end
 
   def test_script_store_rejects_symlink_escape_and_survives_dangling_links
@@ -4020,6 +4119,60 @@ class AuditManagerTest < Minitest::Test
 
     assert scripts.delete("broken")
     refute File.symlink?(File.join(@config.scripts_dir, "broken.sh"))
+  end
+
+  def test_script_store_concurrent_creates_with_same_name_allow_only_one
+    scripts = AuditManager::ScriptStore.new(@config)
+    body = "#!/usr/bin/env bash\necho racer\n"
+
+    original_write_text = AuditManager::AtomicFile.method(:write_text)
+    first_at_write = Queue.new
+    release_first = Queue.new
+    calls = 0
+    calls_lock = Mutex.new
+
+    # Pause the first create inside the locked critical section. A second
+    # create must block on the store lock, re-check existence, and fail
+    # instead of overwriting the first writer's script.
+    blocking_write = lambda do |path, content, **kwargs|
+      is_first = calls_lock.synchronize do
+        calls += 1
+        calls == 1
+      end
+      if is_first
+        first_at_write << true
+        release_first.pop
+      end
+      original_write_text.call(path, content, **kwargs)
+    end
+
+    results = [nil, nil]
+    errors = [nil, nil]
+
+    AuditManager::AtomicFile.stub(:write_text, blocking_write) do
+      writer_one = Thread.new do
+        results[0] = scripts.save("racer", body, creating: true)
+      rescue StandardError => e
+        errors[0] = e
+      end
+
+      Timeout.timeout(5) { first_at_write.pop }
+
+      writer_two = Thread.new do
+        results[1] = scripts.save("racer", body, creating: true)
+      rescue StandardError => e
+        errors[1] = e
+      end
+
+      release_first << true
+      [writer_one, writer_two].each(&:join)
+    end
+
+    assert_nil errors[0], errors[0]&.full_message.to_s
+    assert_equal 1, results.compact.size, "exactly one concurrent create must succeed"
+    assert_kind_of AuditManager::ValidationError, errors[1]
+    assert_includes errors[1].message, "already exists"
+    assert_includes File.read(scripts.find("racer")["path"]), "echo racer"
   end
 
   def test_history_tail_count_and_summary_tolerate_bad_lines
@@ -4070,7 +4223,8 @@ class AuditManagerTest < Minitest::Test
 
   def test_history_trim_keeps_only_newest_records_after_append
     history = AuditManager::HistoryStore.new(@config)
-    padding = "x" * 1024
+    # Padding sized so KEEP_RECORDS records still fit within MAX_BYTES.
+    padding = "x" * 900
     total = AuditManager::HistoryStore::KEEP_RECORDS + 1_000
 
     File.open(@config.history_file, "w") do |f|
@@ -4085,6 +4239,60 @@ class AuditManagerTest < Minitest::Test
     records = history.all
     assert_equal AuditManager::HistoryStore::KEEP_RECORDS, records.size
     assert_equal "newest", records.first["job_id"]
+  end
+
+  def test_history_trim_reports_write_failure_and_preserves_original_history
+    history = AuditManager::HistoryStore.new(@config)
+    padding = "x" * 1024
+    total = AuditManager::HistoryStore::KEEP_RECORDS + 1_000
+
+    File.open(@config.history_file, "w") do |f|
+      total.times do |i|
+        f.puts(JSON.generate({ "job_id" => "old-#{i}", "status" => "ok", "pad" => padding }))
+      end
+    end
+    original_size = File.size(@config.history_file)
+    assert_operator original_size, :>, AuditManager::HistoryStore::MAX_BYTES
+
+    # Inject a failure when retention renames its temp file into place. The
+    # original history must remain intact and append must surface the error
+    # instead of silently reporting success.
+    original_rename = File.method(:rename)
+    failing_rename = lambda do |src, dst|
+      raise Errno::ENOSPC, "no space" if src.to_s.include?(".tmp.")
+
+      original_rename.call(src, dst)
+    end
+
+    File.stub(:rename, failing_rename) do
+      err = assert_raises(Errno::ENOSPC) do
+        history.append({ "job_id" => "newest", "status" => "ok", "pad" => padding })
+      end
+      assert_includes err.message, "no space"
+    end
+
+    assert_operator File.size(@config.history_file), :>=, original_size
+    assert_equal total + 1, history.count
+    assert_equal "newest", history.all.first["job_id"]
+    assert_empty Dir.glob("#{@config.history_file}.tmp.*"), "temp file must be cleaned up on failure"
+  end
+
+  def test_history_trim_enforces_byte_budget_with_oversized_record
+    history = AuditManager::HistoryStore.new(@config)
+    huge = "y" * (AuditManager::HistoryStore::MAX_BYTES + 1024)
+
+    File.open(@config.history_file, "w") do |f|
+      f.puts(JSON.generate({ "job_id" => "old", "pad" => "z" * 1024 }))
+      f.puts(JSON.generate({ "job_id" => "huge", "pad" => huge }))
+    end
+    assert_operator File.size(@config.history_file), :>, AuditManager::HistoryStore::MAX_BYTES
+
+    history.append({ "job_id" => "newest", "status" => "ok" })
+
+    assert_operator File.size(@config.history_file), :<=, AuditManager::HistoryStore::MAX_BYTES
+    ids = history.all.map { |record| record["job_id"] }
+    refute_includes ids, "huge"
+    assert_includes ids, "newest"
   end
 
   def test_failed_job_write_rolls_back_inline_script
@@ -5835,49 +6043,56 @@ class AuditManagerTest < Minitest::Test
   end
 
   def test_history_readers_hold_shared_lock_while_writer_rewrites
-    [[:all, lambda(&:all)], [:tail, ->(h) { h.tail(5) }]].each do |label, reader_fn|
+    [[:all, lambda(&:all)], [:tail, ->(h) { h.tail(5) }], [:count, lambda(&:count)]].each do |label, reader_fn|
       FileUtils.rm_f(@config.history_file)
       history = AuditManager::HistoryStore.new(@config)
       history.append({ "job_id" => "kept-#{label}", "status" => "ok", "timestamp" => "t1" })
       good_content = File.binread(@config.history_file)
 
-      # Hold the exclusive lock and leave a partial JSON line on disk, the
-      # exact window a trim rewind/truncate/create creates. A reader must
-      # wait for the writer instead of parsing (and silently dropping) it.
+      # Hold the exclusive lock on the stable lock file and leave a partial
+      # JSON line on disk. A reader must wait on that same lock instead of
+      # parsing (and silently dropping) the partial line.
+      lock_file = File.join(@config.locks_dir, "_history_store.lock")
       File.open(@config.history_file, File::RDWR) do |writer|
-        writer.flock(File::LOCK_EX)
-        writer.truncate(0)
-        writer.write('{"job_id":"partial",')
-        writer.flush
+        File.open(lock_file, File::RDWR | File::CREAT, 0o600) do |lock|
+          lock.flock(File::LOCK_EX)
+          writer.truncate(0)
+          writer.write('{"job_id":"partial",')
+          writer.flush
 
-        reader_started = Queue.new
-        result = Queue.new
-        reader = Thread.new do
-          reader_started << true
-          result << reader_fn.call(history)
-        end
-        reader_started.pop
-
-        completed_early = false
-        begin
-          Timeout.timeout(0.2) do
-            sleep 0.01 while result.empty?
-            completed_early = true
+          reader_started = Queue.new
+          result = Queue.new
+          reader = Thread.new do
+            reader_started << true
+            result << reader_fn.call(history)
           end
-        rescue Timeout::Error
-          # Expected: a locked reader waits for the writer to release LOCK_EX.
+          reader_started.pop
+
+          completed_early = false
+          begin
+            Timeout.timeout(0.2) do
+              sleep 0.01 while result.empty?
+              completed_early = true
+            end
+          rescue Timeout::Error
+            # Expected: a locked reader waits for the writer to release LOCK_EX.
+          end
+          refute completed_early, "#{label} must wait for the writer's LOCK_EX instead of reading a partial line"
+
+          writer.truncate(0)
+          writer.write(good_content)
+          writer.flush
+          lock.flock(File::LOCK_UN)
+
+          records = result.pop
+          if label == :count
+            assert_equal 1, records, "#{label} must return the complete count"
+          else
+            assert_equal 1, records.size, "#{label} must return the complete record"
+            assert_equal "kept-#{label}", records.first["job_id"]
+          end
+          reader.join
         end
-        refute completed_early, "#{label} must wait for the writer's LOCK_EX instead of reading a partial line"
-
-        writer.truncate(0)
-        writer.write(good_content)
-        writer.flush
-        writer.flock(File::LOCK_UN)
-
-        records = result.pop
-        assert_equal 1, records.size, "#{label} must return the complete record"
-        assert_equal "kept-#{label}", records.first["job_id"]
-        reader.join
       end
     end
   end

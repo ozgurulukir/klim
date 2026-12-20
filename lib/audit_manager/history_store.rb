@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "fileutils"
 require "json"
 
 module AuditManager
@@ -14,12 +15,11 @@ module AuditManager
 
     def append(record)
       line = JSON.generate(record) + "\n"
-      File.open(@config.history_file, File::WRONLY | File::APPEND | File::CREAT, 0o600) do |f|
-        f.flock(File::LOCK_EX)
-        f.write(line)
-        f.flush
-      ensure
-        f.flock(File::LOCK_UN)
+      with_exclusive_lock do
+        File.open(@config.history_file, File::WRONLY | File::APPEND | File::CREAT, 0o600) do |f|
+          f.write(line)
+          f.flush
+        end
       end
       trim_if_oversized
       record
@@ -32,10 +32,12 @@ module AuditManager
       return tail(limit) if limit
 
       entries = []
-      with_shared_lock do |file|
-        file.each_line do |line|
-          parsed = parse_record_line(line)
-          entries << parsed if parsed
+      with_shared_lock do
+        File.open(@config.history_file, File::RDONLY) do |file|
+          file.each_line do |line|
+            parsed = parse_record_line(line)
+            entries << parsed if parsed
+          end
         end
       end
 
@@ -47,13 +49,15 @@ module AuditManager
     # the end and stops once `limit` valid records are collected.
     def tail(limit)
       entries = []
-      with_shared_lock do |file|
-        file.readlines.reverse_each do |line|
-          parsed = parse_record_line(line)
-          next unless parsed
+      with_shared_lock do
+        File.open(@config.history_file, File::RDONLY) do |file|
+          file.readlines.reverse_each do |line|
+            parsed = parse_record_line(line)
+            next unless parsed
 
-          entries << parsed
-          break if entries.size >= limit
+            entries << parsed
+            break if entries.size >= limit
+          end
         end
       end
       entries
@@ -62,7 +66,9 @@ module AuditManager
     def count
       return 0 unless File.exist?(@config.history_file)
 
-      File.foreach(@config.history_file).count { |line| !line.strip.empty? }
+      with_shared_lock do
+        File.foreach(@config.history_file).count { |line| !line.strip.empty? }
+      end
     rescue SystemCallError
       0
     end
@@ -101,14 +107,24 @@ module AuditManager
 
     private
 
-    # Hold LOCK_SH across the entire read+parse window, matching the LOCK_EX
-    # used by append and trim. A reader can no longer observe a line being
-    # rewound/truncated mid-write; any parse failure left is genuine stored
-    # corruption, which callers tolerate as before.
+    # All append/trim/read operations coordinate on a stable lock file rather
+    # than the history inode: retention replaces the file via rename, so the
+    # inode changes and locking it would let a reader wait on the wrong file.
+    # Readers take LOCK_SH across the whole read+parse window (#71); writers
+    # take LOCK_EX. A reader therefore never observes a partial rewrite.
+    def lock_path
+      File.join(@config.locks_dir, "_history_store.lock")
+    end
+
+    def with_exclusive_lock(&)
+      AtomicFile.with_lock(lock_path, &)
+    end
+
     def with_shared_lock
-      File.open(@config.history_file, File::RDONLY) do |file|
+      FileUtils.mkdir_p(File.dirname(lock_path))
+      File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |file|
         file.flock(File::LOCK_SH)
-        yield file
+        yield
       ensure
         file.flock(File::LOCK_UN)
       end
@@ -124,30 +140,40 @@ module AuditManager
       nil
     end
 
-    # Retention: once the file grows past MAX_BYTES, rewrite it in place
-    # (same inode, under the append lock file) keeping only the newest
-    # KEEP_RECORDS lines so polling/reads stay bounded.
+    # Retention: once the file grows past MAX_BYTES, build the retained lines
+    # in a temp file and atomically rename it over the history file. The live
+    # file is never truncated first, so a failed write leaves the original
+    # history fully readable and the error surfaces to the caller.
     def trim_if_oversized
-      return unless File.exist?(@config.history_file) && File.size(@config.history_file) > MAX_BYTES
+      with_exclusive_lock do
+        path = @config.history_file
+        next unless File.exist?(path) && File.size(path) > MAX_BYTES
 
-      AtomicFile.with_lock(File.join(@config.locks_dir, "_history_store.lock")) do
-        # Hold the history file's own lock across read -> truncate -> write so a
-        # concurrent append cannot land between the read and the truncation.
-        File.open(@config.history_file, File::RDWR) do |f|
-          f.flock(File::LOCK_EX)
-          lines = f.readlines
-          next if lines.size <= KEEP_RECORDS
+        lines = File.readlines(path)
+        kept = retained_lines(lines)
+        next if kept.length == lines.length
 
-          f.rewind
-          f.truncate(0)
-          f.write(lines.last(KEEP_RECORDS).join)
-          f.flush
+        tmp = "#{path}.tmp.#{Process.pid}.#{Thread.current.object_id}"
+        begin
+          File.open(tmp, File::WRONLY | File::CREAT | File::EXCL, 0o600) do |f|
+            f.write(kept.join)
+            f.flush
+          end
+          File.rename(tmp, path)
         ensure
-          f.flock(File::LOCK_UN)
+          FileUtils.rm_f(tmp)
         end
       end
-    rescue SystemCallError
-      nil
+    end
+
+    # Keep the newest KEEP_RECORDS lines, then drop the oldest until the
+    # cumulative payload fits MAX_BYTES. A single oversized record cannot
+    # defeat the byte budget; it is dropped along with older lines.
+    def retained_lines(lines)
+      kept = lines.last(KEEP_RECORDS)
+      bytes = kept.sum(&:bytesize)
+      bytes -= kept.shift.bytesize while kept.any? && bytes > MAX_BYTES
+      kept
     end
   end
 end

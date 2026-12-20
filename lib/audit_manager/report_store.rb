@@ -171,10 +171,10 @@ module AuditManager
 
       dir = File.dirname(safe_path)
       basename = File.basename(safe_path)
-      err_path = safe_path.end_with?(".md") ? err_log_for_report(safe_path) : nil
+      err_path = safe_path.end_with?(".md") ? err_log_path_for_deletion(safe_path) : nil
 
       File.delete(safe_path)
-      File.delete(err_path) if err_path && File.file?(err_path)
+      File.delete(err_path) if err_path && (File.file?(err_path) || File.symlink?(err_path))
 
       reconcile_latest_pointer!(dir, safe_path, basename) if safe_path.end_with?(".md")
       true
@@ -209,6 +209,24 @@ module AuditManager
     end
 
     private
+
+    # Deletion must unlink the candidate path, not the target it resolves to:
+    # an in-root error-log symlink would otherwise delete an unrelated file.
+    # Containment is still checked via lstat + realpath, and escaping links
+    # are rejected. `err_log_for_report` keeps its read contract unchanged.
+    def err_log_path_for_deletion(safe_path)
+      candidate = safe_path.sub(/\.md\z/, ".err.log")
+      stat = File.lstat(candidate)
+      return nil unless stat.symlink? || stat.file?
+
+      real_dir = File.realpath(File.dirname(safe_path))
+      real_candidate = File.realpath(candidate)
+      return nil unless inside_root?(real_candidate, real_dir)
+
+      candidate
+    rescue SystemCallError
+      nil
+    end
 
     def validate_report_identity!(job, timestamp_tag)
       id = job.is_a?(Hash) ? job["id"] : nil
