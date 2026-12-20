@@ -65,7 +65,7 @@ module AuditManager
         report_file: nil,
         chain_context: chain_context
       )
-      @history_store.append(record)
+      append_history(record)
     end
 
     def execute_locked_job(job, chain_context: nil)
@@ -135,8 +135,7 @@ module AuditManager
         chain_context: chain_context,
         worktree_result: worktree_result
       )
-      @history_store.append(record)
-      record
+      append_history(record)
     end
 
     # Last-resort persistence for failures during report/history writes:
@@ -160,10 +159,27 @@ module AuditManager
         report_file: written[:report_path],
         chain_context: chain_context
       )
-      @history_store.append(record)
-      record
+      append_history(record)
     rescue StandardError
       raise error
+    end
+
+    # Appending the record is the durable part of persistence; retention is
+    # housekeeping that runs afterwards. A retention failure must not turn a
+    # persisted run into an error or abort the batch.
+    def append_history(record)
+      @history_store.append(record)
+      record
+    rescue RetentionError => e
+      warn_retention_failure(e)
+      record
+    end
+
+    # Retention is housekeeping after the run is already durable. Surface it
+    # as a sanitized warning so a disk-full during trim cannot corrupt a
+    # successful run's status or abort the remaining jobs in a batch.
+    def warn_retention_failure(error)
+      warn("Klim: #{LogSanitizer.sanitize_message(error.message)}")
     end
 
     def canonical_path(path)

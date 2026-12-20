@@ -21,7 +21,14 @@ module AuditManager
           f.flush
         end
       end
-      trim_if_oversized
+      begin
+        trim_if_oversized
+      rescue SystemCallError => e
+        # The record is already durable. Signal retention separately so a
+        # caller can keep the run result instead of mistaking this for a
+        # failed persistence and writing a duplicate error record.
+        raise RetentionError, "History retention failed after the record was persisted: #{e.message}"
+      end
       record
     end
 
