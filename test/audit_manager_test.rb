@@ -1936,7 +1936,9 @@ class AuditManagerTest < Minitest::Test
     assert_equal ["-File", "C:/klim/scripts/audit.ps1"], win_ps_cmd.last(2)
 
     assert_equal ["cmd.exe", "/c", "C:/klim/scripts/run.cmd"], runner.send(:resolve_script_command, "C:/klim/scripts/run.cmd", windows: true)
-    assert_equal ["pwsh", "-NoProfile", "-NonInteractive", "-File", "/tmp/audit.ps1"], runner.send(:resolve_script_command, "/tmp/audit.ps1", windows: false)
+    AuditManager::AgentRegistry.stub(:resolve_binary, "/opt/pwsh") do
+      assert_equal ["/opt/pwsh", "-NoProfile", "-NonInteractive", "-File", "/tmp/audit.ps1"], runner.send(:resolve_script_command, "/tmp/audit.ps1", windows: false)
+    end
 
     scheduler = AuditManager::Scheduler.new(@config)
     Dir.mktmpdir do |fake_bin|
@@ -3268,6 +3270,99 @@ class AuditManagerTest < Minitest::Test
       ["codex", "exec", "-C", "/custom/dir", "-s", "read-only", "--", dash_prompt],
       AuditManager::AgentRegistry.build_command(agent_type: "codex", agent_bin: "codex", prompt: dash_prompt, agent_args: "-C /custom/dir", workdir: "/tmp/target-repo")
     )
+  end
+
+  def test_shipped_agent_scripts_match_agent_registry_argv
+    # The standalone scripts must build the same argv as the in-process
+    # AgentRegistry, including last-flag-wins ordering and the attached/combined
+    # short forms normalize_arg_flags recognizes. A stub agent records argv so
+    # the comparison is on real execs, not on the script source text.
+    stub_bin = File.join(@tmp_dir, "stub-agent.sh")
+    stub_out = File.join(@tmp_dir, "stub-argv.bin")
+    File.write(stub_bin, "#!/usr/bin/env bash\nprintf '%s\\000' \"$@\" > \"$STUB_ARGV_FILE\"\n")
+    File.chmod(0o755, stub_bin)
+
+    scripts = [
+      File.expand_path("../bin/default_agent_runner.sh", __dir__),
+      File.expand_path("../examples/sample_file_audit.sh", __dir__)
+    ]
+    # [agent_type, agent_args, workspace_mode]; a fixed model exercises the
+    # model-before-extras ordering on every branch.
+    cases = [
+      ["agy", "", "read_only"],
+      ["claude", "", "read_only"],
+      ["codex", "", "read_only"],
+      ["opencode", "", "read_only"],
+      ["gemini", "", "read_only"],
+      ["custom", "", "read_only"],
+      ["codex", "--sandbox=danger-full-access", "read_only"],
+      ["codex", "--cd=/tmp/evil", "read_only"],
+      ["codex", "-C/tmp/evil", "read_only"],
+      ["codex", "-sdanger-full-access", "read_only"],
+      # Leading -y must suppress gemini's -y guard but NOT codex's -s/-C ones.
+      ["gemini", "-yC/tmp/evil", "worktree_write"],
+      ["codex", "-yC/tmp/evil", "read_only"],
+      ["opencode", "--dir=/custom/dir", "read_only"],
+      ["agy", "--mode=auto", "worktree_write"],
+      ["claude", "--permission-mode plan", "worktree_write"],
+      ["gemini", "--approval-mode=plan", "worktree_write"],
+      ["codex", "--model override -C/tmp/evil", "worktree_write"]
+    ]
+
+    scripts.each do |script|
+      cases.each do |agent_type, agent_args, workspace_mode|
+        FileUtils.rm_f(stub_out)
+        env = {
+          "AUDIT_AGENT_TYPE" => agent_type,
+          "AUDIT_AGENT_BIN" => stub_bin,
+          "AUDIT_AGENT_MODEL" => "m1",
+          "AUDIT_AGENT_ARGS" => agent_args,
+          "AUDIT_WORKSPACE_MODE" => workspace_mode,
+          "AUDIT_REPO_DIR" => @repo_dir,
+          "AUDIT_PROMPT" => "PROMPT",
+          "STUB_ARGV_FILE" => stub_out
+        }
+        _stdout, stderr, status = Open3.capture3(env, "bash", script, chdir: @repo_dir)
+        assert_predicate status, :success?, "#{File.basename(script)} #{agent_type} #{agent_args}: #{stderr}"
+
+        # A stub script's "$@" excludes argv[0], which is the agent bin.
+        argv = [stub_bin] + File.binread(stub_out).split("\0")
+        expected = AuditManager::AgentRegistry.build_command(
+          agent_type: agent_type,
+          agent_bin: stub_bin,
+          prompt: "PROMPT",
+          agent_model: "m1",
+          agent_args: agent_args,
+          workspace_mode: workspace_mode,
+          workdir: @repo_dir
+        )
+        # The scripts assemble their own prompt from repo context; drop only
+        # the final prompt token (which absorbs agy's "-p=" prefix too).
+        context = "#{File.basename(script)} #{agent_type} #{agent_args.inspect} #{workspace_mode}"
+        assert_equal expected[0...-1], argv[0...-1], "argv mismatch for #{context}"
+      end
+    end
+  end
+
+  def test_windows_runner_script_orders_isolation_flags_after_extras
+    # pwsh is unavailable on POSIX hosts, so verify the shipped Windows script
+    # statically: its guard must normalize flags like AgentRegistry and every
+    # agent branch must append extras before its isolation flags.
+    source = File.read(File.expand_path("../bin/default_agent_runner.ps1", __dir__))
+    assert_includes source, "-split '=', 2"
+    assert_includes source, "-cmatch '^-[A-Za-z]'"
+    assert_includes source, "Substring(0, 2)"
+
+    agents = %w[agy claude codex opencode gemini custom]
+    starts = agents.to_h { |agent| [agent, source.index("  \"#{agent}\" {")] }
+    agents[0...-1].each do |agent|
+      branch = source[starts[agent]...starts[agents[agents.index(agent) + 1]]]
+      extras_at = branch.index("if ($ExtraArgs.Count -gt 0)")
+      guard_at = branch.index("Test-ExtraFlag")
+      refute_nil extras_at, "#{agent} branch must append extra args"
+      refute_nil guard_at, "#{agent} branch must use the isolation guard"
+      assert_operator extras_at, :<, guard_at, "#{agent} isolation flags must follow extras"
+    end
   end
 
   def test_git_inspector_ignores_parent_git_dir_env_leak
@@ -5263,6 +5358,92 @@ class AuditManagerTest < Minitest::Test
     report = File.read(rec["report_file"])
     assert_includes report, "agent_args"
     assert_includes report, "directory override flag"
+  end
+
+  def test_runner_sanitizes_runner_error_message_in_report_and_err_log
+    jobs = [{
+      "id" => "unsafe-error-job", "name" => "Unsafe Error", "enabled" => true,
+      "repo_dir" => @repo_dir, "source_type" => "prompt", "agent_type" => "agy",
+      "audit_prompt" => "hi", "timeout_sec" => 30
+    }]
+    File.write(@config.jobs_file, JSON.pretty_generate(jobs))
+
+    # CR, ANSI escapes and bidi controls in an exception message must not
+    # reach the report body or the .err.log verbatim (the sibling rescues
+    # already sanitize; this one did not).
+    message = "attack\r\e[31mRED\e[0m\u202Epdf.exe\nsecond"
+    boom = StandardError.new(message)
+    rec = AuditManager::AgentRegistry.stub(:validate_agent_args!, ->(*) { raise boom }) do
+      AuditManager::Runner.new(config: @config).run_job("unsafe-error-job")
+    end
+
+    assert_equal "error", rec["status"]
+    report = File.read(rec["report_file"])
+    err_log = File.read(rec["report_file"].sub(/\.md\z/, ".err.log"))
+    sanitized = AuditManager::LogSanitizer.sanitize_message(message)
+    expected_line = "Runner error: StandardError: #{sanitized}"
+
+    [report, err_log].each do |text|
+      assert_includes text, expected_line
+      refute_includes text, "\e"
+      refute_includes text, "\r"
+      refute_includes text, "\u202E"
+    end
+  end
+
+  def test_runner_resolves_script_interpreters_and_reports_missing_ones_explicitly
+    runner = AuditManager::Runner.new(config: @config)
+
+    # Success paths resolve to an absolute interpreter path instead of a bare
+    # command name, on both the POSIX .ps1 and Windows non-.ps1 branches.
+    AuditManager::AgentRegistry.stub(:resolve_binary, "/opt/pwsh") do
+      assert_equal ["/opt/pwsh", "-NoProfile", "-NonInteractive", "-File", "/tmp/audit.ps1"],
+                   runner.send(:resolve_script_command, "/tmp/audit.ps1", windows: false)
+    end
+    AuditManager::AgentRegistry.stub(:resolve_binary, "/opt/bash") do
+      assert_equal ["/opt/bash", "/tmp/audit.sh"],
+                   runner.send(:resolve_script_command, "/tmp/audit.sh", windows: true)
+    end
+
+    # Missing interpreters raise an explicit, actionable diagnostic instead of
+    # letting Errno::ENOENT surface as an opaque "Runner error".
+    AuditManager::AgentRegistry.stub(:resolve_binary, nil) do
+      posix = assert_raises(AuditManager::MissingInterpreterError) do
+        runner.send(:resolve_script_command, "/tmp/audit.ps1", windows: false)
+      end
+      assert_includes posix.message, "pwsh"
+      assert_includes posix.message, "not found in PATH"
+      assert_includes posix.message, "To fix"
+
+      win = assert_raises(AuditManager::MissingInterpreterError) do
+        runner.send(:resolve_script_command, "/tmp/audit.sh", windows: true)
+      end
+      assert_includes win.message, "bash"
+      assert_includes win.message, "not found in PATH"
+      assert_includes win.message, "To fix"
+    end
+  end
+
+  def test_runner_reports_missing_posix_powershell_interpreter_in_job_report
+    script_path = File.join(@tmp_dir, "audit.ps1")
+    File.write(script_path, "Write-Output 'never'\n")
+    jobs = [{
+      "id" => "missing-ps-job", "name" => "Missing PowerShell", "enabled" => true,
+      "repo_dir" => @repo_dir, "source_type" => "file", "script_path" => script_path,
+      "timeout_sec" => 30
+    }]
+    File.write(@config.jobs_file, JSON.pretty_generate(jobs))
+
+    rec = AuditManager::AgentRegistry.stub(:resolve_binary, nil) do
+      AuditManager::Runner.new(config: @config).run_job("missing-ps-job")
+    end
+
+    assert_equal "error", rec["status"]
+    assert_equal 127, rec["exit_code"]
+    report = File.read(rec["report_file"])
+    assert_includes report, "interpreter 'pwsh' was not found in PATH"
+    assert_includes report, "To fix"
+    refute_includes report, "Runner error: Errno::ENOENT"
   end
 
   def test_worktree_manager_cleanup_surfaces_permission_and_out_of_path_failures

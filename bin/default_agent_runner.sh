@@ -125,12 +125,24 @@ if [ -n "$AGENT_ARGS_RAW" ]; then
   fi
 fi
 
+# Mirrors AgentRegistry.normalize_arg_flags/flag_present?: a token may be a
+# long flag with `=value`, an attached short form (`-C/path`), or the leading
+# short flag of a combined group (`-yC/path` exposes `-y`, not `-C`).
 has_extra_flag() {
   [ "${#EXTRA_ARGS[@]}" -eq 0 ] && return 1
-  local flag arg
+  local flag arg head short
   for arg in "${EXTRA_ARGS[@]}"; do
+    head="${arg%%=*}"
+    [ -z "$head" ] && continue
+    if [[ "$head" == --* ]]; then
+      short=""
+    elif [[ "$head" =~ ^-[A-Za-z] ]]; then
+      short="${head:0:2}"
+    else
+      continue
+    fi
     for flag in "$@"; do
-      if [ "$arg" = "$flag" ] || [[ "$arg" == "${flag}="* ]]; then
+      if [ "$flag" = "$head" ] || { [ -n "$short" ] && [ "$flag" = "$short" ]; }; then
         return 0
       fi
     done
@@ -145,21 +157,23 @@ is_worktree_write_mode() {
 case "$AGENT_TYPE" in
   agy)
     CMD=("$AGENT_BIN" "--disable-slash-commands")
+    [ -n "$AGENT_MODEL" ] && CMD+=("--model" "$AGENT_MODEL")
+    [ "${#EXTRA_ARGS[@]}" -gt 0 ] && CMD+=("${EXTRA_ARGS[@]}")
+    # Isolation flags go after extras so a last-flag-wins agent cannot be
+    # reconfigured by job data: the injected safe default is the final one.
     if is_worktree_write_mode && ! has_extra_flag --mode --dangerously-skip-permissions; then
       CMD+=("--mode" "accept-edits")
     fi
-    [ -n "$AGENT_MODEL" ] && CMD+=("--model" "$AGENT_MODEL")
-    [ "${#EXTRA_ARGS[@]}" -gt 0 ] && CMD+=("${EXTRA_ARGS[@]}")
     CMD+=("-p=${FULL_PROMPT}")
     exec "${CMD[@]}"
     ;;
   claude)
     CMD=("$AGENT_BIN")
+    [ -n "$AGENT_MODEL" ] && CMD+=("--model" "$AGENT_MODEL")
+    [ "${#EXTRA_ARGS[@]}" -gt 0 ] && CMD+=("${EXTRA_ARGS[@]}")
     if is_worktree_write_mode && ! has_extra_flag --permission-mode --dangerously-skip-permissions; then
       CMD+=("--permission-mode" "acceptEdits")
     fi
-    [ -n "$AGENT_MODEL" ] && CMD+=("--model" "$AGENT_MODEL")
-    [ "${#EXTRA_ARGS[@]}" -gt 0 ] && CMD+=("${EXTRA_ARGS[@]}")
     CMD+=("-p" "--" "$FULL_PROMPT")
     exec "${CMD[@]}"
     ;;
@@ -167,34 +181,34 @@ case "$AGENT_TYPE" in
     CODEX_SANDBOX="read-only"
     is_worktree_write_mode && CODEX_SANDBOX="workspace-write"
     CMD=("$AGENT_BIN" "exec")
+    [ -n "$AGENT_MODEL" ] && CMD+=("--model" "$AGENT_MODEL")
+    [ "${#EXTRA_ARGS[@]}" -gt 0 ] && CMD+=("${EXTRA_ARGS[@]}")
     if ! has_extra_flag -s --sandbox --dangerously-bypass-approvals-and-sandbox --yolo; then
       CMD+=("-s" "$CODEX_SANDBOX")
     fi
     if ! has_extra_flag -C --cd; then
       CMD+=("-C" "$PWD")
     fi
-    [ -n "$AGENT_MODEL" ] && CMD+=("--model" "$AGENT_MODEL")
-    [ "${#EXTRA_ARGS[@]}" -gt 0 ] && CMD+=("${EXTRA_ARGS[@]}")
     CMD+=("--" "$FULL_PROMPT")
     exec "${CMD[@]}"
     ;;
   opencode)
     CMD=("$AGENT_BIN" "run")
+    [ -n "$AGENT_MODEL" ] && CMD+=("--model" "$AGENT_MODEL")
+    [ "${#EXTRA_ARGS[@]}" -gt 0 ] && CMD+=("${EXTRA_ARGS[@]}")
     if ! has_extra_flag --dir; then
       CMD+=("--dir" "$PWD")
     fi
-    [ -n "$AGENT_MODEL" ] && CMD+=("--model" "$AGENT_MODEL")
-    [ "${#EXTRA_ARGS[@]}" -gt 0 ] && CMD+=("${EXTRA_ARGS[@]}")
     CMD+=("--" "$FULL_PROMPT")
     exec "${CMD[@]}"
     ;;
   gemini)
     CMD=("$AGENT_BIN")
+    [ -n "$AGENT_MODEL" ] && CMD+=("--model" "$AGENT_MODEL")
+    [ "${#EXTRA_ARGS[@]}" -gt 0 ] && CMD+=("${EXTRA_ARGS[@]}")
     if is_worktree_write_mode && ! has_extra_flag --approval-mode --yolo -y; then
       CMD+=("--approval-mode" "auto_edit")
     fi
-    [ -n "$AGENT_MODEL" ] && CMD+=("--model" "$AGENT_MODEL")
-    [ "${#EXTRA_ARGS[@]}" -gt 0 ] && CMD+=("${EXTRA_ARGS[@]}")
     CMD+=("-p" "$FULL_PROMPT")
     exec "${CMD[@]}"
     ;;

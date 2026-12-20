@@ -173,11 +173,24 @@ if ($AgentArgsRaw.Trim().Length -gt 0) {
   $ExtraArgs = ConvertTo-ArgList $AgentArgsRaw
 }
 
+# Mirrors AgentRegistry.normalize_arg_flags/flag_present?: a token may be a
+# long flag with `=value`, an attached short form (`-C/path`), or the leading
+# short flag of a combined group (`-yC/path` exposes `-y`, not `-C`).
 function Test-ExtraFlag {
   param([string[]]$Flags)
   foreach ($arg in $ExtraArgs) {
+    $head = ($arg -split '=', 2)[0]
+    if ([string]::IsNullOrEmpty($head)) { continue }
+    $short = $null
+    if ($head.StartsWith('--', [System.StringComparison]::Ordinal)) {
+      # Long flag: the head is the flag itself.
+    } elseif ($head -cmatch '^-[A-Za-z]') {
+      $short = $head.Substring(0, 2)
+    } else {
+      continue
+    }
     foreach ($flag in $Flags) {
-      if ($arg -ceq $flag -or $arg.StartsWith("$flag=", [System.StringComparison]::Ordinal)) { return $true }
+      if ($flag -ceq $head -or ($null -ne $short -and $flag -ceq $short)) { return $true }
     }
   }
   return $false
@@ -188,49 +201,51 @@ $CmdArgs = @()
 switch ($AgentType) {
   "agy" {
     $CmdArgs += "--disable-slash-commands"
+    if ($AgentModel) { $CmdArgs += @("--model", $AgentModel) }
+    if ($ExtraArgs.Count -gt 0) { $CmdArgs += $ExtraArgs }
+    # Isolation flags go after extras so a last-flag-wins agent cannot be
+    # reconfigured by job data: the injected safe default is the final one.
     if ($IsWorktreeWrite -and -not (Test-ExtraFlag @("--mode", "--dangerously-skip-permissions"))) {
       $CmdArgs += @("--mode", "accept-edits")
     }
-    if ($AgentModel) { $CmdArgs += @("--model", $AgentModel) }
-    if ($ExtraArgs.Count -gt 0) { $CmdArgs += $ExtraArgs }
     $CmdArgs += "-p=$FullPrompt"
   }
   "claude" {
+    if ($AgentModel) { $CmdArgs += @("--model", $AgentModel) }
+    if ($ExtraArgs.Count -gt 0) { $CmdArgs += $ExtraArgs }
     if ($IsWorktreeWrite -and -not (Test-ExtraFlag @("--permission-mode", "--dangerously-skip-permissions"))) {
       $CmdArgs += @("--permission-mode", "acceptEdits")
     }
-    if ($AgentModel) { $CmdArgs += @("--model", $AgentModel) }
-    if ($ExtraArgs.Count -gt 0) { $CmdArgs += $ExtraArgs }
     $CmdArgs += @("-p", "--", $FullPrompt)
   }
   "codex" {
     $CodexSandbox = if ($IsWorktreeWrite) { "workspace-write" } else { "read-only" }
     $CmdArgs += "exec"
+    if ($AgentModel) { $CmdArgs += @("--model", $AgentModel) }
+    if ($ExtraArgs.Count -gt 0) { $CmdArgs += $ExtraArgs }
     if (-not (Test-ExtraFlag @("-s", "--sandbox", "--dangerously-bypass-approvals-and-sandbox", "--yolo"))) {
       $CmdArgs += @("-s", $CodexSandbox)
     }
     if (-not (Test-ExtraFlag @("-C", "--cd"))) {
       $CmdArgs += @("-C", $env:PWD)
     }
-    if ($AgentModel) { $CmdArgs += @("--model", $AgentModel) }
-    if ($ExtraArgs.Count -gt 0) { $CmdArgs += $ExtraArgs }
     $CmdArgs += @("--", $FullPrompt)
   }
   "opencode" {
     $CmdArgs += "run"
+    if ($AgentModel) { $CmdArgs += @("--model", $AgentModel) }
+    if ($ExtraArgs.Count -gt 0) { $CmdArgs += $ExtraArgs }
     if (-not (Test-ExtraFlag @("--dir"))) {
       $CmdArgs += @("--dir", $env:PWD)
     }
-    if ($AgentModel) { $CmdArgs += @("--model", $AgentModel) }
-    if ($ExtraArgs.Count -gt 0) { $CmdArgs += $ExtraArgs }
     $CmdArgs += @("--", $FullPrompt)
   }
   "gemini" {
+    if ($AgentModel) { $CmdArgs += @("--model", $AgentModel) }
+    if ($ExtraArgs.Count -gt 0) { $CmdArgs += $ExtraArgs }
     if ($IsWorktreeWrite -and -not (Test-ExtraFlag @("--approval-mode", "--yolo", "-y"))) {
       $CmdArgs += @("--approval-mode", "auto_edit")
     }
-    if ($AgentModel) { $CmdArgs += @("--model", $AgentModel) }
-    if ($ExtraArgs.Count -gt 0) { $CmdArgs += $ExtraArgs }
     $CmdArgs += @("-p", $FullPrompt)
   }
   "custom" {
