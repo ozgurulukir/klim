@@ -3065,6 +3065,41 @@ class AuditManagerTest < Minitest::Test
     refute_path_exists third[:latest_path], "Copy-fallback latest file must be removed when last report is deleted"
   end
 
+  def test_delete_report_unlinks_in_root_err_log_symlink_without_deleting_target
+    store = AuditManager::ReportStore.new(@config)
+    job = { "id" => "symlink-err", "name" => "Symlink Err", "report_dir" => @config.reports_dir }
+    written = store.write_report(job: job, timestamp_tag: "20261215-140000", report_body: "# Report\n", stderr: "err\n")
+
+    victim = File.join(@config.reports_dir, "unrelated-victim.md")
+    File.write(victim, "# keep me\n")
+    err_link = written[:report_path].sub(/\.md\z/, ".err.log")
+    FileUtils.rm_f(err_link)
+    File.symlink(victim, err_link)
+
+    assert store.delete_report!(File.realpath(written[:report_path]))
+
+    refute_path_exists written[:report_path]
+    refute File.symlink?(err_link), "the symlink itself must be unlinked"
+    assert File.file?(victim), "the in-root symlink target must survive deletion"
+    assert_equal "# keep me\n", File.read(victim)
+  end
+
+  def test_delete_report_rejects_err_log_symlink_escaping_report_dir
+    store = AuditManager::ReportStore.new(@config)
+    job = { "id" => "escape-err", "name" => "Escape Err", "report_dir" => @config.reports_dir }
+    written = store.write_report(job: job, timestamp_tag: "20261215-140001", report_body: "# Report\n", stderr: "err\n")
+
+    outside = File.join(@tmp_dir, "outside-victim.md")
+    File.write(outside, "# keep\n")
+    err_link = written[:report_path].sub(/\.md\z/, ".err.log")
+    FileUtils.rm_f(err_link)
+    File.symlink(outside, err_link)
+
+    assert store.delete_report!(File.realpath(written[:report_path]))
+    assert File.symlink?(err_link), "an escaping symlink must not be unlinked"
+    assert_equal "# keep\n", File.read(outside)
+  end
+
   def test_report_store_blocks_symlink_escape_handles_glob_chars_and_validates_report_dir
     store = AuditManager::ReportStore.new(@config)
 
