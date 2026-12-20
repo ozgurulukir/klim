@@ -4265,16 +4265,68 @@ class AuditManagerTest < Minitest::Test
     end
 
     File.stub(:rename, failing_rename) do
-      err = assert_raises(Errno::ENOSPC) do
+      err = assert_raises(AuditManager::RetentionError) do
         history.append({ "job_id" => "newest", "status" => "ok", "pad" => padding })
       end
       assert_includes err.message, "no space"
+      assert_kind_of Errno::ENOSPC, err.cause
     end
 
     assert_operator File.size(@config.history_file), :>=, original_size
     assert_equal total + 1, history.count
     assert_equal "newest", history.all.first["job_id"]
     assert_empty Dir.glob("#{@config.history_file}.tmp.*"), "temp file must be cleaned up on failure"
+  end
+
+  def test_retention_failure_after_successful_run_keeps_success_status_and_batch_continues
+    # Dry-run keeps the jobs hermetic: no real agent CLI or auth is needed,
+    # while report writing and history persistence still run normally.
+    ENV["AUDIT_DRY_RUN"] = "1"
+    jobs = [
+      { "id" => "retention-ok", "name" => "Retention OK", "enabled" => true,
+        "repo_dir" => @repo_dir, "source_type" => "prompt", "agent_type" => "agy",
+        "audit_prompt" => "hi", "timeout_sec" => 30 },
+      { "id" => "after-retention", "name" => "After Retention", "enabled" => true,
+        "repo_dir" => @repo_dir, "source_type" => "prompt", "agent_type" => "agy",
+        "audit_prompt" => "hi", "timeout_sec" => 30 }
+    ]
+    File.write(@config.jobs_file, JSON.pretty_generate(jobs))
+
+    # Pre-fill history past MAX_BYTES so every append triggers retention. Fail
+    # only the history temp-file rename so report writes still succeed.
+    padding = "x" * 1024
+    File.open(@config.history_file, "w") do |f|
+      (AuditManager::HistoryStore::KEEP_RECORDS + 1_000).times do |i|
+        f.puts(JSON.generate({ "job_id" => "old-#{i}", "status" => "ok", "pad" => padding }))
+      end
+    end
+
+    original_rename = File.method(:rename)
+    failing_rename = lambda do |src, dst|
+      raise Errno::ENOSPC, "no space" if src.to_s.include?("history.jsonl.tmp.")
+
+      original_rename.call(src, dst)
+    end
+
+    results = nil
+    warning = nil
+    File.stub(:rename, failing_rename) do
+      warning = capture_io { results = AuditManager::Runner.new(config: @config).run_all }.last
+    end
+
+    assert_equal 2, results.size, "a retention failure must not abort the batch"
+    assert_equal "ok", results[0]["status"], "a successful run must keep its success status"
+    assert_equal "ok", results[1]["status"], "later jobs must still run"
+    assert_includes warning, "retention", "the retention failure must still be surfaced as a warning"
+
+    reports = Dir.glob(File.join(@config.reports_dir, "audit-*.md"))
+    assert_equal 2, reports.size, "a retention failure must not write a duplicate error report"
+
+    new_records = AuditManager::HistoryStore.new(@config).all.select do |record|
+      %w[retention-ok after-retention].include?(record["job_id"])
+    end
+    assert_equal 2, new_records.size, "each run must write exactly one history record"
+    assert_equal ["ok", "ok"], new_records.map { |record| record["status"] }.sort
   end
 
   def test_history_trim_enforces_byte_budget_with_oversized_record

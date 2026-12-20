@@ -12,4 +12,8 @@ module AuditManager
 
   # Raised when a script job's interpreter (pwsh/bash) is not on PATH.
   class MissingInterpreterError < Error; end
+
+  # Raised when retention/trim fails after the primary record was persisted.
+  # Callers can treat this as non-fatal to the run whose data is already safe.
+  class RetentionError < Error; end
 end
