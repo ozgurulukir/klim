@@ -4416,6 +4416,50 @@ class AuditManagerTest < Minitest::Test
     end
   end
 
+  def test_cron_validation_rejects_out_of_bounds_numbers_and_zero_steps
+    scheduler = AuditManager::Scheduler.new(@config, os: :linux)
+
+    {
+      "99 25 * * *" => ["1", "99", "0-59"],
+      "0 2 32 13 *" => ["3", "32", "1-31"],
+      "*/0 * * * *" => ["1", "0", "1-59"],
+      "1-5/0 * * * *" => ["1", "0", "1-59"],
+      "10-2/0 * * * *" => ["1", "0", "1-59"],
+      "1,60 * * * *" => ["1", "60", "0-59"],
+      "0 8-24 * * *" => ["2", "24", "0-23"],
+      "*/61 * * * *" => ["1", "61", "1-59"],
+      "* * * 13-14 *" => ["4", "13", "1-12"],
+      "* * * * 8" => ["5", "8", "0-7"]
+    }.each do |expr, (field_index, value, range)|
+      err = assert_raises(AuditManager::ValidationError, "expected #{expr.inspect} to be rejected") do
+        scheduler.parse_cron(expr)
+      end
+      assert_includes err.message, "field #{field_index}"
+      assert_includes err.message, value
+      assert_includes err.message, range
+    end
+
+    # Weekday 7 remains a valid Sunday alias and every documented fixture parses.
+    ["*/15 * * * *", "0 9 * * 1-5", "*/30 * * * *", "0 2 1 * 1", "1-5,7 * * * *",
+     "1,3,5 * * * *", "30 2 * * 1", "0 3 * * 1", "0 2 * * 7", "0 2 * * 0"].each do |expr|
+      assert scheduler.valid_cron_expr?(expr), "expected #{expr.inspect} to be valid"
+    end
+  end
+
+  def test_cron_bounds_errors_are_actionable_in_previews
+    ["99 25 * * *", "*/0 * * * *", "* * * * 8"].each do |expr|
+      File.write(@config.jobs_file, JSON.generate([
+                                                    { "id" => "cron-case", "name" => "Case", "enabled" => true,
+                                                      "cron_expr" => expr, "source_type" => "prompt", "agent_type" => "agy" }
+                                                  ]))
+      %i[macos windows linux].each do |platform|
+        result = AuditManager::Scheduler.new(@config, os: platform).preview
+        assert_includes result[:stderr], "cron_expr", "expected cron error for #{expr.inspect} on #{platform}"
+        assert_includes result[:stderr], "outside allowed range", "expected bounds detail for #{expr.inspect} on #{platform}"
+      end
+    end
+  end
+
   def test_scheduler_cron_conversion_semantics_linux
     default = AuditManager::Config::DEFAULT_CRON_EXPR
     cases = [

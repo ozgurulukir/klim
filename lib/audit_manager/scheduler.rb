@@ -16,6 +16,15 @@ module AuditManager
     LAUNCHD_PREFIX = "io.klim"
     WINDOWS_FOLDER = "Klim"
     DAYS_OF_WEEK = %w[SUN MON TUE WED THU FRI SAT].freeze
+    # Numeric bounds for the five cron fields. Weekday keeps 7 as a valid
+    # Sunday alias (0 and 7 both mean Sunday) so callers can normalize it.
+    CRON_FIELD_LIMITS = [
+      { name: "minute", min: 0, max: 59 },
+      { name: "hour", min: 0, max: 23 },
+      { name: "day-of-month", min: 1, max: 31 },
+      { name: "month", min: 1, max: 12 },
+      { name: "weekday", min: 0, max: 7 }
+    ].freeze
 
     attr_reader :os
 
@@ -210,8 +219,9 @@ module AuditManager
 
     # Single source of truth for cron field validation. Raises ValidationError
     # with a specific reason; callers decide whether to skip, warn or fall
-    # back. Rejects non-five-field input, alphabetic junk (including L and ?)
-    # and descending ranges instead of silently substituting defaults.
+    # back. Rejects non-five-field input, alphabetic junk (including L and ?),
+    # descending ranges and out-of-bounds numbers instead of silently
+    # substituting defaults.
     def validate_cron_fields(parts)
       unless parts.size == 5
         raise ValidationError, "cron_expr must have exactly five fields (minute hour day month weekday); got #{parts.size}."
@@ -230,9 +240,32 @@ module AuditManager
             end
           end
         end
+        validate_cron_field_bounds(field, index, CRON_FIELD_LIMITS[index])
       end
 
       parts
+    end
+
+    # Checks every numeric token in a field against its allowed range: plain
+    # values, comma-list items, range endpoints and step divisors. A step of
+    # zero or larger than the field maximum is rejected so no renderer ever
+    # receives an impossible schedule.
+    def validate_cron_field_bounds(field, index, limit)
+      main, step = field.split("/", 2)
+      if step && !(step.match?(/\A\d+\z/) && step.to_i.between?(1, limit[:max]))
+        raise ValidationError, "cron_expr field #{index + 1} ('#{field}') has step '#{step}' outside allowed range 1-#{limit[:max]} for #{limit[:name]}."
+      end
+
+      main.split(",").each do |segment|
+        segment.split("-").each do |token|
+          next unless token.match?(/\A\d+\z/)
+
+          value = token.to_i
+          next if value.between?(limit[:min], limit[:max])
+
+          raise ValidationError, "cron_expr field #{index + 1} ('#{field}') has value #{token} outside allowed range #{limit[:min]}-#{limit[:max]} for #{limit[:name]}."
+        end
+      end
     end
 
     def enabled_jobs
