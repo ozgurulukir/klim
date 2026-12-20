@@ -387,31 +387,42 @@ module AuditManager
       { ok: ok, exit_code: ok ? 0 : 1, stdout: block, stderr: stderr, backend: :crontab, platform: :linux }
     end
 
-    def install_linux!
-      crontab = read_user_crontab
-      return crontab_read_failure(crontab) unless crontab[:ok]
+    # Shared by install and remove so concurrent Klim processes cannot
+    # interleave their read-modify-write cycles and clobber each other's
+    # managed-block updates or unrelated crontab lines.
+    def linux_crontab_lock_path
+      File.join(@config.locks_dir, "_scheduler_linux_crontab.lock")
+    end
 
-      @schedule_warnings = []
-      @cron_warnings = []
-      cleaned = strip_managed_block(crontab[:content])
-      block = render_linux_block
-      updated = cleaned.strip.empty? ? block : "#{cleaned.rstrip}\n\n#{block}"
-      result = write_user_crontab(updated)
-      result[:stderr] = [result[:stderr], *schedule_warnings, *cron_warnings].reject { |s| s.to_s.strip.empty? }.join("\n")
-      unless schedule_warnings.empty?
-        result[:ok] = false
-        result[:exit_code] = 1
+    def install_linux!
+      AtomicFile.with_lock(linux_crontab_lock_path) do
+        crontab = read_user_crontab
+        return crontab_read_failure(crontab) unless crontab[:ok]
+
+        @schedule_warnings = []
+        @cron_warnings = []
+        cleaned = strip_managed_block(crontab[:content])
+        block = render_linux_block
+        updated = cleaned.strip.empty? ? block : "#{cleaned.rstrip}\n\n#{block}"
+        result = write_user_crontab(updated)
+        result[:stderr] = [result[:stderr], *schedule_warnings, *cron_warnings].reject { |s| s.to_s.strip.empty? }.join("\n")
+        unless schedule_warnings.empty?
+          result[:ok] = false
+          result[:exit_code] = 1
+        end
+        result
       end
-      result
     rescue ValidationError => e
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :crontab, platform: :linux }
     end
 
     def remove_linux!
-      crontab = read_user_crontab
-      return crontab_read_failure(crontab) unless crontab[:ok]
+      AtomicFile.with_lock(linux_crontab_lock_path) do
+        crontab = read_user_crontab
+        return crontab_read_failure(crontab) unless crontab[:ok]
 
-      write_user_crontab(strip_managed_block(crontab[:content]))
+        write_user_crontab(strip_managed_block(crontab[:content]))
+      end
     rescue ValidationError => e
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :crontab, platform: :linux }
     end

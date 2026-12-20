@@ -4185,6 +4185,90 @@ class AuditManagerTest < Minitest::Test
     assert_includes err.message, "unbalanced"
   end
 
+  def test_scheduler_linux_crontab_updates_hold_shared_lock
+    lock_path = File.join(@config.locks_dir, "_scheduler_linux_crontab.lock")
+    create_sample_job("sample-local-audit")
+    scheduler = AuditManager::Scheduler.new(@config, os: :linux)
+
+    lock_held = lambda do
+      File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |file|
+        !file.flock(File::LOCK_EX | File::LOCK_NB)
+      end
+    end
+    observed = []
+    written = []
+    read = lambda do
+      observed << [:read, lock_held.call]
+      { ok: true, content: "# keep-me\n" }
+    end
+    write = lambda do |content|
+      observed << [:write, lock_held.call]
+      written << content
+      { ok: true, exit_code: 0, stdout: "Updated user crontab.\n", stderr: "",
+        backend: :crontab, platform: :linux }
+    end
+
+    scheduler.stub(:read_user_crontab, read) do
+      scheduler.stub(:write_user_crontab, write) do
+        assert scheduler.install![:ok]
+        assert scheduler.remove![:ok]
+      end
+    end
+
+    assert_equal [[:read, true], [:write, true], [:read, true], [:write, true]], observed
+    assert_path_exists lock_path
+    assert_equal 0o600, File.stat(lock_path).mode & 0o777
+    assert written.all? { |content| content.include?("# keep-me") }, "external crontab lines must survive"
+    assert_includes written.first, AuditManager::Scheduler::CRON_BEGIN
+    refute_includes written.last, AuditManager::Scheduler::CRON_BEGIN
+  end
+
+  def test_scheduler_linux_concurrent_installs_serialize_updates
+    crontab = +"# keep-me\n"
+    crontab_mutex = Mutex.new
+    read = -> { crontab_mutex.synchronize { { ok: true, content: crontab.dup } } }
+    write = lambda do |content|
+      crontab_mutex.synchronize { crontab.replace(content) }
+      { ok: true, exit_code: 0, stdout: "", stderr: "", backend: :crontab, platform: :linux }
+    end
+
+    scheduler_a = AuditManager::Scheduler.new(@config, os: :linux)
+    scheduler_b = AuditManager::Scheduler.new(@config, os: :linux)
+    item_a = { "id" => "job-a", "cron_expr" => "0 1 * * *" }
+    item_b = { "id" => "job-b", "cron_expr" => "0 2 * * *" }
+    a_reading = Queue.new
+    gate = Queue.new
+    a_read = lambda do
+      result = read.call
+      a_reading << :reading
+      gate.pop
+      result
+    end
+
+    scheduler_a.stub(:scheduled_items, [[item_a, :job]]) do
+      scheduler_a.stub(:read_user_crontab, a_read) do
+        scheduler_a.stub(:write_user_crontab, write) do
+          scheduler_b.stub(:scheduled_items, [[item_b, :job]]) do
+            scheduler_b.stub(:read_user_crontab, read) do
+              scheduler_b.stub(:write_user_crontab, write) do
+                thread_a = Thread.new { scheduler_a.install! }
+                a_reading.pop
+                thread_b = Thread.new { scheduler_b.install! }
+                sleep 0.1
+                gate << :go
+                [thread_a, thread_b].each(&:join)
+              end
+            end
+          end
+        end
+      end
+    end
+
+    assert_includes crontab, "# keep-me"
+    assert_includes crontab, "job-b"
+    refute_includes crontab, "job-a"
+  end
+
   def test_windows_task_command_carries_data_dir_and_valid_id
     scheduler = AuditManager::Scheduler.new(@config, os: :windows)
     args = scheduler.build_schtasks_create_args({ "id" => "win-job", "cron_expr" => "0 2 * * *" }, :job)
