@@ -571,10 +571,7 @@ module AuditManager
         raise ValidationError, "Cannot start UI because --host '#{host}' is invalid. To fix, use a hostname, IPv4, or bracketed IPv6 address."
       end
 
-      number = Integer(port.to_s, exception: false)
-      return if number&.between?(1, 65_535)
-
-      raise ValidationError, "Cannot start UI because --port '#{port}' is invalid. To fix, use a port between 1 and 65535."
+      Platform.validate_ui_port!(port)
     end
   end
 end

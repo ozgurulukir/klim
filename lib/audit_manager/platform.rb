@@ -81,6 +81,17 @@ module AuditManager
       port.empty? ? "4567" : port
     end
 
+    # Validates a resolved UI listen port before it reaches Integer()/Puma.
+    # Port 0 is rejected along with negative and out-of-range values: it is
+    # not a usable bind port and the CLI already rejects it. ui_port itself
+    # stays a plain string resolver so its pass-through contract is intact.
+    def validate_ui_port!(port)
+      number = Integer(port.to_s, exception: false)
+      return number if number&.between?(1, 65_535)
+
+      raise ValidationError, "Cannot start UI because --port '#{port}' is invalid. To fix, use a port between 1 and 65535."
+    end
+
     def resolve_home(env = ENV)
       # "" and whitespace are truthy in Ruby but mean "unset" for HOME:
       # File.join("", ".local/share/klim") would resolve to a root-level

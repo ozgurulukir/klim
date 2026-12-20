@@ -2514,6 +2514,49 @@ class AuditManagerTest < Minitest::Test
     assert_equal "4567", platform.ui_port(env: { "AUDIT_UI_PORT" => nil })
   end
 
+  def test_platform_validate_ui_port_accepts_valid_ports_and_rejects_invalid_ones
+    platform = AuditManager::Platform
+
+    assert_equal 4567, platform.validate_ui_port!("4567")
+    assert_equal 1, platform.validate_ui_port!("1")
+    assert_equal 65_535, platform.validate_ui_port!("65535")
+    assert_equal 5000, platform.validate_ui_port!(" 5000 ")
+
+    ["garbage", "", "0", "-1", "65536", "12.5"].each do |port|
+      error = assert_raises(AuditManager::ValidationError) { platform.validate_ui_port!(port) }
+      assert_includes error.message, "65535"
+    end
+  end
+
+  def test_direct_ui_load_rejects_invalid_port_with_sanitized_error
+    ui_rb = File.expand_path("../bin/ui", __dir__)
+    script = "require #{ui_rb.inspect}; " \
+             'puts [AuditManager::DashboardApp.bind, AuditManager::DashboardApp.port].join(":")'
+
+    ["garbage", "0", "-1", "65536"].each do |bad_port|
+      env = {
+        "KLIM_UI_PORT" => bad_port, "KLIM_UI_HOST" => nil,
+        "AUDIT_UI_PORT" => nil, "AUDIT_UI_HOST" => nil,
+        "KLIM_DATA_DIR" => @data_dir, "AUDIT_DATA_DIR" => @data_dir
+      }
+      _out, err, status = Open3.capture3(env, RbConfig.ruby, "-e", script)
+      refute_predicate status, :success?, "port #{bad_port.inspect} must fail to load"
+      assert_includes err, "65535"
+      refute_includes err, "ArgumentError"
+      assert_equal 1, err.lines.count
+    end
+
+    # A valid port still resolves and boots the app class.
+    env = {
+      "KLIM_UI_PORT" => "5000", "KLIM_UI_HOST" => nil,
+      "AUDIT_UI_PORT" => nil, "AUDIT_UI_HOST" => nil,
+      "KLIM_DATA_DIR" => @data_dir, "AUDIT_DATA_DIR" => @data_dir
+    }
+    out, err, status = Open3.capture3(env, RbConfig.ruby, "-e", script)
+    assert_predicate status, :success?, err
+    assert_equal "127.0.0.1:5000", out.strip
+  end
+
   def test_dashboard_app_sanitizes_error_log_messages_to_one_line
     assert_equal "boom", AuditManager::DashboardApp.sanitize_log_message("boom")
     assert_equal "first second third fourth",
@@ -2559,6 +2602,12 @@ class AuditManagerTest < Minitest::Test
                  AuditManager::DashboardApp.sanitize_log_message("a\u200Eb\u200Fc\u061Cd\uFEFFe")
     assert_equal "a\u200Db", AuditManager::DashboardApp.sanitize_log_message("a\u200Db")
     assert_equal "a\u200Cb", AuditManager::DashboardApp.sanitize_log_message("a\u200Cb")
+
+    # Other invisible Cf format characters (ZWSP, word joiner, soft hyphen)
+    # are stripped as well, without touching the preserved ZWJ/ZWNJ above.
+    assert_equal "Aevil", AuditManager::DashboardApp.sanitize_log_message("A\u200Bevil")
+    assert_equal "abc", AuditManager::DashboardApp.sanitize_log_message("a\u200Bb\u2060c")
+    assert_equal "abc", AuditManager::DashboardApp.sanitize_log_message("a\u00ADb\u200Bc")
 
     # Non-UTF-8 input is normalized without raising, frozen input is
     # not mutated, and valid non-UTF-8 text is preserved.
@@ -4721,6 +4770,23 @@ class AuditManagerTest < Minitest::Test
     assert_equal 2, code
     assert_includes err, "65535"
 
+    ["0", "-1", "65536"].each do |bad_port|
+      code, _out, err = run_cli(["ui", "--port=#{bad_port}"])
+      assert_equal 2, code
+      assert_includes err, "65535"
+      refute_includes err, "ArgumentError"
+    end
+
+    previous_port = ENV["KLIM_UI_PORT"]
+    begin
+      ENV["KLIM_UI_PORT"] = "garbage"
+      code, _out, err = run_cli(["ui"])
+      assert_equal 2, code
+      assert_includes err, "65535"
+    ensure
+      previous_port.nil? ? ENV.delete("KLIM_UI_PORT") : ENV["KLIM_UI_PORT"] = previous_port
+    end
+
     code, _out, err = run_cli(["ui", "--host", "bad host"])
     assert_equal 2, code
     assert_includes err, "--host"
@@ -5560,6 +5626,38 @@ class AuditManagerTest < Minitest::Test
     disabled_res = checker.check!(force: true, now: t0)
     assert_equal "disabled", disabled_res["status"]
     refute disabled_res["update_available"]
+  end
+
+  def test_update_checker_treats_future_checked_at_as_stale
+    ENV.delete("KLIM_NO_UPDATE_CHECK")
+    calls = 0
+    checker = AuditManager::UpdateChecker.new(
+      @config,
+      current_version: "0.7.2",
+      ttl_sec: 86_400,
+      fetcher: lambda {
+        calls += 1
+        "0.7.3"
+      }
+    )
+
+    # A cached version newer than current avoids upgraded_past_cache (:61)
+    # marking the entry stale, so only the future timestamp can do it.
+    AuditManager::AtomicFile.write_json(
+      @config.update_check_file,
+      { "latest_version" => "99.0.0", "checked_at" => (Time.now.utc + 3600).iso8601 }
+    )
+
+    now = Time.now.utc
+    status = checker.cached_status(now: now)
+    assert_equal "update_available", status["status"]
+    assert_equal "99.0.0", status["latest_version"]
+    assert status["stale"], "a future checked_at must count as stale"
+
+    refreshed = checker.check!(now: now)
+    assert_equal 1, calls, "a stale cache must trigger a fresh fetch"
+    assert_equal "0.7.3", refreshed["latest_version"]
+    refute refreshed["stale"]
   end
 
   def test_cli_version_check_doctor_and_passive_tty_notice
