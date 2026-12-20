@@ -3878,6 +3878,60 @@ class AuditManagerTest < Minitest::Test
     refute File.symlink?(File.join(@config.scripts_dir, "broken.sh"))
   end
 
+  def test_script_store_concurrent_creates_with_same_name_allow_only_one
+    scripts = AuditManager::ScriptStore.new(@config)
+    body = "#!/usr/bin/env bash\necho racer\n"
+
+    original_write_text = AuditManager::AtomicFile.method(:write_text)
+    first_at_write = Queue.new
+    release_first = Queue.new
+    calls = 0
+    calls_lock = Mutex.new
+
+    # Pause the first create inside the locked critical section. A second
+    # create must block on the store lock, re-check existence, and fail
+    # instead of overwriting the first writer's script.
+    blocking_write = lambda do |path, content, **kwargs|
+      is_first = calls_lock.synchronize do
+        calls += 1
+        calls == 1
+      end
+      if is_first
+        first_at_write << true
+        release_first.pop
+      end
+      original_write_text.call(path, content, **kwargs)
+    end
+
+    results = [nil, nil]
+    errors = [nil, nil]
+
+    AuditManager::AtomicFile.stub(:write_text, blocking_write) do
+      writer_one = Thread.new do
+        results[0] = scripts.save("racer", body, creating: true)
+      rescue StandardError => e
+        errors[0] = e
+      end
+
+      Timeout.timeout(5) { first_at_write.pop }
+
+      writer_two = Thread.new do
+        results[1] = scripts.save("racer", body, creating: true)
+      rescue StandardError => e
+        errors[1] = e
+      end
+
+      release_first << true
+      [writer_one, writer_two].each(&:join)
+    end
+
+    assert_nil errors[0], errors[0]&.full_message.to_s
+    assert_equal 1, results.compact.size, "exactly one concurrent create must succeed"
+    assert_kind_of AuditManager::ValidationError, errors[1]
+    assert_includes errors[1].message, "already exists"
+    assert_includes File.read(scripts.find("racer")["path"]), "echo racer"
+  end
+
   def test_history_tail_count_and_summary_tolerate_bad_lines
     history = AuditManager::HistoryStore.new(@config)
     history.append({ "job_id" => "a", "status" => "ok", "timestamp" => "t1" })

@@ -55,18 +55,20 @@ module AuditManager
       body = normalize_content(content)
       raise ValidationError, "Cannot save script because content is empty. To fix, write a script body." if body.strip.empty?
 
-      path = existing_or_default_path_for(name)
-      if creating && File.exist?(path)
-        raise ValidationError, "Cannot create script '#{name}' because it already exists. To fix, choose another name or edit it."
-      end
+      with_lock do
+        path = existing_or_default_path_for(name)
+        if creating && File.exist?(path)
+          raise ValidationError, "Cannot create script '#{name}' because it already exists. To fix, choose another name or edit it."
+        end
 
-      syntax = check_syntax(body, ext: File.extname(path))
-      unless syntax[:ok]
-        raise ValidationError, "Cannot save script because syntax check failed: #{syntax[:error]}"
-      end
+        syntax = check_syntax(body, ext: File.extname(path))
+        unless syntax[:ok]
+          raise ValidationError, "Cannot save script because syntax check failed: #{syntax[:error]}"
+        end
 
-      @config.ensure_directories!
-      AtomicFile.write_text(path, body, mode: 0o755)
+        @config.ensure_directories!
+        AtomicFile.write_text(path, body, mode: 0o755)
+      end
 
       find(name)
     end
@@ -177,6 +179,11 @@ module AuditManager
       real.start_with?("#{root}#{File::SEPARATOR}") ? real : nil
     rescue SystemCallError
       nil
+    end
+
+    def with_lock(&)
+      @config.ensure_directories!
+      AtomicFile.with_lock(File.join(@config.locks_dir, "_scripts_store.lock"), &)
     end
 
     def validate_name!(name)
