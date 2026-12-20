@@ -2560,6 +2560,12 @@ class AuditManagerTest < Minitest::Test
     assert_equal "a\u200Db", AuditManager::DashboardApp.sanitize_log_message("a\u200Db")
     assert_equal "a\u200Cb", AuditManager::DashboardApp.sanitize_log_message("a\u200Cb")
 
+    # Other invisible Cf format characters (ZWSP, word joiner, soft hyphen)
+    # are stripped as well, without touching the preserved ZWJ/ZWNJ above.
+    assert_equal "Aevil", AuditManager::DashboardApp.sanitize_log_message("A\u200Bevil")
+    assert_equal "abc", AuditManager::DashboardApp.sanitize_log_message("a\u200Bb\u2060c")
+    assert_equal "abc", AuditManager::DashboardApp.sanitize_log_message("a\u00ADb\u200Bc")
+
     # Non-UTF-8 input is normalized without raising, frozen input is
     # not mutated, and valid non-UTF-8 text is preserved.
     assert_equal "café",
