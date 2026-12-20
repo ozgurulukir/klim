@@ -5601,7 +5601,7 @@ class AuditManagerTest < Minitest::Test
   end
 
   def test_history_readers_hold_shared_lock_while_writer_rewrites
-    [[:all, lambda(&:all)], [:tail, ->(h) { h.tail(5) }]].each do |label, reader_fn|
+    [[:all, lambda(&:all)], [:tail, ->(h) { h.tail(5) }], [:count, lambda(&:count)]].each do |label, reader_fn|
       FileUtils.rm_f(@config.history_file)
       history = AuditManager::HistoryStore.new(@config)
       history.append({ "job_id" => "kept-#{label}", "status" => "ok", "timestamp" => "t1" })
@@ -5643,8 +5643,12 @@ class AuditManagerTest < Minitest::Test
           lock.flock(File::LOCK_UN)
 
           records = result.pop
-          assert_equal 1, records.size, "#{label} must return the complete record"
-          assert_equal "kept-#{label}", records.first["job_id"]
+          if label == :count
+            assert_equal 1, records, "#{label} must return the complete count"
+          else
+            assert_equal 1, records.size, "#{label} must return the complete record"
+            assert_equal "kept-#{label}", records.first["job_id"]
+          end
           reader.join
         end
       end
