@@ -4322,7 +4322,10 @@ class AuditManagerTest < Minitest::Test
       ["0 2 * * * *", false, "five fields", :validation_error],
       ["garbage", false, "five fields", :validation_error],
       ["0 2 * * *", true, nil, { "Minute" => 0, "Hour" => 2 }],
-      ["*/15 * * * *", false, "steps", { "Minute" => 0 }]
+      ["*/15 * * * *", false, "steps", { "Minute" => 0 }],
+      ["0 2 * * 7", true, nil, { "Minute" => 0, "Hour" => 2, "Weekday" => 0 }],
+      ["0 2 * * 0", true, nil, { "Minute" => 0, "Hour" => 2, "Weekday" => 0 }],
+      ["0 2 * * 6", true, nil, { "Minute" => 0, "Hour" => 2, "Weekday" => 6 }]
     ]
 
     cases.each do |expr, supported, warning_fragment, calendar|
@@ -4336,6 +4339,27 @@ class AuditManagerTest < Minitest::Test
       end
       assert_equal calendar, result[:schedule], "calendar for #{expr.inspect}"
     end
+  end
+
+  def test_scheduler_launchd_calendar_weekday_never_exceeds_six
+    scheduler = AuditManager::Scheduler.new(@config, os: :macos)
+    (0..7).each do |day|
+      cal = scheduler.send(:cron_to_launchd_calendar, scheduler.parse_cron("0 2 * * #{day}"))
+      assert_equal(day == 7 ? 0 : day, cal.fetch("Weekday"), "weekday #{day}")
+      assert_operator cal.fetch("Weekday"), :<=, 6, "weekday #{day}"
+    end
+  end
+
+  def test_scheduler_macos_preview_never_emits_weekday_seven
+    create_sample_job("sample-local-audit")
+    jobs = JSON.parse(File.read(@config.jobs_file))
+    jobs.each { |j| j["cron_expr"] = "0 2 * * 7" }
+    File.write(@config.jobs_file, JSON.generate(jobs))
+
+    preview = AuditManager::Scheduler.new(@config, os: :macos).preview
+    assert preview[:ok], preview[:stderr]
+    assert_includes preview[:stdout], "<key>Weekday</key>\n      <integer>0</integer>"
+    refute_includes preview[:stdout], "<key>Weekday</key>\n      <integer>7</integer>"
   end
 
   def test_scheduler_cron_conversion_semantics_windows

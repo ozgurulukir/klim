@@ -640,7 +640,13 @@ module AuditManager
       cal["Hour"] = cron[:hour].to_i if cron[:hour] =~ /\A\d+\z/
       cal["Day"] = cron[:day].to_i if cron[:day] =~ /\A\d+\z/
       cal["Month"] = cron[:month].to_i if cron[:month] =~ /\A\d+\z/
-      cal["Weekday"] = cron[:weekday].to_i if cron[:weekday] =~ /\A\d+\z/
+      if cron[:weekday] =~ /\A\d+\z/
+        # Cron treats 7 as an alias for Sunday (0); launchd accepts only 0-6.
+        # Normalize at this single rendering sink so preview, install and
+        # status/diff output never emit an out-of-range Weekday key.
+        weekday = cron[:weekday].to_i
+        cal["Weekday"] = weekday == 7 ? 0 : weekday
+      end
       cal["Minute"] = 0 if cal.empty?
       cal
     end
