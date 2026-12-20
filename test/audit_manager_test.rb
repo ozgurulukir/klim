@@ -3926,7 +3926,8 @@ class AuditManagerTest < Minitest::Test
 
   def test_history_trim_keeps_only_newest_records_after_append
     history = AuditManager::HistoryStore.new(@config)
-    padding = "x" * 1024
+    # Padding sized so KEEP_RECORDS records still fit within MAX_BYTES.
+    padding = "x" * 900
     total = AuditManager::HistoryStore::KEEP_RECORDS + 1_000
 
     File.open(@config.history_file, "w") do |f|
@@ -3941,6 +3942,60 @@ class AuditManagerTest < Minitest::Test
     records = history.all
     assert_equal AuditManager::HistoryStore::KEEP_RECORDS, records.size
     assert_equal "newest", records.first["job_id"]
+  end
+
+  def test_history_trim_reports_write_failure_and_preserves_original_history
+    history = AuditManager::HistoryStore.new(@config)
+    padding = "x" * 1024
+    total = AuditManager::HistoryStore::KEEP_RECORDS + 1_000
+
+    File.open(@config.history_file, "w") do |f|
+      total.times do |i|
+        f.puts(JSON.generate({ "job_id" => "old-#{i}", "status" => "ok", "pad" => padding }))
+      end
+    end
+    original_size = File.size(@config.history_file)
+    assert_operator original_size, :>, AuditManager::HistoryStore::MAX_BYTES
+
+    # Inject a failure when retention renames its temp file into place. The
+    # original history must remain intact and append must surface the error
+    # instead of silently reporting success.
+    original_rename = File.method(:rename)
+    failing_rename = lambda do |src, dst|
+      raise Errno::ENOSPC, "no space" if src.to_s.include?(".tmp.")
+
+      original_rename.call(src, dst)
+    end
+
+    File.stub(:rename, failing_rename) do
+      err = assert_raises(Errno::ENOSPC) do
+        history.append({ "job_id" => "newest", "status" => "ok", "pad" => padding })
+      end
+      assert_includes err.message, "no space"
+    end
+
+    assert_operator File.size(@config.history_file), :>=, original_size
+    assert_equal total + 1, history.count
+    assert_equal "newest", history.all.first["job_id"]
+    assert_empty Dir.glob("#{@config.history_file}.tmp.*"), "temp file must be cleaned up on failure"
+  end
+
+  def test_history_trim_enforces_byte_budget_with_oversized_record
+    history = AuditManager::HistoryStore.new(@config)
+    huge = "y" * (AuditManager::HistoryStore::MAX_BYTES + 1024)
+
+    File.open(@config.history_file, "w") do |f|
+      f.puts(JSON.generate({ "job_id" => "old", "pad" => "z" * 1024 }))
+      f.puts(JSON.generate({ "job_id" => "huge", "pad" => huge }))
+    end
+    assert_operator File.size(@config.history_file), :>, AuditManager::HistoryStore::MAX_BYTES
+
+    history.append({ "job_id" => "newest", "status" => "ok" })
+
+    assert_operator File.size(@config.history_file), :<=, AuditManager::HistoryStore::MAX_BYTES
+    ids = history.all.map { |record| record["job_id"] }
+    refute_includes ids, "huge"
+    assert_includes ids, "newest"
   end
 
   def test_failed_job_write_rolls_back_inline_script
@@ -5399,43 +5454,46 @@ class AuditManagerTest < Minitest::Test
       history.append({ "job_id" => "kept-#{label}", "status" => "ok", "timestamp" => "t1" })
       good_content = File.binread(@config.history_file)
 
-      # Hold the exclusive lock and leave a partial JSON line on disk, the
-      # exact window a trim rewind/truncate/create creates. A reader must
-      # wait for the writer instead of parsing (and silently dropping) it.
+      # Hold the exclusive lock on the stable lock file and leave a partial
+      # JSON line on disk. A reader must wait on that same lock instead of
+      # parsing (and silently dropping) the partial line.
+      lock_file = File.join(@config.locks_dir, "_history_store.lock")
       File.open(@config.history_file, File::RDWR) do |writer|
-        writer.flock(File::LOCK_EX)
-        writer.truncate(0)
-        writer.write('{"job_id":"partial",')
-        writer.flush
+        File.open(lock_file, File::RDWR | File::CREAT, 0o600) do |lock|
+          lock.flock(File::LOCK_EX)
+          writer.truncate(0)
+          writer.write('{"job_id":"partial",')
+          writer.flush
 
-        reader_started = Queue.new
-        result = Queue.new
-        reader = Thread.new do
-          reader_started << true
-          result << reader_fn.call(history)
-        end
-        reader_started.pop
-
-        completed_early = false
-        begin
-          Timeout.timeout(0.2) do
-            sleep 0.01 while result.empty?
-            completed_early = true
+          reader_started = Queue.new
+          result = Queue.new
+          reader = Thread.new do
+            reader_started << true
+            result << reader_fn.call(history)
           end
-        rescue Timeout::Error
-          # Expected: a locked reader waits for the writer to release LOCK_EX.
+          reader_started.pop
+
+          completed_early = false
+          begin
+            Timeout.timeout(0.2) do
+              sleep 0.01 while result.empty?
+              completed_early = true
+            end
+          rescue Timeout::Error
+            # Expected: a locked reader waits for the writer to release LOCK_EX.
+          end
+          refute completed_early, "#{label} must wait for the writer's LOCK_EX instead of reading a partial line"
+
+          writer.truncate(0)
+          writer.write(good_content)
+          writer.flush
+          lock.flock(File::LOCK_UN)
+
+          records = result.pop
+          assert_equal 1, records.size, "#{label} must return the complete record"
+          assert_equal "kept-#{label}", records.first["job_id"]
+          reader.join
         end
-        refute completed_early, "#{label} must wait for the writer's LOCK_EX instead of reading a partial line"
-
-        writer.truncate(0)
-        writer.write(good_content)
-        writer.flush
-        writer.flock(File::LOCK_UN)
-
-        records = result.pop
-        assert_equal 1, records.size, "#{label} must return the complete record"
-        assert_equal "kept-#{label}", records.first["job_id"]
-        reader.join
       end
     end
   end
