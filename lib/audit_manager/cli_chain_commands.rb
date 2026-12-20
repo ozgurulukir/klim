@@ -49,6 +49,8 @@ module AuditManager
 
     def chains_show(args)
       json_mode = parse_json_flag(args, "Usage: klim chains show <CHAIN_ID> [--json]", keep_rest: true)
+      raise ValidationError, "Unexpected arguments: #{args.drop(1).join(" ")}" if args.length > 1
+
       chain_id = args.first
       raise ValidationError, "Cannot show chain because CHAIN_ID is missing. Usage: klim chains show <CHAIN_ID>." if chain_id.to_s.empty?
 
@@ -92,7 +94,8 @@ module AuditManager
         o.on("--disabled", "Create chain in paused state") { opts["enabled"] = false }
         o.on("-j", "--json", "Emit JSON output") { json_mode = true }
       end
-      parser.parse!(args)
+      rest = parser.parse!(args)
+      raise ValidationError, "Unexpected arguments: #{rest.join(" ")}" unless rest.empty?
 
       chain = @chain_store.save(opts, creating: true)
       if json_mode
@@ -104,17 +107,28 @@ module AuditManager
     end
 
     def chains_delete(args)
+      json_mode = parse_json_flag(args, "Usage: klim chains delete <CHAIN_ID> [--json]", keep_rest: true)
+      raise ValidationError, "Unexpected arguments: #{args.drop(1).join(" ")}" if args.length > 1
+
       chain_id = args.first
       raise ValidationError, "Cannot delete chain because CHAIN_ID is missing. Usage: klim chains delete <CHAIN_ID>." if chain_id.to_s.empty?
 
       deleted = @chain_store.delete(chain_id)
       raise ValidationError, "Chain '#{chain_id}' was not found." unless deleted
 
-      @stdout.puts "Deleted chain '#{chain_id}'."
+      if json_mode
+        @stdout.puts JSON.pretty_generate({ "deleted" => deleted, "chain_id" => chain_id })
+      else
+        @stdout.puts "Deleted chain '#{chain_id}'."
+      end
       0
     end
 
     def chains_toggle(args, target_state)
+      action = target_state ? "enable" : "disable"
+      json_mode = parse_json_flag(args, "Usage: klim chains #{action} <CHAIN_ID> [--json]", keep_rest: true)
+      raise ValidationError, "Unexpected arguments: #{args.drop(1).join(" ")}" if args.length > 1
+
       chain_id = args.first
       raise ValidationError, "Cannot update chain because CHAIN_ID is missing." if chain_id.to_s.empty?
 
@@ -124,7 +138,12 @@ module AuditManager
       if chain["enabled"] != target_state
         chain = @chain_store.toggle_enabled!(chain_id)
       end
-      @stdout.puts "Chain '#{chain["id"]}' is now #{chain["enabled"] ? "enabled" : "paused"}."
+
+      if json_mode
+        @stdout.puts JSON.pretty_generate(chain)
+      else
+        @stdout.puts "Chain '#{chain["id"]}' is now #{chain["enabled"] ? "enabled" : "paused"}."
+      end
       0
     end
 

@@ -6,4 +6,4 @@ $LOAD_PATH.unshift(lib_dir) if Dir.exist?(lib_dir) && !$LOAD_PATH.include?(lib_d
 
 require "audit_manager"
 
-exit AuditManager::CLI.new(ARGV).run
+exit AuditManager::CLI.main(ARGV)

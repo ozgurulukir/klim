@@ -5,6 +5,9 @@ require_relative "cli_commands"
 require_relative "cli_chain_commands"
 
 module AuditManager
+  # Canonical run-history statuses, shared by the CLI filter and completions.
+  VALID_STATUSES = %w[ok error timeout skipped_locked].freeze
+
   # Headless CLI entrypoint for Klim (`bin/klim`).
   class CLI
     include CLICommands
@@ -13,6 +16,27 @@ module AuditManager
     PASSIVE_NOTICE_COMMANDS = %w[
       status jobs chains chain prompts agents history reports cron schedule
     ].freeze
+
+    # Options whose following token is a required value. The global --lang
+    # extractor must skip those tokens so a value such as `--lang=tr` stays
+    # with the option that owns it. Includes both long and short forms from
+    # CLICommands and CLIChainCommands.
+    VALUE_TAKING_OPTIONS = %w[
+      --id --name --repo --agent --bin --model --args --source --workspace
+      --script --inline-file --prompt --context-report --prompt-id --cron
+      --timeout --report-dir --title --description --content --file --job
+      --status --limit --host --port --steps --handoff -l
+    ].freeze
+
+    # Entrypoint used by exe/klim and bin/klim: construction (which bootstraps
+    # the data dir) happens outside #run, so rescue bootstrap failures here as
+    # well and keep the output to one sanitized line without a backtrace.
+    def self.main(argv)
+      new(argv).run
+    rescue OptionParser::ParseError, ValidationError, SystemCallError => e
+      warn "Error: #{LogSanitizer.sanitize_message(e.message)}"
+      2
+    end
 
     def initialize(argv, config: nil, stdout: $stdout, stderr: $stderr, update_checker: nil)
       @argv = argv.dup
@@ -68,27 +92,48 @@ module AuditManager
     private
 
     def extract_global_locale!
+      # A `--` marker ends global option scanning: everything after it belongs
+      # to the command handler, even if it looks like `--lang=tr`.
+      limit = @argv.index("--") || @argv.length
       index = 0
-      while index < @argv.length
+      while index < limit
         token = @argv[index].to_s
         if token == "--lang"
-          value = @argv[index + 1]
-          if value.to_s.empty? || value.to_s.start_with?("-")
-            raise ValidationError, "--lang requires a value. To fix, pass --lang en or --lang=tr."
-          end
-
+          apply_global_locale!(@argv[index + 1])
           @argv.slice!(index, 2)
-          I18n.locale = value
+          limit -= 2
         elsif token.start_with?("--lang=")
-          value = token.split("=", 2).last
-          raise ValidationError, "--lang requires a value. To fix, pass --lang en or --lang=tr." if value.to_s.empty?
-
+          apply_global_locale!(token.split("=", 2).last)
           @argv.slice!(index, 1)
-          I18n.locale = value
+          limit -= 1
         else
-          index += 1
+          index += skip_option_value?(token) ? 2 : 1
         end
       end
+    end
+
+    def apply_global_locale!(value)
+      if value.to_s.empty? || value.to_s.start_with?("-")
+        raise ValidationError, "--lang requires a value. To fix, pass --lang en or --lang=tr."
+      end
+
+      locale = I18n.normalize_locale(value)
+      unless locale
+        raise ValidationError,
+              "Unknown locale '#{LogSanitizer.sanitize_message(value)}'. Supported locales: #{I18n::SUPPORTED_LOCALES.join(", ")}."
+      end
+
+      I18n.locale = locale
+    end
+
+    def skip_option_value?(token)
+      return false if token.include?("=")
+      return true if VALUE_TAKING_OPTIONS.include?(token)
+      return false unless token.start_with?("--")
+
+      # OptionParser accepts unique long-option prefixes; mirror that so an
+      # abbreviated value-taking option still keeps its following value token.
+      VALUE_TAKING_OPTIONS.one? { |option| option.start_with?(token) }
     end
 
     def cmd_completion(args)
@@ -111,7 +156,7 @@ module AuditManager
         when "prompts"  then @prompt_store.all.map { |p| p["id"] }
         when "agents"   then AgentRegistry::ALLOWED_IDS
         when "shells"   then Completions::SUPPORTED_SHELLS
-        when "statuses" then %w[ok error timeout skipped_locked]
+        when "statuses" then VALID_STATUSES
         when "sources"  then %w[prompt inline file]
         else []
         end
