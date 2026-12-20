@@ -24,7 +24,7 @@ module AuditManager
     end
 
     def all
-      AtomicFile.load_records(@config.jobs_file, "jobs.json").map { |job| hydrate_defaults(job) }
+      load_jobs.map { |job| hydrate_defaults(job) }
     end
 
     def find(job_id)
@@ -67,6 +67,7 @@ module AuditManager
       job = normalize_and_validate(attrs, inline_script: inline_script)
 
       with_lock do
+        migrate_legacy_inline_scripts_locked!
         jobs = all
         idx = jobs.index { |j| j["id"] == job["id"] }
         if creating && idx
@@ -137,7 +138,19 @@ module AuditManager
       end
     end
 
+    # Moves legacy inline scripts into scripts/inline/ under the store lock.
+    # Unlike `all`, this mutates the filesystem; read-only callers never
+    # trigger a write. Both paths are re-checked inside the lock so a
+    # concurrent save cannot be clobbered by a stale migration.
+    def migrate_legacy_inline_scripts!
+      with_lock { migrate_legacy_inline_scripts_locked! }
+    end
+
     private
+
+    def load_jobs
+      AtomicFile.load_records(@config.jobs_file, "jobs.json")
+    end
 
     def normalize_and_validate(attrs, inline_script:)
       id = attrs["id"].to_s.strip
@@ -294,33 +307,46 @@ module AuditManager
         "agent_model" => job["agent_model"].to_s,
         "agent_args" => job["agent_args"].to_s
       )
-      migrate_legacy_inline_path!(hydrated)
+      rewrite_legacy_inline_path!(hydrated)
       hydrated
     end
 
-    # Inline scripts written before the namespace split live directly under
-    # scripts/. Copy them into scripts/inline/ on first read and report the
-    # new path so the runner executes the migrated file, not the legacy one.
-    def migrate_legacy_inline_path!(job)
+    # Pure in-memory rewrite: report the inline namespace path once the
+    # migrated file exists. No filesystem mutation happens on a read; the
+    # copy/delete lives in migrate_legacy_inline_scripts_locked!.
+    def rewrite_legacy_inline_path!(job)
       return unless job["source_type"] == "inline" && job["id"].to_s.match?(JOB_ID_REGEX)
 
       legacy = legacy_script_path_for(job["id"])
       current = script_path_for(job["id"])
       return unless job["script_path"] == legacy
 
-      if File.exist?(current)
-        job["script_path"] = current
-      elsif File.exist?(legacy)
-        begin
-          write_inline_script!(job["id"], File.read(legacy))
-          # Move semantics: the pre-split file belonged to this inline job,
-          # so the legacy copy must not survive as a phantom library script.
-          FileUtils.rm_f(legacy)
-          job["script_path"] = current
-        rescue SystemCallError
-          nil
-        end
-      end
+      job["script_path"] = current if File.exist?(current)
+    end
+
+    def migrate_legacy_inline_scripts_locked!
+      load_jobs.each { |record| migrate_record_inline_script!(record) }
+    end
+
+    def migrate_record_inline_script!(job)
+      return unless job.is_a?(Hash) && job["source_type"] == "inline" && job["id"].to_s.match?(JOB_ID_REGEX)
+
+      legacy = legacy_script_path_for(job["id"])
+      current = script_path_for(job["id"])
+      return unless job["script_path"] == legacy
+      return if File.exist?(current)
+      return unless File.file?(legacy)
+
+      content = File.binread(legacy)
+      write_inline_script!(job["id"], content)
+      return unless File.binread(current) == inline_content(content)
+      return unless (File.stat(current).mode & 0o777) == 0o755
+
+      # Move semantics: the pre-split file belonged to this inline job, so
+      # the legacy copy must not survive as a phantom library script.
+      FileUtils.rm_f(legacy)
+    rescue SystemCallError
+      nil
     end
 
     def restore_inline_script!(job_id, content)
@@ -359,9 +385,13 @@ module AuditManager
     def write_inline_script!(job_id, content)
       @config.ensure_directories!
       path = script_path_for(job_id)
-      normalized = content.gsub("\r\n", "\n")
+      AtomicFile.write_text(path, inline_content(content), mode: 0o755)
+    end
+
+    def inline_content(content)
+      normalized = content.to_s.gsub("\r\n", "\n")
       normalized += "\n" unless normalized.end_with?("\n")
-      AtomicFile.write_text(path, normalized, mode: 0o755)
+      normalized
     end
 
     def write_jobs!(jobs)

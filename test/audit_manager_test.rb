@@ -3856,11 +3856,75 @@ class AuditManagerTest < Minitest::Test
     records.first["script_path"] = legacy
     File.write(@config.jobs_file, JSON.pretty_generate(records))
 
+    jobs.migrate_legacy_inline_scripts!
+
     migrated = jobs.all.first
     assert_equal File.join(@config.inline_scripts_dir, "legacy-job.sh"), migrated["script_path"]
     assert_path_exists migrated["script_path"]
     refute_path_exists legacy
     assert_includes jobs.read_inline_script("legacy-job"), "legacy"
+  end
+
+  def test_job_store_all_does_not_modify_legacy_inline_scripts
+    jobs = AuditManager::JobStore.new(@config)
+    jobs.save({ "id" => "pure-read", "name" => "Pure Read", "repo_dir" => @repo_dir,
+                "source_type" => "inline", "timeout_sec" => 30 },
+              inline_script: "#!/usr/bin/env bash\necho legacy\n", creating: true)
+
+    legacy = jobs.legacy_script_path_for("pure-read")
+    current = jobs.script_path_for("pure-read")
+    FileUtils.mv(current, legacy)
+    records = JSON.parse(File.read(@config.jobs_file))
+    records.first["script_path"] = legacy
+    File.write(@config.jobs_file, JSON.pretty_generate(records))
+
+    jobs.all
+    jobs.find("pure-read")
+    jobs.enabled_jobs
+
+    assert_path_exists legacy, "reads must not delete the legacy script"
+    refute_path_exists current, "reads must not create the inline namespace script"
+  end
+
+  def test_legacy_migration_cannot_clobber_concurrent_save
+    jobs = AuditManager::JobStore.new(@config)
+    jobs.save({ "id" => "migrate-race", "name" => "Migrate Race", "repo_dir" => @repo_dir,
+                "source_type" => "inline", "timeout_sec" => 30 },
+              inline_script: "#!/usr/bin/env bash\necho legacy\n", creating: true)
+
+    legacy = jobs.legacy_script_path_for("migrate-race")
+    FileUtils.mv(jobs.script_path_for("migrate-race"), legacy)
+    records = JSON.parse(File.read(@config.jobs_file))
+    records.first["script_path"] = legacy
+    File.write(@config.jobs_file, JSON.pretty_generate(records))
+
+    original_binread = File.method(:binread)
+    at_legacy_read = Queue.new
+    release_migration = Queue.new
+    paused_binread = lambda do |path, *args|
+      if path == legacy
+        at_legacy_read << true
+        release_migration.pop
+      end
+      original_binread.call(path, *args)
+    end
+
+    File.stub(:binread, paused_binread) do
+      migrator = Thread.new { jobs.migrate_legacy_inline_scripts! }
+      Timeout.timeout(5) { at_legacy_read.pop }
+
+      saver = Thread.new do
+        jobs.save({ "id" => "migrate-race", "name" => "Migrate Race", "repo_dir" => @repo_dir,
+                    "source_type" => "inline", "timeout_sec" => 30 },
+                  inline_script: "#!/usr/bin/env bash\necho NEWVERSION\n")
+      end
+
+      release_migration << true
+      [migrator, saver].each(&:join)
+    end
+
+    assert_includes jobs.read_inline_script("migrate-race"), "NEWVERSION"
+    refute_path_exists legacy
   end
 
   def test_script_store_rejects_symlink_escape_and_survives_dangling_links
