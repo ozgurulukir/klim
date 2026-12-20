@@ -9,4 +9,7 @@ module AuditManager
 
   # Raised when an isolated worktree could not be cleaned up after a run.
   class CleanupError < Error; end
+
+  # Raised when a script job's interpreter (pwsh/bash) is not on PATH.
+  class MissingInterpreterError < Error; end
 end

@@ -246,8 +246,10 @@ module AuditManager
 
       cmd = resolve_script_command(script_path)
       execute_with_timeout(env, cmd, repo_dir, timeout_sec)
+    rescue MissingInterpreterError => e
+      ["", "#{e.message}\n", 127, "error"]
     rescue StandardError => e
-      ["", "Runner error: #{e.class}: #{e.message}\n", 1, "error"]
+      ["", "Runner error: #{e.class}: #{LogSanitizer.sanitize_message(e.message)}\n", 1, "error"]
     end
 
     def run_prompt_directly(job, env, repo_dir, agent_type, agent_bin, timeout_sec, chain_context: nil, worktree: nil)
@@ -377,13 +379,25 @@ module AuditManager
         end
         return ["cmd.exe", "/c", script_path] if %w[.bat .cmd].include?(ext)
 
-        return ["bash", script_path]
+        bash_bin = AgentRegistry.resolve_binary("bash")
+        raise MissingInterpreterError, interpreter_missing_message("bash") unless bash_bin
+
+        return [bash_bin, script_path]
       end
 
-      return ["pwsh", "-NoProfile", "-NonInteractive", "-File", script_path] if ext == ".ps1"
+      if ext == ".ps1"
+        pwsh_bin = AgentRegistry.resolve_binary("pwsh") || AgentRegistry.resolve_binary("powershell")
+        raise MissingInterpreterError, interpreter_missing_message("pwsh") unless pwsh_bin
+
+        return [pwsh_bin, "-NoProfile", "-NonInteractive", "-File", script_path]
+      end
       return [script_path] if File.executable?(script_path)
 
       ["/bin/bash", script_path]
+    end
+
+    def interpreter_missing_message(bin)
+      "Cannot run audit because interpreter '#{bin}' was not found in PATH. To fix, install #{bin} or add it to PATH, or set the job's script to use an installed interpreter."
     end
 
     def execute_with_timeout(env, cmd, chdir, timeout_sec)
