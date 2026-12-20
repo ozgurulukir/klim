@@ -3,4 +3,4 @@
 
 require_relative "../lib/audit_manager"
 
-exit AuditManager::CLI.new(ARGV).run
+exit AuditManager::CLI.main(ARGV)

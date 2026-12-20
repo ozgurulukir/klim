@@ -5718,6 +5718,138 @@ class AuditManagerTest < Minitest::Test
       assert_includes err, "--lang"
       assert_includes err, fragment
     end
+
+    code, _out, err = run_cli(["status", "--lang", "bogus"])
+    assert_equal 2, code
+    assert_equal 1, err.lines.count, err
+    assert_includes err, "Unknown locale"
+    assert_includes err, "bogus"
+  end
+
+  def test_cli_lang_flag_stops_at_marker_and_skips_option_values
+    AuditManager::I18n.locale = "tr"
+
+    # `--` ends global option scanning; the token stays with the handler.
+    code, _out, err = run_cli(["run", "--", "--lang=en"])
+    assert_equal 2, code, err
+    assert_equal "tr", AuditManager::I18n.locale
+    assert_includes err, "--lang=en"
+    refute_includes err, "Unknown locale"
+
+    # A value-taking option keeps a `--lang=...` token meant for it.
+    code, out, err = run_cli([
+                               "jobs", "create",
+                               "--id", "lang-value-job",
+                               "--name", "Lang Value Job",
+                               "--repo", @repo_dir,
+                               "--prompt", "--lang=tr",
+                               "--json"
+                             ])
+    assert_equal 0, code, err
+    assert_equal "--lang=tr", JSON.parse(out)["audit_prompt"]
+    assert_equal "tr", AuditManager::I18n.locale
+  end
+
+  def test_cli_bootstrap_error_is_one_sanitized_line_with_exit_two
+    blocker = File.join(@tmp_dir, "not-a-directory")
+    File.write(blocker, "data")
+    bad_data_dir = File.join(blocker, "data")
+
+    env = ISOLATED_ENV_KEYS.to_h { |key| [key, nil] }
+    env["KLIM_DATA_DIR"] = bad_data_dir
+    env["AUDIT_DATA_DIR"] = bad_data_dir
+    env["KLIM_NO_UPDATE_CHECK"] = "1"
+
+    exe = File.expand_path("../exe/klim", __dir__)
+    _out, err, status = Open3.capture3(env, RbConfig.ruby, exe, "status", chdir: @tmp_dir)
+
+    assert_equal 2, status.exitstatus, err
+    assert_equal 1, err.lines.count, err
+    assert_includes err, "Error:"
+    refute_includes err, "from exe/klim"
+    refute_match(/:\d+:in /, err)
+  end
+
+  def test_cli_chain_subcommands_reject_extra_args_and_honor_json
+    create_sample_job("chain-json-step")
+    code, out, err = run_cli(["chains", "create", "--id", "json-chain", "--name", "JSON Chain",
+                              "--steps", "chain-json-step", "--json"])
+    assert_equal 0, code, err
+    assert_equal "json-chain", JSON.parse(out)["id"]
+
+    {
+      ["chains", "show", "json-chain", "extra"] => "extra",
+      ["chains", "create", "--id", "x", "--name", "X", "--steps", "chain-json-step", "extra"] => "extra",
+      ["chains", "delete", "json-chain", "extra"] => "extra",
+      ["chains", "enable", "json-chain", "extra"] => "extra",
+      ["chains", "disable", "json-chain", "extra"] => "extra"
+    }.each do |argv, fragment|
+      code, _out, err = run_cli(argv)
+      assert_equal 2, code, "#{argv.inspect}: #{err}"
+      assert_equal 1, err.lines.count, err
+      assert_includes err, "Unexpected arguments"
+      assert_includes err, fragment
+    end
+
+    code, out, err = run_cli(["chains", "show", "--json", "json-chain"])
+    assert_equal 0, code, err
+    assert_equal "json-chain", JSON.parse(out)["id"]
+
+    %w[delete enable disable].each do |action|
+      id = "json-chain-#{action}"
+      code, _out, err = run_cli(["chains", "create", "--id", id, "--name", "JSON Chain",
+                                 "--steps", "chain-json-step", "--json"])
+      assert_equal 0, code, err
+
+      code, out, err = run_cli(["chains", action, id, "--json"])
+      assert_equal 0, code, "#{action}: #{err}"
+      assert_kind_of Hash, JSON.parse(out)
+      refute_match(/Chain '/, out)
+    end
+  end
+
+  def test_cli_cron_status_sanitizes_control_characters
+    fake_scheduler = Object.new
+    def fake_scheduler.status
+      { ok: true, content: "crontab:\u202Eevil\r\nsecond line \u001B[31mred\u001B[0m\n" }
+    end
+
+    AuditManager::Scheduler.stub(:new, fake_scheduler) do
+      code, out, _err = run_cli(["cron", "status"])
+      assert_equal 0, code
+      refute_includes out, "\u202E"
+      refute_includes out, "\r"
+      refute_includes out, "\u001B"
+      assert_includes out, "crontab:evil"
+      assert_includes out, "second line red"
+    end
+  end
+
+  def test_cli_history_rejects_unknown_status
+    store = AuditManager::HistoryStore.new(@config)
+    store.append({ "job_id" => "h1", "status" => "ok", "timestamp" => "t1" })
+    store.append({ "job_id" => "h2", "status" => "error", "timestamp" => "t2" })
+
+    code, out, err = run_cli(["history", "--status", "bogus"])
+    assert_equal 2, code
+    assert_equal 1, err.lines.count, err
+    assert_includes err, "Unknown status"
+    assert_includes err, "bogus"
+    assert_empty out
+
+    code, out, err = run_cli(["history", "--status", "ok", "--json"])
+    assert_equal 0, code, err
+    assert_equal(["h1"], JSON.parse(out).map { |record| record["job_id"] })
+  end
+
+  def test_cli_run_all_dry_run_json_emits_empty_array
+    code, out, err = run_cli(["run", "--all", "--dry-run", "--json"])
+    assert_equal 0, code, err
+    assert_equal [], JSON.parse(out)
+
+    code, out, err = run_cli(["run", "--all", "--dry-run"])
+    assert_equal 0, code, err
+    assert_includes out, "No enabled jobs to run."
   end
 
   def test_cli_job_subcommands_reject_trailing_args_and_leading_json

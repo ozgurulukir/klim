@@ -31,7 +31,11 @@ module AuditManager
       end
 
       if opts[:json]
-        results.each { |res| @stdout.puts JSON.generate(res) }
+        if results.empty?
+          @stdout.puts "[]"
+        else
+          results.each { |res| @stdout.puts JSON.generate(res) }
+        end
       elsif results.empty?
         @stdout.puts "No enabled jobs to run."
       else
@@ -428,6 +432,11 @@ module AuditManager
       end
       parser.parse!(args)
 
+      if opts[:status] && !VALID_STATUSES.include?(opts[:status])
+        raise ValidationError,
+              "Unknown status '#{LogSanitizer.sanitize_message(opts[:status])}'. Expected: #{VALID_STATUSES.join(", ")}."
+      end
+
       records = @history_store.all
       records = records.select { |r| r["job_id"] == opts[:job] } if opts[:job]
       records = records.select { |r| r["status"] == opts[:status] } if opts[:status]
@@ -511,7 +520,7 @@ module AuditManager
       when "status"
         res = manager.status
         if res[:ok]
-          @stdout.write res[:content]
+          @stdout.write sanitize_stream(res[:content])
           0
         else
           @stderr.puts LogSanitizer.sanitize_message(res[:error])
