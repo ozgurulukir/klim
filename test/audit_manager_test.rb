@@ -4554,6 +4554,26 @@ class AuditManagerTest < Minitest::Test
     end
   end
 
+  def test_cron_validation_accepts_steps_inside_comma_lists
+    scheduler = AuditManager::Scheduler.new(@config, os: :linux)
+
+    ["*/2,3 * * * *", "*/15,0,30 * * * *", "9-17/3,20-23 * * * *"].each do |expr|
+      assert scheduler.valid_cron_expr?(expr), "expected #{expr.inspect} to be valid"
+    end
+
+    {
+      "*/0,3 * * * *" => ["1", "0", "1-59"],
+      "*/99,3 * * * *" => ["1", "99", "1-59"]
+    }.each do |expr, (field_index, value, range)|
+      err = assert_raises(AuditManager::ValidationError, "expected #{expr.inspect} to be rejected") do
+        scheduler.parse_cron(expr)
+      end
+      assert_includes err.message, "field #{field_index}"
+      assert_includes err.message, value
+      assert_includes err.message, range
+    end
+  end
+
   def test_cron_bounds_errors_are_actionable_in_previews
     ["99 25 * * *", "*/0 * * * *", "* * * * 8"].each do |expr|
       File.write(@config.jobs_file, JSON.generate([

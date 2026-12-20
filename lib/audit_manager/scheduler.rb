@@ -251,13 +251,13 @@ module AuditManager
     # zero or larger than the field maximum is rejected so no renderer ever
     # receives an impossible schedule.
     def validate_cron_field_bounds(field, index, limit)
-      main, step = field.split("/", 2)
-      if step && !(step.match?(/\A\d+\z/) && step.to_i.between?(1, limit[:max]))
-        raise ValidationError, "cron_expr field #{index + 1} ('#{field}') has step '#{step}' outside allowed range 1-#{limit[:max]} for #{limit[:name]}."
-      end
+      field.split(",").each do |segment|
+        main, step = segment.split("/", 2)
+        if step && !(step.match?(/\A\d+\z/) && step.to_i.between?(1, limit[:max]))
+          raise ValidationError, "cron_expr field #{index + 1} ('#{field}') has step '#{step}' outside allowed range 1-#{limit[:max]} for #{limit[:name]}."
+        end
 
-      main.split(",").each do |segment|
-        segment.split("-").each do |token|
+        main.split("-").each do |token|
           next unless token.match?(/\A\d+\z/)
 
           value = token.to_i
