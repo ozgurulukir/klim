@@ -60,6 +60,11 @@ ui:
     language: "Language"
     view_mode: "View mode"
     pagination: "Pagination"
+    suggested_mode_read_only: "Read-only"
+    suggested_mode_worktree_write: "Worktree write"
+    suggested_mode_worktree_autonomous: "Autonomous"
+    suggested_mode_hint_worktree_write: "Creates local commits on an isolated klim/... branch; never pushes to remotes."
+    suggested_mode_hint_worktree_autonomous: "May push its isolated klim/... branch and open or merge PRs via gh/glab."
   common:
     back_to_dashboard: "Back to Dashboard"
     cancel: "Cancel"
