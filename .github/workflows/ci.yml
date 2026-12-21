@@ -24,6 +24,11 @@ jobs:
       - name: Run RuboCop
         run: bundle exec rubocop
 
+  # The full Minitest suite assumes POSIX file modes/symlinks and POSIX
+  # shell semantics, so it runs across all Ruby versions on Ubuntu only.
+  # Cross-platform coverage is provided by the os-smoke job below, which
+  # exercises all three scheduler backends and parses the shipped .ps1
+  # runner on Linux, macOS, and Windows without installing real schedules.
   test:
     runs-on: ubuntu-latest
     env:
@@ -42,20 +47,24 @@ jobs:
           ruby-version: ${{ matrix.ruby-version }}
           bundler-cache: true
 
+      # Use `bundle exec ruby` rather than a bare `ruby`: setup-ruby's
+      # bundler-cache installs gems into vendor/bundle, so later steps need
+      # Bundler's load path to find dependencies such as kramdown. Use
+      # `find` instead of globstar for portable, recursive file discovery.
       - name: Run syntax check
+        shell: bash
         run: |
-          shopt -s globstar
-          for f in exe/klim bin/*.rb bin/klim lib/*.rb lib/audit_manager/**/*.rb test/*.rb klim.gemspec; do
-            ruby -c "$f"
-          done
+          while IFS= read -r f; do
+            bundle exec ruby -c "$f" || exit $?
+          done < <(find exe/klim bin lib test klim.gemspec -type f \( -name '*.rb' -o -name 'klim' -o -name 'klim.gemspec' \) | sort)
 
       - name: Run shellcheck
         run: shellcheck bin/setup_cron.sh bin/default_agent_runner.sh examples/sample_file_audit.sh
 
-      # ubuntu-latest ships PowerShell; skip the parse step if a runner
-      # image changes and no longer provides it, rather than failing CI
-      # on a missing optional tool.
+      # Optional on Ubuntu: parse the shipped PowerShell runner when pwsh
+      # is available; the os-smoke job always parses it on Windows.
       - name: Parse PowerShell script
+        shell: bash
         run: |
           if command -v pwsh >/dev/null 2>&1; then
             pwsh -NoProfile -Command '$errors=$null; [System.Management.Automation.Language.Parser]::ParseFile("bin/default_agent_runner.ps1",[ref]$null,[ref]$errors) | Out-Null; if($errors){$errors; exit 1}'
@@ -67,4 +76,53 @@ jobs:
         run: bundle exec ruby test/audit_manager_test.rb
 
       - name: Build gem
-        run: gem build klim.gemspec
+        run: bundle exec gem build klim.gemspec
+
+  os-smoke:
+    name: OS smoke (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    env:
+      BUNDLE_WITHOUT: development
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1
+        with:
+          ruby-version: "3.4"
+          bundler-cache: true
+
+      # Dry run only: exercise all three scheduler previews on every OS,
+      # never installing a real cron/launchd/Task Scheduler entry. This
+      # catches regressions in platform-specific preview rendering itself.
+      - name: Scheduler preview smoke
+        shell: bash
+        run: |
+          data_dir="$(pwd)/.klim-smoke-data"
+          export KLIM_DATA_DIR="$data_dir" AUDIT_DATA_DIR="$data_dir" KLIM_NO_UPDATE_CHECK=1
+          bundle exec ruby -Ilib -e 'require "audit_manager"; c = AuditManager::Config.new(data_dir: ENV.fetch("KLIM_DATA_DIR")); c.bootstrap!; AuditManager::JobStore.new(c).save({"id" => "smoke-job", "name" => "Smoke Job", "repo_dir" => Dir.pwd, "source_type" => "inline", "timeout_sec" => 60, "enabled" => true, "cron_expr" => "0 2 * * *"}, inline_script: "#!/usr/bin/env bash\necho smoke\n", creating: true); [:linux, :macos, :windows].each { |os| r = AuditManager::Scheduler.new(c, os: os).preview; abort("#{os} preview failed: #{r[:stderr]}") unless r[:ok] && !r[:stdout].strip.empty?; puts "#{os}: #{r[:backend]} preview OK" }'
+
+      # Same platform-aware split as the test job: pwsh is the default
+      # shell on Windows, bash is used on Unix with an availability guard.
+      - name: Parse shipped PowerShell runner (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          if command -v pwsh >/dev/null 2>&1; then
+            pwsh -NoProfile -Command '$errors=$null; [System.Management.Automation.Language.Parser]::ParseFile("bin/default_agent_runner.ps1",[ref]$null,[ref]$errors) | Out-Null; if($errors){$errors; exit 1}'
+          else
+            echo "pwsh not available on this runner; skipping PowerShell parse."
+          fi
+
+      - name: Parse shipped PowerShell runner (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("bin/default_agent_runner.ps1", [ref]$null, [ref]$errors) | Out-Null
+          if ($errors) { $errors; exit 1 }

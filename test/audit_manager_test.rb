@@ -4769,6 +4769,30 @@ class AuditManagerTest < Minitest::Test
     refute_empty branches.strip, "failed commit must preserve the klim branch instead of deleting it"
   end
 
+  def test_worktree_commit_ignores_repository_gpg_signing_config
+    signer = File.join(@tmp_dir, "broken-gpg.sh")
+    File.write(signer, "#!/bin/sh\necho 'gpg failed to sign the data' >&2\nexit 1\n")
+    File.chmod(0o755, signer)
+    _out, err, st = Open3.capture3("git", "config", "gpg.program", signer, chdir: @repo_dir)
+    assert_predicate st, :success?, err
+    _out, err, st = Open3.capture3("git", "config", "commit.gpgsign", "true", chdir: @repo_dir)
+    assert_predicate st, :success?, err
+
+    manager = AuditManager::WorktreeManager.new(@config)
+    result = manager.with_isolated_worktree(repo_dir: @repo_dir, job_id: "gpg-job", timestamp_tag: "20261221-190000") do |wt|
+      File.write(File.join(wt[:path], "signed_anyway.txt"), "committed\n")
+    end
+
+    assert_match(%r{\Aklim/gpg-job/20261221-190000-[0-9a-f]{4}\z}, result["branch"])
+    assert_equal ["signed_anyway.txt"], result["changed_files"]
+
+    files_out, err, st = Open3.capture3("git", "ls-tree", "-r", "--name-only", result["branch"], chdir: @repo_dir)
+    assert_predicate st, :success?, err
+    assert_includes files_out, "signed_anyway.txt"
+    refute_path_exists File.join(@repo_dir, "signed_anyway.txt")
+    assert_empty Dir.children(@config.worktrees_dir)
+  end
+
   def test_runner_missing_git_worktree_records_error_history
     store = AuditManager::JobStore.new(@config)
     store.save({ "id" => "nogit-job", "name" => "NoGit", "enabled" => true,
@@ -7215,6 +7239,9 @@ class AuditManagerTest < Minitest::Test
   # Runs the real browser t() from public/app.js under node with a stubbed
   # <html> carrying the given locale and data-i18n bridge, and returns t(key).
   def run_app_js_t(locale, bridge, key)
+    path_dirs = ENV.fetch("PATH", "").split(File::PATH_SEPARATOR)
+    skip "node is required to test the JavaScript i18n bridge" unless path_dirs.any? { |dir| File.executable?(File.join(dir, "node")) }
+
     app_js = File.read(File.expand_path("../public/app.js", __dir__))
     tail = app_js.rindex("})();")
     raise "unexpected app.js structure" unless tail
