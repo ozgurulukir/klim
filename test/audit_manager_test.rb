@@ -6888,6 +6888,56 @@ class AuditManagerTest < Minitest::Test
     assert_equal "ok", history.first["status"]
   end
 
+  def test_text_normalizer_preserves_valid_utf8_tagged_as_us_ascii
+    mislabeled = "café".dup.force_encoding(Encoding::US_ASCII)
+    normalized = AuditManager::TextNormalizer.to_utf8(mislabeled)
+    assert_equal "café", normalized
+    assert_equal Encoding::UTF_8, normalized.encoding
+    assert_predicate normalized, :valid_encoding?
+
+    fake_io = Object.new
+    fake_io.define_singleton_method(:read) { "café".dup.force_encoding(Encoding::US_ASCII) }
+    from_io = AuditManager::ProcessRunner.send(:read_quietly, fake_io)
+    assert_equal "café", from_io
+    assert_equal Encoding::UTF_8, from_io.encoding
+
+    invalid = "x\xFFy".dup.force_encoding(Encoding::BINARY)
+    scrubbed = AuditManager::TextNormalizer.to_utf8(invalid)
+    assert_predicate scrubbed, :valid_encoding?
+    assert_includes scrubbed, "\uFFFD"
+  end
+
+  def test_runner_persists_prompt_run_even_when_repo_inspection_raises
+    store = AuditManager::JobStore.new(@config)
+    store.save(
+      {
+        "id" => "bad-inspect-prompt-job", "name" => "Bad Inspect Prompt", "enabled" => true,
+        "repo_dir" => @repo_dir, "source_type" => "prompt", "agent_type" => "agy",
+        "agent_bin" => "/fake/agy", "audit_prompt" => "do work", "timeout_sec" => 30
+      },
+      creating: true
+    )
+
+    inspection_error = Encoding::CompatibilityError.new("invalid byte sequence in UTF-8")
+    runner = AuditManager::Runner.new(config: @config)
+    AuditManager::GitInspector.stub(:inspect_repo, ->(*) { raise inspection_error }) do
+      AuditManager::AgentRegistry.stub(:resolve_binary, "/fake/agy") do
+        runner.stub(:execute_with_timeout, ["prompt ran", "", 0, "ok"]) do
+          rec = runner.run_job("bad-inspect-prompt-job")
+          assert_equal "ok", rec["status"]
+          refute_nil rec["report_file"]
+          assert_includes File.read(rec["report_file"]), "prompt ran"
+          err_log = rec["report_file"].sub(/\.md\z/, ".err.log")
+          assert_includes File.read(err_log), "Git inspection error"
+        end
+      end
+    end
+    history = AuditManager::HistoryStore.new(@config).all
+    assert_equal 1, history.size
+    assert_equal "bad-inspect-prompt-job", history.first["job_id"]
+    assert_equal "ok", history.first["status"]
+  end
+
   private
 
   def init_temp_git_repo(dir)

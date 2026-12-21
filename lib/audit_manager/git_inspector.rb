@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "text_normalizer"
+
 module AuditManager
   module GitInspector
     # Repo-local config and .gitattributes can turn read-only inspection into
@@ -28,9 +30,7 @@ module AuditManager
     # a non-UTF-8 commit message can make downstream string operations raise.
     # Normalize at the boundary, mirroring the config-output handling below.
     def scrub_output(value)
-      value.to_s.dup.force_encoding(Encoding::UTF_8).scrub
-    rescue EncodingError
-      value.to_s.encode(Encoding::UTF_8, invalid: :replace, undef: :replace, replace: "\uFFFD")
+      TextNormalizer.to_utf8(value)
     end
 
     def git_version_at_least?(version_output, minimum = [2, 31])

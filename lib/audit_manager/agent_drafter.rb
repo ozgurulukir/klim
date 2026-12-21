@@ -3,6 +3,7 @@
 require "json"
 require "shellwords"
 require "tmpdir"
+require_relative "text_normalizer"
 
 module AuditManager
   # Reusable read-only seam for invoking a local headless coding agent on the fly
@@ -53,7 +54,7 @@ module AuditManager
       end
 
       if exit_code != 0
-        safe_stderr = stderr.to_s.encode(Encoding::UTF_8, invalid: :replace, undef: :replace, replace: "\uFFFD")
+        safe_stderr = AuditManager::TextNormalizer.to_utf8(stderr.to_s)
         return { ok: false, error: "Agent '#{chosen}' exited with code #{exit_code}: #{safe_stderr.strip}" }
       end
 
@@ -62,7 +63,7 @@ module AuditManager
         return {
           ok: false,
           error: "Could not parse structured JSON draft from '#{chosen}' output.",
-          raw_excerpt: stdout.to_s.encode(Encoding::UTF_8, invalid: :replace, undef: :replace, replace: "\uFFFD").strip[0, 400]
+          raw_excerpt: AuditManager::TextNormalizer.to_utf8(stdout.to_s).strip[0, 400]
         }
       end
 
@@ -72,7 +73,7 @@ module AuditManager
     def extract_json(text, fence_tag: nil)
       # Agent stdout is untrusted bytes: invalid UTF-8 would otherwise raise
       # from strip/index before the parse rescue and escape as an HTTP 500.
-      content = text.to_s.encode(Encoding::UTF_8, invalid: :replace, undef: :replace, replace: "\uFFFD")
+      content = AuditManager::TextNormalizer.to_utf8(text.to_s)
       tag = fence_tag.to_s.strip
       fenced =
         if tag.empty?

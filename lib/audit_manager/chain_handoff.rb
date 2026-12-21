@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "json"
+require_relative "text_normalizer"
 
 module AuditManager
   # Extracts and formats structured `klim-handoff` JSON envelopes for linear chains.
@@ -13,7 +14,7 @@ module AuditManager
     # Linear-time (O(n)) scanner for the last fenced ```json [tag] ... ``` block.
     # Avoids polynomial regex backtracking on malformed or adversarial inputs.
     def extract_last_fenced_json(content, required_tag: nil)
-      str = content.to_s.encode(Encoding::UTF_8, invalid: :replace, undef: :replace, replace: "\uFFFD")
+      str = AuditManager::TextNormalizer.to_utf8(content.to_s)
       tag_down = required_tag.to_s.strip.downcase
       pos = 0
       last_block = nil
@@ -54,7 +55,7 @@ module AuditManager
     # Parse a fenced `json klim-handoff` block from a Markdown report (or a raw JSON object).
     # Returns { found:, valid:, data:, error:, raw: }.
     def extract(text)
-      content = text.to_s.encode(Encoding::UTF_8, invalid: :replace, undef: :replace, replace: "\uFFFD")
+      content = AuditManager::TextNormalizer.to_utf8(text.to_s)
       fenced = extract_last_fenced_json(content, required_tag: "klim-handoff")
 
       raw_json =
