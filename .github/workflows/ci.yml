@@ -25,12 +25,13 @@ jobs:
         run: bundle exec rubocop
 
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     env:
       BUNDLE_WITHOUT: development
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
         ruby-version: ["3.2", "3.3", "3.4"]
     steps:
       - name: Checkout
@@ -42,14 +43,26 @@ jobs:
           ruby-version: ${{ matrix.ruby-version }}
           bundler-cache: true
 
-      - name: Run syntax check
+      # bash/shopt are only available on the Unix runners; Ruby -c and the
+      # suite itself are cross-platform and run on every matrix entry.
+      - name: Run syntax check (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
         run: |
           shopt -s globstar
           for f in exe/klim bin/*.rb bin/klim lib/*.rb lib/audit_manager/**/*.rb test/*.rb klim.gemspec; do
             ruby -c "$f"
           done
 
-      - name: Run shellcheck
+      - name: Run syntax check (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $files = @("exe/klim") + (Get-ChildItem -Path bin,lib,test -Filter *.rb -Recurse).FullName + @(Get-ChildItem -Path lib -Filter *.rb).FullName + @("klim.gemspec")
+          foreach ($f in $files) { ruby -c $f; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
+
+      - name: Run shellcheck (Unix)
+        if: runner.os != 'Windows'
         run: shellcheck bin/setup_cron.sh bin/default_agent_runner.sh examples/sample_file_audit.sh
 
       # ubuntu-latest ships PowerShell; skip the parse step if a runner
@@ -68,3 +81,41 @@ jobs:
 
       - name: Build gem
         run: gem build klim.gemspec
+
+  os-smoke:
+    name: OS smoke (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    env:
+      BUNDLE_WITHOUT: development
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1
+        with:
+          ruby-version: "3.4"
+          bundler-cache: true
+
+      # Dry run only: exercise all three scheduler previews on every OS,
+      # never installing a real cron/launchd/Task Scheduler entry. This
+      # catches regressions in platform-specific preview rendering itself.
+      - name: Scheduler preview smoke
+        shell: bash
+        run: |
+          data_dir="$(pwd)/.klim-smoke-data"
+          export KLIM_DATA_DIR="$data_dir" AUDIT_DATA_DIR="$data_dir" KLIM_NO_UPDATE_CHECK=1
+          ruby -Ilib -e 'require "audit_manager"; c = AuditManager::Config.new(data_dir: ENV.fetch("KLIM_DATA_DIR")); c.bootstrap!; AuditManager::JobStore.new(c).save({"id" => "smoke-job", "name" => "Smoke Job", "repo_dir" => Dir.pwd, "source_type" => "inline", "timeout_sec" => 60, "enabled" => true, "cron_expr" => "0 2 * * *"}, inline_script: "#!/usr/bin/env bash\necho smoke\n", creating: true); [:linux, :macos, :windows].each { |os| r = AuditManager::Scheduler.new(c, os: os).preview; abort("#{os} preview failed: #{r[:stderr]}") unless r[:ok] && !r[:stdout].strip.empty?; puts "#{os}: #{r[:backend]} preview OK" }'
+
+      - name: Parse shipped PowerShell runner (pwsh when available)
+        shell: bash
+        run: |
+          if command -v pwsh >/dev/null 2>&1; then
+            pwsh -NoProfile -Command '$errors=$null; [System.Management.Automation.Language.Parser]::ParseFile("bin/default_agent_runner.ps1",[ref]$null,[ref]$errors) | Out-Null; if($errors){$errors; exit 1}'
+          else
+            echo "pwsh not available on this runner; skipping PowerShell parse."
+          fi

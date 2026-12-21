@@ -153,6 +153,8 @@ module AuditManager
           "git",
           "-c", "user.name=Klim Bot",
           "-c", "user.email=klim@localhost",
+          # Autonomous commits must never depend on the user's signing setup.
+          "-c", "commit.gpgsign=false",
           "commit",
           "-m", "klim(#{job_id}): automated changes from run #{timestamp_tag}",
           chdir: worktree_path
