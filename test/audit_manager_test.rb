@@ -10,6 +10,7 @@ require "fileutils"
 require "open3"
 require "stringio"
 require "timeout"
+require "etc"
 require_relative "../lib/audit_manager"
 require_relative "../bin/ui"
 
@@ -814,10 +815,19 @@ class AuditManagerTest < Minitest::Test
       linux.send(:escape_cron_percent, "%a%".encode("UTF-16LE"))
     end
 
-    # cmd.exe: no backslash escapes; quotes are doubled and '%' becomes '^%'.
+    # cmd.exe: no backslash escapes; quotes are doubled. A literal '%'
+    # cannot be preserved at the command line (schtasks /TR runs cmd.exe /c,
+    # not a batch file), so it must be rejected rather than silently doubled.
     win = AuditManager::Scheduler.new(@config, os: :windows)
     assert_equal '"say ""hi"""', win.send(:windows_quote_arg, 'say "hi"')
-    assert_equal '"100^%"', win.send(:windows_quote_arg, "100%")
+    err = assert_raises(AuditManager::ValidationError) do
+      win.send(:windows_quote_arg, "100%")
+    end
+    assert_includes err.message, "percent"
+    err = assert_raises(AuditManager::ValidationError) do
+      win.send(:windows_env_assignment, "DIR", 'C:\data\100%')
+    end
+    assert_includes err.message, "percent"
     refute_includes win.send(:windows_quote_arg, 'say "hi"'), '\\"'
   end
 
@@ -2751,6 +2761,32 @@ class AuditManagerTest < Minitest::Test
     assert_includes err, "Unknown option: --nope"
   end
 
+  def test_setup_cron_install_prompt_works_without_user_env
+    # Non-interactive callers often have no USER variable. With set -u the
+    # old unguarded $USER aborted the confirmation prompt after preview.
+    path_dirs = ENV.fetch("PATH", "").split(File::PATH_SEPARATOR)
+    available = %w[bash ruby bundle].all? do |cmd|
+      path_dirs.any? { |dir| File.executable?(File.join(dir, cmd)) }
+    end
+    skip "bash, ruby, and bundle are required to test setup_cron.sh" unless available
+
+    script = File.expand_path("../bin/setup_cron.sh", __dir__)
+    cron_data_dir = File.join(@tmp_dir, "cron-user-unset-data")
+    FileUtils.mkdir_p(cron_data_dir)
+    env = { "KLIM_DATA_DIR" => cron_data_dir, "AUDIT_DATA_DIR" => cron_data_dir, "USER" => nil }
+
+    out, err, status = Open3.capture3(env, "bash", script, "--install", stdin_data: "n\n")
+    assert_equal 0, status.exitstatus, err
+    assert_includes out, "Cancelled. Crontab was not modified."
+    refute_includes err, "unbound variable"
+
+    # The prompt itself is the only place USER is read: verify the guarded
+    # expansion resolves to the current uid without an env variable.
+    prompt, prompt_err, prompt_status = Open3.capture3(env, "bash", "-c", 'printf "Install into current user (%s) crontab?\n" "${USER:-$(id -un)}"')
+    assert_predicate prompt_status, :success?, prompt_err
+    assert_includes prompt, "Install into current user (#{Etc.getpwuid(Process.uid).name})"
+  end
+
   def test_setup_cron_preview_rejects_newline_bearing_name_and_cron_expr
     # The shell renderer must not emit stored name/cron_expr raw into
     # the crontab block: a newline in either would inject an extra
@@ -4622,6 +4658,38 @@ class AuditManagerTest < Minitest::Test
       scheduler.send(:strip_managed_block, "# BEGIN KLIM MANAGED BLOCK\n0 2 * * * keep-me\n")
     end
     assert_includes err.message, "unbalanced"
+
+    # Equal marker counts but wrong order used to discard the line after the
+    # BEGIN marker; the stack check must reject the whole file before any
+    # line is dropped.
+    out_of_order = "# END KLIM MANAGED BLOCK\nMAILTO=me\n" \
+                   "# BEGIN KLIM MANAGED BLOCK\n0 3 * * * /important/job\n"
+    err = assert_raises(AuditManager::ValidationError) do
+      scheduler.send(:strip_managed_block, out_of_order)
+    end
+    assert_includes err.message, "out of order"
+
+    err = assert_raises(AuditManager::ValidationError) do
+      scheduler.send(:strip_managed_block, "# BEGIN KLIM MANAGED BLOCK\n# END KLIM MANAGED BLOCK\n# END KLIM MANAGED BLOCK\n")
+    end
+    assert_includes err.message, "out of order"
+
+    balanced = "MAILTO=me\n# BEGIN KLIM MANAGED BLOCK\n0 3 * * * managed\n# END KLIM MANAGED BLOCK\nKEEP=1\n"
+    assert_equal "MAILTO=me\nKEEP=1\n", scheduler.send(:strip_managed_block, balanced)
+  end
+
+  def test_strip_managed_block_with_nested_markers_drops_all_managed_lines
+    scheduler = AuditManager::Scheduler.new(@config, os: :linux)
+    text = "KEEP=1\n" \
+           "# BEGIN KLIM MANAGED BLOCK\n" \
+           "0 1 * * * outer-managed\n" \
+           "# BEGIN KLIM MANAGED BLOCK\n" \
+           "0 2 * * * inner-managed\n" \
+           "# END KLIM MANAGED BLOCK\n" \
+           "0 3 * * * still-inner\n" \
+           "# END KLIM MANAGED BLOCK\n" \
+           "KEEP=2\n"
+    assert_equal "KEEP=1\nKEEP=2\n", scheduler.send(:strip_managed_block, text)
   end
 
   def test_scheduler_linux_crontab_updates_hold_shared_lock
@@ -4759,6 +4827,72 @@ class AuditManagerTest < Minitest::Test
     end
   end
 
+  def test_unrepresentable_schedules_are_not_installed
+    # A warning must skip installation entirely: a task/plist with the wrong
+    # schedule is worse than no task at all.
+    File.write(@config.jobs_file, JSON.generate([
+                                                  { "id" => "unsupported", "name" => "Unsupported", "enabled" => true,
+                                                    "cron_expr" => "0 9 * * 1,3", "source_type" => "prompt", "agent_type" => "agy" }
+                                                ]))
+
+    # Windows: weekday lists are dropped by the old DAILY conversion.
+    status = Struct.new(:success?).new(true)
+    commands = []
+    capture = lambda do |*args, **_kwargs|
+      commands << args
+      ["", "", status]
+    end
+    agents_dir = File.join(@tmp_dir, "launch-agents-skipped")
+    Open3.stub(:capture3, capture) do
+      scheduler = AuditManager::Scheduler.new(@config, os: :windows)
+      result = scheduler.install!
+      refute result[:ok]
+      assert_includes result[:stderr], "Skipped job 'unsupported'"
+      refute commands.any? { |args| args.include?("/Create") }, "must not create a mis-scheduled task"
+      # The /Query stub returns no tasks, so there is nothing stale to delete;
+      # the important assertion is that /Create was never invoked.
+    end
+
+    # macOS: Day+Weekday lists are ANDed by launchd, not ORed like cron.
+    jobs = JSON.parse(File.read(@config.jobs_file))
+    jobs.each { |j| j["cron_expr"] = "0 9 1 * 1" }
+    File.write(@config.jobs_file, JSON.generate(jobs))
+    Open3.stub(:capture3, ->(*_args, **_kwargs) { ["", "", status] }) do
+      scheduler = AuditManager::Scheduler.new(@config, os: :macos)
+      scheduler.stub(:launch_agents_dir, agents_dir) do
+        result = scheduler.install!
+        refute result[:ok]
+        assert_includes result[:stderr], "Skipped job 'unsupported'"
+        refute_includes result[:stdout], "Installed"
+        refute_predicate Dir.glob(File.join(agents_dir, "io.klim.*.plist")), :any?
+        assert_includes scheduler.preview[:stderr], "Skipped job 'unsupported'"
+        refute_includes scheduler.preview[:stdout], "io.klim.unsupported.plist"
+      end
+    end
+  end
+
+  def test_every_minute_launchd_calendar_installs_without_warning
+    scheduler = AuditManager::Scheduler.new(@config, os: :macos)
+    item = { "id" => "minute", "cron_expr" => "* * * * *" }
+    calendar = scheduler.send(:cron_to_launchd_calendar, scheduler.parse_cron(item["cron_expr"]))
+    assert_empty calendar
+    assert_nil scheduler.cron_warning(item, :job, :macos)
+    plist = scheduler.build_launchd_plist(item, :job)
+    assert_includes plist, "<key>StartCalendarInterval</key>"
+    assert_match(%r{<key>StartCalendarInterval</key>\s*<dict>\s*</dict>}, plist)
+    refute_includes plist, "<key>Minute</key>"
+
+    # The schedule is exactly representable, so preview must include the
+    # plist path rather than skipping the item entirely.
+    File.write(@config.jobs_file, JSON.generate([
+                                                  { "id" => "minute", "name" => "Minute", "enabled" => true,
+                                                    "cron_expr" => "* * * * *", "source_type" => "prompt", "agent_type" => "agy" }
+                                                ]))
+    preview = scheduler.preview
+    assert_includes preview[:stdout], "io.klim.minute.plist"
+    assert_empty preview[:stderr]
+  end
+
   def test_install_linux_marks_invalid_id_warning_as_failure
     create_sample_job("sample-local-audit")
     jobs = JSON.parse(File.read(@config.jobs_file))
@@ -4833,7 +4967,7 @@ class AuditManagerTest < Minitest::Test
   def test_scheduler_cron_conversion_semantics_macos
     cases = [
       # expr, native?, warning fragment, calendar
-      ["* * * * *", false, "once a day", { "Minute" => 0 }],
+      ["* * * * *", true, nil, {}],
       ["0 2 1 * 1", false, "AND", { "Minute" => 0, "Hour" => 2, "Day" => 1, "Weekday" => 1 }],
       ["JUNK * * * *", false, "invalid", :validation_error],
       ["0 2 L * #", false, "invalid", :validation_error],
@@ -4845,7 +4979,7 @@ class AuditManagerTest < Minitest::Test
       ["0 2 * * * *", false, "five fields", :validation_error],
       ["garbage", false, "five fields", :validation_error],
       ["0 2 * * *", true, nil, { "Minute" => 0, "Hour" => 2 }],
-      ["*/15 * * * *", false, "steps", { "Minute" => 0 }],
+      ["*/15 * * * *", false, "steps", {}],
       ["0 2 * * 7", true, nil, { "Minute" => 0, "Hour" => 2, "Weekday" => 0 }],
       ["0 2 * * 0", true, nil, { "Minute" => 0, "Hour" => 2, "Weekday" => 0 }],
       ["0 2 * * 6", true, nil, { "Minute" => 0, "Hour" => 2, "Weekday" => 6 }]
@@ -4948,7 +5082,7 @@ class AuditManagerTest < Minitest::Test
 
   def test_cron_validation_rejects_descending_ranges_inside_comma_lists
     scheduler = AuditManager::Scheduler.new(@config, os: :windows)
-    ["9-1,2", "1,9-1", "5-1,7-2", "6-1", "9-1"].each do |field|
+    ["9-1,2", "1,9-1", "5-1,7-2", "6-1", "9-1", "5-1/2", "10-3/2"].each do |field|
       ["#{field} * * * *", "0 2 * * #{field}"].each do |expr|
         err = assert_raises(AuditManager::ValidationError, "expected #{expr.inspect} to be rejected") do
           scheduler.parse_cron(expr)
@@ -4963,6 +5097,36 @@ class AuditManagerTest < Minitest::Test
     end
   end
 
+  def test_cron_validation_rejects_empty_segments_and_malformed_grammar
+    scheduler = AuditManager::Scheduler.new(@config, os: :linux)
+
+    # Malformed shapes used to either raise NoMethodError (empty comma
+    # segments) or pass validation and produce crontab lines cron rejects.
+    %w[1,,2 ,1 1- -1 *-5 1--2 **/2 1//2 1/2/3].each do |field|
+      ["#{field} * * * *", "0 2 * * #{field}"].each do |expr|
+        refute scheduler.valid_cron_expr?(expr), "expected #{expr.inspect} to be rejected"
+      end
+    end
+    # A trailing comma is a separator, not an empty segment: Ruby's split
+    # drops it, and cron accepts "1," as equivalent to "1".
+    assert scheduler.valid_cron_expr?("1, * * * *")
+
+    ["1,,2 * * * *", ",1 * * * *"].each do |expr|
+      err = assert_raises(AuditManager::ValidationError) { scheduler.parse_cron(expr) }
+      assert_includes err.message, "invalid segment"
+    end
+
+    # The malformed stored value must not crash any backend's preview.
+    File.write(@config.jobs_file, JSON.generate([
+                                                  { "id" => "broken", "name" => "Broken", "enabled" => true,
+                                                    "cron_expr" => "1,,2 * * * *", "source_type" => "prompt", "agent_type" => "agy" }
+                                                ]))
+    %i[linux macos windows].each do |platform|
+      result = AuditManager::Scheduler.new(@config, os: platform).preview
+      assert_includes result[:stderr], "cron_expr", "expected a validation report on #{platform}"
+    end
+  end
+
   def test_cron_validation_rejects_out_of_bounds_numbers_and_zero_steps
     scheduler = AuditManager::Scheduler.new(@config, os: :linux)
 
@@ -4971,7 +5135,7 @@ class AuditManagerTest < Minitest::Test
       "0 2 32 13 *" => ["3", "32", "1-31"],
       "*/0 * * * *" => ["1", "0", "1-59"],
       "1-5/0 * * * *" => ["1", "0", "1-59"],
-      "10-2/0 * * * *" => ["1", "0", "1-59"],
+      "2-10/0 * * * *" => ["1", "0", "1-59"],
       "1,60 * * * *" => ["1", "60", "0-59"],
       "0 8-24 * * *" => ["2", "24", "0-23"],
       "*/61 * * * *" => ["1", "61", "1-59"],
