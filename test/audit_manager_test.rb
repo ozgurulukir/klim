@@ -703,7 +703,7 @@ class AuditManagerTest < Minitest::Test
 
   def test_markdown_renderer_sanitizes_footnotes_and_abbreviation_ials
     footnote_html = AuditManager::MarkdownRenderer.render(
-      "x[^1]\n\n[^1]: <script>alert(1)</script>\n\n[^2]: [bad](javascript:alert(1)) [data](data:text/html,x) [vb](vbscript:msgbox(1))\n"
+      "x[^1] y[^2]\n\n[^1]: <script>alert(1)</script>\n\n[^2]: [bad](javascript:alert(1)) [data](data:text/html,x) [vb](vbscript:msgbox(1))\n"
     )
     refute_includes footnote_html, "<script>"
     refute_includes footnote_html, "</script>"
