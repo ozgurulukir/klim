@@ -88,7 +88,7 @@ echo "$PREVIEW"
 echo ""
 
 if [ "$AUTO_YES" != "true" ]; then
-  read -r -p "Install into current user ($USER) crontab? [y/N]: " answer
+  read -r -p "Install into current user (${USER:-$(id -un)}) crontab? [y/N]: " answer
   case "$answer" in
     y|Y|yes|YES) ;;
     *)

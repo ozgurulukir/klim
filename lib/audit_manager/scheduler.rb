@@ -91,7 +91,7 @@ module AuditManager
       case platform
       when :macos
         if cron.values.all? { |v| v == "*" }
-          return "all five fields are '*'; launchd would run it only once a day at 00:00 instead of every minute"
+          return "all five fields are '*'; launchd runs it every minute (an empty StartCalendarInterval), matching cron"
         end
         # launchd ANDs Day+Weekday while cron ORs them. Two calendar entries
         # would express OR but would also double-run on overlap and complicate
@@ -149,12 +149,15 @@ module AuditManager
       false
     end
 
+    # Returns the reason a schedule cannot be installed exactly on the
+    # platform, or nil when it is safe to install. The platform installers
+    # skip items with a reason so no mis-scheduled entry is ever created.
     def cron_warning(item, kind, platform)
       reason = cron_limitation(item["cron_expr"], platform)
       return nil unless reason
 
       LogSanitizer.sanitize_message(
-        "Warning: #{kind} '#{item["id"]}' cron_expr '#{item["cron_expr"]}' is not fully supported by #{platform}: " \
+        "Warning: Skipped #{kind} '#{item["id"]}' because cron_expr '#{item["cron_expr"]}' is not fully supported by #{platform}: " \
         "#{reason.delete_suffix(".")}. Use a fixed five-field numeric schedule for exact timing."
       )
     end
@@ -233,6 +236,14 @@ module AuditManager
                                  "only digits, '*', '/', ',' and '-' are allowed (values like 'L' or '?' are not supported)."
         end
         field.split(",").each do |segment|
+          # A complete grammar check precedes the numeric checks: otherwise
+          # malformed shapes like "1-", "-1", "**/2" or an empty list item
+          # ("1,,2") reach the token splitters and either crash or are wrongly
+          # accepted and written verbatim into a crontab that cron rejects.
+          unless segment.match?(%r{\A(?:\*|\d+(?:-\d+)?)(?:/\d+)?\z})
+            raise ValidationError, "cron_expr field #{index + 1} ('#{field}') has invalid segment '#{segment}'; " \
+                                   "expected '*', a number, a number range or an ascending range, optionally with a '/step' (for example '1-5/2')."
+          end
           segment.split("-").each_cons(2) do |start, finish|
             next unless start.match?(/\A\d+\z/) && finish.match?(/\A\d+\z/)
             if start.to_i > finish.to_i
@@ -253,11 +264,13 @@ module AuditManager
     def validate_cron_field_bounds(field, index, limit)
       field.split(",").each do |segment|
         main, step = segment.split("/", 2)
+        # validate_cron_fields checks the grammar first; use to_s so a
+        # malformed segment can never raise NoMethodError here.
         if step && !(step.match?(/\A\d+\z/) && step.to_i.between?(1, limit[:max]))
           raise ValidationError, "cron_expr field #{index + 1} ('#{field}') has step '#{step}' outside allowed range 1-#{limit[:max]} for #{limit[:name]}."
         end
 
-        main.split("-").each do |token|
+        main.to_s.split("-").each do |token|
           next unless token.match?(/\A\d+\z/)
 
           value = token.to_i
@@ -469,15 +482,26 @@ module AuditManager
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :crontab, platform: :linux }
     end
 
-    # An unmatched BEGIN marker must not swallow every following line:
-    # validate balance first and refuse to touch the crontab if malformed.
+    # An unmatched or out-of-order marker must not swallow unrelated lines:
+    # walk the markers with a stack and refuse to touch the crontab unless
+    # every END closes an earlier BEGIN before any line is dropped.
     def strip_managed_block(text)
       lines = text.each_line.to_a
-      begin_count = lines.count { |l| managed_begin?(l) }
-      end_count = lines.count { |l| managed_end?(l) }
-      if begin_count != end_count
+      open_blocks = 0
+      lines.each do |line|
+        if managed_begin?(line)
+          open_blocks += 1
+        elsif managed_end?(line)
+          if open_blocks.zero?
+            raise ValidationError, "Cannot modify crontab because KLIM managed block markers are out of order " \
+                                   "(an END appears before its BEGIN). To fix, edit the crontab manually and remove or reorder the stray marker."
+          end
+          open_blocks -= 1
+        end
+      end
+      unless open_blocks.zero?
         raise ValidationError, "Cannot modify crontab because KLIM managed block markers are unbalanced " \
-                               "(#{begin_count} BEGIN / #{end_count} END). To fix, edit the crontab manually and remove the stray marker."
+                               "(#{open_blocks} unclosed BEGIN). To fix, edit the crontab manually and remove the stray marker."
       end
 
       in_block = false
@@ -546,7 +570,11 @@ module AuditManager
         end
 
         warning = cron_warning(item, kind, :macos)
-        skipped << warning if warning
+        if warning
+          skipped << warning
+          # Never preview a schedule launchd cannot represent exactly.
+          next
+        end
         next unless valid_cron_expr?(item["cron_expr"])
 
         chunks << "# #{path}\n#{build_launchd_plist(item, kind)}"
@@ -577,7 +605,12 @@ module AuditManager
           next
         end
         warning = cron_warning(item, kind, :macos)
-        errors << warning if warning
+        if warning
+          errors << warning
+          # Skip writes and exclude from desired_paths so a stale plist for
+          # this item is cleaned up instead of firing with wrong semantics.
+          next
+        end
         next unless valid_cron_expr?(item["cron_expr"])
 
         desired_paths << path
@@ -658,7 +691,9 @@ module AuditManager
         weekday = cron[:weekday].to_i
         cal["Weekday"] = weekday == 7 ? 0 : weekday
       end
-      cal["Minute"] = 0 if cal.empty?
+      # An empty calendar means "run every minute" in launchd, which is the
+      # exact semantics of "* * * * *". Never inject Minute=0: that would
+      # silently turn an every-minute job into an hourly one.
       cal
     end
 
@@ -676,18 +711,21 @@ module AuditManager
 
     # cmd.exe `set VAR="value"` stores the quotes literally, unlike argv
     # quoting. Quote the whole assignment instead so the value stays clean.
+    # Percent expansion happens before caret processing, so %% (not ^%)
+    # is the cmd.exe idiom for a literal percent.
     def windows_env_assignment(name, value)
       text = value.to_s.gsub(/[\r\n\p{Cc}"]/, "")
-      "set \"#{name}=#{text.gsub("%", "^%")}\""
+      "set \"#{name}=#{text.gsub("%", "%%")}\""
     end
 
     # Minimal cmd.exe quoting: wrap in quotes when the token contains a
-    # space, quote, caret or backslash; escape % as ^% so an environment
-    # value cannot be expanded, and double embedded quotes because cmd.exe
-    # has no backslash escape for a quote inside a quoted argument.
+    # space, quote or backslash; double embedded quotes because cmd.exe has
+    # no backslash escape for a quote inside a quoted argument. Use %%
+    # (not ^%) for a literal percent: %VAR% expands before caret handling,
+    # and a caret inside double quotes would be stored literally.
     def windows_quote_arg(raw)
       text = raw.to_s.gsub(/[\r\n\p{Cc}]/, "")
-      text = text.gsub("%", "^%").gsub('"', '""')
+      text = text.gsub("%", "%%").gsub('"', '""')
       text.match?(/[\s"^\\]/) ? "\"#{text}\"" : text
     end
 
@@ -758,7 +796,11 @@ module AuditManager
       warnings = []
       scheduled_items.each do |item, kind|
         warning = cron_warning(item, kind, :windows)
-        warnings << warning if warning
+        if warning
+          warnings << warning
+          # Never preview a task whose schedule cannot be represented exactly.
+          next
+        end
         next unless windows_task_slug(item, kind)
         next unless valid_cron_expr?(item["cron_expr"])
 
@@ -782,7 +824,12 @@ module AuditManager
           next
         end
         warning = cron_warning(item, kind, :windows)
-        errors << warning if warning
+        if warning
+          errors << warning
+          # Skip writes and leave the name out of desired_names so a stale
+          # task with the wrong schedule is removed by convergence.
+          next
+        end
         next unless valid_cron_expr?(item["cron_expr"])
 
         desired_names << "\\#{WINDOWS_FOLDER}\\#{slug}"
