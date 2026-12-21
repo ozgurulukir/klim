@@ -33,11 +33,15 @@ module AuditManager
       false
     end
 
-    # One lock per log path, under the Klim data dir's locks directory. The
-    # path digest keeps names bounded and collision-free for distinct logs.
-    # AtomicFile.with_lock creates the directory if needed.
+    # One lock per log path, under the log's own data dir locks directory.
+    # Deriving it from the log path keeps the lock in the same configured data
+    # dir as the log, so callers with differing config/env overrides still
+    # coordinate on the same lock. The path digest keeps names bounded and
+    # collision-free for distinct logs. AtomicFile.with_lock creates the
+    # directory if needed.
     def lock_path_for(path)
-      locks_dir = File.join(Platform.default_data_dir, "locks")
+      logs_dir = File.dirname(File.expand_path(path.to_s))
+      locks_dir = File.join(File.dirname(logs_dir), "locks")
       digest = Digest::SHA256.hexdigest(File.expand_path(path.to_s)).slice(0, 16)
       File.join(locks_dir, "log-#{digest}.lock")
     end

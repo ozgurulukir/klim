@@ -74,6 +74,8 @@ module AuditManager
     # `/api/status` total_runs never disagrees with the visible history.
     def count
       all.size
+    rescue SystemCallError
+      0
     end
 
     def summary(records = nil)

@@ -5722,6 +5722,9 @@ class AuditManagerTest < Minitest::Test
     @config.ensure_directories!
     path = File.join(@config.logs_dir, "ui-spawn-concurrent.log")
     File.write(path, "a" * 128)
+    # A pre-existing backup must be archived, not overwritten, when the log
+    # rotates; this proves the archive path is exercised under contention.
+    File.write("#{path}.1", "old-backup")
 
     # Two callers start together. The lock must serialize them; the second
     # caller re-checks the size under the lock and sees the fresh empty log.
@@ -5748,6 +5751,16 @@ class AuditManagerTest < Minitest::Test
     assert_equal 1, results.count(false), "the second caller should see the fresh log and skip rotation"
     assert_equal 0, File.size(path)
     assert_equal 128, File.size("#{path}.1")
+    archives = Dir.glob("#{path}.1.*")
+    assert archives.any? { |archive| File.read(archive) == "old-backup" },
+           "the pre-existing backup should be preserved in an archive"
+  end
+
+  def test_log_writer_lock_path_is_derived_from_the_log_path
+    log_path = File.join(@tmp_dir, "logs", "x.log")
+    lock_path = AuditManager::LogWriter.send(:lock_path_for, log_path)
+    assert lock_path.start_with?("#{@tmp_dir}#{File::SEPARATOR}locks#{File::SEPARATOR}"),
+           "expected #{lock_path} under #{File.join(@tmp_dir, "locks")}"
   end
 
   def test_system_inspector_job_running_distinguishes_contended_from_unavailable_lock
