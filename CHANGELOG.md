@@ -2,6 +2,23 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.7.4] - 2026-12-21
+
+### Security & Hardening
+- **Scheduler validation & installation (#141, #142):** Validated cron schedules and managed blocks before install/remove, rejecting descending ranges with steps, nested managed blocks, and doubled-percent `cmd.exe` commands instead of silently rewriting them. Installed every-minute (`* * * * *`) launchd jobs via an empty `StartCalendarInterval` instead of skipping them with a warning, and hardened cross-platform Windows/cron validation.
+- **Store consistency & locking (#140):** Serialized per-path log rotation under a stable lock with a size re-check and unique archival of existing `.1` backups, took per-chain locks across deletion and artifact removal (refusing deletion while a chain run is active), and made `HistoryStore#count` skip malformed lines so `/api/status` `total_runs` matches visible history (#124, #125, #138). Added concurrency and count coverage.
+- **Agent output & draft encoding (#143):** Preserved valid multibyte UTF-8 in mis-tagged subprocess output (e.g. `LANG=C`) using `force_encoding` + `scrub` instead of encode-first (which produced `U+FFFD`), and routed prompt-source jobs through the git-inspection fallback so a raising inspection no longer aborts the run before report/history persistence.
+- **CLI, web & renderer correctness (#142):** Corrected JSON flags, sanitization, path guards, and job creation forms; fixed a renderer test whose unreferenced footnote made URL-scheme sanitization assertions pass vacuously.
+
+### Fixed
+- **Suggested-job workspace mode (#149):** AI chain drafts carrying write or autonomous workspace modes now display each suggestion's mode and worktree implications in the review step, so the existing batch-create consent is informed. Unknown modes fall back to `read_only` and all values use `textContent`.
+- **Cross-platform shell setup (#140):** `bin/setup_cron.sh` now falls back to `id -un` when `$USER` is unset.
+
+### Chore & Tooling
+- **CI matrix & worktree builds (#144):** Disabled GPG signing in worktree commits, added a 3-OS smoke matrix, scoped the full Ruby matrix to Ubuntu, and limited shellcheck to Linux runners.
+- **Dependencies (#145, #146):** Bumped `minitest` to 6.1 and added the `minitest-mock` companion for the Ruby 3.2-3.4 matrix; bumped the GitHub Actions group (CodeQL init/analyze).
+- **Docs:** Clarified the README title to state the project's purpose.
+
 ## [0.7.3] - 2026-12-20
 
 ### Security & Hardening
