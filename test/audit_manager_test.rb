@@ -815,13 +815,19 @@ class AuditManagerTest < Minitest::Test
       linux.send(:escape_cron_percent, "%a%".encode("UTF-16LE"))
     end
 
-    # cmd.exe: no backslash escapes; quotes are doubled and a literal '%'
-    # expands as '%%' (a caret would remain literal inside double quotes or
-    # be processed after %VAR% expansion).
+    # cmd.exe: no backslash escapes; quotes are doubled. A literal '%'
+    # cannot be preserved at the command line (schtasks /TR runs cmd.exe /c,
+    # not a batch file), so it must be rejected rather than silently doubled.
     win = AuditManager::Scheduler.new(@config, os: :windows)
     assert_equal '"say ""hi"""', win.send(:windows_quote_arg, 'say "hi"')
-    assert_equal "100%%", win.send(:windows_quote_arg, "100%")
-    assert_equal 'set "DIR=C:\\data\\100%%"', win.send(:windows_env_assignment, "DIR", 'C:\data\100%')
+    err = assert_raises(AuditManager::ValidationError) do
+      win.send(:windows_quote_arg, "100%")
+    end
+    assert_includes err.message, "percent"
+    err = assert_raises(AuditManager::ValidationError) do
+      win.send(:windows_env_assignment, "DIR", 'C:\data\100%')
+    end
+    assert_includes err.message, "percent"
     refute_includes win.send(:windows_quote_arg, 'say "hi"'), '\\"'
   end
 
@@ -4637,6 +4643,20 @@ class AuditManagerTest < Minitest::Test
     assert_equal "MAILTO=me\nKEEP=1\n", scheduler.send(:strip_managed_block, balanced)
   end
 
+  def test_strip_managed_block_with_nested_markers_drops_all_managed_lines
+    scheduler = AuditManager::Scheduler.new(@config, os: :linux)
+    text = "KEEP=1\n" \
+           "# BEGIN KLIM MANAGED BLOCK\n" \
+           "0 1 * * * outer-managed\n" \
+           "# BEGIN KLIM MANAGED BLOCK\n" \
+           "0 2 * * * inner-managed\n" \
+           "# END KLIM MANAGED BLOCK\n" \
+           "0 3 * * * still-inner\n" \
+           "# END KLIM MANAGED BLOCK\n" \
+           "KEEP=2\n"
+    assert_equal "KEEP=1\nKEEP=2\n", scheduler.send(:strip_managed_block, text)
+  end
+
   def test_scheduler_linux_crontab_updates_hold_shared_lock
     lock_path = File.join(@config.locks_dir, "_scheduler_linux_crontab.lock")
     create_sample_job("sample-local-audit")
@@ -4816,18 +4836,26 @@ class AuditManagerTest < Minitest::Test
     end
   end
 
-  def test_every_minute_launchd_calendar_matches_warning
+  def test_every_minute_launchd_calendar_installs_without_warning
     scheduler = AuditManager::Scheduler.new(@config, os: :macos)
     item = { "id" => "minute", "cron_expr" => "* * * * *" }
     calendar = scheduler.send(:cron_to_launchd_calendar, scheduler.parse_cron(item["cron_expr"]))
     assert_empty calendar
-    warning = scheduler.cron_warning(item, :job, :macos)
-    assert_includes warning, "every minute"
-    refute_includes warning, "once a day"
+    assert_nil scheduler.cron_warning(item, :job, :macos)
     plist = scheduler.build_launchd_plist(item, :job)
     assert_includes plist, "<key>StartCalendarInterval</key>"
     assert_match(%r{<key>StartCalendarInterval</key>\s*<dict>\s*</dict>}, plist)
     refute_includes plist, "<key>Minute</key>"
+
+    # The schedule is exactly representable, so preview must include the
+    # plist path rather than skipping the item entirely.
+    File.write(@config.jobs_file, JSON.generate([
+                                                  { "id" => "minute", "name" => "Minute", "enabled" => true,
+                                                    "cron_expr" => "* * * * *", "source_type" => "prompt", "agent_type" => "agy" }
+                                                ]))
+    preview = scheduler.preview
+    assert_includes preview[:stdout], "io.klim.minute.plist"
+    assert_empty preview[:stderr]
   end
 
   def test_install_linux_marks_invalid_id_warning_as_failure
@@ -4904,7 +4932,7 @@ class AuditManagerTest < Minitest::Test
   def test_scheduler_cron_conversion_semantics_macos
     cases = [
       # expr, native?, warning fragment, calendar
-      ["* * * * *", false, "every minute", {}],
+      ["* * * * *", true, nil, {}],
       ["0 2 1 * 1", false, "AND", { "Minute" => 0, "Hour" => 2, "Day" => 1, "Weekday" => 1 }],
       ["JUNK * * * *", false, "invalid", :validation_error],
       ["0 2 L * #", false, "invalid", :validation_error],
@@ -5019,7 +5047,7 @@ class AuditManagerTest < Minitest::Test
 
   def test_cron_validation_rejects_descending_ranges_inside_comma_lists
     scheduler = AuditManager::Scheduler.new(@config, os: :windows)
-    ["9-1,2", "1,9-1", "5-1,7-2", "6-1", "9-1"].each do |field|
+    ["9-1,2", "1,9-1", "5-1,7-2", "6-1", "9-1", "5-1/2", "10-3/2"].each do |field|
       ["#{field} * * * *", "0 2 * * #{field}"].each do |expr|
         err = assert_raises(AuditManager::ValidationError, "expected #{expr.inspect} to be rejected") do
           scheduler.parse_cron(expr)
@@ -5072,7 +5100,7 @@ class AuditManagerTest < Minitest::Test
       "0 2 32 13 *" => ["3", "32", "1-31"],
       "*/0 * * * *" => ["1", "0", "1-59"],
       "1-5/0 * * * *" => ["1", "0", "1-59"],
-      "10-2/0 * * * *" => ["1", "0", "1-59"],
+      "2-10/0 * * * *" => ["1", "0", "1-59"],
       "1,60 * * * *" => ["1", "60", "0-59"],
       "0 8-24 * * *" => ["2", "24", "0-23"],
       "*/61 * * * *" => ["1", "61", "1-59"],

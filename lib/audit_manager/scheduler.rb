@@ -90,9 +90,8 @@ module AuditManager
       cron = parse_cron(expr)
       case platform
       when :macos
-        if cron.values.all? { |v| v == "*" }
-          return "all five fields are '*'; launchd runs it every minute (an empty StartCalendarInterval), matching cron"
-        end
+        # An empty StartCalendarInterval runs every minute, so "* * * * *"
+        # is exactly representable and needs no warning.
         # launchd ANDs Day+Weekday while cron ORs them. Two calendar entries
         # would express OR but would also double-run on overlap and complicate
         # convergent install, so warn and let the operator split the schedule.
@@ -244,8 +243,8 @@ module AuditManager
             raise ValidationError, "cron_expr field #{index + 1} ('#{field}') has invalid segment '#{segment}'; " \
                                    "expected '*', a number, a number range or an ascending range, optionally with a '/step' (for example '1-5/2')."
           end
-          segment.split("-").each_cons(2) do |start, finish|
-            next unless start.match?(/\A\d+\z/) && finish.match?(/\A\d+\z/)
+          main = segment.split("/", 2).first
+          main.split("-").each_cons(2) do |start, finish|
             if start.to_i > finish.to_i
               raise ValidationError, "cron_expr field #{index + 1} ('#{field}') has a descending range #{start}-#{finish}; ranges must be ascending."
             end
@@ -504,18 +503,18 @@ module AuditManager
                                "(#{open_blocks} unclosed BEGIN). To fix, edit the crontab manually and remove the stray marker."
       end
 
-      in_block = false
+      depth = 0
       kept = []
       lines.each do |line|
         if managed_begin?(line)
-          in_block = true
+          depth += 1
           next
         end
         if managed_end?(line)
-          in_block = false
+          depth -= 1
           next
         end
-        kept << line unless in_block
+        kept << line if depth.zero?
       end
       kept.join
     end
@@ -711,22 +710,30 @@ module AuditManager
 
     # cmd.exe `set VAR="value"` stores the quotes literally, unlike argv
     # quoting. Quote the whole assignment instead so the value stays clean.
-    # Percent expansion happens before caret processing, so %% (not ^%)
-    # is the cmd.exe idiom for a literal percent.
     def windows_env_assignment(name, value)
-      text = value.to_s.gsub(/[\r\n\p{Cc}"]/, "")
-      "set \"#{name}=#{text.gsub("%", "%%")}\""
+      text = reject_percent!(value, name).gsub(/[\r\n\p{Cc}"]/, "")
+      "set \"#{name}=#{text}\""
     end
 
     # Minimal cmd.exe quoting: wrap in quotes when the token contains a
     # space, quote or backslash; double embedded quotes because cmd.exe has
-    # no backslash escape for a quote inside a quoted argument. Use %%
-    # (not ^%) for a literal percent: %VAR% expands before caret handling,
-    # and a caret inside double quotes would be stored literally.
+    # no backslash escape for a quote inside a quoted argument.
     def windows_quote_arg(raw)
-      text = raw.to_s.gsub(/[\r\n\p{Cc}]/, "")
-      text = text.gsub("%", "%%").gsub('"', '""')
+      text = reject_percent!(raw, "command argument").gsub(/[\r\n\p{Cc}]/, "")
+      text = text.gsub('"', '""')
       text.match?(/[\s"^\\]/) ? "\"#{text}\"" : text
+    end
+
+    # schtasks /TR runs `cmd.exe /c ...`, not a batch file: '%%' does not
+    # escape a literal percent there and '%VAR%' still expands. Fail closed
+    # rather than silently change a value the operator did not intend.
+    def reject_percent!(value, label)
+      text = value.to_s
+      return text unless text.include?("%")
+
+      raise ValidationError,
+            "Cannot create a Windows scheduled task because #{label} contains a percent character (%). " \
+            "To fix, use a value without '%' because cmd.exe cannot preserve a literal percent at the command line."
     end
 
     def windows_task_slug(item, kind)
