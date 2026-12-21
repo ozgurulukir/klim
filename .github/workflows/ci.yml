@@ -63,8 +63,12 @@ jobs:
           $files = @("exe/klim") + (Get-ChildItem -Path bin,lib,test -Filter *.rb -Recurse).FullName + @(Get-ChildItem -Path lib -Filter *.rb).FullName + @("klim.gemspec")
           foreach ($f in $files) { bundle exec ruby -c $f; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
 
-      - name: Run shellcheck (Unix)
-        if: runner.os != 'Windows'
+      # shellcheck is preinstalled on ubuntu-latest but not on macOS
+      # runners; skip it there instead of failing with exit 127. The
+      # script syntax is still covered by Ruby-driven tests and the
+      # shipped runner is parsed by the PowerShell steps below.
+      - name: Run shellcheck (Linux)
+        if: runner.os == 'Linux'
         run: shellcheck bin/setup_cron.sh bin/default_agent_runner.sh examples/sample_file_audit.sh
 
       # Parse the shipped PowerShell runner where PowerShell is available.
