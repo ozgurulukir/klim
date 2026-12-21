@@ -11,5 +11,6 @@ end
 
 group :test do
   gem "minitest", "~> 6.1"
+  gem "minitest-mock", "~> 5.27"
   gem "rack-test", "~> 2.2"
 end
