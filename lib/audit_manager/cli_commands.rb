@@ -225,6 +225,8 @@ module AuditManager
 
     def jobs_show(args)
       json_mode = parse_json_flag(args, "Usage: klim jobs show <JOB_ID> [--json]", keep_rest: true)
+      raise ValidationError, "Unexpected arguments: #{args.drop(1).join(" ")}" if args.length > 1
+
       job_id = args.first
       raise ValidationError, "Cannot show job because JOB_ID is missing. To fix, pass a job ID." if job_id.to_s.empty?
 
@@ -294,7 +296,7 @@ module AuditManager
     end
 
     def jobs_delete(args)
-      parse_json_flag(args, "Usage: klim jobs delete <JOB_ID> [--json]", keep_rest: true)
+      json_mode = parse_json_flag(args, "Usage: klim jobs delete <JOB_ID> [--json]", keep_rest: true)
       raise ValidationError, "Unexpected arguments: #{args.drop(1).join(" ")}" if args.length > 1
 
       job_id = args.first
@@ -303,13 +305,17 @@ module AuditManager
       deleted = @job_store.delete(job_id)
       raise ValidationError, "Job '#{job_id}' not found." unless deleted
 
-      @stdout.puts "Deleted job '#{job_id}'."
+      if json_mode
+        @stdout.puts JSON.pretty_generate({ "deleted" => deleted, "job_id" => job_id })
+      else
+        @stdout.puts "Deleted job '#{job_id}'."
+      end
       0
     end
 
     def jobs_toggle(args, enabled)
       action = enabled ? "enable" : "disable"
-      parse_json_flag(args, "Usage: klim jobs #{action} <JOB_ID> [--json]", keep_rest: true)
+      json_mode = parse_json_flag(args, "Usage: klim jobs #{action} <JOB_ID> [--json]", keep_rest: true)
       raise ValidationError, "Unexpected arguments: #{args.drop(1).join(" ")}" if args.length > 1
 
       job_id = args.first
@@ -321,7 +327,11 @@ module AuditManager
       updated = job.merge("enabled" => enabled)
       inline = job["source_type"] == "inline" ? @job_store.read_inline_script(job_id) : nil
       @job_store.save(updated, inline_script: inline, creating: false)
-      @stdout.puts "Job '#{job_id}' #{enabled ? "enabled" : "disabled"}."
+      if json_mode
+        @stdout.puts JSON.pretty_generate(updated)
+      else
+        @stdout.puts "Job '#{job_id}' #{enabled ? "enabled" : "disabled"}."
+      end
       0
     end
 
@@ -355,6 +365,8 @@ module AuditManager
 
     def prompts_show(args)
       json_mode = parse_json_flag(args, "Usage: klim prompts show <PROMPT_ID> [--json]", keep_rest: true)
+      raise ValidationError, "Unexpected arguments: #{args.drop(1).join(" ")}" if args.length > 1
+
       prompt_id = args.first
       raise ValidationError, "Cannot show prompt because PROMPT_ID is missing." if prompt_id.to_s.empty?
 
@@ -396,13 +408,20 @@ module AuditManager
     end
 
     def prompts_delete(args)
+      json_mode = parse_json_flag(args, "Usage: klim prompts delete <PROMPT_ID> [--json]", keep_rest: true)
+      raise ValidationError, "Unexpected arguments: #{args.drop(1).join(" ")}" if args.length > 1
+
       prompt_id = args.first
       raise ValidationError, "Cannot delete prompt because PROMPT_ID is missing." if prompt_id.to_s.empty?
 
       deleted = @prompt_store.delete(prompt_id)
       raise ValidationError, "Prompt '#{prompt_id}' not found." unless deleted
 
-      @stdout.puts "Deleted prompt '#{prompt_id}'."
+      if json_mode
+        @stdout.puts JSON.pretty_generate({ "deleted" => deleted, "prompt_id" => prompt_id })
+      else
+        @stdout.puts "Deleted prompt '#{prompt_id}'."
+      end
       0
     end
 

@@ -89,6 +89,18 @@ module AuditManager
         end
       end
 
+      # True only when `path` is the root itself or lies below it. Inputs are
+      # normalized so path prefixes cannot be confused ("/tmp/a" vs
+      # "/tmp/ab") and mixed separators do not slip through.
+      def path_within_root?(path, root)
+        candidate = File.expand_path(path.to_s)
+        base = File.expand_path(root.to_s)
+        return true if candidate == base
+
+        prefix = base.end_with?(File::SEPARATOR) ? base : "#{base}#{File::SEPARATOR}"
+        candidate.start_with?(prefix)
+      end
+
       def parse_json_or_params
         if request.content_type.to_s.include?("application/json")
           JSON.parse(request.body.read.to_s)

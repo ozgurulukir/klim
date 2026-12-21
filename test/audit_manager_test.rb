@@ -659,6 +659,235 @@ class AuditManagerTest < Minitest::Test
     assert_nil AuditManager::PromptStore.new(@config).find("cli-prompt")
   end
 
+  def test_cli_json_flags_and_positional_argument_guards
+    create_sample_job("json-job")
+    AuditManager::PromptStore.new(@config).save({ "id" => "json-prompt", "title" => "JSON Prompt", "content" => "Check repo" })
+
+    code, out, err = run_cli(["jobs", "delete", "json-job", "--json"])
+    assert_equal 0, code, err
+    assert_equal true, JSON.parse(out)["deleted"]
+    assert_equal "json-job", JSON.parse(out)["job_id"]
+    assert_nil AuditManager::JobStore.new(@config).find("json-job")
+
+    create_sample_job("json-job")
+    code, out, err = run_cli(["jobs", "enable", "json-job", "--json"])
+    assert_equal 0, code, err
+    assert_equal true, JSON.parse(out)["enabled"]
+    assert_equal "json-job", JSON.parse(out)["id"]
+
+    code, out, err = run_cli(["jobs", "disable", "json-job", "--json"])
+    assert_equal 0, code, err
+    assert_equal false, JSON.parse(out)["enabled"]
+
+    code, out, err = run_cli(["prompts", "delete", "--json", "json-prompt"])
+    assert_equal 0, code, err
+    assert_equal true, JSON.parse(out)["deleted"]
+    assert_equal "json-prompt", JSON.parse(out)["prompt_id"]
+
+    AuditManager::PromptStore.new(@config).save({ "id" => "json-prompt", "title" => "JSON Prompt", "content" => "Check repo" })
+    code, out, err = run_cli(["prompts", "delete", "json-prompt", "--json"])
+    assert_equal 0, code, err
+    assert_equal "json-prompt", JSON.parse(out)["prompt_id"]
+
+    [%w[jobs show json-job EXTRA --json], %w[prompts show json-prompt EXTRA --json],
+     %w[jobs delete json-job EXTRA], %w[prompts delete json-prompt EXTRA]].each do |argv|
+      code, _out, err = run_cli(argv)
+      assert_equal 2, code, argv.inspect
+      assert_includes err, "Unexpected arguments"
+    end
+
+    code, out, err = run_cli(["chains", "runs", "missing-chain", "--json"])
+    assert_equal 2, code, err
+    assert_includes err, "missing-chain"
+    assert_empty out
+  end
+
+  def test_markdown_renderer_sanitizes_footnotes_and_abbreviation_ials
+    footnote_html = AuditManager::MarkdownRenderer.render(
+      "x[^1] y[^2]\n\n[^1]: <script>alert(1)</script>\n\n[^2]: [bad](javascript:alert(1)) [data](data:text/html,x) [vb](vbscript:msgbox(1))\n"
+    )
+    refute_includes footnote_html, "<script>"
+    refute_includes footnote_html, "</script>"
+    %w[javascript: data: vbscript:].each { |scheme| refute_includes footnote_html, scheme }
+
+    abbrev_html = AuditManager::MarkdownRenderer.render("ABBR\n\n*[ABBR]: x\n{: onclick=\"alert(1)\"\n}\n")
+    refute_includes abbrev_html, "onclick"
+    refute_includes abbrev_html, "alert(1)"
+    assert_includes abbrev_html, "<abbr"
+  end
+
+  def test_repo_inspect_rejects_ancestors_but_allows_configured_roots_and_descendants
+    parent = File.join(@tmp_dir, "parent")
+    nested_repo = File.join(parent, "repo")
+    sibling = File.join(@tmp_dir, "sibling")
+    FileUtils.mkdir_p(nested_repo)
+    FileUtils.mkdir_p(sibling)
+    init_temp_git_repo(nested_repo)
+    init_temp_git_repo(parent)
+    init_temp_git_repo(sibling)
+    create_sample_job("nested-repo-job", repo_dir: nested_repo)
+
+    post "/api/repo-inspect", { "path" => parent }
+    assert_equal 403, last_response.status
+    assert_equal false, JSON.parse(last_response.body)["ok"]
+
+    post "/api/repo-inspect", { "path" => sibling }
+    assert_equal 403, last_response.status
+
+    post "/api/repo-inspect", { "path" => nested_repo }
+    assert_equal 200, last_response.status
+    assert_equal true, JSON.parse(last_response.body)["is_git_repo"]
+
+    descendant = File.join(nested_repo, "subdir")
+    FileUtils.mkdir_p(descendant)
+    post "/api/repo-inspect", { "path" => descendant }
+    assert_equal 200, last_response.status
+
+    # A sibling directory sharing a string prefix with the root must not be
+    # mistaken for a descendant.
+    prefix_sibling = "#{nested_repo}-other"
+    FileUtils.mkdir_p(prefix_sibling)
+    post "/api/repo-inspect", { "path" => prefix_sibling }
+    assert_equal 403, last_response.status
+  end
+
+  def test_api_jobs_accept_write_mode_suggestions_with_explicit_consent
+    suggested = {
+      "jobs" => [{
+        "id" => "suggested-write",
+        "name" => "Suggested Write Job",
+        "repo_dir" => @repo_dir,
+        "workspace_mode" => "worktree_write",
+        "source_type" => "prompt",
+        "audit_prompt" => "Review and fix",
+        "timeout_sec" => 60
+      }]
+    }
+
+    post_json = lambda do |payload|
+      post "/api/jobs", JSON.generate(payload), { "CONTENT_TYPE" => "application/json" }
+    end
+
+    post_json.call(suggested)
+    assert_equal 422, last_response.status
+    assert_includes JSON.parse(last_response.body)["errors"].first, "confirm_workspace_mode=1"
+
+    post_json.call(suggested.merge("confirm_workspace_mode" => "1"))
+    assert_equal 201, last_response.status
+    created = JSON.parse(last_response.body)["created"]
+    created_ids = created.map { |job| job["id"] }
+    assert_equal ["suggested-write"], created_ids
+    assert_equal "worktree_write", AuditManager::JobStore.new(@config).find("suggested-write")["workspace_mode"]
+  end
+
+  def test_app_js_job_creation_flows_send_consent_and_seed_clone_slug
+    app_js = File.read(File.expand_path("../public/app.js", __dir__))
+    slug_start = app_js.index("    // Auto-slug: name -> id while creating")
+    slug_end = app_js.index("    var agentTypeSel = document.getElementById(\"agent_type\");")
+    create_start = app_js.index("    function createSuggestedJobs() {")
+    create_end = app_js.index("    // Delegation covers rows cloned from the template")
+    assert slug_start && slug_end && slug_start < slug_end, "auto-slug block not found"
+    assert create_start && create_end && create_start < create_end, "createSuggestedJobs block not found"
+
+    slug_code = app_js[slug_start...slug_end]
+    create_code = app_js[create_start...create_end]
+
+    Dir.mktmpdir("klim-js-job-flows-") do |dir|
+      harness_path = File.join(dir, "harness.js")
+      File.write(harness_path, <<~JS)
+        var slugCode = process.argv[2];
+        var createCode = process.argv[3];
+        var mode = process.argv[4];
+        var captured = { options: [], steps: null, body: null, status: null, statusClass: null };
+
+        function makeField(id, value) {
+          return {
+            id: id, value: value, readOnly: false, checked: false,
+            listeners: {},
+            addEventListener: function (event, fn) { this.listeners[event] = fn; }
+          };
+        }
+
+        var nameInput = makeField("name", "My Job (Copy)");
+        var idInput = makeField("id", "");
+        var form = { getAttribute: function () { return "true"; } };
+        global.document = { getElementById: function (id) {
+          if (id === "name") return nameInput;
+          if (id === "id") return idInput;
+          return null;
+        } };
+        global.window = { klimSlugify: function (text) {
+          return String(text || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+        } };
+        global.clearFieldValidity = function () {};
+        var idFromAi = false;
+        eval(slugCode);
+
+        if (mode === "slug") {
+          process.stdout.write(JSON.stringify({ id: idInput.value, listeners: Object.keys(idInput.listeners) }));
+        } else {
+          var panel = { getAttribute: function () { return "Created jobs: %{jobs}"; } };
+          var btn = { textContent: "Create jobs", disabled: false };
+          var box = { hidden: false };
+          var statusEl = { hidden: true, className: "", textContent: "" };
+          global.document = { getElementById: function (id) {
+            return { "ai-draft-panel": panel, "ai-draft-status": statusEl,
+                     "ai-create-jobs-btn": btn, "ai-draft-suggested": box }[id] || null;
+          } };
+          var pendingSuggestedJobs = [{ id: "suggested-write", workspace_mode: "worktree_write" }];
+          var pendingPlannedSteps = ["suggested-write"];
+          global.appendJobOption = function (job) { captured.options.push(job.id); };
+          global.setSteps = function (steps) { captured.steps = steps; };
+          global.fetch = function (url, opts) {
+            captured.body = JSON.parse(opts.body);
+            var payload = mode === "partial"
+              ? { ok: false, created: [{ id: "saved-one" }], errors: ["one failed"] }
+              : { ok: true, created: [{ id: "suggested-write" }], errors: [] };
+            return Promise.resolve({ ok: mode !== "partial", json: function () { return Promise.resolve(payload); } });
+          };
+          eval(createCode);
+          process.on("exit", function () {
+            captured.status = statusEl.textContent;
+            captured.statusClass = statusEl.className;
+            process.stdout.write(JSON.stringify(captured));
+          });
+          // Trigger via the delegation-free binding installed below.
+          triggerCreate();
+        }
+
+        function triggerCreate() {
+          // The eval'd function declaration is visible in this scope.
+          createSuggestedJobs();
+        }
+      JS
+      slug_out, slug_err, slug_status = Open3.capture3("node", harness_path, slug_code, create_code, "slug")
+      assert_predicate slug_status, :success?, "node harness failed: #{slug_err}"
+      slug_result = JSON.parse(slug_out)
+      assert_equal "my-job-copy", slug_result["id"]
+      assert_includes slug_result["listeners"], "input"
+
+      %w[success partial].each do |mode|
+        out, err, status = Open3.capture3("node", harness_path, slug_code, create_code, mode)
+        assert_predicate status, :success?, "node harness failed: #{err}"
+        result = JSON.parse(out)
+        assert_equal "1", result["body"]["confirm_workspace_mode"], mode
+        suggested_ids = result["body"]["jobs"].map { |job| job["id"] }
+        assert_equal ["suggested-write"], suggested_ids
+        if mode == "success"
+          assert_equal ["suggested-write"], result["options"]
+          assert_equal ["suggested-write"], result["steps"]
+          assert_includes result["status"], "suggested-write"
+        else
+          assert_equal ["saved-one"], result["options"], "partial successes must be adopted"
+          assert_equal ["suggested-write"], result["steps"]
+          assert_includes result["status"], "one failed"
+          assert_includes result["status"], "saved-one"
+          assert_includes result["statusClass"], "error"
+        end
+      end
+    end
+  end
+
   def test_shell_completions_and_dynamic_candidates
     %w[bash zsh fish pwsh powershell].each do |shell|
       code, out, err = run_cli(["completion", shell])

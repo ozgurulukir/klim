@@ -148,10 +148,10 @@ module AuditManager
             rescue StandardError
               expanded
             end
-            contained = allowed.any? do |root|
-              real == root || real.start_with?("#{root}#{File::SEPARATOR}") ||
-                root.start_with?("#{real}#{File::SEPARATOR}")
-            end
+            # Only the root itself and its descendants are allowed. An
+            # ancestor of a configured root is not authorized, even when it
+            # happens to be a Git repository.
+            contained = allowed.any? { |root| path_within_root?(real, root) }
             # Nonexistent paths are inert (inspect_detailed returns early).
             # Existing paths must stay inside an allowed root even when they
             # are Git repositories: a .git directory alone is not authority.
