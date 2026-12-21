@@ -1,4 +1,4 @@
-# Klim
+# Klim - CLI manager for agents.
 
 [![Gem Version](https://img.shields.io/gem/v/klim.svg)](https://rubygems.org/gems/klim)
 [![Gem Downloads](https://img.shields.io/gem/dt/klim.svg)](https://rubygems.org/gems/klim)
