@@ -70,14 +70,10 @@ module AuditManager
       entries
     end
 
+    # Count only valid parsed records, matching `all` and `summary` so
+    # `/api/status` total_runs never disagrees with the visible history.
     def count
-      return 0 unless File.exist?(@config.history_file)
-
-      with_shared_lock do
-        File.foreach(@config.history_file).count { |line| !line.strip.empty? }
-      end
-    rescue SystemCallError
-      0
+      all.size
     end
 
     def summary(records = nil)
