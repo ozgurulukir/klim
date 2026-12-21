@@ -35,7 +35,14 @@ module AuditManager
         end
 
         begin
-          execute_locked_chain(chain)
+          # Re-read under the lock: a concurrent delete may have removed the
+          # chain definition between the pre-lock find and acquiring the lock.
+          live_chain = @chain_store.find(chain_id)
+          unless live_chain
+            raise ValidationError, "Cannot run chain '#{chain_id}' because it was not found in #{@config.chains_file}."
+          end
+
+          execute_locked_chain(live_chain)
         ensure
           lock_file.flock(File::LOCK_UN)
         end

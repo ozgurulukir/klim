@@ -4003,6 +4003,28 @@ class AuditManagerTest < Minitest::Test
     assert_empty chain_store.list_runs("artifact-chain")
   end
 
+  def test_chain_delete_refuses_while_chain_run_holds_lock
+    create_sample_job("sample-local-audit")
+    chain_store = AuditManager::ChainStore.new(@config)
+    chain_store.save({ "id" => "locked-chain", "name" => "Locked", "steps" => ["sample-local-audit"] }, creating: true)
+
+    run_dir = File.join(chain_store.runs_dir("locked-chain"), "run-1")
+    FileUtils.mkdir_p(run_dir)
+    File.write(File.join(run_dir, "input.json"), "in-flight")
+    lock_path = File.join(@config.locks_dir, "chain-locked-chain.lock")
+
+    File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |lock|
+      lock.flock(File::LOCK_EX)
+      assert_nil chain_store.delete("locked-chain"), "delete must refuse while a run holds the chain lock"
+      assert chain_store.find("locked-chain"), "chain definition must survive a refused delete"
+      assert_path_exists File.join(run_dir, "input.json"), "run artifacts must survive a refused delete"
+    end
+
+    assert chain_store.delete("locked-chain")
+    refute chain_store.find("locked-chain")
+    refute Dir.exist?(chain_store.chain_dir("locked-chain"))
+  end
+
   def test_inline_and_library_scripts_use_separate_namespaces
     scripts = AuditManager::ScriptStore.new(@config)
     scripts.save("shared", "#!/usr/bin/env bash\necho library\n")
@@ -4186,7 +4208,20 @@ class AuditManagerTest < Minitest::Test
     summary = history.summary
     assert_equal 2, summary["total"]
     assert_equal 1, summary["ok"]
-    assert_equal 5, history.count
+    assert_equal 2, history.count
+  end
+
+  def test_api_status_total_runs_counts_only_valid_history_records
+    history = AuditManager::HistoryStore.new(@config)
+    history.append({ "job_id" => "a", "status" => "ok", "timestamp" => "t1" })
+    history.append({ "job_id" => "b", "status" => "error", "timestamp" => "t2" })
+    File.open(@config.history_file, "a") { |f| f.write("123\n\"str\"\nnot json\n") }
+
+    get "/api/status"
+    assert_predicate last_response, :ok?
+    status = JSON.parse(last_response.body)
+    assert_equal 2, status["total_runs"]
+    assert_equal "t2", status["last_run_at"]
   end
 
   def test_deleting_file_job_preserves_library_script_at_legacy_path
@@ -5681,6 +5716,51 @@ class AuditManagerTest < Minitest::Test
     AuditManager::LogWriter.rotate_if_needed!(path, max_bytes: 64)
     assert_equal 0, File.size(path)
     assert_equal 128, File.size("#{path}.1")
+  end
+
+  def test_log_writer_serializes_concurrent_rotations_without_losing_backups
+    @config.ensure_directories!
+    path = File.join(@config.logs_dir, "ui-spawn-concurrent.log")
+    File.write(path, "a" * 128)
+    # A pre-existing backup must be archived, not overwritten, when the log
+    # rotates; this proves the archive path is exercised under contention.
+    File.write("#{path}.1", "old-backup")
+
+    # Two callers start together. The lock must serialize them; the second
+    # caller re-checks the size under the lock and sees the fresh empty log.
+    started = Queue.new
+    go = Queue.new
+    results = [nil, nil]
+    errors = [nil, nil]
+    threads = 2.times.map do |i|
+      Thread.new do
+        started << :ready
+        go.pop
+        results[i] = AuditManager::LogWriter.rotate_if_needed!(path, max_bytes: 64)
+      rescue StandardError => e
+        errors[i] = e
+      end
+    end
+    2.times { started.pop }
+    2.times { go << :now }
+    Timeout.timeout(10) { threads.each(&:join) }
+
+    assert_nil errors[0], errors[0]&.full_message.to_s
+    assert_nil errors[1], errors[1]&.full_message.to_s
+    assert_equal 1, results.count(true), "only one caller should rotate the oversized log"
+    assert_equal 1, results.count(false), "the second caller should see the fresh log and skip rotation"
+    assert_equal 0, File.size(path)
+    assert_equal 128, File.size("#{path}.1")
+    archives = Dir.glob("#{path}.1.*")
+    assert archives.any? { |archive| File.read(archive) == "old-backup" },
+           "the pre-existing backup should be preserved in an archive"
+  end
+
+  def test_log_writer_lock_path_is_derived_from_the_log_path
+    log_path = File.join(@tmp_dir, "logs", "x.log")
+    lock_path = AuditManager::LogWriter.send(:lock_path_for, log_path)
+    assert lock_path.start_with?("#{@tmp_dir}#{File::SEPARATOR}locks#{File::SEPARATOR}"),
+           "expected #{lock_path} under #{File.join(@tmp_dir, "locks")}"
   end
 
   def test_system_inspector_job_running_distinguishes_contended_from_unavailable_lock

@@ -58,15 +58,21 @@ module AuditManager
     def delete(chain_id)
       validate_chain_id!(chain_id)
 
-      with_lock do
-        chains = all
-        return false unless chains.any? { |c| c["id"] == chain_id }
+      # Chain runs hold locks/chain-<id>.lock for their whole execution and
+      # recreate the run directory on each write. Take that same lock
+      # non-blockingly first so we never delete artifacts under a live run,
+      # then hold it while removing both the definition and its artifacts.
+      with_chain_lock(chain_id, nonblocking: true) do
+        with_lock do
+          chains = all
+          return false unless chains.any? { |c| c["id"] == chain_id }
 
-        chains.reject! { |c| c["id"] == chain_id }
-        write_chains!(chains)
-        # Remove run artifacts so reusing the ID cannot expose stale runs.
-        FileUtils.rm_rf(chain_dir(chain_id))
-        true
+          chains.reject! { |c| c["id"] == chain_id }
+          write_chains!(chains)
+          # Remove run artifacts so reusing the ID cannot expose stale runs.
+          FileUtils.rm_rf(chain_dir(chain_id))
+          true
+        end
       end
     end
 
@@ -210,6 +216,25 @@ module AuditManager
     def with_lock(&)
       @config.ensure_directories!
       AtomicFile.with_lock(File.join(@config.locks_dir, "chains.json.lock"), &)
+    end
+
+    # ChainRunner uses the same lock path. LOCK_EX | LOCK_NB lets delete
+    # refuse immediately while a run is active instead of silently corrupting
+    # the in-flight run directory. Returns nil when the lock is contended.
+    def with_chain_lock(chain_id, nonblocking: false)
+      @config.ensure_directories!
+      path = File.join(@config.locks_dir, "chain-#{chain_id}.lock")
+      File.open(path, File::RDWR | File::CREAT, 0o600) do |file|
+        flags = File::LOCK_EX
+        flags |= File::LOCK_NB if nonblocking
+        return nil unless file.flock(flags)
+
+        begin
+          yield
+        ensure
+          file.flock(File::LOCK_UN)
+        end
+      end
     end
   end
 end
