@@ -206,6 +206,7 @@ module AuditManager
 
       chain_id = rest.first
       raise ValidationError, "Cannot list chain runs because CHAIN_ID is missing. Usage: klim chains runs <CHAIN_ID>." if chain_id.to_s.empty?
+      raise ValidationError, "Chain '#{chain_id}' was not found." unless @chain_store.find(chain_id)
 
       runs = @chain_store.list_runs(chain_id, limit: opts[:limit])
       if opts[:json]

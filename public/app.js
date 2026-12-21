@@ -834,6 +834,15 @@
             clearFieldValidity(idInput);
           }
         });
+        // Clone flows prefill the name (e.g. "My Job (Copy)") without an
+        // id; the input event never fires on load, so seed the slug here.
+        if (!userEditedId && !idFromAi && idInput.value.trim().length === 0) {
+          var seeded = window.klimSlugify(nameInput.value);
+          if (seeded) {
+            idInput.value = seeded;
+            clearFieldValidity(idInput);
+          }
+        }
       }
     }
 
@@ -1234,31 +1243,50 @@
       fetch("/api/jobs", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ jobs: pendingSuggestedJobs })
+        // The user has reviewed the drafted suggestions by clicking
+        // "Create jobs"; write/autonomous workspace modes require consent.
+        body: JSON.stringify({
+          jobs: pendingSuggestedJobs,
+          confirm_workspace_mode: "1"
+        })
       })
         .then(function (res) {
           return res.json().then(function (data) {
-            if (!res.ok || !data.ok) {
-              var errMsg = (Array.isArray(data.errors) && data.errors.length > 0) ? data.errors.join("; ") : (data.error || "Failed to create jobs");
-              throw new Error(errMsg);
+            if (!res.ok && !data) {
+              throw new Error("Failed to create jobs");
             }
             return data;
           });
         })
         .then(function (data) {
-          (data.created || []).forEach(appendJobOption);
-          if (pendingPlannedSteps.length > 0) {
+          var created = Array.isArray(data.created) ? data.created : [];
+          var errors = Array.isArray(data.errors) ? data.errors : [];
+          var failed = data.ok === false || errors.length > 0;
+
+          // Always adopt successfully saved jobs, even in a partial batch.
+          created.forEach(appendJobOption);
+          if (created.length > 0 && pendingPlannedSteps.length > 0) {
             setSteps(pendingPlannedSteps);
           }
+
+          if (statusEl) {
+            statusEl.hidden = false;
+            if (failed) {
+              statusEl.className = "ai-draft-status alert alert-error";
+              var errMsg = errors.length > 0 ? errors.join("; ") : (data.error || "Failed to create jobs");
+              statusEl.textContent = errMsg + (created.length > 0
+                ? " (" + (panel.getAttribute("data-msg-jobs-created") || "Created jobs: %{jobs}").replace("%{jobs}", created.map(function (j) { return j.id; }).join(", ")) + ")"
+                : "");
+            } else {
+              statusEl.className = "ai-draft-status alert alert-notice";
+              var tpl = panel.getAttribute("data-msg-jobs-created") || "Created jobs: %{jobs}";
+              statusEl.textContent = tpl.replace("%{jobs}", created.map(function (j) { return j.id; }).join(", ") || "OK");
+            }
+          }
+
+          if (failed) return;
           if (box) box.hidden = true;
           pendingSuggestedJobs = [];
-          if (statusEl) {
-            var createdIds = (data.created || []).map(function (j) { return j.id; }).join(", ");
-            var tpl = panel.getAttribute("data-msg-jobs-created") || "Created jobs: %{jobs}";
-            statusEl.hidden = false;
-            statusEl.className = "ai-draft-status alert alert-notice";
-            statusEl.textContent = tpl.replace("%{jobs}", createdIds || "OK");
-          }
         })
         .catch(function (err) {
           if (statusEl) {
