@@ -3,6 +3,7 @@
 require "json"
 require "shellwords"
 require "tmpdir"
+require_relative "text_normalizer"
 
 module AuditManager
   # Reusable read-only seam for invoking a local headless coding agent on the fly
@@ -51,8 +52,10 @@ module AuditManager
       if timed_out
         return { ok: false, error: "Agent '#{chosen}' timed out after #{timeout_sec}s while drafting." }
       end
+
       if exit_code != 0
-        return { ok: false, error: "Agent '#{chosen}' exited with code #{exit_code}: #{stderr.strip}" }
+        safe_stderr = AuditManager::TextNormalizer.to_utf8(stderr.to_s)
+        return { ok: false, error: "Agent '#{chosen}' exited with code #{exit_code}: #{safe_stderr.strip}" }
       end
 
       parsed = extract_json(stdout, fence_tag: fence_tag)
@@ -60,7 +63,7 @@ module AuditManager
         return {
           ok: false,
           error: "Could not parse structured JSON draft from '#{chosen}' output.",
-          raw_excerpt: stdout.strip[0, 400]
+          raw_excerpt: AuditManager::TextNormalizer.to_utf8(stdout.to_s).strip[0, 400]
         }
       end
 
@@ -68,7 +71,9 @@ module AuditManager
     end
 
     def extract_json(text, fence_tag: nil)
-      content = text.to_s
+      # Agent stdout is untrusted bytes: invalid UTF-8 would otherwise raise
+      # from strip/index before the parse rescue and escape as an HTTP 500.
+      content = AuditManager::TextNormalizer.to_utf8(text.to_s)
       tag = fence_tag.to_s.strip
       fenced =
         if tag.empty?
@@ -90,7 +95,7 @@ module AuditManager
       return nil unless candidate
 
       JSON.parse(candidate)
-    rescue JSON::ParserError
+    rescue JSON::ParserError, EncodingError
       nil
     end
 

@@ -123,7 +123,7 @@ module AuditManager
 
         result = yield(payload)
         json_response(result, status: result["ok"] ? 200 : 422)
-      rescue JSON::ParserError
+      rescue JSON::ParserError, EncodingError
         json_response({ "ok" => false, "error" => "Invalid JSON request body." }, status: 400)
       rescue AuditManager::ValidationError => e
         json_response({ "ok" => false, "error" => e.message }, status: 422)

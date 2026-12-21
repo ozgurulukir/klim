@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "open3"
+require_relative "text_normalizer"
 
 module AuditManager
   # Cross-platform external command execution with process-group isolation and timeout termination.
@@ -131,8 +132,12 @@ module AuditManager
       }
     end
 
+    # Subprocess bytes are not guaranteed valid UTF-8 (agents, git output,
+    # scripts in any locale). Normalize at the read boundary so every consumer
+    # -- draft parsing, report/handoff extraction, stderr logging -- can use
+    # ordinary string operations without encoding exceptions.
     def read_quietly(io)
-      io.read.to_s
+      AuditManager::TextNormalizer.to_utf8(io.read.to_s)
     rescue StandardError
       ""
     end

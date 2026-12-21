@@ -55,7 +55,7 @@ module AuditManager
     end
 
     def record_skipped_locked(job, chain_context: nil)
-      git_info = ENV["AUDIT_DRY_RUN"] == "1" ? {} : GitInspector.inspect_repo(job["repo_dir"])
+      git_info, = safe_git_info(job["repo_dir"])
       record = build_history_record(
         job: job,
         duration_sec: 0.0,
@@ -72,8 +72,7 @@ module AuditManager
       started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       timestamp_tag = Time.now.strftime("%Y%m%d-%H%M%S")
 
-      dry_run = ENV["AUDIT_DRY_RUN"] == "1"
-      git_info = dry_run ? {} : GitInspector.inspect_repo(job["repo_dir"])
+      git_info, inspection_error = safe_git_info(job["repo_dir"])
       worktree_result = nil
 
       workspace_mode = job["workspace_mode"].to_s.empty? ? "read_only" : job["workspace_mode"].to_s
@@ -109,6 +108,7 @@ module AuditManager
       end
 
       duration_sec = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at).round(2)
+      stderr += inspection_error_message(inspection_error) if inspection_error
 
       begin
         persist_run_result(job, timestamp_tag, stdout, stderr, status, exit_code, duration_sec, git_info, chain_context, worktree_result)
@@ -186,6 +186,21 @@ module AuditManager
       File.realpath(path)
     rescue SystemCallError
       File.expand_path(path)
+    end
+
+    # A bad repository must not abort the run before any report/history
+    # persistence. Fall back to default info and return the error so the
+    # caller can record it alongside the script/agent result.
+    def safe_git_info(repo_dir)
+      return [{}, nil] if ENV["AUDIT_DRY_RUN"] == "1"
+
+      [GitInspector.inspect_repo(repo_dir), nil]
+    rescue StandardError => e
+      [GitInspector.default_info, e]
+    end
+
+    def inspection_error_message(error)
+      "Git inspection error: #{error.class}: #{LogSanitizer.sanitize_message(error.message)}\n"
     end
 
     # Hand-edited jobs.json can carry 0/-5/"abc" timeouts that bypass
@@ -270,7 +285,7 @@ module AuditManager
 
     def run_prompt_directly(job, env, repo_dir, agent_type, agent_bin, timeout_sec, chain_context: nil, worktree: nil)
       dry_run = ENV["AUDIT_DRY_RUN"] == "1"
-      git_info = dry_run ? {} : GitInspector.inspect_repo(repo_dir)
+      git_info, inspection_error = safe_git_info(repo_dir)
       if dry_run
         body = <<~MD
           # #{I18n.t("defaults.dry_run_title")} (#{job["id"]})
@@ -296,7 +311,9 @@ module AuditManager
 
       resolved = AgentRegistry.resolve_binary(agent_bin)
       unless resolved
-        return ["", "Cannot run job because agent binary '#{agent_bin}' (#{agent_type}) was not found in PATH.\n", 127, "error"]
+        stderr = "Cannot run job because agent binary '#{agent_bin}' (#{agent_type}) was not found in PATH.\n"
+        stderr += inspection_error_message(inspection_error) if inspection_error
+        return ["", stderr, 127, "error"]
       end
 
       workspace_mode = job["workspace_mode"].to_s.empty? ? "read_only" : job["workspace_mode"].to_s
@@ -322,7 +339,9 @@ module AuditManager
         workspace_mode: job["workspace_mode"] || "read_only",
         workdir: repo_dir
       )
-      execute_with_timeout(env, cmd, repo_dir, timeout_sec)
+      stdout, stderr, exit_code, status = execute_with_timeout(env, cmd, repo_dir, timeout_sec)
+      stderr += inspection_error_message(inspection_error) if inspection_error
+      [stdout, stderr, exit_code, status]
     end
 
     # Resolves the opt-in context_report_path through the same realpath +
