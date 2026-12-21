@@ -30,7 +30,12 @@
       "ui.js.chain_move_up": "Move step %{step} up",
       "ui.js.chain_move_down": "Move step %{step} down",
       "ui.js.chain_remove": "Remove step %{step}",
-      "ui.js.chain_step_select": "Job for step %{step}"
+      "ui.js.chain_step_select": "Job for step %{step}",
+      "ui.js.suggested_mode_read_only": "Read-only",
+      "ui.js.suggested_mode_worktree_write": "Worktree write",
+      "ui.js.suggested_mode_worktree_autonomous": "Autonomous",
+      "ui.js.suggested_mode_hint_worktree_write": "Creates local commits on an isolated klim/... branch; never pushes to remotes.",
+      "ui.js.suggested_mode_hint_worktree_autonomous": "May push its isolated klim/... branch and open or merge PRs via gh/glab."
     },
     tr: {
       "ui.js.clipboard_copied": "Kopyalandı",
@@ -46,7 +51,12 @@
       "ui.js.chain_move_up": "%{step}. adımı yukarı taşı",
       "ui.js.chain_move_down": "%{step}. adımı aşağı taşı",
       "ui.js.chain_remove": "%{step}. adımı kaldır",
-      "ui.js.chain_step_select": "%{step}. adım için iş"
+      "ui.js.chain_step_select": "%{step}. adım için iş",
+      "ui.js.suggested_mode_read_only": "Salt-okunur",
+      "ui.js.suggested_mode_worktree_write": "Worktree yazma",
+      "ui.js.suggested_mode_worktree_autonomous": "Otonom",
+      "ui.js.suggested_mode_hint_worktree_write": "İzole klim/... dalında yerel commit oluşturur; uzak depoya asla push yapmaz.",
+      "ui.js.suggested_mode_hint_worktree_autonomous": "İzole klim/... dalını pushlayabilir ve gh/glab ile PR açıp merge edebilir."
     }
   };
 
@@ -1200,6 +1210,8 @@
         return;
       }
 
+      var allowedModes = ["read_only", "worktree_write", "worktree_autonomous"];
+
       pendingSuggestedJobs.forEach(function (job) {
         var item = document.createElement("div");
         item.className = "ai-suggested-item";
@@ -1213,9 +1225,16 @@
         var agentBadge = document.createElement("span");
         agentBadge.className = "badge badge-neutral";
         agentBadge.textContent = job.agent_type;
+        // Draft modes come from an AI response; whitelist before using one in a
+        // translation key or CSS class so an unexpected value cannot steer them.
+        var mode = allowedModes.indexOf(job.workspace_mode) >= 0 ? job.workspace_mode : "read_only";
+        var modeBadge = document.createElement("span");
+        modeBadge.className = "badge " + (mode === "read_only" ? "badge-neutral" : "badge-warn");
+        modeBadge.textContent = t("ui.js.suggested_mode_" + mode);
         title.appendChild(strong);
         title.appendChild(idCode);
         title.appendChild(agentBadge);
+        title.appendChild(modeBadge);
 
         var promptPrev = document.createElement("div");
         promptPrev.className = "cell-sub";
@@ -1223,6 +1242,12 @@
 
         item.appendChild(title);
         item.appendChild(promptPrev);
+        if (mode !== "read_only") {
+          var modeHint = document.createElement("div");
+          modeHint.className = "cell-sub ai-suggested-mode-warn";
+          modeHint.textContent = t("ui.js.suggested_mode_hint_" + mode);
+          item.appendChild(modeHint);
+        }
         list.appendChild(item);
       });
 

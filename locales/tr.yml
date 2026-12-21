@@ -60,6 +60,11 @@ ui:
     language: "Dil"
     view_mode: "Görünüm modu"
     pagination: "Sayfalama"
+    suggested_mode_read_only: "Salt-okunur"
+    suggested_mode_worktree_write: "Worktree yazma"
+    suggested_mode_worktree_autonomous: "Otonom"
+    suggested_mode_hint_worktree_write: "İzole klim/... dalında yerel commit oluşturur; uzak depoya asla push yapmaz."
+    suggested_mode_hint_worktree_autonomous: "İzole klim/... dalını pushlayabilir ve gh/glab ile PR açıp merge edebilir."
   common:
     back_to_dashboard: "Dashboard'a Dön"
     cancel: "İptal"

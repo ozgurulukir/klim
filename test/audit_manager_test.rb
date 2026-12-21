@@ -888,6 +888,95 @@ class AuditManagerTest < Minitest::Test
     end
   end
 
+  def test_render_suggested_jobs_displays_workspace_mode_and_implications
+    app_js = File.read(File.expand_path("../public/app.js", __dir__))
+    render_start = app_js.index("    function renderSuggestedJobs(jobs, plannedSteps) {")
+    render_end = app_js.index("    function createSuggestedJobs() {")
+    assert render_start && render_end && render_start < render_end, "renderSuggestedJobs block not found"
+    render_code = app_js[render_start...render_end]
+
+    jobs = [
+      { "id" => "ro-job", "name" => "Read job", "agent_type" => "claude", "workspace_mode" => "read_only" },
+      { "id" => "write-job", "name" => "Write job", "agent_type" => "codex", "workspace_mode" => "worktree_write" },
+      { "id" => "auto-job", "name" => "Auto job", "agent_type" => "agy", "workspace_mode" => "worktree_autonomous" },
+      { "id" => "weird-job", "name" => "Weird job", "agent_type" => "gemini", "workspace_mode" => "bogus_mode" }
+    ]
+
+    Dir.mktmpdir("klim-js-suggested-jobs-") do |dir|
+      harness_path = File.join(dir, "harness.js")
+      File.write(harness_path, <<~JS)
+        var renderCode = process.argv[2];
+        var jobs = JSON.parse(process.argv[3]);
+        var labels = {
+          "ui.js.suggested_mode_read_only": "Read-only",
+          "ui.js.suggested_mode_worktree_write": "Worktree write",
+          "ui.js.suggested_mode_worktree_autonomous": "Autonomous",
+          "ui.js.suggested_mode_hint_worktree_write": "WRITE IMPLICATION",
+          "ui.js.suggested_mode_hint_worktree_autonomous": "AUTONOMOUS IMPLICATION"
+        };
+        var requestedKeys = [];
+        function t(key) { requestedKeys.push(key); return labels[key] || key; }
+
+        function makeEl() {
+          return {
+            className: "", textContent: "", hidden: false, children: [],
+            appendChild: function (child) { this.children.push(child); }
+          };
+        }
+        var list = makeEl();
+        var box = makeEl();
+        global.document = {
+          createElement: function () { return makeEl(); },
+          getElementById: function (id) {
+            return { "ai-draft-suggested": box, "ai-draft-suggested-list": list }[id] || null;
+          }
+        };
+        var pendingSuggestedJobs = null;
+        var pendingPlannedSteps = null;
+        eval(renderCode);
+        renderSuggestedJobs(jobs, []);
+
+        function texts(el) { return [el.textContent].concat(el.children.map(texts)); }
+        function classes(el) { return [el.className].concat(el.children.map(classes)); }
+        process.stdout.write(JSON.stringify({
+          boxHidden: box.hidden,
+          requestedKeys: requestedKeys,
+          items: list.children.map(function (item) {
+            return { texts: texts(item), classes: classes(item) };
+          })
+        }));
+      JS
+      out, err, status = Open3.capture3("node", harness_path, render_code, JSON.generate(jobs))
+      assert_predicate status, :success?, "node harness failed: #{err}"
+      result = JSON.parse(out)
+
+      refute result["boxHidden"]
+      assert_equal 4, result["items"].length
+      items = result["items"]
+      texts = items.map { |item| item["texts"].flatten.join(" ") }
+      classes = items.map { |item| item["classes"].flatten }
+
+      assert_includes texts[0], "Read-only"
+      refute_includes texts[0], "WRITE IMPLICATION"
+      assert_includes classes[0], "badge badge-neutral"
+
+      assert_includes texts[1], "Worktree write"
+      assert_includes texts[1], "WRITE IMPLICATION"
+      assert_includes classes[1], "badge badge-warn"
+
+      assert_includes texts[2], "Autonomous"
+      assert_includes texts[2], "AUTONOMOUS IMPLICATION"
+
+      assert_includes texts[3], "Read-only", "unknown modes must fall back to read-only"
+      refute_includes texts[3], "WRITE IMPLICATION"
+      refute_includes texts[3], "bogus_mode"
+      refute_includes classes[3].join(" "), "bogus_mode"
+
+      assert_includes result["requestedKeys"], "ui.js.suggested_mode_worktree_write"
+      assert_includes result["requestedKeys"], "ui.js.suggested_mode_hint_worktree_write"
+    end
+  end
+
   def test_shell_completions_and_dynamic_candidates
     %w[bash zsh fish pwsh powershell].each do |shell|
       code, out, err = run_cli(["completion", shell])
@@ -5695,6 +5784,10 @@ class AuditManagerTest < Minitest::Test
     strings = JSON.parse(CGI.unescapeHTML(match[1]))
     assert_equal "Pause", strings.dig("en", "poll_pause")
     assert_equal "Duraklat", strings.dig("tr", "poll_pause")
+    assert_equal "Worktree write", strings.dig("en", "suggested_mode_worktree_write")
+    assert_equal "Worktree yazma", strings.dig("tr", "suggested_mode_worktree_write")
+    assert_includes strings.dig("en", "suggested_mode_hint_worktree_write"), "never pushes"
+    assert_includes strings.dig("tr", "suggested_mode_hint_worktree_autonomous"), "PR"
     refute_match(/<script(?![^>]*\bsrc\s*=)/i, raw)
 
     get "/?lang=tr"

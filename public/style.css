@@ -2197,6 +2197,10 @@ textarea.prose-input {
   background: var(--surface-subtle);
 }
 
+.ai-suggested-mode-warn {
+  color: var(--warn);
+}
+
 .chain-handoff-summary {
   margin: 6px 0;
 }
