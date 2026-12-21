@@ -24,14 +24,18 @@ jobs:
       - name: Run RuboCop
         run: bundle exec rubocop
 
+  # The full Minitest suite assumes POSIX file modes/symlinks and POSIX
+  # shell semantics, so it runs across all Ruby versions on Ubuntu only.
+  # Cross-platform coverage is provided by the os-smoke job below, which
+  # exercises all three scheduler backends and parses the shipped .ps1
+  # runner on Linux, macOS, and Windows without installing real schedules.
   test:
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     env:
       BUNDLE_WITHOUT: development
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
         ruby-version: ["3.2", "3.3", "3.4"]
     steps:
       - name: Checkout
@@ -45,38 +49,21 @@ jobs:
 
       # Use `bundle exec ruby` rather than a bare `ruby`: setup-ruby's
       # bundler-cache installs gems into vendor/bundle, so later steps need
-      # Bundler's load path to find dependencies such as kramdown. Avoid
-      # globstar (bash 3.x on macOS does not support it); `find` + a loop
-      # covers nested files on every Unix runner and propagates failures.
-      - name: Run syntax check (Unix)
-        if: runner.os != 'Windows'
+      # Bundler's load path to find dependencies such as kramdown. Use
+      # `find` instead of globstar for portable, recursive file discovery.
+      - name: Run syntax check
         shell: bash
         run: |
           while IFS= read -r f; do
             bundle exec ruby -c "$f" || exit $?
           done < <(find exe/klim bin lib test klim.gemspec -type f \( -name '*.rb' -o -name 'klim' -o -name 'klim.gemspec' \) | sort)
 
-      - name: Run syntax check (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $files = @("exe/klim") + (Get-ChildItem -Path bin,lib,test -Filter *.rb -Recurse).FullName + @(Get-ChildItem -Path lib -Filter *.rb).FullName + @("klim.gemspec")
-          foreach ($f in $files) { bundle exec ruby -c $f; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
-
-      # shellcheck is preinstalled on ubuntu-latest but not on macOS
-      # runners; skip it there instead of failing with exit 127. The
-      # script syntax is still covered by Ruby-driven tests and the
-      # shipped runner is parsed by the PowerShell steps below.
-      - name: Run shellcheck (Linux)
-        if: runner.os == 'Linux'
+      - name: Run shellcheck
         run: shellcheck bin/setup_cron.sh bin/default_agent_runner.sh examples/sample_file_audit.sh
 
-      # Parse the shipped PowerShell runner where PowerShell is available.
-      # On Windows the default shell is already pwsh, so a bash-style
-      # `command -v pwsh` guard cannot be used there; on Unix the step
-      # uses bash and skips cleanly if pwsh is not installed.
-      - name: Parse PowerShell script (Unix)
-        if: runner.os != 'Windows'
+      # Optional on Ubuntu: parse the shipped PowerShell runner when pwsh
+      # is available; the os-smoke job always parses it on Windows.
+      - name: Parse PowerShell script
         shell: bash
         run: |
           if command -v pwsh >/dev/null 2>&1; then
@@ -84,14 +71,6 @@ jobs:
           else
             echo "pwsh not available on this runner; skipping PowerShell parse."
           fi
-
-      - name: Parse PowerShell script (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $errors = $null
-          [System.Management.Automation.Language.Parser]::ParseFile("bin/default_agent_runner.ps1", [ref]$null, [ref]$errors) | Out-Null
-          if ($errors) { $errors; exit 1 }
 
       - name: Run test suite
         run: bundle exec ruby test/audit_manager_test.rb
