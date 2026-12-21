@@ -51,8 +51,10 @@ module AuditManager
       if timed_out
         return { ok: false, error: "Agent '#{chosen}' timed out after #{timeout_sec}s while drafting." }
       end
+
       if exit_code != 0
-        return { ok: false, error: "Agent '#{chosen}' exited with code #{exit_code}: #{stderr.strip}" }
+        safe_stderr = stderr.to_s.encode(Encoding::UTF_8, invalid: :replace, undef: :replace, replace: "\uFFFD")
+        return { ok: false, error: "Agent '#{chosen}' exited with code #{exit_code}: #{safe_stderr.strip}" }
       end
 
       parsed = extract_json(stdout, fence_tag: fence_tag)
@@ -60,7 +62,7 @@ module AuditManager
         return {
           ok: false,
           error: "Could not parse structured JSON draft from '#{chosen}' output.",
-          raw_excerpt: stdout.strip[0, 400]
+          raw_excerpt: stdout.to_s.encode(Encoding::UTF_8, invalid: :replace, undef: :replace, replace: "\uFFFD").strip[0, 400]
         }
       end
 
@@ -68,7 +70,9 @@ module AuditManager
     end
 
     def extract_json(text, fence_tag: nil)
-      content = text.to_s
+      # Agent stdout is untrusted bytes: invalid UTF-8 would otherwise raise
+      # from strip/index before the parse rescue and escape as an HTTP 500.
+      content = text.to_s.encode(Encoding::UTF_8, invalid: :replace, undef: :replace, replace: "\uFFFD")
       tag = fence_tag.to_s.strip
       fenced =
         if tag.empty?
@@ -90,7 +94,7 @@ module AuditManager
       return nil unless candidate
 
       JSON.parse(candidate)
-    rescue JSON::ParserError
+    rescue JSON::ParserError, EncodingError
       nil
     end
 

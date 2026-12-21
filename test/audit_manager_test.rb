@@ -6778,6 +6778,118 @@ class AuditManagerTest < Minitest::Test
     end
   end
 
+  public
+
+  def test_extract_json_scrubs_invalid_utf8_from_agent_output
+    drafter = AuditManager::AgentDrafter.new(config: @config)
+
+    # Raw JSON with a stray 0xFF must not raise from strip/index/parse.
+    raw = "garbage \xFF before {\"a\":1} after".dup.force_encoding(Encoding::UTF_8)
+    assert_equal({ "a" => 1 }, drafter.extract_json(raw))
+
+    # Fenced output with invalid bytes is rejected as a structured failure
+    # (nil -> "Could not parse..." from request_json) rather than an exception.
+    fenced = "```json\n{\"a\":1}\xFF\n```".dup.force_encoding(Encoding::UTF_8)
+    assert_nil drafter.extract_json(fenced)
+
+    # Handoff parsing shares the same encoding-safe boundary.
+    handoff = AuditManager::ChainHandoff.extract("```json klim-handoff\n{\"continue\":true,\"summary\":\"d\xFFne\"}\n```".dup.force_encoding(Encoding::UTF_8))
+    assert handoff[:valid]
+    assert_includes handoff[:data]["summary"], "d"
+
+    # stderr on a nonzero exit is also scrubbed before it is interpolated.
+    def drafter.execute_readonly(**)
+      ["{}", "login failed \xFF".dup.force_encoding(Encoding::UTF_8), 1, false]
+    end
+    AuditManager::AgentRegistry.stub(:resolve_binary, "/fake/agy") do
+      result = drafter.request_json(prompt: "draft", agent_type: "agy")
+      refute result[:ok]
+      assert_includes result[:error], "exited with code 1"
+      assert_predicate result[:error], :valid_encoding?
+    end
+  end
+
+  def test_chain_draft_duplicate_id_with_empty_first_prompt_is_kept
+    chain_drafter = AuditManager::ChainDrafter.new(config: @config)
+    jobs = [{ "id" => "existing-step", "repo_dir" => @repo_dir }]
+    parsed = {
+      "suggested_new_jobs" => [
+        { "id" => "dup-step", "audit_prompt" => "   " },
+        { "id" => "DUP step", "name" => "Valid", "audit_prompt" => "do work", "repo_dir" => @repo_dir }
+      ],
+      "steps" => ["existing-step", "dup-step"],
+      "cron_expr" => "",
+      "handoff_mode" => "best_effort"
+    }
+
+    result = chain_drafter.send(:normalize_response, parsed, "agy", jobs)
+    suggested = result["suggested_new_jobs"]
+    assert_equal 1, suggested.size
+    assert_equal "dup-step", suggested.first["id"]
+    assert_equal "do work", suggested.first["audit_prompt"]
+    assert_includes result["draft"]["planned_steps"], "dup-step"
+  end
+
+  def test_process_runner_scrubs_invalid_utf8_from_subprocess_output
+    res = AuditManager::ProcessRunner.run(
+      [RbConfig.ruby, "-e", "STDOUT.write(\"x\\xFFy\".b); STDERR.write(\"e\\xFFe\".b); exit 2"],
+      chdir: @repo_dir, timeout_sec: 10
+    )
+    assert_predicate res[:stdout], :valid_encoding?
+    assert_predicate res[:stderr], :valid_encoding?
+    assert_includes res[:stdout], "x"
+    assert_includes res[:stderr], "e"
+    assert_equal 2, res[:exit_code]
+  end
+
+  def test_git_inspector_scrubs_non_utf8_commit_message
+    repo = File.join(@tmp_dir, "bad-encoding-repo")
+    FileUtils.mkdir_p(repo)
+    init_temp_git_repo(repo)
+    Open3.capture3("git", "config", "i18n.commitEncoding", "ISO-8859-1", chdir: repo)
+    Open3.capture3("git", "config", "i18n.logOutputEncoding", "ISO-8859-1", chdir: repo)
+    message_file = File.join(@tmp_dir, "bad-message.txt")
+    File.binwrite(message_file, "commit with bytes \xFF\xFE\n")
+    _out, err, st = Open3.capture3("git", "commit", "--allow-empty", "-q", "-F", message_file, chdir: repo)
+    assert_predicate st, :success?, err
+
+    info = AuditManager::GitInspector.inspect_repo(repo)
+    assert_predicate info.dig("commit", "message"), :valid_encoding?
+    assert_includes info.dig("commit", "message"), "commit with bytes"
+
+    detailed = AuditManager::GitInspector.inspect_detailed(repo)
+    assert_equal true, detailed["is_git_repo"]
+    assert_predicate detailed.dig("commit", "message"), :valid_encoding?
+    assert_predicate detailed["branch"].to_s, :valid_encoding?
+  end
+
+  def test_runner_persists_run_even_when_repo_inspection_raises
+    store = AuditManager::JobStore.new(@config)
+    store.save(
+      {
+        "id" => "bad-inspect-job", "name" => "Bad Inspect", "enabled" => true,
+        "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 30
+      },
+      inline_script: "#!/usr/bin/env bash\necho 'script ran'\n", creating: true
+    )
+
+    inspection_error = Encoding::CompatibilityError.new("invalid byte sequence in UTF-8")
+    AuditManager::GitInspector.stub(:inspect_repo, ->(*) { raise inspection_error }) do
+      rec = AuditManager::Runner.new(config: @config).run_job("bad-inspect-job")
+      assert_equal "ok", rec["status"]
+      refute_nil rec["report_file"]
+      assert_includes File.read(rec["report_file"]), "script ran"
+      err_log = rec["report_file"].sub(/\.md\z/, ".err.log")
+      assert_includes File.read(err_log), "Git inspection error"
+    end
+    history = AuditManager::HistoryStore.new(@config).all
+    assert_equal 1, history.size
+    assert_equal "bad-inspect-job", history.first["job_id"]
+    assert_equal "ok", history.first["status"]
+  end
+
+  private
+
   def init_temp_git_repo(dir)
     Open3.capture3("git", "init", chdir: dir)
     Open3.capture3("git", "config", "user.email", "test@example.local", chdir: dir)

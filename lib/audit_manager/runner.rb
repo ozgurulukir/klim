@@ -73,7 +73,20 @@ module AuditManager
       timestamp_tag = Time.now.strftime("%Y%m%d-%H%M%S")
 
       dry_run = ENV["AUDIT_DRY_RUN"] == "1"
-      git_info = dry_run ? {} : GitInspector.inspect_repo(job["repo_dir"])
+      inspection_error = nil
+      git_info = if dry_run
+                   {}
+                 else
+                   begin
+                     GitInspector.inspect_repo(job["repo_dir"])
+                   rescue StandardError => e
+                     # A bad repository must not abort the run before any
+                     # report/history persistence. Fall back to default info
+                     # and record the failure alongside the script result.
+                     inspection_error = e
+                     GitInspector.default_info
+                   end
+                 end
       worktree_result = nil
 
       workspace_mode = job["workspace_mode"].to_s.empty? ? "read_only" : job["workspace_mode"].to_s
@@ -109,6 +122,7 @@ module AuditManager
       end
 
       duration_sec = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at).round(2)
+      stderr += inspection_error_message(inspection_error) if inspection_error
 
       begin
         persist_run_result(job, timestamp_tag, stdout, stderr, status, exit_code, duration_sec, git_info, chain_context, worktree_result)
@@ -186,6 +200,10 @@ module AuditManager
       File.realpath(path)
     rescue SystemCallError
       File.expand_path(path)
+    end
+
+    def inspection_error_message(error)
+      "Git inspection error: #{error.class}: #{LogSanitizer.sanitize_message(error.message)}\n"
     end
 
     # Hand-edited jobs.json can carry 0/-5/"abc" timeouts that bypass

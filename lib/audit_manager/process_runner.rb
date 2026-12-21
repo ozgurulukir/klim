@@ -131,8 +131,12 @@ module AuditManager
       }
     end
 
+    # Subprocess bytes are not guaranteed valid UTF-8 (agents, git output,
+    # scripts in any locale). Normalize at the read boundary so every consumer
+    # -- draft parsing, report/handoff extraction, stderr logging -- can use
+    # ordinary string operations without encoding exceptions.
     def read_quietly(io)
-      io.read.to_s
+      io.read.to_s.encode(Encoding::UTF_8, invalid: :replace, undef: :replace, replace: "\uFFFD")
     rescue StandardError
       ""
     end

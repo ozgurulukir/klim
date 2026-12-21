@@ -24,8 +24,17 @@ module AuditManager
 
     module_function
 
+    # Git output is raw subprocess bytes: repo-local i18n.logOutputEncoding or
+    # a non-UTF-8 commit message can make downstream string operations raise.
+    # Normalize at the boundary, mirroring the config-output handling below.
+    def scrub_output(value)
+      value.to_s.dup.force_encoding(Encoding::UTF_8).scrub
+    rescue EncodingError
+      value.to_s.encode(Encoding::UTF_8, invalid: :replace, undef: :replace, replace: "\uFFFD")
+    end
+
     def git_version_at_least?(version_output, minimum = [2, 31])
-      text = version_output.to_s.dup.force_encoding(Encoding::UTF_8).scrub
+      text = scrub_output(version_output)
       match = /\Agit version (\d+)\.(\d+)/.match(text)
       return false unless match
 
@@ -62,7 +71,7 @@ module AuditManager
       out, _err, status = ProcessRunner.capture("git", "--no-pager", "-c", "core.fsmonitor=false", "config", "--list", "--null", chdir: chdir, timeout_sec: 10)
       return nil unless status.success?
 
-      out = out.to_s.dup.force_encoding(Encoding::UTF_8).scrub
+      out = scrub_output(out)
       overrides = out.split("\0").filter_map do |entry|
         key, _value = entry.split("\n", 2)
         match = FILTER_KEY.match(key.to_s)
@@ -96,15 +105,15 @@ module AuditManager
 
       env = inert_git_env(chdir: repo_dir)
       inside, _err, status = capture_inert_git("rev-parse", "--is-inside-work-tree", chdir: repo_dir, env: env)
-      return default_info unless status.success? && inside.strip == "true"
+      return default_info unless status.success? && scrub_output(inside).strip == "true"
 
       hash_out, _err, hash_st = capture_inert_git("rev-parse", "--short", "HEAD", chdir: repo_dir, env: env)
       msg_out, _err, msg_st = capture_inert_git("log", "-1", "--pretty=%s", chdir: repo_dir, env: env)
       porcelain_out, _err, st_st = capture_inert_git("status", "--porcelain", "--ignore-submodules=all", chdir: repo_dir, env: env)
 
-      commit_hash = hash_st.success? ? hash_out.strip : nil
-      commit_msg = msg_st.success? ? msg_out.strip : nil
-      dirty_tree = st_st.success? ? !porcelain_out.strip.empty? : false
+      commit_hash = hash_st.success? ? scrub_output(hash_out).strip : nil
+      commit_msg = msg_st.success? ? scrub_output(msg_out).strip : nil
+      dirty_tree = st_st.success? ? !scrub_output(porcelain_out).strip.empty? : false
 
       {
         "dirty_tree" => dirty_tree,
@@ -113,7 +122,7 @@ module AuditManager
           "message" => commit_msg
         }
       }
-    rescue SystemCallError
+    rescue SystemCallError, EncodingError
       default_info
     end
 
@@ -126,7 +135,7 @@ module AuditManager
 
       env = inert_git_env(chdir: expanded)
       inside, _err, status = capture_inert_git("rev-parse", "--is-inside-work-tree", chdir: expanded, env: env)
-      unless status.success? && inside.strip == "true"
+      unless status.success? && scrub_output(inside).strip == "true"
         return { "exists" => true, "is_git_repo" => false, "path" => expanded, "branch" => nil }.merge(default_info)
       end
 
@@ -136,9 +145,9 @@ module AuditManager
         "exists" => true,
         "is_git_repo" => true,
         "path" => expanded,
-        "branch" => br_st.success? ? branch_out.strip : nil
+        "branch" => br_st.success? ? scrub_output(branch_out).strip : nil
       )
-    rescue SystemCallError
+    rescue SystemCallError, EncodingError
       { "exists" => Dir.exist?(expanded), "is_git_repo" => false, "path" => expanded, "branch" => nil }.merge(default_info)
     end
 

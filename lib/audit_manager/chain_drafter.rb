@@ -164,7 +164,6 @@ module AuditManager
         id = @agent_drafter.slugify(item["id"].to_s)
         next if id.empty? || existing_ids.include?(id) || seen[id]
 
-        seen[id] = true
         agent = item["agent_type"].to_s.strip
         agent = @config.default_agent_type unless AgentRegistry.valid?(agent)
         repo = item["repo_dir"].to_s.strip
@@ -174,6 +173,8 @@ module AuditManager
         prompt = item["audit_prompt"].to_s.strip
         next if prompt.empty?
 
+        # Only claim the id once the suggestion survives every rejection guard.
+        seen[id] = true
         workspace_mode = item["workspace_mode"].to_s.strip
         workspace_mode = "read_only" unless JobStore::ALLOWED_WORKSPACE_MODES.include?(workspace_mode)
 
