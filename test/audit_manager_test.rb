@@ -6117,6 +6117,24 @@ class AuditManagerTest < Minitest::Test
     end
   end
 
+  def test_documented_workspace_modes_match_allowed_modes
+    allowed = AuditManager::JobStore::ALLOWED_WORKSPACE_MODES
+    refute_empty allowed, "JobStore::ALLOWED_WORKSPACE_MODES must not be empty"
+
+    %w[skills/klim/SKILL.md skills/klim/references/cli-reference.md].each do |relative|
+      doc = File.read(File.expand_path("../#{relative}", __dir__))
+      documented = doc.scan(/\b(?:read_only|worktree_[a-z_]+)\b/).uniq.sort
+      assert_equal allowed.sort, documented,
+                   "#{relative} workspace modes drifted from JobStore::ALLOWED_WORKSPACE_MODES: " \
+                   "missing=#{(allowed - documented).join(", ")}, extra=#{(documented - allowed).join(", ")}"
+    end
+
+    cli_source = File.read(File.expand_path("../lib/audit_manager/cli_commands.rb", __dir__))
+    workspace_help = cli_source.lines.find { |line| line.include?('"--workspace MODE"') }
+    assert workspace_help, "jobs create --workspace help line is missing"
+    allowed.each { |mode| assert_includes workspace_help, mode }
+  end
+
   def test_documented_http_endpoints_match_implemented_routes
     route_files = Dir[File.expand_path("../lib/audit_manager/web/routes/*.rb", __dir__)]
     routes_source = route_files.map { |file| File.read(file) }.join("\n")
