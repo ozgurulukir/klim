@@ -568,19 +568,26 @@ module AuditManager
           label = opts[:dry_run] ? "Would remove" : "Removed"
           @stdout.puts "#{label} stale worktree #{LogSanitizer.sanitize_message(item["name"])} (job #{LogSanitizer.sanitize_message(item["job_id"].to_s)})"
         end
+        summary["failed"].each do |item|
+          @stdout.puts "Failed to remove stale worktree #{LogSanitizer.sanitize_message(item["name"])} (job #{LogSanitizer.sanitize_message(item["job_id"].to_s)})"
+        end
+        summary["removed_manifests"].each do |name|
+          label = opts[:dry_run] ? "Would remove orphan manifest" : "Removed orphan manifest"
+          @stdout.puts "#{label} #{LogSanitizer.sanitize_message(name)}"
+        end
         summary["skipped_active"].each do |item|
           @stdout.puts "Skipped active worktree #{LogSanitizer.sanitize_message(item["name"])} (job #{LogSanitizer.sanitize_message(item["job_id"].to_s)})"
         end
         summary["skipped_unknown"].each { |name| @stdout.puts "Skipped worktree with no metadata #{LogSanitizer.sanitize_message(name)}" }
         summary["skipped_unsafe"].each { |name| @stdout.puts "Skipped unsafe worktree path #{LogSanitizer.sanitize_message(name)}" }
         @stdout.puts format(
-          "GC complete: removed=%d skipped_active=%d skipped_unknown=%d skipped_unsafe=%d%s",
+          "GC complete: removed=%d skipped_active=%d skipped_unknown=%d skipped_unsafe=%d failed=%d%s",
           summary["removed"].size, summary["skipped_active"].size,
           summary["skipped_unknown"].size, summary["skipped_unsafe"].size,
-          opts[:dry_run] ? " (dry-run)" : ""
+          summary["failed"].size, opts[:dry_run] ? " (dry-run)" : ""
         )
       end
-      0
+      summary["failed"].empty? ? 0 : 1
     end
 
     def cmd_ui(args)

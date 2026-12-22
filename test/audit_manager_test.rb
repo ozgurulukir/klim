@@ -4994,6 +4994,107 @@ class AuditManagerTest < Minitest::Test
     assert Dir.exist?(File.join(@config.worktrees_dir, "legacy-unknown"))
   end
 
+  def test_gc_preserves_manifest_and_reports_failure_when_removal_fails
+    name = "failstale0001"
+    entry = File.join(@config.worktrees_dir, name)
+    FileUtils.mkdir_p(entry)
+    File.write(File.join(entry, "change.txt"), "uncommitted\n")
+    manifest_path = write_worktree_manifest(name, job_id: "gc-fail-job", repo_dir: @repo_dir)
+
+    noop_rm_rf = ->(_path) {}
+    FileUtils.stub(:rm_rf, noop_rm_rf) do
+      code, out, err = run_cli(["gc"])
+      assert_equal 1, code, err
+      assert_includes out, "Failed to remove stale worktree #{name}"
+      assert_includes out, "failed=1"
+    end
+
+    assert Dir.exist?(entry)
+    assert_path_exists manifest_path
+
+    FileUtils.stub(:rm_rf, noop_rm_rf) do
+      code, out, err = run_cli(["gc", "--json"])
+      assert_equal 1, code, err
+      summary = JSON.parse(out)
+      assert_equal [{ "name" => name, "job_id" => "gc-fail-job" }], summary["failed"]
+      assert_empty summary["removed"]
+      assert_empty summary["pruned_repos"]
+    end
+  end
+
+  def test_gc_removes_orphan_manifests_only_when_worktree_dir_is_gone
+    name = "orphan0001"
+    manifest_path = write_worktree_manifest(name, job_id: "orphan-job", repo_dir: @repo_dir)
+    non_json = File.join(@config.worktree_meta_dir, "notes.txt")
+    File.write(non_json, "keep\n")
+    outside = File.join(@tmp_dir, "outside.json")
+    File.write(outside, "{}")
+    symlink_manifest = File.join(@config.worktree_meta_dir, "linked.json")
+    File.symlink(outside, symlink_manifest)
+
+    code, out, err = run_cli(["gc", "--dry-run", "--json"])
+    assert_equal 0, code, err
+    preview = JSON.parse(out)
+    assert_equal [name], preview["removed_manifests"]
+    assert_path_exists manifest_path
+
+    code, out, err = run_cli(["gc", "--json"])
+    assert_equal 0, code, err
+    summary = JSON.parse(out)
+    assert_equal [name], summary["removed_manifests"]
+    refute_path_exists manifest_path
+    assert_path_exists non_json
+    assert_path_exists outside
+    assert File.symlink?(symlink_manifest)
+  end
+
+  def test_gc_removes_stale_worktree_created_through_symlinked_data_dir
+    link_dir = File.join(@tmp_dir, "data-link")
+    File.symlink(@data_dir, link_dir)
+    linked_config = AuditManager::Config.new(data_dir: link_dir)
+
+    original_capture = AuditManager::ProcessRunner.method(:capture)
+    failing_commit = lambda do |*args, **kwargs|
+      if args[0] == "git" && args.include?("commit")
+        ["", "simulated hook failure\n", AuditManager::ProcessRunner::ResultStatus.new(1)]
+      else
+        original_capture.call(*args, **kwargs)
+      end
+    end
+
+    AuditManager::ProcessRunner.stub(:capture, failing_commit) do
+      assert_raises(AuditManager::WorktreeFinalizeError) do
+        AuditManager::WorktreeManager.new(linked_config).with_isolated_worktree(
+          repo_dir: @repo_dir, job_id: "gc-symlink-job", timestamp_tag: "20261222-120000"
+        ) { |wt| File.write(File.join(wt[:path], "symlinked.txt"), "changed\n") }
+      end
+    end
+
+    name = Dir.children(@config.worktrees_dir).first
+    refute_nil name, "expected preserved worktree from symlinked data dir"
+    code, out, err = run_cli(["gc", "--json"])
+    assert_equal 0, code, err
+    summary = JSON.parse(out)
+    assert_equal([name], summary["removed"].map { |item| item["name"] })
+    refute Dir.exist?(File.join(@config.worktrees_dir, name))
+    refute_path_exists File.join(@config.worktree_meta_dir, "#{name}.json")
+  end
+
+  def test_gc_does_not_report_pruned_repo_when_repo_dir_missing
+    name = "missingrepo0001"
+    entry = File.join(@config.worktrees_dir, name)
+    FileUtils.mkdir_p(entry)
+    manifest_path = write_worktree_manifest(name, job_id: "gc-missing-repo-job", repo_dir: File.join(@tmp_dir, "gone-repo"))
+
+    code, out, err = run_cli(["gc", "--json"])
+    assert_equal 0, code, err
+    summary = JSON.parse(out)
+    assert_equal([name], summary["removed"].map { |item| item["name"] })
+    assert_empty summary["pruned_repos"]
+    refute Dir.exist?(entry)
+    refute_path_exists manifest_path
+  end
+
   def test_worktree_write_fails_fast_on_core_bare_repository
     _out, err, st = Open3.capture3("git", "config", "--local", "core.bare", "true", chdir: @repo_dir)
     assert_predicate st, :success?, err
@@ -5010,6 +5111,28 @@ class AuditManagerTest < Minitest::Test
     assert_includes report, "core.bare=true"
     assert_includes report, "git config --local core.bare false"
     assert_empty Dir.children(@config.worktrees_dir)
+  end
+
+  def test_worktree_write_rejects_genuine_bare_repository_without_modifying_config
+    bare_dir = File.join(@tmp_dir, "bare.git")
+    _out, err, st = Open3.capture3("git", "init", "--bare", bare_dir)
+    assert_predicate st, :success?, err
+
+    store = AuditManager::JobStore.new(@config)
+    store.save({ "id" => "genuine-bare-job", "name" => "Genuine Bare", "enabled" => true,
+                 "repo_dir" => bare_dir, "source_type" => "inline", "timeout_sec" => 60,
+                 "workspace_mode" => "worktree_write" },
+               inline_script: "#!/usr/bin/env bash\necho changed > bare_file.txt\n", creating: true)
+
+    config_before = File.read(File.join(bare_dir, "config"))
+    rec = AuditManager::Runner.new(config: @config).run_job("genuine-bare-job")
+    assert_equal "error", rec["status"]
+    report = File.read(rec["report_file"])
+    assert_includes report, "bare Git repository"
+    assert_includes report, "repo_dir"
+    assert_includes report, "working tree"
+    refute_includes report, "git config --local core.bare false"
+    assert_equal config_before, File.read(File.join(bare_dir, "config"))
   end
 
   def test_worktree_commit_ignores_repository_gpg_signing_config
@@ -7729,5 +7852,19 @@ class AuditManagerTest < Minitest::Test
     File.write(File.join(dir, "README.md"), "# Temp Repo\n")
     Open3.capture3("git", "add", "README.md", chdir: dir)
     Open3.capture3("git", "commit", "-m", "Initial commit", chdir: dir)
+  end
+
+  def write_worktree_manifest(name, job_id:, repo_dir:)
+    entry = File.join(@config.worktrees_dir, name)
+    path = File.join(@config.worktree_meta_dir, "#{name}.json")
+    AuditManager::AtomicFile.write_json(path, {
+                                          "worktree_dir" => entry,
+                                          "job_id" => job_id,
+                                          "branch" => "klim/#{job_id}/20261222-120000-abcd",
+                                          "repo_dir" => repo_dir,
+                                          "timestamp_tag" => "20261222-120000",
+                                          "created_at" => "2026-12-22T12:00:00Z"
+                                        })
+    path
   end
 end
