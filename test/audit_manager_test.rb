@@ -6539,6 +6539,37 @@ class AuditManagerTest < Minitest::Test
     end
   end
 
+  def test_documented_workspace_modes_match_allowed_modes
+    allowed = AuditManager::JobStore::ALLOWED_WORKSPACE_MODES
+    refute_empty allowed, "JobStore::ALLOWED_WORKSPACE_MODES must not be empty"
+
+    non_mode_identifiers = %w[worktree_branch worktree_dir worktree_path]
+    %w[skills/klim/SKILL.md skills/klim/references/cli-reference.md].each do |relative|
+      doc = File.read(File.expand_path("../#{relative}", __dir__))
+      documented = (doc.scan(/\b(?:read_only|worktree_[a-z_]+)\b/).uniq - non_mode_identifiers).sort
+      assert_equal allowed.sort, documented,
+                   "#{relative} workspace modes drifted from JobStore::ALLOWED_WORKSPACE_MODES: " \
+                   "missing=#{(allowed - documented).join(", ")}, extra=#{(documented - allowed).join(", ")}"
+    end
+
+    canonical_row = documented_command_row("skills/klim/references/cli-reference.md", "klim jobs create")
+    assert_includes canonical_row, "--workspace",
+                    "skills/klim/references/cli-reference.md klim jobs create row must document --workspace"
+    row_modes = canonical_row.scan(/\b(?:read_only|worktree_[a-z_]+)\b/).uniq.sort
+    assert_equal allowed.sort, row_modes,
+                 "skills/klim/references/cli-reference.md klim jobs create --workspace modes drifted from " \
+                 "JobStore::ALLOWED_WORKSPACE_MODES: " \
+                 "missing=#{(allowed - row_modes).join(", ")}, extra=#{(row_modes - allowed).join(", ")}"
+
+    cli_source = File.read(File.expand_path("../lib/audit_manager/cli_commands.rb", __dir__))
+    workspace_help = cli_workspace_help_definition(cli_source)
+    assert workspace_help, "jobs create --workspace OptionParser definition is missing"
+    help_modes = workspace_help.scan(/\b(?:read_only|worktree_[a-z_]+)\b/).uniq.sort
+    assert_equal allowed.sort, help_modes,
+                 "jobs create --workspace help drifted from JobStore::ALLOWED_WORKSPACE_MODES: " \
+                 "missing=#{(allowed - help_modes).join(", ")}, extra=#{(help_modes - allowed).join(", ")}"
+  end
+
   def test_documented_http_endpoints_match_implemented_routes
     route_files = Dir[File.expand_path("../lib/audit_manager/web/routes/*.rb", __dir__)]
     routes_source = route_files.map { |file| File.read(file) }.join("\n")
@@ -7402,6 +7433,40 @@ class AuditManagerTest < Minitest::Test
     raise "cmd_#{name} not found" unless body
 
     body.scan(/--[a-z][a-z-]*/).uniq
+  end
+
+  # OptionParser definition for jobs create --workspace, including wrapped lines.
+  def cli_workspace_help_definition(source)
+    lines = source.lines
+    start = lines.index { |line| line.match?(/o\.on\(.*["']--workspace MODE["']/) }
+    return nil unless start
+
+    definition = +""
+    depth = 0
+    quote = nil
+    escaped = false
+    lines[start..].each do |line|
+      definition << line
+      line.each_char do |char|
+        if quote
+          if escaped
+            escaped = false
+          elsif char == "\\"
+            escaped = true
+          elsif char == quote
+            quote = nil
+          end
+        elsif ['"', "'"].include?(char)
+          quote = char
+        elsif ["(", "{"].include?(char)
+          depth += 1
+        elsif [")", "}"].include?(char)
+          depth -= 1
+        end
+      end
+      break if depth <= 0
+    end
+    definition
   end
 
   def documented_command_row(doc, command)
