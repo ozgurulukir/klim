@@ -74,6 +74,7 @@ module AuditManager
 
       git_info, inspection_error = safe_git_info(job["repo_dir"])
       worktree_result = nil
+      err_log_detail = ""
 
       workspace_mode = job["workspace_mode"].to_s.empty? ? "read_only" : job["workspace_mode"].to_s
       if WorktreeManager.worktree_mode?(workspace_mode) && ENV["AUDIT_DRY_RUN"] != "1"
@@ -100,6 +101,9 @@ module AuditManager
         rescue StandardError => e
           stdout = ""
           stderr = "Runner error: #{e.class}: #{LogSanitizer.sanitize_message(e.message)}\n"
+          # Keep the one-line summary for the report body, but preserve the
+          # full untruncated git output in the run's .err.log.
+          err_log_detail = e.respond_to?(:raw_output) ? e.raw_output.to_s : ""
           exit_code = 1
           status = "error"
         end
@@ -109,21 +113,22 @@ module AuditManager
 
       duration_sec = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at).round(2)
       stderr += inspection_error_message(inspection_error) if inspection_error
+      err_log_text = err_log_detail.empty? ? stderr : "#{stderr}#{err_log_detail}"
 
       begin
-        persist_run_result(job, timestamp_tag, stdout, stderr, status, exit_code, duration_sec, git_info, chain_context, worktree_result)
+        persist_run_result(job, timestamp_tag, stdout, stderr, status, exit_code, duration_sec, git_info, chain_context, worktree_result, err_log_text: err_log_text)
       rescue StandardError => e
         persist_error_result(job, timestamp_tag, e, duration_sec, git_info, chain_context)
       end
     end
 
-    def persist_run_result(job, timestamp_tag, stdout, stderr, status, exit_code, duration_sec, git_info, chain_context, worktree_result)
+    def persist_run_result(job, timestamp_tag, stdout, stderr, status, exit_code, duration_sec, git_info, chain_context, worktree_result, err_log_text: nil)
       report_body = format_report_body(job, stdout, stderr, status, exit_code, duration_sec, git_info, worktree_result: worktree_result)
       written = @report_store.write_report(
         job: job,
         timestamp_tag: timestamp_tag,
         report_body: report_body,
-        stderr: stderr
+        stderr: err_log_text || stderr
       )
       record = build_history_record(
         job: job,

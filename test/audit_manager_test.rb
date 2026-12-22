@@ -4838,7 +4838,7 @@ class AuditManagerTest < Minitest::Test
     assert_equal false, File.exist?(File.join(@repo_dir, "wt_file.txt"))
   end
 
-  def test_worktree_commit_failure_preserves_branch_and_marks_error
+  def test_worktree_commit_bypasses_target_repo_pre_commit_hooks
     hook = File.join(@repo_dir, ".git", "hooks", "pre-commit")
     File.write(hook, "#!/usr/bin/env bash\necho rejected >&2\nexit 1\n")
     File.chmod(0o755, hook)
@@ -4850,12 +4850,74 @@ class AuditManagerTest < Minitest::Test
                inline_script: "#!/usr/bin/env bash\necho changed > hook_file.txt\n", creating: true)
 
     rec = AuditManager::Runner.new(config: @config).run_job("hook-job")
+    assert_equal "ok", rec["status"], rec.inspect
+    assert_equal 0, rec["exit_code"]
+    assert_empty Dir.children(@config.worktrees_dir)
+    assert_empty Dir.children(@config.worktree_meta_dir)
+  end
+
+  def test_worktree_finalize_failure_preserves_full_git_output_in_err_log
+    store = AuditManager::JobStore.new(@config)
+    store.save({ "id" => "finalize-fail-job", "name" => "Finalize Fail", "enabled" => true,
+                 "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 60,
+                 "workspace_mode" => "worktree_write" },
+               inline_script: "#!/usr/bin/env bash\necho changed > fail_file.txt\n", creating: true)
+
+    long_stdout = (1..40).map { |i| format("HOOK_STDOUT_LINE_%02d_%s", i, "x" * 40) }.join("\n") + "\n"
+    long_stderr = (1..40).map { |i| format("HOOK_STDERR_LINE_%02d_%s", i, "y" * 40) }.join("\n") + "\n"
+    original_capture = AuditManager::ProcessRunner.method(:capture)
+    commit_capture = lambda do |*args, **kwargs|
+      if args[0] == "git" && args.include?("commit")
+        [long_stdout, long_stderr, AuditManager::ProcessRunner::ResultStatus.new(1)]
+      else
+        original_capture.call(*args, **kwargs)
+      end
+    end
+
+    rec = AuditManager::ProcessRunner.stub(:capture, commit_capture) do
+      AuditManager::Runner.new(config: @config).run_job("finalize-fail-job")
+    end
     assert_equal "error", rec["status"]
     assert_includes File.read(rec["report_file"]), "git commit"
 
-    branches, _err, st = Open3.capture3("git", "branch", "--list", "klim/hook-job/*", chdir: @repo_dir)
+    err_log = rec["report_file"].sub(/\.md\z/, ".err.log")
+    assert File.file?(err_log), "expected .err.log for failed finalize commit"
+    err_text = File.read(err_log)
+    assert_includes err_text, "HOOK_STDOUT_LINE_01"
+    assert_includes err_text, "HOOK_STDOUT_LINE_40"
+    assert_includes err_text, "HOOK_STDERR_LINE_01"
+    assert_includes err_text, "HOOK_STDERR_LINE_40"
+    assert_operator err_text.bytesize, :>, long_stdout.bytesize + long_stderr.bytesize
+
+    branches, _err, st = Open3.capture3("git", "branch", "--list", "klim/finalize-fail-job/*", chdir: @repo_dir)
     assert_predicate st, :success?
     refute_empty branches.strip, "failed commit must preserve the klim branch instead of deleting it"
+    refute_empty Dir.children(@config.worktrees_dir), "failed commit must preserve the worktree"
+    assert_equal 1, Dir.children(@config.worktree_meta_dir).size, "manifest must remain for preserved worktree"
+  end
+
+  def test_worktree_directory_path_stays_short_and_metadata_tracks_job
+    long_job_id = "j" * 64
+    captured = nil
+    manifest = nil
+    result = AuditManager::WorktreeManager.new(@config).with_isolated_worktree(
+      repo_dir: @repo_dir, job_id: long_job_id, timestamp_tag: "20261222-120000"
+    ) do |wt|
+      captured = wt
+      manifest_path = File.join(@config.worktree_meta_dir, "#{File.basename(wt[:path])}.json")
+      manifest = JSON.parse(File.read(manifest_path))
+      File.write(File.join(wt[:path], "note.txt"), "hello\n")
+    end
+
+    assert_match(/\A[0-9a-f]{12}\z/, File.basename(captured[:path]))
+    assert_match(%r{\Aklim/#{long_job_id}/20261222-120000-[0-9a-f]{4}\z}, result["branch"])
+    assert_equal long_job_id, manifest["job_id"]
+    assert_equal result["branch"], manifest["branch"]
+    assert_equal @repo_dir, manifest["repo_dir"]
+    assert_equal "20261222-120000", manifest["timestamp_tag"]
+    assert_equal captured[:path], manifest["worktree_dir"]
+    assert_empty Dir.children(@config.worktree_meta_dir)
+    assert_empty Dir.children(@config.worktrees_dir)
   end
 
   def test_worktree_commit_ignores_repository_gpg_signing_config
@@ -6499,6 +6561,41 @@ class AuditManagerTest < Minitest::Test
         assert_includes err3.message, "cleanup exploded"
       end
       assert_includes err3_log, "cleanup exploded"
+    end
+  end
+
+  def test_worktree_cleanup_preserves_manifest_when_directory_removal_fails
+    wm = AuditManager::WorktreeManager.new(@config)
+    worktree_path = nil
+    manifest_path = nil
+    original_within_check = wm.method(:ensure_within_worktrees_dir!)
+    # Fail only after the worktree directory exists, forcing cleanup down its
+    # rm_rf fallback; stubbing rm_rf to a no-op leaves the directory in place.
+    fail_when_present = lambda do |path|
+      raise AuditManager::ValidationError, "simulated symlink mismatch" if File.exist?(path)
+
+      original_within_check.call(path)
+    end
+
+    FileUtils.stub(:rm_rf, ->(*_args, **_kwargs) {}) do
+      wm.stub(:ensure_within_worktrees_dir!, fail_when_present) do
+        err = nil
+        _out, err_log = capture_io do
+          err = assert_raises(AuditManager::CleanupError) do
+            wm.with_isolated_worktree(repo_dir: @repo_dir, job_id: "cleanup-manifest", timestamp_tag: "20261222-120000") do |wt|
+              worktree_path = wt[:path]
+              manifest_path = File.join(@config.worktree_meta_dir, "#{File.basename(worktree_path)}.json")
+              File.write(File.join(worktree_path, "keep.txt"), "x\n")
+            end
+          end
+        end
+        assert_includes err.message, File.basename(worktree_path)
+        assert_includes err.message, "still exists"
+        assert_includes err_log, "still exists"
+        assert Dir.exist?(worktree_path), "worktree directory must remain when removal fails"
+        assert_path_exists manifest_path
+        assert_equal 1, Dir.children(@config.worktree_meta_dir).size
+      end
     end
   end
 
