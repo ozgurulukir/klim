@@ -243,7 +243,7 @@ module AuditManager
             run)
               _arguments \
                 '(-a --all)'{-a,--all}'[Run all enabled jobs]' \
-                '(-n --dry-run)'{-n,--dry-run}'[Dry-run without invoking agent]' \
+                '(-n --dry-run)'{-n,--dry-run}'[Dry-run without invoking agents or scripts]' \
                 '(-j --json)'{-j,--json}'[Emit JSON output]' \
                 '1:job:_klim_jobs'
               ;;
@@ -408,7 +408,7 @@ module AuditManager
 
         # run
         complete -c klim -n "__fish_seen_subcommand_from run" -s a -l all -d "Run all enabled jobs"
-        complete -c klim -n "__fish_seen_subcommand_from run" -s n -l dry-run -d "Dry-run without invoking agent"
+        complete -c klim -n "__fish_seen_subcommand_from run" -s n -l dry-run -d "Dry-run without invoking agents or scripts"
         complete -c klim -n "__fish_seen_subcommand_from run" -s j -l json -d "Emit JSON output"
         complete -c klim -n "__fish_seen_subcommand_from run" -a "(klim __complete jobs 2>/dev/null)"
 
@@ -455,7 +455,7 @@ module AuditManager
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from create" -l handoff -r -a "best_effort strict" -d "Handoff mode"
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from create" -l continue-on-error -d "Continue on step failure"
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from create" -l disabled -d "Create disabled"
-        complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from run" -s n -l dry-run -d "Dry-run without invoking agent"
+        complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from run" -s n -l dry-run -d "Dry-run without invoking agents or scripts"
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from runs" -s l -l limit -r -d "Max records"
         complete -c klim -n "__fish_seen_subcommand_from chains chain" -s j -l json -d "Emit JSON output"
 

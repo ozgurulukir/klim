@@ -239,7 +239,7 @@ module AuditManager
           KLIM_DATA_DIR          Override runtime data directory (OS default: XDG / App Support / LocalAppData)
           KLIM_NO_UPDATE_CHECK=1 Disable update checks and notices
           AUDIT_DATA_DIR         Legacy alias for KLIM_DATA_DIR
-          AUDIT_DRY_RUN=1        Skip external agent invocation during runs
+          AUDIT_DRY_RUN=1        Skip external agent invocation and custom scripts during runs
       HELP
       code
     end

@@ -13,7 +13,7 @@ module AuditManager
       parser = OptionParser.new do |o|
         o.banner = "Usage: klim run [JOB_ID] [--all] [--dry-run] [--json]"
         o.on("-a", "--all", "Run all enabled jobs") { opts[:all] = true }
-        o.on("-n", "--dry-run", "Run without invoking the AI agent (AUDIT_DRY_RUN=1)") { opts[:dry_run] = true }
+        o.on("-n", "--dry-run", "Run without invoking the AI agent or custom scripts (AUDIT_DRY_RUN=1)") { opts[:dry_run] = true }
         o.on("-j", "--json", "Emit JSON output") { opts[:json] = true }
       end
       rest = parser.parse(args)

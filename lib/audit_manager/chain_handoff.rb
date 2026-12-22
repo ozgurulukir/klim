@@ -69,7 +69,7 @@ module AuditManager
         return { found: false, valid: false, data: nil, error: nil, raw: nil }
       end
 
-      parsed = JSON.parse(raw_json)
+      parsed = parse_handoff_json(raw_json)
       unless parsed.is_a?(Hash)
         return {
           found: true,
@@ -95,6 +95,27 @@ module AuditManager
         error: "Invalid JSON in klim-handoff block: #{e.message}",
         raw: raw_json
       }
+    end
+
+    # Some agents serialize the handoff envelope as a JSON string, escaping the
+    # inner object quotes ({\"continue\": true}). Try exactly one layer of JSON
+    # string decoding when the block opens with escaped object quotes, then fall
+    # back to quote-only unescaping for blocks with raw literal newlines.
+    # Anything else still fails loudly with a JSON::ParserError.
+    def parse_handoff_json(raw_json)
+      JSON.parse(raw_json)
+    rescue JSON::ParserError
+      stripped = raw_json.strip
+      raise unless stripped.match?(/\A\{\s*\\"/)
+
+      decode_escaped_handoff(stripped)
+    end
+
+    def decode_escaped_handoff(stripped)
+      inner_json = JSON.parse("\"#{stripped}\"")
+      JSON.parse(inner_json)
+    rescue JSON::ParserError
+      JSON.parse(stripped.gsub('\\"', '"'))
     end
 
     def normalize(hash)
@@ -137,7 +158,7 @@ module AuditManager
           "data": {}
         }
         ```
-        #{next_hint} Output valid JSON inside the block.
+        #{next_hint} Output raw, unescaped JSON inside the block (do not escape quotes with backslashes).
       CONTRACT
     end
 
