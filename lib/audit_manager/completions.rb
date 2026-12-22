@@ -44,7 +44,7 @@ module AuditManager
           cmd="${COMP_WORDS[$((1 + lang_offset))]:-}"
           subcmd="${COMP_WORDS[$((2 + lang_offset))]:-}"
 
-          local top_cmds="run status doctor jobs chain chains prompts agents history reports cron schedule ui completion version help"
+          local top_cmds="run status doctor jobs chain chains prompts agents history reports cron schedule gc ui completion version help"
 
           if [[ ${word_idx} -eq 1 ]]; then
             COMPREPLY=( $(compgen -W "${top_cmds} --lang" -- "${cur}") )
@@ -157,6 +157,9 @@ module AuditManager
             cron|schedule)
               COMPREPLY=( $(compgen -W "preview install remove status" -- "${cur}") )
               ;;
+            gc)
+              COMPREPLY=( $(compgen -W "--dry-run --json -n -j" -- "${cur}") )
+              ;;
             ui)
               COMPREPLY=( $(compgen -W "--host --port" -- "${cur}") )
               ;;
@@ -215,6 +218,7 @@ module AuditManager
             'reports:Show latest job report'
             'cron:Manage user-level crontab'
             'schedule:Manage user-level scheduler (alias of cron)'
+            'gc:Remove stale ephemeral worktrees'
             'ui:Start optional local Web UI'
             'completion:Print shell completion script'
             'version:Print version'
@@ -364,6 +368,9 @@ module AuditManager
               local -a actions=(preview install remove status)
               _describe 'cron action' actions
               ;;
+            gc)
+              _arguments '(-n --dry-run)'{-n,--dry-run}'[Report stale worktrees without removing them]' '(-j --json)'{-j,--json}'[Emit JSON output]'
+              ;;
             ui)
               _arguments '--host[Bind address]:host:' '--port[Listen port]:port:'
               ;;
@@ -398,6 +405,7 @@ module AuditManager
         complete -c klim -n "__fish_use_subcommand" -a "reports" -d "Show latest job report"
         complete -c klim -n "__fish_use_subcommand" -a "cron" -d "Manage user-level scheduler"
         complete -c klim -n "__fish_use_subcommand" -a "schedule" -d "Manage user-level scheduler"
+        complete -c klim -n "__fish_use_subcommand" -a "gc" -d "Remove stale ephemeral worktrees"
         complete -c klim -n "__fish_use_subcommand" -a "ui" -d "Start optional local Web UI"
         complete -c klim -n "__fish_use_subcommand" -a "completion" -d "Print shell completion script"
         complete -c klim -n "__fish_use_subcommand" -a "version" -d "Print version"
@@ -479,8 +487,10 @@ module AuditManager
         complete -c klim -n "__fish_seen_subcommand_from reports" -l path -d "Print latest report path only"
         complete -c klim -n "__fish_seen_subcommand_from reports" -a "(klim __complete jobs 2>/dev/null)"
 
-        # cron, schedule, ui, completion
+        # cron, schedule, gc, ui, completion
         complete -c klim -n "__fish_seen_subcommand_from cron schedule" -a "preview install remove status"
+        complete -c klim -n "__fish_seen_subcommand_from gc" -s n -l dry-run -d "Report stale worktrees without removing them"
+        complete -c klim -n "__fish_seen_subcommand_from gc" -s j -l json -d "Emit JSON output"
         complete -c klim -n "__fish_seen_subcommand_from ui" -l host -r -d "Bind address"
         complete -c klim -n "__fish_seen_subcommand_from ui" -l port -r -d "Listen port"
         complete -c klim -n "__fish_seen_subcommand_from completion" -a "bash zsh fish pwsh"
@@ -537,7 +547,7 @@ module AuditManager
 
             if ($null -eq $candidates) {
                 if ($cmd -eq '') {
-                    $candidates = @('run', 'status', 'doctor', 'jobs', 'chains', 'chain', 'prompts', 'agents', 'history', 'reports', 'cron', 'schedule', 'ui', 'completion', 'version', 'help', '--lang')
+                    $candidates = @('run', 'status', 'doctor', 'jobs', 'chains', 'chain', 'prompts', 'agents', 'history', 'reports', 'cron', 'schedule', 'gc', 'ui', 'completion', 'version', 'help', '--lang')
                 } else {
                     $candidates = switch ($cmd) {
                         'run' {
@@ -589,6 +599,7 @@ module AuditManager
                         'reports'    { if ($wordToComplete -like '-*') { @('--path') } else { & $dynamic 'jobs' } }
                         'cron'       { @('preview', 'install', 'remove', 'status') }
                         'schedule'   { @('preview', 'install', 'remove', 'status') }
+                        'gc'         { @('--dry-run', '--json', '-n', '-j') }
                         'ui'         { @('--host', '--port') }
                         'completion' { @('bash', 'zsh', 'fish', 'pwsh') }
                         default      { @() }

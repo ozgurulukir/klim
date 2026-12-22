@@ -1,0 +1,199 @@
+# frozen_string_literal: true
+
+require "fileutils"
+require "json"
+
+module AuditManager
+  # Removes stale ephemeral worktrees left behind by interrupted or failed runs.
+  # Active job and chain locks are never touched, and branches are preserved so
+  # agent changes on `klim/...` branches remain inspectable.
+  class WorktreeGC
+    LEGACY_DIR_REGEX = /\A([a-zA-Z0-9][a-zA-Z0-9_-]{0,63})-\d{8}-\d{6}-[0-9a-f]{4}\z/
+
+    def initialize(config)
+      @config = config
+      @inspector = SystemInspector.new(config)
+    end
+
+    def run(dry_run: false)
+      @config.ensure_directories!
+      AtomicFile.with_lock(File.join(@config.locks_dir, "_worktree_gc.lock")) do
+        collect(dry_run: dry_run)
+      end
+    end
+
+    private
+
+    def collect(dry_run:)
+      summary = {
+        "dry_run" => dry_run,
+        "removed" => [],
+        "removed_manifests" => [],
+        "skipped_active" => [],
+        "skipped_unknown" => [],
+        "skipped_unsafe" => [],
+        "pruned_repos" => [],
+        "failed" => []
+      }
+      process_worktrees(summary, dry_run: dry_run)
+      sweep_orphan_manifests(summary, dry_run: dry_run)
+      summary
+    end
+
+    def process_worktrees(summary, dry_run:)
+      return unless Dir.exist?(@config.worktrees_dir)
+
+      chain_busy = chain_running?
+      Dir.children(@config.worktrees_dir).sort.each do |name|
+        entry = File.join(@config.worktrees_dir, name)
+        unless safe_worktree_path?(entry)
+          summary["skipped_unsafe"] << name
+          next
+        end
+
+        meta = read_meta(name, entry)
+        job_id = meta ? meta["job_id"].to_s : legacy_job_id(name)
+        if chain_busy || (job_id && @inspector.job_running?(job_id) != false)
+          summary["skipped_active"] << { "name" => name, "job_id" => job_id }
+          next
+        end
+        unless meta && job_id
+          summary["skipped_unknown"] << name
+          next
+        end
+
+        repo_dir = meta["repo_dir"].to_s
+        if dry_run
+          summary["removed"] << { "name" => name, "job_id" => job_id, "dry_run" => true }
+          next
+        end
+
+        outcome = prune_stale_worktree!(entry, repo_dir)
+        unless outcome[:removed]
+          summary["failed"] << { "name" => name, "job_id" => job_id }
+          next
+        end
+
+        summary["removed"] << { "name" => name, "job_id" => job_id }
+        if outcome[:pruned] && !summary["pruned_repos"].include?(repo_dir)
+          summary["pruned_repos"] << repo_dir
+        end
+      end
+    end
+
+    def sweep_orphan_manifests(summary, dry_run:)
+      return unless Dir.exist?(@config.worktree_meta_dir)
+
+      Dir.children(@config.worktree_meta_dir).sort.each do |filename|
+        next unless filename.end_with?(".json")
+
+        manifest_path = File.join(@config.worktree_meta_dir, filename)
+        next unless safe_manifest_path?(manifest_path)
+
+        name = filename.delete_suffix(".json")
+        entry = worktree_entry_path(name)
+        next unless entry
+        next if File.exist?(entry) || File.symlink?(entry)
+
+        if dry_run
+          summary["removed_manifests"] << name
+          next
+        end
+
+        FileUtils.rm_f(manifest_path)
+        next if File.exist?(manifest_path) || File.symlink?(manifest_path)
+
+        summary["removed_manifests"] << name
+      end
+    end
+
+    def safe_worktree_path?(path)
+      return false if File.symlink?(path)
+
+      root = File.realpath(@config.worktrees_dir)
+      candidate = canonical_candidate(path)
+      candidate.start_with?("#{root}#{File::SEPARATOR}")
+    rescue SystemCallError
+      false
+    end
+
+    def safe_manifest_path?(path)
+      return false if File.symlink?(path)
+      return false unless File.file?(path)
+
+      root = File.realpath(@config.worktree_meta_dir)
+      candidate = canonical_candidate(path)
+      candidate.start_with?("#{root}#{File::SEPARATOR}")
+    rescue SystemCallError
+      false
+    end
+
+    def worktree_entry_path(name)
+      return nil if name.empty? || name == "." || name == ".." || name.match?(%r{[/\\]})
+
+      entry = File.join(@config.worktrees_dir, name)
+      safe_worktree_path?(entry) ? entry : nil
+    end
+
+    # Canonicalizes a (possibly not-yet-existing) path by resolving the
+    # existing parent, so symlinked data dirs compare correctly on both sides.
+    def canonical_candidate(path)
+      expanded = File.expand_path(path)
+      real_parent = File.realpath(File.dirname(expanded))
+      File.join(real_parent, File.basename(expanded))
+    rescue SystemCallError
+      expanded
+    end
+
+    def read_meta(name, entry)
+      path = File.join(@config.worktree_meta_dir, "#{name}.json")
+      return nil unless File.file?(path)
+
+      parsed = JSON.parse(File.read(path))
+      return nil unless parsed.is_a?(Hash)
+      return nil unless parsed["job_id"].to_s.match?(JobStore::JOB_ID_REGEX)
+
+      worktree_dir = parsed["worktree_dir"].to_s
+      return nil if worktree_dir.strip.empty?
+      return nil unless canonical_candidate(worktree_dir) == canonical_candidate(entry)
+
+      parsed
+    rescue JSON::ParserError, SystemCallError
+      nil
+    end
+
+    def legacy_job_id(name)
+      match = name.match(LEGACY_DIR_REGEX)
+      match && match[1]
+    end
+
+    def chain_running?
+      return false unless Dir.exist?(@config.locks_dir)
+
+      Dir.glob(File.join(@config.locks_dir, "chain-*.lock")).any? do |path|
+        File.open(path, File::RDWR) do |file|
+          !file.flock(File::LOCK_EX | File::LOCK_NB)
+        end
+      rescue SystemCallError
+        true
+      end
+    end
+
+    def prune_stale_worktree!(entry, repo_dir)
+      repo_exists = !repo_dir.empty? && Dir.exist?(repo_dir)
+      if repo_exists
+        ProcessRunner.capture("git", "worktree", "remove", "--force", entry, chdir: repo_dir)
+      end
+      FileUtils.rm_rf(entry)
+      return { removed: false, pruned: false } if File.exist?(entry) || File.symlink?(entry)
+
+      FileUtils.rm_f(File.join(@config.worktree_meta_dir, "#{File.basename(entry)}.json"))
+      pruned = false
+      if repo_exists
+        _out, _err, prune_status = ProcessRunner.capture("git", "worktree", "prune", chdir: repo_dir)
+        pruned = prune_status.success?
+      end
+      { removed: true, pruned: pruned }
+    end
+  end
+end

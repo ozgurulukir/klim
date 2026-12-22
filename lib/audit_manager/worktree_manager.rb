@@ -48,6 +48,15 @@ module AuditManager
         raise ValidationError, "Cannot create worktree because repo_dir does not exist: #{repo_dir}"
       end
 
+      bare_out, _bare_err, bare_st = ProcessRunner.capture("git", "config", "--local", "--bool", "core.bare", chdir: repo_dir)
+      if bare_st.success? && bare_out.strip == "true"
+        if File.exist?(File.join(repo_dir, ".git"))
+          raise ValidationError, "Cannot create worktree because '#{repo_dir}' has core.bare=true. To fix, run 'git config --local core.bare false' in '#{repo_dir}'."
+        end
+
+        raise ValidationError, "Cannot create worktree because '#{repo_dir}' is a bare Git repository with no working tree. To fix, point repo_dir at a normal clone or checkout with a working tree."
+      end
+
       top_out, top_err, top_st = ProcessRunner.capture("git", "rev-parse", "--show-toplevel", chdir: repo_dir)
       unless top_st.success?
         raise ValidationError, "Cannot create worktree because '#{repo_dir}' is not a Git repository: #{top_err.strip}"

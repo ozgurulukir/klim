@@ -70,6 +70,7 @@ When executing a job with `source_type: "inline"` or `"file"`, `Runner` sets `cw
 | `<data_dir>/reports/audit-<id>-YYYYMMDD-HHMMSS.err.log` | Captured `stderr` (written only when non-empty) |
 | `<data_dir>/reports/latest-<id>.md` | Symlink (or copy fallback on Windows) to latest report |
 | `<data_dir>/locks/<id>.lock` | Per-job non-blocking `flock` lock file |
+| `<data_dir>/locks/_worktree_gc.lock` | Exclusive lock serializing `klim gc` runs |
 | `<data_dir>/logs/ui-spawn.log`, `cron.log` | Background UI and scheduled execution logs |
 | `<data_dir>/history.jsonl` | Append-only run history log |
 | `<data_dir>/update_check.json` | 24-hour cached RubyGems latest-version check |

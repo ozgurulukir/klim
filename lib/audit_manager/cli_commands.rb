@@ -550,6 +550,46 @@ module AuditManager
       end
     end
 
+    def cmd_gc(args)
+      opts = { dry_run: false, json: false }
+      parser = OptionParser.new do |o|
+        o.banner = "Usage: klim gc [--dry-run] [--json]"
+        o.on("-n", "--dry-run", "Report stale worktrees without removing them") { opts[:dry_run] = true }
+        o.on("-j", "--json", "Emit JSON output") { opts[:json] = true }
+      end
+      rest = parser.parse(args)
+      raise ValidationError, "Unexpected arguments: #{rest.join(" ")}" unless rest.empty?
+
+      summary = WorktreeGC.new(@config).run(dry_run: opts[:dry_run])
+      if opts[:json]
+        @stdout.puts JSON.pretty_generate(summary)
+      else
+        summary["removed"].each do |item|
+          label = opts[:dry_run] ? "Would remove" : "Removed"
+          @stdout.puts "#{label} stale worktree #{LogSanitizer.sanitize_message(item["name"])} (job #{LogSanitizer.sanitize_message(item["job_id"].to_s)})"
+        end
+        summary["failed"].each do |item|
+          @stdout.puts "Failed to remove stale worktree #{LogSanitizer.sanitize_message(item["name"])} (job #{LogSanitizer.sanitize_message(item["job_id"].to_s)})"
+        end
+        summary["removed_manifests"].each do |name|
+          label = opts[:dry_run] ? "Would remove orphan manifest" : "Removed orphan manifest"
+          @stdout.puts "#{label} #{LogSanitizer.sanitize_message(name)}"
+        end
+        summary["skipped_active"].each do |item|
+          @stdout.puts "Skipped active worktree #{LogSanitizer.sanitize_message(item["name"])} (job #{LogSanitizer.sanitize_message(item["job_id"].to_s)})"
+        end
+        summary["skipped_unknown"].each { |name| @stdout.puts "Skipped worktree with no metadata #{LogSanitizer.sanitize_message(name)}" }
+        summary["skipped_unsafe"].each { |name| @stdout.puts "Skipped unsafe worktree path #{LogSanitizer.sanitize_message(name)}" }
+        @stdout.puts format(
+          "GC complete: removed=%d skipped_active=%d skipped_unknown=%d skipped_unsafe=%d failed=%d%s",
+          summary["removed"].size, summary["skipped_active"].size,
+          summary["skipped_unknown"].size, summary["skipped_unsafe"].size,
+          summary["failed"].size, opts[:dry_run] ? " (dry-run)" : ""
+        )
+      end
+      summary["failed"].empty? ? 0 : 1
+    end
+
     def cmd_ui(args)
       host_override = nil
       port_override = nil
