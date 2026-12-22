@@ -1564,6 +1564,32 @@ class AuditManagerTest < Minitest::Test
     assert_includes contract, "raw, unescaped JSON"
   end
 
+  def test_chain_handoff_preserves_backslash_escapes_in_double_encoded_envelope
+    escaped = <<~'MD'
+      ```json klim-handoff
+      {\"continue\": false, \"severity\": \"info\", \"summary\": \"Line one\\nLine two\", \"data\": {\"path\": \"C:\\\\Users\\\\test\"}}
+      ```
+    MD
+    res = AuditManager::ChainHandoff.extract(escaped)
+    assert res[:found]
+    assert res[:valid], res[:error]
+    assert_equal false, res[:data]["continue"]
+    assert_equal "Line one\nLine two", res[:data]["summary"]
+    assert_equal "C:\\Users\\test", res[:data]["data"]["path"]
+
+    raw_newlines = <<~'MD'
+      ```json klim-handoff
+      {\"continue\": true,
+       \"severity\": \"low\",
+       \"summary\": \"ok\"}
+      ```
+    MD
+    fallback = AuditManager::ChainHandoff.extract(raw_newlines)
+    assert fallback[:found]
+    assert fallback[:valid], fallback[:error]
+    assert_equal "ok", fallback[:data]["summary"]
+  end
+
   def test_strict_chain_accepts_single_layer_escaped_handoff
     job_store = AuditManager::JobStore.new(@config)
     chain_store = AuditManager::ChainStore.new(@config)
@@ -1869,6 +1895,25 @@ class AuditManagerTest < Minitest::Test
       assert_equal true, step["handoff_valid"]
       assert_equal true, step["handoff"]["data"]["dry_run"]
     end
+    refute_path_exists marker
+  end
+
+  def test_dry_run_file_job_missing_script_fails_before_synthetic_report
+    marker = File.join(@tmp_dir, "missing-script-marked")
+    missing_script = File.join(@tmp_dir, "does-not-exist.sh")
+    AuditManager::JobStore.new(@config).save(
+      { "id" => "dry-run-missing-script", "name" => "Dry Run Missing Script", "enabled" => true,
+        "repo_dir" => @repo_dir, "source_type" => "file", "script_path" => missing_script,
+        "timeout_sec" => 30 },
+      creating: true
+    )
+
+    code, out, err = run_cli(["run", "dry-run-missing-script", "--dry-run", "--json"])
+    assert_equal 1, code, err
+    rec = JSON.parse(out)
+    assert_equal "error", rec["status"]
+    assert_equal 127, rec["exit_code"]
+    assert_includes File.read(rec["report_file"]), "script_path does not exist"
     refute_path_exists marker
   end
 

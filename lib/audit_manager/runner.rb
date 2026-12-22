@@ -266,17 +266,21 @@ module AuditManager
         end
       end
 
-      # In dry-run mode, custom scripts are skipped by default: a --source
+      script_path = job["script_path"]
+      is_prompt_job = job["source_type"] == "prompt" || script_path.to_s.strip.empty?
+
+      # Validate custom script jobs before the dry-run short-circuit so a
+      # missing script_path fails identically in dry-run and real runs.
+      if !is_prompt_job && !(script_path && File.file?(script_path))
+        return ["", "Cannot run audit because script_path does not exist: #{script_path}\n", 127, "error"]
+      end
+
+      # In dry-run mode, custom scripts are not executed: a --source
       # file/inline script may have side effects and cannot be trusted to
       # inspect AUDIT_DRY_RUN itself. Emit the same synthetic report/handoff
       # as prompt jobs instead of executing any script.
-      if ENV["AUDIT_DRY_RUN"] == "1" || job["source_type"] == "prompt" || job["script_path"].to_s.strip.empty?
+      if ENV["AUDIT_DRY_RUN"] == "1" || is_prompt_job
         return run_prompt_directly(job, env, repo_dir, agent_type, agent_bin, timeout_sec, chain_context: chain_context, worktree: worktree)
-      end
-
-      script_path = job["script_path"]
-      unless script_path && File.file?(script_path)
-        return ["", "Cannot run audit because script_path does not exist: #{script_path}\n", 127, "error"]
       end
 
       cmd = resolve_script_command(script_path)

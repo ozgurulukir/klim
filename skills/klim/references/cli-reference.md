@@ -39,7 +39,7 @@ Scripts are only needed for custom pre/post processing, conditional logic, or no
 - `KLIM_DATA_DIR`: Override user data directory.
 - `KLIM_LANG`: `en` (default) or `tr`.
 - `KLIM_UI_HOST` / `KLIM_UI_PORT`: Bind host and port for `klim ui`.
-- `AUDIT_DRY_RUN=1`: Skip external agent execution and custom `--source inline`/`--source file` scripts by default, emitting a synthetic dry-run Markdown report (and a `klim-handoff` JSON block for chain steps). Custom scripts must not rely on `AUDIT_DRY_RUN=1` alone for opt-in execution.
+- `AUDIT_DRY_RUN=1`: Skip external agent execution and do not execute custom `--source inline`/`--source file` scripts, emitting a synthetic dry-run Markdown report (and a `klim-handoff` JSON block for chain steps). No runner opt-in is provided to execute custom scripts during dry-run.
 
 ## Exit Codes
 

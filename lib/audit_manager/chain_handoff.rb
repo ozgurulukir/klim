@@ -98,15 +98,24 @@ module AuditManager
     end
 
     # Some agents serialize the handoff envelope as a JSON string, escaping the
-    # inner object quotes ({\"continue\": true}). Try exactly one layer of quote
-    # unescaping when the block opens with escaped object quotes; anything else
-    # still fails loudly with the original parser error.
+    # inner object quotes ({\"continue\": true}). Try exactly one layer of JSON
+    # string decoding when the block opens with escaped object quotes, then fall
+    # back to quote-only unescaping for blocks with raw literal newlines.
+    # Anything else still fails loudly with a JSON::ParserError.
     def parse_handoff_json(raw_json)
       JSON.parse(raw_json)
     rescue JSON::ParserError
-      raise unless raw_json.lstrip.match?(/\A\{\s*\\"/)
+      stripped = raw_json.strip
+      raise unless stripped.match?(/\A\{\s*\\"/)
 
-      JSON.parse(raw_json.gsub('\\"', '"'))
+      decode_escaped_handoff(stripped)
+    end
+
+    def decode_escaped_handoff(stripped)
+      inner_json = JSON.parse("\"#{stripped}\"")
+      JSON.parse(inner_json)
+    rescue JSON::ParserError
+      JSON.parse(stripped.gsub('\\"', '"'))
     end
 
     def normalize(hash)
