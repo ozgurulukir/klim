@@ -157,7 +157,7 @@ module AuditManager
       end
 
       handoff_mode = attrs["handoff_mode"].to_s.strip
-      handoff_mode = "best_effort" if handoff_mode.empty?
+      handoff_mode = Config::DEFAULT_HANDOFF_MODE if handoff_mode.empty?
       unless ALLOWED_HANDOFF_MODES.include?(handoff_mode)
         raise ValidationError, "Cannot save chain because handoff_mode '#{handoff_mode}' is invalid. To fix, choose 'best_effort' or 'strict'."
       end
@@ -166,10 +166,10 @@ module AuditManager
         "id" => id,
         "name" => name,
         "description" => attrs["description"].to_s.strip,
-        "enabled" => truthy?(attrs.key?("enabled") ? attrs["enabled"] : true),
+        "enabled" => truthy?(attrs.key?("enabled") ? attrs["enabled"] : Config::DEFAULT_CHAIN_ENABLED),
         "steps" => steps,
         "cron_expr" => attrs["cron_expr"].to_s.strip,
-        "stop_on_error" => truthy?(attrs.key?("stop_on_error") ? attrs["stop_on_error"] : true),
+        "stop_on_error" => truthy?(attrs.key?("stop_on_error") ? attrs["stop_on_error"] : Config::DEFAULT_CHAIN_STOP_ON_ERROR),
         "handoff_mode" => handoff_mode
       }
     end
@@ -189,9 +189,9 @@ module AuditManager
       hydrated["description"] ||= ""
       hydrated["steps"] = Array(hydrated["steps"]).map(&:to_s).reject(&:empty?)
       hydrated["cron_expr"] = hydrated["cron_expr"].to_s.strip
-      hydrated["stop_on_error"] = true if hydrated["stop_on_error"].nil?
-      hydrated["handoff_mode"] = "best_effort" unless ALLOWED_HANDOFF_MODES.include?(hydrated["handoff_mode"])
-      hydrated["enabled"] = true if hydrated["enabled"].nil?
+      hydrated["stop_on_error"] = Config::DEFAULT_CHAIN_STOP_ON_ERROR if hydrated["stop_on_error"].nil?
+      hydrated["handoff_mode"] = Config::DEFAULT_HANDOFF_MODE unless ALLOWED_HANDOFF_MODES.include?(hydrated["handoff_mode"])
+      hydrated["enabled"] = Config::DEFAULT_CHAIN_ENABLED if hydrated["enabled"].nil?
       hydrated
     end
 

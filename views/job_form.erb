@@ -60,7 +60,7 @@
           <label for="agent_type"><%= h(t("ui.jobs.field_agent_type")) %></label>
           <select id="agent_type" name="agent_type">
             <% @agents.each do |ag| %>
-              <option value="<%= h(ag["id"]) %>" <%= (@job["agent_type"] || "agy") == ag["id"] ? "selected" : "" %>>
+              <option value="<%= h(ag["id"]) %>" <%= (@job["agent_type"] || config.default_agent_type) == ag["id"] ? "selected" : "" %>>
                 <%= h(ag["label"]) %><%= ag["id"] == "custom" ? "" : (ag["installed"] ? " — #{t("ui.common.installed")}" : " — #{t("ui.common.missing")}") %>
               </option>
             <% end %>
@@ -120,13 +120,13 @@
       <div class="field">
         <label for="workspace_mode"><%= h(t("ui.jobs.field_workspace_mode")) %></label>
         <select id="workspace_mode" name="workspace_mode">
-          <option value="read_only"<%= (@job["workspace_mode"] || "read_only") == "read_only" ? " selected" : "" %>><%= h(t("ui.jobs.workspace_read_only")) %></option>
+          <option value="read_only"<%= (@job["workspace_mode"] || AuditManager::Config::DEFAULT_WORKSPACE_MODE) == "read_only" ? " selected" : "" %>><%= h(t("ui.jobs.workspace_read_only")) %></option>
           <option value="worktree_write"<%= @job["workspace_mode"] == "worktree_write" ? " selected" : "" %>><%= h(t("ui.jobs.workspace_worktree_write")) %></option>
           <option value="worktree_autonomous"<%= @job["workspace_mode"] == "worktree_autonomous" ? " selected" : "" %>><%= h(t("ui.jobs.workspace_worktree_autonomous")) %></option>
         </select>
         <small class="field-hint"><%= h(t("ui.jobs.hint_workspace_mode")) %></small>
-        <% current_ws = (@job["workspace_mode"] || "read_only").to_s %>
-        <% initial_ws = (@initial_workspace_mode || "read_only").to_s %>
+        <% current_ws = (@job["workspace_mode"] || AuditManager::Config::DEFAULT_WORKSPACE_MODE).to_s %>
+        <% initial_ws = (@initial_workspace_mode || AuditManager::Config::DEFAULT_WORKSPACE_MODE).to_s %>
         <% show_consent = current_ws == "worktree_write" || current_ws == "worktree_autonomous" %>
         <% consent_class = current_ws == "worktree_autonomous" ? "workspace-consent workspace-consent-autonomous" : "workspace-consent workspace-consent-write" %>
         <div
@@ -157,13 +157,13 @@
       <div class="form-row form-row-3">
         <div class="field">
           <label for="timeout_sec"><%= h(t("ui.jobs.field_timeout")) %></label>
-          <input id="timeout_sec" name="timeout_sec" type="number" inputmode="numeric" min="1" max="86400" required value="<%= h(@job["timeout_sec"]) %>">
+          <input id="timeout_sec" name="timeout_sec" type="number" inputmode="numeric" min="<%= AuditManager::Config::MIN_TIMEOUT_SEC %>" max="<%= AuditManager::Config::MAX_TIMEOUT_SEC %>" required value="<%= h(@job["timeout_sec"]) %>">
         </div>
         <div class="field">
           <label for="cron_expr"><%= h(t("ui.jobs.field_cron")) %></label>
-          <input id="cron_expr" name="cron_expr" type="text" autocomplete="off" spellcheck="false" value="<%= h(@job["cron_expr"]) %>" placeholder="0 2 * * *…">
+          <input id="cron_expr" name="cron_expr" type="text" autocomplete="off" spellcheck="false" value="<%= h(@job["cron_expr"]) %>" placeholder="<%= AuditManager::Config::DEFAULT_CRON_EXPR %>…">
           <div class="preset-chips">
-            <button type="button" class="chip-btn" data-cron-expr="0 2 * * *"><%= h(t("ui.jobs.preset_nightly")) %></button>
+            <button type="button" class="chip-btn" data-cron-expr="<%= AuditManager::Config::DEFAULT_CRON_EXPR %>"><%= h(t("ui.jobs.preset_nightly")) %></button>
             <button type="button" class="chip-btn" data-cron-expr="0 */6 * * *"><%= h(t("ui.jobs.preset_6h")) %></button>
             <button type="button" class="chip-btn" data-cron-expr="0 9 * * 1-5"><%= h(t("ui.jobs.preset_weekdays")) %></button>
             <button type="button" class="chip-btn" data-cron-expr="0 3 * * 0"><%= h(t("ui.jobs.preset_sunday")) %></button>

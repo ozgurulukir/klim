@@ -26,8 +26,8 @@ $env:KLIM_DATA_DIR = "$env:LOCALAPPDATA\klim"
 | `KLIM_LANG` | `en` | `lib/audit_manager/i18n.rb` | Varsayılan dil (UI ve seed dili; `en` veya `tr`). |
 | `KLIM_UI_HOST` (alias: `AUDIT_UI_HOST`) | `127.0.0.1` | `lib/audit_manager/platform.rb` | Dashboard Puma sunucusunun dinleyeceği arayüz adresi. Boş veya yalnızca boşluk içeren değerler ayarlanmamış sayılır: çözümleme `KLIM_UI_HOST` → `AUDIT_UI_HOST` → varsayılan sırasını izler ve boş `--host ""` değeri de ortamdan çözümlenen değere düşer. |
 | `KLIM_UI_PORT` (alias: `AUDIT_UI_PORT`) | `4567` | `lib/audit_manager/platform.rb` | Dashboard Puma sunucusunun dinleyeceği port (tam sayı). Boş veya yalnızca boşluk içeren değerler ayarlanmamış sayılır: çözümleme `KLIM_UI_PORT` → `AUDIT_UI_PORT` → varsayılan sırasını izler ve boş `--port ""` değeri de ortamdan çözümlenen değere düşer. |
-| `AUDIT_DEFAULT_AGENT_TYPE` | `agy` | `lib/audit_manager/config.rb` | Yeni işlerde varsayılan headless agent sağlayıcısı (`agy`, `claude`, `codex`, `opencode`, `gemini`, `custom`). |
-| `AUDIT_DEFAULT_AGENT_BIN` (eski adı: `AUDIT_DEFAULT_AGY_BIN`) | sağlayıcı varsayılanı | `lib/audit_manager/config.rb` | Boş `agent_bin` alanında kullanılan varsayılan agent CLI yolu. **Yalnızca güvenilir girdi:** kasıtlı olarak ayarlanmalı, güvenilmeyen/üretilmiş veriden gelmemelidir. Kabul edilen değerler tek bir çalıştırılabilir ad (`codex`) veya güvenilir bir kök altındaki tek bir mutlak yoldur (`PATH` dizini, Klim veri dizini veya Klim kurulum dizini). Boşluk, gömülü argüman veya bu köklerin dışındaki yollar reddedilir. Kayıtlı olmayan bir ikili kullanıldığında stderr'e uyarı yazılır; birincil değişken ayarlı değilse eski ad kullanılır. |
+| `AUDIT_DEFAULT_AGENT_TYPE` | `agy` | `lib/audit_manager/config.rb` | Yeni işlerde varsayılan headless agent sağlayıcısı (`agy`, `claude`, `codex`, `opencode`, `gemini`, `custom`). Desteklenmeyen değerler reddedilir. |
+| `AUDIT_DEFAULT_AGENT_BIN` (eski adı: `AUDIT_DEFAULT_AGY_BIN`) | sağlayıcı varsayılanı | `lib/audit_manager/config.rb` | Boş `agent_bin` alanında kullanılan varsayılan agent CLI yolu. **Yalnızca güvenilir girdi:** kasıtlı olarak ayarlanmalı, güvenilmeyen/üretilmiş veriden gelmemelidir. Kabul edilen değerler tek bir çalıştırılabilir ad (`codex`) veya güvenilir bir kök altındaki tek bir mutlak yoldur (`PATH` dizini, Klim veri dizini veya Klim kurulum dizini). Boşluk, gömülü argüman veya bu köklerin dışındaki yollar reddedilir. Kayıtlı olmayan bir ikili kullanıldığında stderr'e uyarı yazılır; geçersiz kılma varsayılan agent türüne uygulanır, diğer sağlayıcılar kayıttaki ikilisini kullanır. Birincil değişken ayarlı değilse ya da boşsa eski ad kullanılır. |
 | `AUDIT_DRY_RUN` | `0` | `lib/audit_manager/runner.rb`, `examples/sample_file_audit.sh` | `1` olduğunda harici agent CLI çağırmadan etkisiz bir özet raporu üretir. Prompt işlerinde (`worktree_write`/`worktree_autonomous` dahil) garantiler: harici agent çağrılmaz, worktree oluşturulmaz ve depo incelemesi yapılmaz; rapor iş yapılandırmasının önizlemesidir ve depo durumu/commit'in okunmadığını açıkça belirtir. Gerçek depo tanımlayıcıları veya git alt süreç çıktısı yer almaz. `inline`/`file` özel betikleri dry-run sırasında çalıştırılmaz ve prompt işleriyle aynı sentetik raporu/handoff'u alır; yan etkili betikler asla tetiklenmez. Dry-run sırasında bunları çalıştırmak için runner'da bir opt-in seçeneği yoktur. |
 | `KLIM_NO_UPDATE_CHECK` | tanımlı değil | `lib/audit_manager/update_checker.rb` | `1` (`true`/`yes`/`on`) olduğunda RubyGems güncelleme kontrollerini ve CLI/UI bildirimlerini devre dışı bırakır. |
 
@@ -49,16 +49,24 @@ $env:KLIM_DATA_DIR = "$env:LOCALAPPDATA\klim"
 | `KLIM_CHAIN_INPUT_FILE`, `KLIM_PREV_JOB_ID`, `KLIM_PREV_STATUS`, `KLIM_PREV_REPORT_FILE`, `KLIM_PREV_HANDOFF_FILE`, `KLIM_PREV_WORKTREE_BRANCH` | `ChainRunner` | Önceki zincir adımının girdi/çıktı yapılarının yolları ve meta verileri (`worktree_write` modunda önceki adım değişiklikleri commit ettiğinde `prev_worktree_branch` dahil). |
 | `AUDIT_WORKSPACE_MODE`, `AUDIT_WORKTREE_DIR`, `AUDIT_WORKTREE_BRANCH`, `AUDIT_SOURCE_REPO_DIR` | `Runner` | Çalıştırma sırasında ayarlanır; worktree değişkenleri hem `worktree_write` hem de `worktree_autonomous` modunda doldurulur. |
 | `KLIM_CHAIN_PROMPT_SUFFIX` | `ChainRunner` | Önceki adım bağlamı + betik işlerinin prompt'una eklenen `klim-handoff` sözleşmesi. |
-| `KLIM_INLINE_REPORT_MAX_BYTES` | Ortam (varsayılan `16384`) | `context_report_path` tarafından satır içine alınan rapor gövdesini sınırlar. |
+| `KLIM_INLINE_REPORT_MAX_BYTES` | Ortam (varsayılan `16384`) | `context_report_path` tarafından satır içine alınan rapor gövdesini sınırlar. Geçersiz veya pozitif olmayan değerler varsayılan sınıra döner. |
 
 ## Sabit varsayılanlar
 
 Source: `lib/audit_manager/config.rb`
 
-| Sabit | Değer | Açıklama |
+| Sabit | Değer | Amaç |
 |---|---|---|
-| `DEFAULT_TIMEOUT_SEC` | `300` | Yeni iş formunda varsayılan zaman aşımı (saniye). |
+| `DEFAULT_TIMEOUT_SEC` | `300` | Varsayılan iş zaman aşımı (saniye, aralık `1..86400`). |
 | `DEFAULT_CRON_EXPR` | `0 2 * * *` | Boş bırakılan `cron_expr` alanının varsayılan zamanlaması. |
+| `DEFAULT_AGENT_TYPE` | `agy` | `AUDIT_DEFAULT_AGENT_TYPE` ayarlı değilken kullanılan sağlayıcı. |
+| `DEFAULT_WORKSPACE_MODE` | `read_only` | Güvenli varsayılan; yazma için açıkça `worktree_write` veya `worktree_autonomous` gerekir. |
+| `DEFAULT_SOURCE_TYPE` | `prompt` | Varsayılan çalıştırma modu (doğrudan Ruby, betik kabuğu yok). |
+| `DEFAULT_HANDOFF_MODE` | `best_effort` | Handoff JSON eksikse zincirde rapor alıntısına düşme. |
+| `DEFAULT_JOB_ENABLED` | `false` | Kayıtlı işler açıkça etkinleştirilene kadar duraklatılmıştır. |
+| `DEFAULT_CHAIN_ENABLED` | `true` | Zincirler duraklatılmadıkça etkindir. |
+| `DEFAULT_CHAIN_STOP_ON_ERROR` | `true` | Zincirler aksini belirtmedikçe başarısız adımda durur. |
+| `DEFAULT_INLINE_REPORT_MAX_BYTES` | `16384` | Satır içine alınan rapor bağlamı için varsayılan sınır (`KLIM_INLINE_REPORT_MAX_BYTES`). |
 
 ## Kullanıcı veri dizini düzeni (`<data_dir>`)
 

@@ -35,6 +35,12 @@ module AuditManager
       all.select { |j| j["enabled"] == true }
     end
 
+    # Default target repo for new jobs/drafts: the first configured job's
+    # repo, otherwise the current working directory (never Klim's install dir).
+    def default_repo_dir
+      all.first&.dig("repo_dir") || Dir.pwd
+    end
+
     def script_path_for(job_id)
       validate_job_id!(job_id)
       File.join(@config.inline_scripts_dir, "#{job_id}#{@config.default_script_ext}")
@@ -230,7 +236,7 @@ module AuditManager
 
     def validate_source_type!(raw)
       source_type = raw.to_s.strip
-      source_type = "prompt" if source_type.empty?
+      source_type = Config::DEFAULT_SOURCE_TYPE if source_type.empty?
       return source_type if ALLOWED_SOURCE_TYPES.include?(source_type)
 
       raise ValidationError, "Cannot save job because source_type '#{source_type}' is invalid. To fix, choose 'prompt', 'inline', or 'file'."
@@ -245,7 +251,7 @@ module AuditManager
 
       agent_bin = attrs["agent_bin"].to_s.strip
       agent_bin = attrs["agy_bin"].to_s.strip if agent_bin.empty?
-      agent_bin = AgentRegistry.default_bin_for(agent_type) if agent_bin.empty?
+      agent_bin = @config.default_agent_bin_for(agent_type) if agent_bin.empty?
       if agent_bin.empty?
         raise ValidationError, "Cannot save custom agent job because agent_bin is empty. To fix, enter a CLI executable name or path."
       end
@@ -254,15 +260,18 @@ module AuditManager
     end
 
     def validate_timeout!(raw)
-      timeout_sec = Integer(raw.to_s.strip, exception: false)
-      return timeout_sec if timeout_sec&.positive? && timeout_sec <= 86_400
+      text = raw.to_s.strip
+      return Config::DEFAULT_TIMEOUT_SEC if text.empty?
 
-      raise ValidationError, "Cannot save job because timeout_sec must be between 1 and 86400. To fix, enter a valid number of seconds."
+      timeout_sec = Integer(text, exception: false)
+      return timeout_sec if timeout_sec&.between?(Config::MIN_TIMEOUT_SEC, Config::MAX_TIMEOUT_SEC)
+
+      raise ValidationError, "Cannot save job because timeout_sec must be between #{Config::MIN_TIMEOUT_SEC} and #{Config::MAX_TIMEOUT_SEC}. To fix, enter a valid number of seconds."
     end
 
     def validate_workspace_mode!(raw)
       workspace_mode = raw.to_s.strip
-      workspace_mode = "read_only" if workspace_mode.empty?
+      workspace_mode = Config::DEFAULT_WORKSPACE_MODE if workspace_mode.empty?
       return workspace_mode if ALLOWED_WORKSPACE_MODES.include?(workspace_mode)
 
       raise ValidationError, "Cannot save job because workspace_mode '#{workspace_mode}' is invalid. To fix, choose one of: #{ALLOWED_WORKSPACE_MODES.join(", ")}."
@@ -292,16 +301,20 @@ module AuditManager
       return job unless job.is_a?(Hash)
 
       agent_type = job["agent_type"].to_s.strip
-      agent_type = "agy" unless AgentRegistry.valid?(agent_type)
+      agent_type = @config.default_agent_type unless AgentRegistry.valid?(agent_type)
       agent_bin = job["agent_bin"].to_s.strip
       agent_bin = job["agy_bin"].to_s.strip if agent_bin.empty?
-      agent_bin = AgentRegistry.default_bin_for(agent_type) if agent_bin.empty?
+      agent_bin = @config.default_agent_bin_for(agent_type) if agent_bin.empty?
 
       workspace_mode = job["workspace_mode"].to_s.strip
-      workspace_mode = "read_only" unless ALLOWED_WORKSPACE_MODES.include?(workspace_mode)
+      workspace_mode = Config::DEFAULT_WORKSPACE_MODE unless ALLOWED_WORKSPACE_MODES.include?(workspace_mode)
+
+      source_type = job["source_type"].to_s.strip
+      source_type = Config::DEFAULT_SOURCE_TYPE unless ALLOWED_SOURCE_TYPES.include?(source_type)
 
       hydrated = job.except("agy_bin").merge(
         "workspace_mode" => workspace_mode,
+        "source_type" => source_type,
         "agent_type" => agent_type,
         "agent_bin" => agent_bin,
         "agent_model" => job["agent_model"].to_s,
@@ -378,6 +391,7 @@ module AuditManager
 
     def parse_bool(val)
       return val if [true, false].include?(val)
+      return Config::DEFAULT_JOB_ENABLED if val.nil?
 
       %w[true 1 on yes].include?(val.to_s.strip.downcase)
     end

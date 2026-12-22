@@ -22,7 +22,7 @@ module AuditManager
           app.get "/jobs/new" do
             @page_title = t("ui.jobs.new_title")
             @creating = true
-            @initial_workspace_mode = "read_only"
+            @initial_workspace_mode = Config::DEFAULT_WORKSPACE_MODE
             @confirm_workspace_mode = false
             @prefill_intent = params["intent"].to_s.strip
             load_job_form_helpers
@@ -45,19 +45,19 @@ module AuditManager
                 end
             else
               agent_type = requested_agent || config.default_agent_type
-              agent_bin = requested_agent ? AgentRegistry.default_bin_for(agent_type) : config.default_agent_bin
+              agent_bin = config.default_agent_bin_for(agent_type)
               @job = {
                 "id" => "",
                 "name" => "",
                 "enabled" => true,
-                "repo_dir" => config.root_dir,
-                "workspace_mode" => "read_only",
+                "repo_dir" => job_store.default_repo_dir,
+                "workspace_mode" => Config::DEFAULT_WORKSPACE_MODE,
                 "agent_type" => agent_type,
                 "agent_bin" => agent_bin,
                 "agent_model" => "",
                 "agent_args" => "",
                 "audit_prompt" => selected_prompt ? selected_prompt["content"] : "",
-                "source_type" => "prompt",
+                "source_type" => Config::DEFAULT_SOURCE_TYPE,
                 "script_path" => "",
                 "timeout_sec" => Config::DEFAULT_TIMEOUT_SEC,
                 "report_dir" => config.reports_dir,
@@ -70,7 +70,7 @@ module AuditManager
           end
 
           app.post "/jobs" do
-            if Jobs.requires_workspace_consent?(params["workspace_mode"], previous_mode: "read_only") && params["confirm_workspace_mode"] != "1"
+            if Jobs.requires_workspace_consent?(params["workspace_mode"], previous_mode: Config::DEFAULT_WORKSPACE_MODE) && params["confirm_workspace_mode"] != "1"
               raise AuditManager::ValidationError, t("ui.jobs.error_workspace_consent")
             end
 
@@ -80,7 +80,7 @@ module AuditManager
           rescue AuditManager::ValidationError => e
             @page_title = t("ui.jobs.new_title")
             @creating = true
-            @initial_workspace_mode = "read_only"
+            @initial_workspace_mode = Config::DEFAULT_WORKSPACE_MODE
             @confirm_workspace_mode = params["confirm_workspace_mode"] == "1"
             load_job_form_helpers
             @job = params
@@ -108,8 +108,8 @@ module AuditManager
 
             @page_title = t("ui.jobs.edit_title", name: @job["name"])
             @creating = false
-            @initial_workspace_mode = @job["workspace_mode"].to_s.empty? ? "read_only" : @job["workspace_mode"].to_s
-            @confirm_workspace_mode = @initial_workspace_mode != "read_only"
+            @initial_workspace_mode = @job["workspace_mode"].to_s.empty? ? Config::DEFAULT_WORKSPACE_MODE : @job["workspace_mode"].to_s
+            @confirm_workspace_mode = @initial_workspace_mode != Config::DEFAULT_WORKSPACE_MODE
             load_job_form_helpers
             @inline_script =
               if @job["source_type"] == "inline"
@@ -125,7 +125,7 @@ module AuditManager
             existing = job_store.find(params["id"])
             halt 404, t("ui.errors.job_not_found") unless existing
 
-            previous_mode = existing["workspace_mode"].to_s.empty? ? "read_only" : existing["workspace_mode"].to_s
+            previous_mode = existing["workspace_mode"].to_s.empty? ? Config::DEFAULT_WORKSPACE_MODE : existing["workspace_mode"].to_s
             begin
               if Jobs.requires_workspace_consent?(params["workspace_mode"], previous_mode: previous_mode) && params["confirm_workspace_mode"] != "1"
                 raise AuditManager::ValidationError, t("ui.jobs.error_workspace_consent")

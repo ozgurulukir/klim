@@ -27,11 +27,11 @@ module AuditManager
               "id" => "",
               "name" => "",
               "description" => "",
-              "enabled" => true,
+              "enabled" => Config::DEFAULT_CHAIN_ENABLED,
               "steps" => [],
               "cron_expr" => "",
-              "stop_on_error" => true,
-              "handoff_mode" => "best_effort"
+              "stop_on_error" => Config::DEFAULT_CHAIN_STOP_ON_ERROR,
+              "handoff_mode" => Config::DEFAULT_HANDOFF_MODE
             }
             @error = nil
             erb :chain_form

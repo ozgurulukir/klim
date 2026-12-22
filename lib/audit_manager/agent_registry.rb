@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "shellwords"
+require_relative "config"
 require_relative "log_sanitizer"
 
 module AuditManager
@@ -70,7 +71,7 @@ module AuditManager
     end
 
     def profile(agent_type)
-      PROFILES[agent_type.to_s] || PROFILES["agy"]
+      PROFILES[agent_type.to_s] || PROFILES[Config::DEFAULT_AGENT_TYPE]
     end
 
     def default_bin_for(agent_type)
@@ -96,7 +97,7 @@ module AuditManager
       end
     end
 
-    def build_command(agent_type:, agent_bin:, prompt:, agent_model: nil, agent_args: nil, workspace_mode: "read_only", workdir: nil)
+    def build_command(agent_type:, agent_bin:, prompt:, agent_model: nil, agent_args: nil, workspace_mode: Config::DEFAULT_WORKSPACE_MODE, workdir: nil)
       bin = agent_bin.to_s.strip
       bin = default_bin_for(agent_type) if bin.empty?
       extra = agent_args.to_s.strip.empty? ? [] : Shellwords.split(agent_args.to_s)

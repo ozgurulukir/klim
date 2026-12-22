@@ -6643,6 +6643,13 @@ class AuditManagerTest < Minitest::Test
       ENV["AUDIT_DEFAULT_AGENT_BIN"] = trusted
       capture_io { assert_equal trusted, @config.default_agent_bin }
 
+      # Blank primary value falls through to the legacy alias.
+      ENV["AUDIT_DEFAULT_AGENT_BIN"] = "   "
+      ENV["AUDIT_DEFAULT_AGY_BIN"] = "legacy-agent"
+      capture_io { assert_equal "legacy-agent", @config.default_agent_bin }
+      ENV.delete("AUDIT_DEFAULT_AGY_BIN")
+      ENV["AUDIT_DEFAULT_AGENT_BIN"] = trusted
+
       ["agent --flag", "agent\t--flag", "../agent", "/opt/arbitrary/agent", "agent;rm"].each do |bad|
         ENV["AUDIT_DEFAULT_AGENT_BIN"] = bad
         assert_raises(AuditManager::ValidationError, "expected rejection of #{bad.inspect}") do
@@ -6653,6 +6660,103 @@ class AuditManagerTest < Minitest::Test
       saved_bin.nil? ? ENV.delete("AUDIT_DEFAULT_AGENT_BIN") : ENV["AUDIT_DEFAULT_AGENT_BIN"] = saved_bin
       saved_legacy.nil? ? ENV.delete("AUDIT_DEFAULT_AGY_BIN") : ENV["AUDIT_DEFAULT_AGY_BIN"] = saved_legacy
     end
+  end
+
+  def test_config_default_agent_type_and_bin_apply_to_created_and_hydrated_jobs
+    saved_type = ENV["AUDIT_DEFAULT_AGENT_TYPE"]
+    saved_bin = ENV["AUDIT_DEFAULT_AGENT_BIN"]
+    saved_legacy = ENV["AUDIT_DEFAULT_AGY_BIN"]
+    begin
+      ENV.delete("AUDIT_DEFAULT_AGENT_BIN")
+      ENV.delete("AUDIT_DEFAULT_AGY_BIN")
+      ENV["AUDIT_DEFAULT_AGENT_TYPE"] = "claude"
+
+      code, out, err = run_cli([
+                                 "jobs", "create", "--id", "env-default-job", "--name", "Env Default",
+                                 "--repo", @repo_dir, "--prompt", "Inspect the repo.", "--json"
+                               ])
+      assert_equal 0, code, err
+      created = JSON.parse(out)
+      assert_equal "claude", created["agent_type"]
+      assert_equal "claude", created["agent_bin"]
+      assert_equal AuditManager::Config::DEFAULT_SOURCE_TYPE, created["source_type"]
+      assert_equal AuditManager::Config::DEFAULT_WORKSPACE_MODE, created["workspace_mode"]
+      assert_equal AuditManager::Config::DEFAULT_TIMEOUT_SEC, created["timeout_sec"]
+      assert_equal AuditManager::Config::DEFAULT_CRON_EXPR, created["cron_expr"]
+
+      trusted = File.join(@data_dir, "bin", "agent")
+      ENV["AUDIT_DEFAULT_AGENT_BIN"] = trusted
+      capture_io do
+        stored = AuditManager::JobStore.new(@config).save({
+                                                            "id" => "override-bin-job",
+                                                            "name" => "Override Bin",
+                                                            "repo_dir" => @repo_dir,
+                                                            "audit_prompt" => "Inspect"
+                                                          }, creating: true)
+        assert_equal trusted, stored["agent_bin"]
+        assert_equal trusted, @config.default_agent_bin_for("claude")
+        assert_equal "codex", @config.default_agent_bin_for("codex")
+      end
+
+      File.write(@config.jobs_file, JSON.pretty_generate([
+                                                           {
+                                                             "id" => "hydrated-defaults",
+                                                             "name" => "Hydrated",
+                                                             "repo_dir" => @repo_dir
+                                                           }
+                                                         ]))
+      hydrated = nil
+      capture_io { hydrated = AuditManager::JobStore.new(@config).find("hydrated-defaults") }
+      assert_equal "claude", hydrated["agent_type"]
+      assert_equal trusted, hydrated["agent_bin"]
+      assert_equal AuditManager::Config::DEFAULT_WORKSPACE_MODE, hydrated["workspace_mode"]
+      assert_equal AuditManager::Config::DEFAULT_SOURCE_TYPE, hydrated["source_type"]
+
+      ENV["AUDIT_DEFAULT_AGENT_TYPE"] = "unsupported-agent"
+      error = assert_raises(AuditManager::ValidationError) { @config.default_agent_type }
+      assert_includes error.message, "AUDIT_DEFAULT_AGENT_TYPE"
+      assert_includes error.message, AuditManager::AgentRegistry::ALLOWED_IDS.join(", ")
+    ensure
+      saved_type.nil? ? ENV.delete("AUDIT_DEFAULT_AGENT_TYPE") : ENV["AUDIT_DEFAULT_AGENT_TYPE"] = saved_type
+      saved_bin.nil? ? ENV.delete("AUDIT_DEFAULT_AGENT_BIN") : ENV["AUDIT_DEFAULT_AGENT_BIN"] = saved_bin
+      saved_legacy.nil? ? ENV.delete("AUDIT_DEFAULT_AGY_BIN") : ENV["AUDIT_DEFAULT_AGY_BIN"] = saved_legacy
+    end
+  end
+
+  def test_config_inline_report_cap_and_dry_run_follow_documented_defaults
+    saved_cap = ENV["KLIM_INLINE_REPORT_MAX_BYTES"]
+    saved_dry = ENV["AUDIT_DRY_RUN"]
+    begin
+      ENV.delete("KLIM_INLINE_REPORT_MAX_BYTES")
+      assert_equal AuditManager::Config::DEFAULT_INLINE_REPORT_MAX_BYTES, @config.inline_report_max_bytes
+      ["", "0", "-5", "abc"].each do |raw|
+        ENV["KLIM_INLINE_REPORT_MAX_BYTES"] = raw
+        assert_equal AuditManager::Config::DEFAULT_INLINE_REPORT_MAX_BYTES, @config.inline_report_max_bytes, "cap for #{raw.inspect}"
+      end
+      ENV["KLIM_INLINE_REPORT_MAX_BYTES"] = "20"
+      assert_equal 20, @config.inline_report_max_bytes
+
+      ENV.delete("AUDIT_DRY_RUN")
+      refute_predicate @config, :dry_run?
+      ENV["AUDIT_DRY_RUN"] = "true"
+      refute_predicate @config, :dry_run?
+      ENV["AUDIT_DRY_RUN"] = "1"
+      assert_predicate @config, :dry_run?
+    ensure
+      saved_cap.nil? ? ENV.delete("KLIM_INLINE_REPORT_MAX_BYTES") : ENV["KLIM_INLINE_REPORT_MAX_BYTES"] = saved_cap
+      saved_dry.nil? ? ENV.delete("AUDIT_DRY_RUN") : ENV["AUDIT_DRY_RUN"] = saved_dry
+    end
+  end
+
+  def test_ui_new_job_default_repo_dir_prefers_configured_job_then_cwd
+    get "/jobs/new"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "value=\"#{Dir.pwd}\""
+
+    create_sample_job("repo-default-source")
+    get "/jobs/new"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "value=\"#{@repo_dir}\""
   end
 
   def test_system_inspector_read_log_uses_bounded_tail

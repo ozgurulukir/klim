@@ -74,9 +74,9 @@ module AuditManager
 
     def chains_create(args)
       opts = {
-        "enabled" => true,
-        "stop_on_error" => true,
-        "handoff_mode" => "best_effort",
+        "enabled" => Config::DEFAULT_CHAIN_ENABLED,
+        "stop_on_error" => Config::DEFAULT_CHAIN_STOP_ON_ERROR,
+        "handoff_mode" => Config::DEFAULT_HANDOFF_MODE,
         "cron_expr" => "",
         "description" => ""
       }

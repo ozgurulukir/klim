@@ -25,7 +25,7 @@ module AuditManager
         agent_args: agent_args,
         timeout_sec: timeout_sec,
         fence_tag: "klim-job-draft",
-        default_repo: -> { @job_store.all.first&.dig("repo_dir") || Dir.pwd },
+        default_repo: -> { @job_store.default_repo_dir },
         dry_run: ->(clean, chosen, repo) { dry_run_job(clean, chosen, repo) },
         build_prompt: ->(clean, chosen, repo) { build_job_prompt(clean, chosen, repo) },
         normalize: ->(parsed, chosen, repo) { normalize_job_draft(parsed, chosen, repo) }
@@ -66,7 +66,7 @@ module AuditManager
       clean = require_intent!(intent, kind)
       chosen = @agent_drafter.resolve_agent(agent_type)
       repo = default_repo&.call
-      return dry_run.call(clean, chosen, repo) if ENV["AUDIT_DRY_RUN"] == "1"
+      return dry_run.call(clean, chosen, repo) if @config.dry_run?
 
       res = @agent_drafter.request_json(
         prompt: build_prompt.call(clean, chosen, repo),
@@ -99,11 +99,11 @@ module AuditManager
         - `agent_model`: optional model string or "".
         - `agent_args`: optional extra CLI flags or "".
         - `repo_dir`: local repository path if mentioned, otherwise "#{default_repo}".
-        - `workspace_mode`: "worktree_autonomous" ONLY if the user explicitly asks to push to a remote or open/update/merge PRs; "worktree_write" if the user asks to fix, implement, edit, refactor, or write code locally; otherwise "read_only".
-        - `cron_expr`: 5-field cron expression (default "0 2 * * *" if schedule not mentioned).
-        - `timeout_sec`: integer between 30 and 3600 (default 300).
+        - `workspace_mode`: "worktree_autonomous" ONLY if the user explicitly asks to push to a remote or open/update/merge PRs; "worktree_write" if the user asks to fix, implement, edit, refactor, or write code locally; otherwise "#{Config::DEFAULT_WORKSPACE_MODE}".
+        - `cron_expr`: 5-field cron expression (default "#{Config::DEFAULT_CRON_EXPR}" if schedule not mentioned).
+        - `timeout_sec`: integer between #{Config::MIN_TIMEOUT_SEC} and #{Config::MAX_TIMEOUT_SEC} (default #{Config::DEFAULT_TIMEOUT_SEC}).
         - `enabled`: true unless user wants it paused/disabled.
-        - `audit_prompt`: well-structured Markdown-producing prompt matching the user's intent. If `workspace_mode` is "worktree_autonomous", instruct the agent to work in the isolated `klim/...` branch and push/manage PRs only on that branch (never force-push or push directly to `main`/`master`). If `workspace_mode` is "worktree_write", instruct the agent to implement fixes and run tests inside the isolated Git worktree (never `git push`). If `workspace_mode` is "read_only", keep it strictly READ-ONLY.
+        - `audit_prompt`: well-structured Markdown-producing prompt matching the user's intent. If `workspace_mode` is "worktree_autonomous", instruct the agent to work in the isolated `klim/...` branch and push/manage PRs only on that branch (never force-push or push directly to `main`/`master`). If `workspace_mode` is "worktree_write", instruct the agent to implement fixes and run tests inside the isolated Git worktree (never `git push`). If `workspace_mode` is "#{Config::DEFAULT_WORKSPACE_MODE}", keep it strictly READ-ONLY.
         - `notes`: 1 short sentence for the user in the same language as User Intent (mention isolated `klim/...` worktree branch when `worktree_write` is selected).
 
         ```json klim-job-draft
@@ -114,9 +114,9 @@ module AuditManager
           "agent_model": "",
           "agent_args": "",
           "repo_dir": "#{default_repo}",
-          "workspace_mode": "read_only",
-          "cron_expr": "0 2 * * *",
-          "timeout_sec": 300,
+          "workspace_mode": "#{Config::DEFAULT_WORKSPACE_MODE}",
+          "cron_expr": "#{Config::DEFAULT_CRON_EXPR}",
+          "timeout_sec": #{Config::DEFAULT_TIMEOUT_SEC},
           "enabled": true,
           "audit_prompt": "Perform a READ-ONLY check...",
           "notes": ""
@@ -136,11 +136,11 @@ module AuditManager
       target_agent = p["agent_type"].to_s.strip
       target_agent = chosen unless AgentRegistry.valid?(target_agent)
       timeout = p["timeout_sec"].to_i
-      timeout = Config::DEFAULT_TIMEOUT_SEC unless timeout.between?(1, 86_400)
+      timeout = Config::DEFAULT_TIMEOUT_SEC unless timeout.between?(Config::MIN_TIMEOUT_SEC, Config::MAX_TIMEOUT_SEC)
       repo = p["repo_dir"].to_s.strip
       repo = default_repo if repo.empty?
       workspace_mode = p["workspace_mode"].to_s.strip
-      workspace_mode = "read_only" unless JobStore::ALLOWED_WORKSPACE_MODES.include?(workspace_mode)
+      workspace_mode = Config::DEFAULT_WORKSPACE_MODE unless JobStore::ALLOWED_WORKSPACE_MODES.include?(workspace_mode)
 
       {
         "ok" => true,
@@ -149,7 +149,7 @@ module AuditManager
           "id" => slug,
           "name" => p["name"].to_s.strip.empty? ? slug : p["name"].to_s.strip,
           "agent_type" => target_agent,
-          "agent_bin" => AgentRegistry.default_bin_for(target_agent),
+          "agent_bin" => @config.default_agent_bin_for(target_agent),
           "agent_model" => p["agent_model"].to_s.strip,
           "agent_args" => validated_draft_args(p["agent_args"]),
           "repo_dir" => repo,
@@ -282,7 +282,7 @@ module AuditManager
     def dry_run_job(intent, chosen, default_repo)
       slug = @agent_drafter.prefixed_slug("draft", intent, max_len: 24)
       is_write = intent.match?(/fix|implement|refactor|düzelt|duzelt|implemente|yaz/i)
-      mode = is_write ? "worktree_write" : "read_only"
+      mode = is_write ? "worktree_write" : Config::DEFAULT_WORKSPACE_MODE
       prompt_body =
         if is_write
           "Work inside the isolated Git worktree to: #{intent}\n\nRun relevant tests and output a concise Markdown summary of changes."
@@ -296,7 +296,7 @@ module AuditManager
           "id" => slug,
           "name" => "Draft: #{intent[0, 48]}",
           "agent_type" => chosen,
-          "agent_bin" => AgentRegistry.default_bin_for(chosen),
+          "agent_bin" => @config.default_agent_bin_for(chosen),
           "agent_model" => "",
           "agent_args" => "",
           "repo_dir" => default_repo,

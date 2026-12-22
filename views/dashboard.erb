@@ -137,7 +137,7 @@
               </td>
               <td>
                 <div class="chip-list">
-                  <span class="badge badge-running" translate="no"><%= h(job["agent_type"] || "agy") %></span>
+                  <span class="badge badge-running" translate="no"><%= h(job["agent_type"] || config.default_agent_type) %></span>
                   <span class="badge badge-neutral"><%= h(source_type_label(job["source_type"])) %></span>
                   <% if job["workspace_mode"] == "worktree_autonomous" %>
                     <span class="badge badge-warn" translate="no">worktree_autonomous</span>

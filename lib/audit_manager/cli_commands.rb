@@ -244,11 +244,11 @@ module AuditManager
     def jobs_create(args)
       opts = {
         "enabled" => true,
-        "agent_type" => "agy",
-        "source_type" => "prompt",
-        "workspace_mode" => "read_only",
-        "timeout_sec" => 300,
-        "cron_expr" => "0 2 * * *"
+        "agent_type" => @config.default_agent_type,
+        "source_type" => Config::DEFAULT_SOURCE_TYPE,
+        "workspace_mode" => Config::DEFAULT_WORKSPACE_MODE,
+        "timeout_sec" => Config::DEFAULT_TIMEOUT_SEC,
+        "cron_expr" => Config::DEFAULT_CRON_EXPR
       }
       prompt_id = nil
       inline_script = nil
@@ -595,8 +595,8 @@ module AuditManager
       port_override = nil
       parser = OptionParser.new do |o|
         o.banner = "Usage: klim ui [--host HOST] [--port PORT]"
-        o.on("--host HOST", "Bind address (default: 127.0.0.1)") { |v| host_override = v }
-        o.on("--port PORT", "Listen port (default: 4567)") { |v| port_override = v }
+        o.on("--host HOST", "Bind address (default: #{Platform::DEFAULT_UI_HOST})") { |v| host_override = v }
+        o.on("--port PORT", "Listen port (default: #{Platform::DEFAULT_UI_PORT})") { |v| port_override = v }
       end
       parser.parse!(args)
 

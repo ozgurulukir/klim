@@ -5,6 +5,11 @@ require "rbconfig"
 module AuditManager
   # Cross-platform OS detection and user-level data directory resolution.
   module Platform
+    # Loopback-only by default: the dashboard has no auth and must not be
+    # exposed on the LAN unless the operator explicitly overrides the host.
+    DEFAULT_UI_HOST = "127.0.0.1"
+    DEFAULT_UI_PORT = "4567"
+
     module_function
 
     def os(host_os: RbConfig::CONFIG["host_os"])
@@ -67,7 +72,7 @@ module AuditManager
 
       host = env["KLIM_UI_HOST"].to_s.strip
       host = env["AUDIT_UI_HOST"].to_s.strip if host.empty?
-      host.empty? ? "127.0.0.1" : host
+      host.empty? ? DEFAULT_UI_HOST : host
     end
 
     # Resolves the Web UI listen port with the same blank-as-unset rule;
@@ -78,7 +83,7 @@ module AuditManager
 
       port = env["KLIM_UI_PORT"].to_s.strip
       port = env["AUDIT_UI_PORT"].to_s.strip if port.empty?
-      port.empty? ? "4567" : port
+      port.empty? ? DEFAULT_UI_PORT : port
     end
 
     # Validates a resolved UI listen port before it reaches Integer()/Puma.

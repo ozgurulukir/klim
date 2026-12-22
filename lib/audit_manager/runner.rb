@@ -76,8 +76,8 @@ module AuditManager
       worktree_result = nil
       err_log_detail = ""
 
-      workspace_mode = job["workspace_mode"].to_s.empty? ? "read_only" : job["workspace_mode"].to_s
-      if WorktreeManager.worktree_mode?(workspace_mode) && ENV["AUDIT_DRY_RUN"] != "1"
+      workspace_mode = job["workspace_mode"].to_s.empty? ? Config::DEFAULT_WORKSPACE_MODE : job["workspace_mode"].to_s
+      if WorktreeManager.worktree_mode?(workspace_mode) && !@config.dry_run?
         stdout = ""
         stderr = ""
         exit_code = nil
@@ -197,7 +197,7 @@ module AuditManager
     # persistence. Fall back to default info and return the error so the
     # caller can record it alongside the script/agent result.
     def safe_git_info(repo_dir)
-      return [{}, nil] if ENV["AUDIT_DRY_RUN"] == "1"
+      return [{}, nil] if @config.dry_run?
 
       [GitInspector.inspect_repo(repo_dir), nil]
     rescue StandardError => e
@@ -213,14 +213,14 @@ module AuditManager
     # immediate Thread#join(0) timeout.
     def sanitize_timeout_sec(raw)
       parsed = Float(raw.to_s.strip, exception: false)
-      return parsed if parsed&.finite? && parsed.positive? && parsed <= 86_400
+      return parsed if parsed&.finite? && parsed.positive? && parsed <= Config::MAX_TIMEOUT_SEC
 
       Config::DEFAULT_TIMEOUT_SEC
     end
 
     def run_script(job, chain_context: nil, worktree: nil)
       repo_dir = worktree ? worktree[:path] : job["repo_dir"]
-      workspace_mode = job["workspace_mode"].to_s.empty? ? "read_only" : job["workspace_mode"].to_s
+      workspace_mode = job["workspace_mode"].to_s.empty? ? Config::DEFAULT_WORKSPACE_MODE : job["workspace_mode"].to_s
       timeout_sec = sanitize_timeout_sec(job["timeout_sec"])
       AgentRegistry.validate_agent_args!(job["agent_args"])
 
@@ -232,7 +232,7 @@ module AuditManager
       agent_type = @config.default_agent_type if agent_type.empty?
       agent_bin = job["agent_bin"].to_s.strip
       agent_bin = job["agy_bin"].to_s.strip if agent_bin.empty?
-      agent_bin = @config.default_agent_bin if agent_bin.empty?
+      agent_bin = @config.default_agent_bin_for(agent_type) if agent_bin.empty?
 
       env = {
         "AUDIT_JOB_ID" => job["id"].to_s,
@@ -284,7 +284,7 @@ module AuditManager
       # file/inline script may have side effects and cannot be trusted to
       # inspect AUDIT_DRY_RUN itself. Emit the same synthetic report/handoff
       # as prompt jobs instead of executing any script.
-      if ENV["AUDIT_DRY_RUN"] == "1" || is_prompt_job
+      if @config.dry_run? || is_prompt_job
         return run_prompt_directly(job, env, repo_dir, agent_type, agent_bin, timeout_sec, chain_context: chain_context, worktree: worktree)
       end
 
@@ -297,7 +297,7 @@ module AuditManager
     end
 
     def run_prompt_directly(job, env, repo_dir, agent_type, agent_bin, timeout_sec, chain_context: nil, worktree: nil)
-      dry_run = ENV["AUDIT_DRY_RUN"] == "1"
+      dry_run = @config.dry_run?
       git_info, inspection_error = safe_git_info(repo_dir)
       return dry_run_report(job, agent_type, agent_bin, chain_context: chain_context) if dry_run
 
@@ -308,7 +308,7 @@ module AuditManager
         return ["", stderr, 127, "error"]
       end
 
-      workspace_mode = job["workspace_mode"].to_s.empty? ? "read_only" : job["workspace_mode"].to_s
+      workspace_mode = job["workspace_mode"].to_s.empty? ? Config::DEFAULT_WORKSPACE_MODE : job["workspace_mode"].to_s
       full_prompt = build_contextual_prompt(
         job["audit_prompt"].to_s,
         repo_dir,
@@ -328,7 +328,7 @@ module AuditManager
         agent_model: job["agent_model"],
         agent_args: job["agent_args"],
         prompt: full_prompt,
-        workspace_mode: job["workspace_mode"] || "read_only",
+        workspace_mode: job["workspace_mode"] || Config::DEFAULT_WORKSPACE_MODE,
         workdir: repo_dir
       )
       stdout, stderr, exit_code, status = execute_with_timeout(env, cmd, repo_dir, timeout_sec)
@@ -342,7 +342,7 @@ module AuditManager
       body = <<~MD
         # #{I18n.t("defaults.dry_run_title")} (#{job["id"]})
 
-        - **Workspace Mode:** `#{job["workspace_mode"] || "read_only"}`
+        - **Workspace Mode:** `#{job["workspace_mode"] || Config::DEFAULT_WORKSPACE_MODE}`
         - **Agent:** `#{agent_type}` (`#{agent_bin}`)
         - **Mode:** `#{I18n.t("defaults.dry_run_mode")}`
         - **Repo Inspection:** Skipped in dry-run mode; no repository state or commit was read.
@@ -351,7 +351,7 @@ module AuditManager
         is_last = chain_context[:step_index].to_i >= chain_context[:total_steps].to_i
         handoff_json = JSON.pretty_generate(
           "continue" => !is_last,
-          "severity" => "info",
+          "severity" => ChainHandoff::DEFAULT_SEVERITY,
           "summary" => "Dry-run completed for #{job["id"]} (step #{chain_context[:step_index]}/#{chain_context[:total_steps]}).",
           "next_focus" => [],
           "data" => { "dry_run" => true }
@@ -373,15 +373,14 @@ module AuditManager
         raise ValidationError, "Cannot run job '#{job["id"]}' because context_report_path '#{requested}' is not an allowed Markdown report. To fix, choose a report under the configured report directories."
       end
 
-      limit = Integer(ENV.fetch("KLIM_INLINE_REPORT_MAX_BYTES", 16_384), exception: false) || 16_384
-      limit = 16_384 unless limit.positive?
+      limit = @config.inline_report_max_bytes
       body = ChainHandoff.truncate_bytes(@report_store.read_safe_text(safe).strip, limit)
       "---\nReferenced Report Context (#{File.basename(safe)}):\n#{body}\n---"
     rescue SystemCallError => e
       raise ValidationError, "Cannot run job '#{job["id"]}' because context_report_path could not be read (#{e.message}). To fix, check the path and permissions."
     end
 
-    def build_contextual_prompt(prompt, repo_dir, git_info, worktree: nil, workspace_mode: "read_only")
+    def build_contextual_prompt(prompt, repo_dir, git_info, worktree: nil, workspace_mode: Config::DEFAULT_WORKSPACE_MODE)
       commit_hash = git_info.dig("commit", "hash") || "N/A"
       commit_msg = git_info.dig("commit", "message").to_s
       if worktree && WorktreeManager.autonomous_mode?(workspace_mode)
@@ -511,9 +510,9 @@ module AuditManager
         "job_id" => job["id"],
         "job_name" => job["name"],
         "repo_dir" => job["repo_dir"],
-        "workspace_mode" => job["workspace_mode"] || "read_only",
-        "agent_type" => job["agent_type"] || "agy",
-        "source_type" => job["source_type"],
+        "workspace_mode" => job["workspace_mode"] || Config::DEFAULT_WORKSPACE_MODE,
+        "agent_type" => job["agent_type"] || @config.default_agent_type,
+        "source_type" => job["source_type"] || Config::DEFAULT_SOURCE_TYPE,
         "duration_sec" => duration_sec,
         "exit_code" => exit_code,
         "status" => status,

@@ -23,7 +23,7 @@ module AuditManager
 
       chosen_agent = @agent_drafter.resolve_agent(agent_type)
       jobs = @job_store.all
-      if ENV["AUDIT_DRY_RUN"] == "1"
+      if @config.dry_run?
         return build_dry_run_response(clean_intent, chosen_agent, jobs)
       end
 
@@ -56,7 +56,7 @@ module AuditManager
           "enabled" => j["enabled"]
         }
       end
-      default_repo = jobs.first&.dig("repo_dir") || Dir.pwd
+      default_repo = @job_store.default_repo_dir
       installed_agents = AgentRegistry.all_with_status.select { |a| a["installed"] }.map { |a| a["id"] }
 
       <<~PROMPT
@@ -77,11 +77,11 @@ module AuditManager
         - `name`: clear short display name.
         - `description`: 1 sentence describing the workflow.
         - `steps`: ordered array of job IDs for the chain. Reuse existing job IDs whenever they match.
-        - `suggested_new_jobs`: if the user's intent requires step(s) that do NOT exist in Available Existing Jobs (e.g., a 2nd-opinion reviewer, an isolated `worktree_write` fix step, or an action-plan step), define those new jobs here and include their `id` in `steps`. Use `"workspace_mode": "worktree_autonomous"` ONLY for steps where the user explicitly asks for remote push/PR/merge automation; use `"workspace_mode": "worktree_write"` for local code edits; otherwise `"read_only"`. Otherwise return `[]`.
+        - `suggested_new_jobs`: if the user's intent requires step(s) that do NOT exist in Available Existing Jobs (e.g., a 2nd-opinion reviewer, an isolated `worktree_write` fix step, or an action-plan step), define those new jobs here and include their `id` in `steps`. Use `"workspace_mode": "worktree_autonomous"` ONLY for steps where the user explicitly asks for remote push/PR/merge automation; use `"workspace_mode": "worktree_write"` for local code edits; otherwise `"#{Config::DEFAULT_WORKSPACE_MODE}"`. Otherwise return `[]`.
         - `cron_expr`: 5-field cron expression if the user asked for a schedule, otherwise "".
-        - `handoff_mode`: "strict" if the user asked for strict JSON validation, otherwise "best_effort".
-        - `stop_on_error`: true (default) unless user explicitly wants to continue on error.
-        - `enabled`: true unless user wants it paused/disabled.
+        - `handoff_mode`: "strict" if the user asked for strict JSON validation, otherwise "#{Config::DEFAULT_HANDOFF_MODE}".
+        - `stop_on_error`: #{Config::DEFAULT_CHAIN_STOP_ON_ERROR} (default) unless user explicitly wants to continue on error.
+        - `enabled`: #{Config::DEFAULT_CHAIN_ENABLED} unless user wants it paused/disabled.
         - `notes`: concise note for the user (in the same language as User Intent).
 
         Output format:
@@ -99,13 +99,13 @@ module AuditManager
               "agent_type": "opencode",
               "agent_args": "",
               "audit_prompt": "READ-ONLY 2nd opinion: review previous step findings and prioritize actions.",
-              "timeout_sec": 300
+              "timeout_sec": #{Config::DEFAULT_TIMEOUT_SEC}
             }
           ],
           "cron_expr": "",
-          "handoff_mode": "best_effort",
-          "stop_on_error": true,
-          "enabled": true,
+          "handoff_mode": "#{Config::DEFAULT_HANDOFF_MODE}",
+          "stop_on_error": #{Config::DEFAULT_CHAIN_STOP_ON_ERROR},
+          "enabled": #{Config::DEFAULT_CHAIN_ENABLED},
           "notes": ""
         }
         ```
@@ -114,7 +114,7 @@ module AuditManager
 
     def normalize_response(parsed, agent_type, jobs)
       existing_ids = jobs.map { |j| j["id"] }
-      default_repo = jobs.first&.dig("repo_dir") || Dir.pwd
+      default_repo = @job_store.default_repo_dir
 
       suggested_jobs = normalize_suggested_jobs(parsed["suggested_new_jobs"], existing_ids, default_repo)
       suggested_ids = suggested_jobs.map { |j| j["id"] }
@@ -132,7 +132,7 @@ module AuditManager
       slug = "ai-draft-chain" if slug.empty?
 
       handoff = parsed["handoff_mode"].to_s.strip
-      handoff = "best_effort" unless ChainStore::ALLOWED_HANDOFF_MODES.include?(handoff)
+      handoff = Config::DEFAULT_HANDOFF_MODE unless ChainStore::ALLOWED_HANDOFF_MODES.include?(handoff)
 
       draft = {
         "id" => slug,
@@ -142,8 +142,8 @@ module AuditManager
         "planned_steps" => planned_steps,
         "cron_expr" => parsed["cron_expr"].to_s.strip,
         "handoff_mode" => handoff,
-        "stop_on_error" => parsed.key?("stop_on_error") ? (parsed["stop_on_error"] != false) : true,
-        "enabled" => parsed.key?("enabled") ? (parsed["enabled"] != false) : true
+        "stop_on_error" => parsed.key?("stop_on_error") ? (parsed["stop_on_error"] != false) : Config::DEFAULT_CHAIN_STOP_ON_ERROR,
+        "enabled" => parsed.key?("enabled") ? (parsed["enabled"] != false) : Config::DEFAULT_CHAIN_ENABLED
       }
 
       {
@@ -169,14 +169,14 @@ module AuditManager
         repo = item["repo_dir"].to_s.strip
         repo = default_repo if repo.empty?
         timeout = item["timeout_sec"].to_i
-        timeout = Config::DEFAULT_TIMEOUT_SEC unless timeout.between?(1, 86_400)
+        timeout = Config::DEFAULT_TIMEOUT_SEC unless timeout.between?(Config::MIN_TIMEOUT_SEC, Config::MAX_TIMEOUT_SEC)
         prompt = item["audit_prompt"].to_s.strip
         next if prompt.empty?
 
         # Only claim the id once the suggestion survives every rejection guard.
         seen[id] = true
         workspace_mode = item["workspace_mode"].to_s.strip
-        workspace_mode = "read_only" unless JobStore::ALLOWED_WORKSPACE_MODES.include?(workspace_mode)
+        workspace_mode = Config::DEFAULT_WORKSPACE_MODE unless JobStore::ALLOWED_WORKSPACE_MODES.include?(workspace_mode)
 
         {
           "id" => id,
@@ -184,10 +184,10 @@ module AuditManager
           "repo_dir" => repo,
           "workspace_mode" => workspace_mode,
           "agent_type" => agent,
-          "agent_bin" => AgentRegistry.default_bin_for(agent),
+          "agent_bin" => @config.default_agent_bin_for(agent),
           "agent_model" => item["agent_model"].to_s.strip,
           "agent_args" => validated_draft_args(item["agent_args"]),
-          "source_type" => "prompt",
+          "source_type" => Config::DEFAULT_SOURCE_TYPE,
           "audit_prompt" => prompt,
           "timeout_sec" => timeout,
           "cron_expr" => "",
@@ -203,7 +203,7 @@ module AuditManager
 
     def build_dry_run_response(intent, agent_type, jobs)
       first_id = jobs.first&.dig("id")
-      default_repo = jobs.first&.dig("repo_dir") || Dir.pwd
+      default_repo = @job_store.default_repo_dir
       steps = first_id ? [first_id] : []
       suggested = []
       planned = steps.dup
@@ -219,7 +219,7 @@ module AuditManager
             "agent_bin" => "opencode",
             "agent_model" => "",
             "agent_args" => "--pure",
-            "source_type" => "prompt",
+            "source_type" => Config::DEFAULT_SOURCE_TYPE,
             "audit_prompt" => "READ-ONLY 2nd opinion: review previous step findings and prioritize actions.",
             "timeout_sec" => Config::DEFAULT_TIMEOUT_SEC,
             "cron_expr" => "",
@@ -239,9 +239,9 @@ module AuditManager
           "steps" => steps,
           "planned_steps" => planned,
           "cron_expr" => intent.match?(/03:00|3:00|gece|nightly/i) ? "0 3 * * *" : "",
-          "handoff_mode" => intent.match?(/strict/i) ? "strict" : "best_effort",
-          "stop_on_error" => true,
-          "enabled" => true
+          "handoff_mode" => intent.match?(/strict/i) ? "strict" : Config::DEFAULT_HANDOFF_MODE,
+          "stop_on_error" => Config::DEFAULT_CHAIN_STOP_ON_ERROR,
+          "enabled" => Config::DEFAULT_CHAIN_ENABLED
         },
         "suggested_new_jobs" => suggested,
         "missing_steps" => [],

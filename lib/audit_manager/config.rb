@@ -7,8 +7,29 @@ require_relative "log_sanitizer"
 module AuditManager
   class Config
     ROOT_DIR = File.expand_path("../..", __dir__)
+    # Headless agent jobs are multi-minute inspections; 5 minutes is a safe
+    # default, while the 24h ceiling caps lock/process lifetime for stuck runs.
     DEFAULT_TIMEOUT_SEC = 300
+    MIN_TIMEOUT_SEC = 1
+    MAX_TIMEOUT_SEC = 86_400
+    # Nightly off-peak default schedule; matches the established user workflow.
     DEFAULT_CRON_EXPR = "0 2 * * *"
+    # Provider default for new jobs when AUDIT_DEFAULT_AGENT_TYPE is unset.
+    DEFAULT_AGENT_TYPE = "agy"
+    # Safe-by-default execution: inspect without touching the repo unless the
+    # operator explicitly opts into an isolated worktree or a script.
+    DEFAULT_WORKSPACE_MODE = "read_only"
+    DEFAULT_SOURCE_TYPE = "prompt"
+    # A chain falls back to the previous report excerpt when an agent omits the
+    # handoff JSON; strict validation is opt-in per chain.
+    DEFAULT_HANDOFF_MODE = "best_effort"
+    # Persisted jobs stay paused until explicitly enabled; chains are active
+    # unless the operator pauses them, matching existing chain behavior.
+    DEFAULT_JOB_ENABLED = false
+    DEFAULT_CHAIN_ENABLED = true
+    DEFAULT_CHAIN_STOP_ON_ERROR = true
+    # Cap on report context inlined into a prompt; prevents prompt blow-up.
+    DEFAULT_INLINE_REPORT_MAX_BYTES = 16_384
     BARE_BIN_REGEX = /\A[A-Za-z0-9._+-]+\z/
 
     attr_reader :root_dir, :data_dir
@@ -49,15 +70,19 @@ module AuditManager
 
     def default_agent_type
       env_type = ENV["AUDIT_DEFAULT_AGENT_TYPE"].to_s.strip
-      AgentRegistry.valid?(env_type) ? env_type : "agy"
+      return DEFAULT_AGENT_TYPE if env_type.empty?
+      return env_type if AgentRegistry.valid?(env_type)
+
+      raise ValidationError, "Cannot use default agent type '#{LogSanitizer.sanitize_message(env_type)}' because it is unsupported. To fix, set AUDIT_DEFAULT_AGENT_TYPE to one of: #{AgentRegistry::ALLOWED_IDS.join(", ")}."
     end
 
     # Environment overrides are trusted input, but they are also hand-edited:
     # reject values that smuggle arguments or point outside known roots, and
     # make a non-registry override visible instead of silently changing argv[0].
     def default_agent_bin
-      raw = ENV["AUDIT_DEFAULT_AGENT_BIN"] || ENV["AUDIT_DEFAULT_AGY_BIN"]
-      override = raw.to_s.strip
+      raw = ENV["AUDIT_DEFAULT_AGENT_BIN"].to_s.strip
+      raw = ENV["AUDIT_DEFAULT_AGY_BIN"].to_s.strip if raw.empty?
+      override = raw
       return AgentRegistry.default_bin_for(default_agent_type) if override.empty?
 
       validate_agent_bin_override!(override)
@@ -65,6 +90,35 @@ module AuditManager
         warn("Klim: using agent binary override '#{LogSanitizer.sanitize_message(override)}' from AUDIT_DEFAULT_AGENT_BIN/AUDIT_DEFAULT_AGY_BIN.")
       end
       override
+    end
+
+    # Resolves the default binary for a chosen provider: an explicit
+    # AUDIT_DEFAULT_AGENT_BIN override applies to the default provider, while
+    # other providers keep their registry binary.
+    def default_agent_bin_for(agent_type)
+      chosen = agent_type.to_s.strip
+      if chosen.empty? || chosen == default_agent_type
+        default_agent_bin
+      else
+        AgentRegistry.default_bin_for(chosen)
+      end
+    end
+
+    # Dry-run is opt-in and must only activate on the explicit "1" sentinel.
+    def self.dry_run?(env: ENV)
+      env["AUDIT_DRY_RUN"] == "1"
+    end
+
+    def dry_run?
+      self.class.dry_run?
+    end
+
+    # Unparseable or non-positive values fall back to the documented cap so a
+    # malformed env value cannot disable prompt-context bounding.
+    def inline_report_max_bytes
+      raw = ENV["KLIM_INLINE_REPORT_MAX_BYTES"].to_s.strip
+      limit = Integer(raw, exception: false)
+      limit&.positive? ? limit : DEFAULT_INLINE_REPORT_MAX_BYTES
     end
 
     def default_inline_script(windows: Platform.windows?)

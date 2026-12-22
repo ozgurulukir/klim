@@ -16,6 +16,7 @@ module AuditManager
     LAUNCHD_PREFIX = "io.klim"
     WINDOWS_FOLDER = "Klim"
     DAYS_OF_WEEK = %w[SUN MON TUE WED THU FRI SAT].freeze
+    DEFAULT_POSIX_PATH = "/usr/local/bin:/usr/bin:/bin"
     # Numeric bounds for the five cron fields. Weekday keeps 7 as a valid
     # Sunday alias (0 and 7 both mean Sunday) so callers can normalize it.
     CRON_FIELD_LIMITS = [
@@ -188,7 +189,7 @@ module AuditManager
             <key>KLIM_DATA_DIR</key>
             <string>#{CGI.escapeHTML(@config.data_dir)}</string>
             <key>PATH</key>
-            <string>#{CGI.escapeHTML(ENV.fetch("PATH", "/usr/local/bin:/usr/bin:/bin"))}</string>
+            <string>#{CGI.escapeHTML(ENV.fetch("PATH", DEFAULT_POSIX_PATH))}</string>
           </dict>
           <key>StartCalendarInterval</key>
           <dict>
@@ -338,7 +339,7 @@ module AuditManager
       lines = [
         CRON_BEGIN,
         "KLIM_DATA_DIR=#{cron_env_value(@config.data_dir)}",
-        "PATH=#{cron_env_value(ENV.fetch("PATH", "/usr/local/bin:/usr/bin:/bin"))}"
+        "PATH=#{cron_env_value(ENV.fetch("PATH", DEFAULT_POSIX_PATH))}"
       ]
       log_file = File.join(@config.logs_dir, "cron.log")
       scheduled_items.each do |item, kind|

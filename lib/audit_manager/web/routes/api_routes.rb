@@ -46,20 +46,20 @@ module AuditManager
                 "id" => id,
                 "name" => raw["name"],
                 "repo_dir" => raw["repo_dir"],
-                "workspace_mode" => raw["workspace_mode"].to_s.strip.empty? ? "read_only" : raw["workspace_mode"],
+                "workspace_mode" => raw["workspace_mode"].to_s.strip.empty? ? Config::DEFAULT_WORKSPACE_MODE : raw["workspace_mode"],
                 "agent_type" => raw["agent_type"],
                 "agent_bin" => raw["agent_bin"],
                 "agent_model" => raw["agent_model"],
                 "agent_args" => raw["agent_args"],
-                "source_type" => raw["source_type"].to_s.strip.empty? ? "prompt" : raw["source_type"],
+                "source_type" => raw["source_type"].to_s.strip.empty? ? Config::DEFAULT_SOURCE_TYPE : raw["source_type"],
                 "audit_prompt" => raw["audit_prompt"],
                 "timeout_sec" => raw["timeout_sec"] || Config::DEFAULT_TIMEOUT_SEC,
                 "cron_expr" => raw["cron_expr"].to_s,
-                "enabled" => raw.key?("enabled") ? raw["enabled"] : false
+                "enabled" => raw.key?("enabled") ? raw["enabled"] : Config::DEFAULT_JOB_ENABLED
               }
 
               begin
-                if Jobs.requires_workspace_consent?(attrs["workspace_mode"], previous_mode: "read_only") &&
+                if Jobs.requires_workspace_consent?(attrs["workspace_mode"], previous_mode: Config::DEFAULT_WORKSPACE_MODE) &&
                    payload["confirm_workspace_mode"] != "1"
                   raise AuditManager::ValidationError,
                         "Cannot create job '#{id}' in workspace_mode '#{attrs["workspace_mode"]}' without confirm_workspace_mode=1."
