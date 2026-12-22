@@ -8254,6 +8254,96 @@ class AuditManagerTest < Minitest::Test
     assert_nil harness.report_url("")
   end
 
+  def test_drafting_pipeline_request_json_honors_config_default_bin_override
+    drafter = AuditManager::AgentDrafter.new(config: @config)
+    seen = []
+    resolver = lambda do |bin|
+      seen << bin
+      "/resolved/agent"
+    end
+
+    @config.stub(:default_agent_bin_for, "/opt/custom-agent") do
+      AuditManager::AgentRegistry.stub(:resolve_binary, resolver) do
+        drafter.stub(:execute_readonly, ["{\"ok\":true}", "", 0, false]) do
+          result = drafter.request_json(prompt: "draft", agent_type: "agy")
+          assert_equal true, result[:ok]
+        end
+      end
+    end
+
+    assert_includes seen, "/opt/custom-agent"
+  end
+
+  def test_drafting_pipeline_request_json_returns_error_hash_when_execution_raises
+    drafter = AuditManager::AgentDrafter.new(config: @config)
+    raising = ->(**) { raise Errno::ENOENT, "agy" }
+
+    AuditManager::AgentRegistry.stub(:resolve_binary, "/fake/agy") do
+      drafter.stub(:execute_readonly, raising) do
+        result = drafter.request_json(prompt: "draft", agent_type: "agy")
+        assert_equal false, result[:ok]
+        assert_includes result[:error], "could not be executed"
+        refute_kind_of Exception, result
+      end
+    end
+  end
+
+  def test_drafting_pipeline_powershell_script_prompt_example_is_parseable_json
+    drafter = AuditManager::ResourceDrafter.new(config: @config)
+
+    @config.stub(:default_script_ext, ".ps1") do
+      prompt = drafter.send(:build_script_prompt, "list large files")
+      json_block = prompt[/```json klim-script-draft\s*\n(.*?)```/m, 1]
+      refute_nil json_block
+      parsed = JSON.parse(json_block)
+      assert parsed.key?("content")
+      assert_includes parsed["content"], "$ErrorActionPreference"
+    end
+  end
+
+  def test_drafting_pipeline_dry_run_script_uses_configured_powershell_extension
+    drafter = AuditManager::ResourceDrafter.new(config: @config)
+    seen_ext = nil
+    syntax = lambda do |_content, ext: nil|
+      seen_ext = ext
+      { ok: true, error: nil }
+    end
+
+    @config.stub(:default_script_ext, ".ps1") do
+      drafter.instance_variable_get(:@script_store).stub(:check_syntax, syntax) do
+        result = drafter.send(:dry_run_script, "list large files", "agy")
+        assert_includes result.dig("draft", "content"), "$ErrorActionPreference"
+        assert_equal ".ps1", seen_ext
+      end
+    end
+  end
+
+  def test_drafting_pipeline_chain_draft_ignores_non_scalar_timeout_sec
+    chain_drafter = AuditManager::ChainDrafter.new(config: @config)
+    jobs = [{ "id" => "existing-step", "repo_dir" => @repo_dir }]
+    parsed = {
+      "suggested_new_jobs" => [
+        { "id" => "hash-timeout", "audit_prompt" => "do work", "timeout_sec" => { "nested" => true } },
+        { "id" => "array-timeout", "audit_prompt" => "do work", "timeout_sec" => [5] }
+      ],
+      "steps" => ["existing-step"],
+      "cron_expr" => "",
+      "handoff_mode" => "best_effort"
+    }
+
+    result = chain_drafter.send(:normalize_response, parsed, "agy", jobs)
+    timeouts = result["suggested_new_jobs"].map { |job| job["timeout_sec"] }
+    assert_equal [AuditManager::Config::DEFAULT_TIMEOUT_SEC] * 2, timeouts
+  end
+
+  def test_drafting_pipeline_chain_dry_run_suggested_job_includes_workspace_mode
+    chain_drafter = AuditManager::ChainDrafter.new(config: @config)
+    result = chain_drafter.send(:build_dry_run_response, "second opinion review", "agy", [])
+    suggested = result["suggested_new_jobs"].first
+    refute_nil suggested
+    assert_equal AuditManager::Config::DEFAULT_WORKSPACE_MODE, suggested["workspace_mode"]
+  end
+
   private
 
   def init_temp_git_repo(dir)

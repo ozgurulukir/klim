@@ -3,6 +3,7 @@
 require "json"
 require "shellwords"
 require "tmpdir"
+require_relative "log_sanitizer"
 require_relative "text_normalizer"
 
 module AuditManager
@@ -21,6 +22,18 @@ module AuditManager
       AgentRegistry.validate_agent_args!(raw_args)
     end
 
+    # Untrusted agent JSON may put an Array/Hash/Boolean in a numeric field;
+    # only String/Integer (and Float) are coerced, anything else becomes 0 so
+    # the caller's range guard falls back to the default instead of raising
+    # NoMethodError on an object that has no #to_i.
+    def self.timeout_sec_value(raw)
+      case raw
+      when Integer then raw
+      when String, Float then raw.to_i
+      else 0
+      end
+    end
+
     def resolve_agent(agent_type)
       chosen = agent_type.to_s.strip
       chosen = @config.default_agent_type if chosen.empty?
@@ -36,19 +49,23 @@ module AuditManager
     def request_json(prompt:, agent_type:, fence_tag: nil, agent_args: "", timeout_sec: DEFAULT_TIMEOUT_SEC)
       chosen = resolve_agent(agent_type)
       validate_agent_args!(agent_args)
-      default_bin = AgentRegistry.default_bin_for(chosen)
+      default_bin = @config.default_agent_bin_for(chosen)
       resolved = AgentRegistry.resolve_binary(default_bin)
       unless resolved
         raise ValidationError, "Cannot draft because agent binary '#{default_bin}' (#{chosen}) was not found in PATH."
       end
 
-      stdout, stderr, exit_code, timed_out = execute_readonly(
-        agent_type: chosen,
-        agent_bin: resolved,
-        agent_args: agent_args.to_s.strip,
-        prompt: prompt,
-        timeout_sec: timeout_sec.to_i
-      )
+      begin
+        stdout, stderr, exit_code, timed_out = execute_readonly(
+          agent_type: chosen,
+          agent_bin: resolved,
+          agent_args: agent_args.to_s.strip,
+          prompt: prompt,
+          timeout_sec: timeout_sec.to_i
+        )
+      rescue StandardError => e
+        return { ok: false, error: "Agent '#{chosen}' could not be executed: #{LogSanitizer.sanitize_message(e.message)}" }
+      end
       if timed_out
         return { ok: false, error: "Agent '#{chosen}' timed out after #{timeout_sec}s while drafting." }
       end
