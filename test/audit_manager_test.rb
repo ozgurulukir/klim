@@ -4920,6 +4920,98 @@ class AuditManagerTest < Minitest::Test
     assert_empty Dir.children(@config.worktrees_dir)
   end
 
+  def test_gc_removes_stale_worktrees_and_preserves_active_locked_runs
+    original_capture = AuditManager::ProcessRunner.method(:capture)
+    failing_commit = lambda do |*args, **kwargs|
+      if args[0] == "git" && args.include?("commit")
+        ["", "simulated hook failure\n", AuditManager::ProcessRunner::ResultStatus.new(1)]
+      else
+        original_capture.call(*args, **kwargs)
+      end
+    end
+
+    manager = AuditManager::WorktreeManager.new(@config)
+    AuditManager::ProcessRunner.stub(:capture, failing_commit) do
+      assert_raises(AuditManager::WorktreeFinalizeError) do
+        manager.with_isolated_worktree(repo_dir: @repo_dir, job_id: "gc-stale-job", timestamp_tag: "20261222-120000") do |wt|
+          File.write(File.join(wt[:path], "stale.txt"), "changed\n")
+        end
+      end
+    end
+    assert_equal 1, Dir.children(@config.worktrees_dir).size
+    stale_name = Dir.children(@config.worktrees_dir).first
+    stale_branch = JSON.parse(File.read(File.join(@config.worktree_meta_dir, "#{stale_name}.json")))["branch"]
+
+    File.open(File.join(@config.locks_dir, "gc-active-job.lock"), File::RDWR | File::CREAT, 0o600) do |active_lock|
+      assert active_lock.flock(File::LOCK_EX | File::LOCK_NB)
+      AuditManager::ProcessRunner.stub(:capture, failing_commit) do
+        assert_raises(AuditManager::WorktreeFinalizeError) do
+          manager.with_isolated_worktree(repo_dir: @repo_dir, job_id: "gc-active-job", timestamp_tag: "20261222-130000") do |wt|
+            File.write(File.join(wt[:path], "active.txt"), "changed\n")
+          end
+        end
+      end
+      active_name = Dir.children(@config.worktrees_dir).find { |n| n != stale_name }
+      refute_nil active_name, "expected a worktree for the active locked job"
+
+      code, out, err = run_cli(["gc", "--dry-run", "--json"])
+      assert_equal 0, code, err
+      preview = JSON.parse(out)
+      assert_equal true, preview["dry_run"]
+      assert_equal([stale_name], preview["removed"].map { |i| i["name"] })
+      assert_equal([active_name], preview["skipped_active"].map { |i| i["name"] })
+      assert Dir.exist?(File.join(@config.worktrees_dir, stale_name))
+
+      code, out, err = run_cli(["gc", "--json"])
+      assert_equal 0, code, err
+      summary = JSON.parse(out)
+      assert_equal([stale_name], summary["removed"].map { |i| i["name"] })
+      assert_equal([active_name], summary["skipped_active"].map { |i| i["name"] })
+      refute Dir.exist?(File.join(@config.worktrees_dir, stale_name))
+      refute_path_exists File.join(@config.worktree_meta_dir, "#{stale_name}.json")
+      assert Dir.exist?(File.join(@config.worktrees_dir, active_name))
+      assert_path_exists File.join(@config.worktree_meta_dir, "#{active_name}.json")
+    end
+
+    branches, _err, st = Open3.capture3("git", "branch", "--list", stale_branch, chdir: @repo_dir)
+    assert_predicate st, :success?
+    refute_empty branches.strip, "GC must preserve the klim branch with agent changes"
+  end
+
+  def test_gc_skips_unsafe_and_unknown_worktree_entries
+    outside = File.join(@tmp_dir, "outside-target")
+    FileUtils.mkdir_p(outside)
+    FileUtils.touch(File.join(outside, "keep.txt"))
+    File.symlink(outside, File.join(@config.worktrees_dir, "escape-link"))
+    FileUtils.mkdir_p(File.join(@config.worktrees_dir, "legacy-unknown"))
+
+    code, out, err = run_cli(["gc", "--json"])
+    assert_equal 0, code, err
+    summary = JSON.parse(out)
+    assert_equal ["escape-link"], summary["skipped_unsafe"]
+    assert_equal ["legacy-unknown"], summary["skipped_unknown"]
+    assert_path_exists File.join(outside, "keep.txt")
+    assert Dir.exist?(File.join(@config.worktrees_dir, "legacy-unknown"))
+  end
+
+  def test_worktree_write_fails_fast_on_core_bare_repository
+    _out, err, st = Open3.capture3("git", "config", "--local", "core.bare", "true", chdir: @repo_dir)
+    assert_predicate st, :success?, err
+
+    store = AuditManager::JobStore.new(@config)
+    store.save({ "id" => "bare-job", "name" => "Bare Job", "enabled" => true,
+                 "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 60,
+                 "workspace_mode" => "worktree_write" },
+               inline_script: "#!/usr/bin/env bash\necho changed > bare_file.txt\n", creating: true)
+
+    rec = AuditManager::Runner.new(config: @config).run_job("bare-job")
+    assert_equal "error", rec["status"]
+    report = File.read(rec["report_file"])
+    assert_includes report, "core.bare=true"
+    assert_includes report, "git config --local core.bare false"
+    assert_empty Dir.children(@config.worktrees_dir)
+  end
+
   def test_worktree_commit_ignores_repository_gpg_signing_config
     signer = File.join(@tmp_dir, "broken-gpg.sh")
     File.write(signer, "#!/bin/sh\necho 'gpg failed to sign the data' >&2\nexit 1\n")

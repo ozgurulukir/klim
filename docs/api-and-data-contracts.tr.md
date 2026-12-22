@@ -20,6 +20,7 @@ Global seçenek: `--lang <en|tr>` (veya `KLIM_LANG=en|tr`). Varsayılan dil kano
 | `klim history` | Koşum geçmişini incele | `--job`, `--status`, `--limit`, `--json` |
 | `klim reports [JOB_ID]` | Son rapor içeriğini yazdır veya rapor yollarını listele | `--path` |
 | `klim schedule <action>` (alias: `cron`) | Kullanıcı seviyesi zamanlayıcı yönetimi (`preview`, `install`, `remove`, `status`) | Yok |
+| `klim gc` | Aktif kilitli koşumlara dokunmadan bayat geçici worktree'leri temizle | `--dry-run`, `--json` |
 | `klim ui` | İsteğe bağlı yerel Web UI'yi başlat | `--host`, `--port` |
 | `klim completion <shell>` | Kabuk tamamlama betiğini yazdır | `bash`, `zsh`, `fish`, `pwsh` |
 | `klim version` | Sürümü yazdır veya RubyGems'de yeni sürüm olup olmadığını kontrol et | `--check`, `--json` |

@@ -33,7 +33,9 @@ klim schedule remove
 - **İş `skipped_locked` ile çıkıyor:** Aynı `job_id` için başka bir koşum `<data_dir>/locks/<job_id>.lock` kilidini tutuyor. Bitmesini bekleyin veya çalışan süreçleri kontrol edin.
 - **İş `timeout` ile çıkıyor:** İşin `timeout_sec` değerini (varsayılan `300` saniye) `<data_dir>/jobs.json` dosyasını düzenleyerek veya `klim ui` içindeki iş düzenleme formundan artırın ya da prompt kapsamını daraltın.
 - **Agent binary bulunamadı (`exit_code: 127`):** `PATH` çözümlemesini görmek için `klim agents` çalıştırın veya işte `--bin /tam/yol/agent` belirtin.
-- **stderr çıktısını inceleme:** `<data_dir>/reports/audit-<id>-<timestamp>.err.log` dosyasını kontrol edin veya `klim ui` içinde `stderr` bağlantısını açın.
+- **stderr çıktısını inceleme:** `<data_dir>/reports/audit-<id>-<timestamp>.err.log` dosyasını kontrol edin veya `klim ui` içinde `stderr` bağlantısını açın (başarısız worktree finalize commit'lerinin tam git çıktısı burada kesilmeden saklanır).
+- **Bayat worktree dizinleri:** Kesintiye uğrayan koşumlar `<data_dir>/worktrees/` altında geçici dizin bırakabilir. Önizleme için `klim gc --dry-run`, temizlik için `klim gc` çalıştırın; aktif iş/zincir kilitleri ve `klim/...` branch'leri korunur.
+- **`fatal: this operation must be run in a work tree`:** Hedef deponun `.git/config` dosyasında `core.bare=true` ayarlı. Depoda `git config --local core.bare false` komutunu çalıştırıp koşumu yeniden deneyin.
 - **Headless agent depo dışındaki raporları okumayı reddediyor (`external_directory` / workspace trust):** Aşağıdaki [Headless agent harici dizin ve güven izinleri](#headless-agent-harici-dizin-ve-güven-izinleri) bölümüne bakın.
 
 ## Headless agent harici dizin ve güven izinleri

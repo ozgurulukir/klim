@@ -80,6 +80,7 @@ Tüm dosya yolları `AuditManager::Platform.default_data_dir` ve `AuditManager::
 | `<data_dir>/reports/latest-<job_id>.md` | Symlink (Windows'ta kopya) | İlgili işin en son üretilen `.md` raporuna işaret eder. |
 | `<data_dir>/locks/<job_id>.lock` | Lock dosyası | İş bazlı `flock` (`LOCK_EX \| LOCK_NB`) çakışma kilidi. |
 | `<data_dir>/locks/_jobs_store.lock` | Lock dosyası | `jobs.json` yazımlarını seri hale getiren kilit. |
+| `<data_dir>/locks/_worktree_gc.lock` | Lock dosyası | `klim gc` koşumlarını seri hale getiren kilit. |
 | `<data_dir>/logs/ui-spawn.log` | Log dosyası | UI üzerinden `Process.spawn` ile tetiklenen koşumların stdout/stderr kaydı. |
 | `<data_dir>/logs/cron.log` | Log dosyası | Zamanlanmış görevlerin çıktı kaydı. |
 | `<data_dir>/history.jsonl` | JSON Lines | Her koşum için tek satır [HistoryRecord](api-and-data-contracts.tr.md#historyrecord-data_dirhistoryjsonl). |

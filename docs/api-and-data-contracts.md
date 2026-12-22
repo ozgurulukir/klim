@@ -20,6 +20,7 @@ Global option: `--lang <en|tr>` (or `KLIM_LANG=en|tr`). Default is canonical Eng
 | `klim history` | Inspect run history | `--job`, `--status`, `--limit`, `--json` |
 | `klim reports [JOB_ID]` | Print latest report content or list report paths | `--path` |
 | `klim schedule <action>` (alias: `cron`) | Manage user-level scheduler (`preview`, `install`, `remove`, `status`) | None |
+| `klim gc` | Remove stale ephemeral worktrees without touching active locked runs | `--dry-run`, `--json` |
 | `klim ui` | Start optional local Web UI | `--host`, `--port` |
 | `klim completion <shell>` | Print shell completion script | `bash`, `zsh`, `fish`, `pwsh` |
 | `klim version` | Print version, or check RubyGems for a newer release | `--check`, `--json` |
