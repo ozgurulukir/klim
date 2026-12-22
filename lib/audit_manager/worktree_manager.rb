@@ -5,7 +5,9 @@ require "fileutils"
 require "json"
 require "securerandom"
 require "time"
+require "tmpdir"
 require_relative "atomic_file"
+require_relative "git_inspector"
 require_relative "log_sanitizer"
 
 module AuditManager
@@ -48,7 +50,7 @@ module AuditManager
         raise ValidationError, "Cannot create worktree because repo_dir does not exist: #{repo_dir}"
       end
 
-      bare_out, _bare_err, bare_st = ProcessRunner.capture("git", "config", "--local", "--bool", "core.bare", chdir: repo_dir)
+      bare_out, _bare_err, bare_st = git_capture("config", "--local", "--bool", "core.bare", chdir: repo_dir)
       if bare_st.success? && bare_out.strip == "true"
         if File.exist?(File.join(repo_dir, ".git"))
           raise ValidationError, "Cannot create worktree because '#{repo_dir}' has core.bare=true. To fix, run 'git config --local core.bare false' in '#{repo_dir}'."
@@ -57,7 +59,7 @@ module AuditManager
         raise ValidationError, "Cannot create worktree because '#{repo_dir}' is a bare Git repository with no working tree. To fix, point repo_dir at a normal clone or checkout with a working tree."
       end
 
-      top_out, top_err, top_st = ProcessRunner.capture("git", "rev-parse", "--show-toplevel", chdir: repo_dir)
+      top_out, top_err, top_st = git_capture("rev-parse", "--show-toplevel", chdir: repo_dir)
       unless top_st.success?
         raise ValidationError, "Cannot create worktree because '#{repo_dir}' is not a Git repository: #{top_err.strip}"
       end
@@ -102,7 +104,10 @@ module AuditManager
         unless result["preserve_worktree"]
           begin
             cleanup_worktree!(repo_dir, worktree_path, branch, keep_branch: result["kept_branch"])
-          rescue CleanupError => e
+          rescue StandardError => e
+            # CleanupError is expected, but a non-standard failure (system call
+            # error, encoding error, ...) must not mask the in-flight exception
+            # or silently skip the cleanup report.
             warn("Klim: #{LogSanitizer.sanitize_message(e.message)}")
             raise e unless pending_error
           end
@@ -119,12 +124,12 @@ module AuditManager
         raise ValidationError, "Cannot reuse branch '#{branch}' because only isolated 'klim/<job>/<tag>' branches may be continued."
       end
 
-      base_commit, err, st = ProcessRunner.capture("git", "rev-parse", "--verify", "refs/heads/#{branch}^{commit}", chdir: repo_dir)
+      base_commit, err, st = git_capture("rev-parse", "--verify", "refs/heads/#{branch}^{commit}", chdir: repo_dir)
       unless st.success?
         raise ValidationError, "Cannot reuse branch '#{branch}' because it does not exist locally in '#{repo_dir}': #{err.strip}"
       end
 
-      _out, add_err, add_st = ProcessRunner.capture("git", "worktree", "add", worktree_path, branch, chdir: repo_dir)
+      _out, add_err, add_st = git_capture("worktree", "add", worktree_path, branch, chdir: repo_dir)
       unless add_st.success?
         raise ValidationError, "Cannot attach git worktree for existing branch '#{branch}': #{add_err.strip}"
       end
@@ -139,14 +144,14 @@ module AuditManager
         raise ValidationError, "Cannot create worktree because base_ref '#{ref}' is invalid."
       end
 
-      base_commit, err, st = ProcessRunner.capture("git", "rev-parse", "--verify", "#{ref}^{commit}", chdir: repo_dir)
+      base_commit, err, st = git_capture("rev-parse", "--verify", "#{ref}^{commit}", chdir: repo_dir)
       unless st.success?
         raise ValidationError, "Cannot create worktree because '#{repo_dir}' has no valid commit for '#{ref}': #{err.strip}"
       end
 
       base_commit = base_commit.strip
 
-      _out, add_err, add_st = ProcessRunner.capture("git", "worktree", "add", "-b", branch, worktree_path, base_commit, chdir: repo_dir)
+      _out, add_err, add_st = git_capture("worktree", "add", "-b", branch, worktree_path, base_commit, chdir: repo_dir)
       unless add_st.success?
         raise ValidationError, "Cannot create git worktree '#{branch}': #{add_err.strip}"
       end
@@ -157,14 +162,18 @@ module AuditManager
     def finalize_changes!(worktree_path, base_commit, job_id, timestamp_tag, result)
       return unless Dir.exist?(worktree_path)
 
-      porcelain, status_err, st = ProcessRunner.capture("git", "status", "--porcelain", chdir: worktree_path)
+      # --untracked-files=all overrides any repo-local
+      # status.showUntrackedFiles=no, which would hide newly created agent
+      # files from this check; the worktree would then be removed as "clean"
+      # and the agent's work lost with it.
+      porcelain, status_err, st = git_capture("status", "--porcelain", "--untracked-files=all", chdir: worktree_path)
       unless st.success?
         preserve_and_raise!(result, worktree_path, branch: result["branch"], action: "git status",
                                                    detail: status_err, raw_output: combined_output("", status_err))
       end
 
       unless porcelain.strip.empty?
-        add_out, add_err, add_st = ProcessRunner.capture("git", "add", "-A", chdir: worktree_path)
+        add_out, add_err, add_st = git_capture("add", "-A", chdir: worktree_path)
         unless add_st.success?
           preserve_and_raise!(result, worktree_path, branch: result["branch"], action: "git add -A",
                                                      detail: add_err, raw_output: combined_output(add_out, add_err))
@@ -187,7 +196,7 @@ module AuditManager
         end
       end
 
-      ahead_out, ahead_err, ahead_st = ProcessRunner.capture("git", "rev-list", "--count", "#{base_commit}..HEAD", chdir: worktree_path)
+      ahead_out, ahead_err, ahead_st = git_capture("rev-list", "--count", "#{base_commit}..HEAD", chdir: worktree_path)
       unless ahead_st.success?
         preserve_and_raise!(result, worktree_path, branch: result["branch"], action: "git rev-list",
                                                    detail: ahead_err, raw_output: combined_output(ahead_out, ahead_err))
@@ -195,13 +204,13 @@ module AuditManager
       commits_ahead = ahead_out.strip.to_i
       return unless commits_ahead > 0
 
-      diff_stat, diff_err, diff_st = ProcessRunner.capture("git", "diff", "--stat", "#{base_commit}..HEAD", chdir: worktree_path)
+      diff_stat, diff_err, diff_st = git_capture("diff", "--stat", "#{base_commit}..HEAD", chdir: worktree_path)
       unless diff_st.success?
         preserve_and_raise!(result, worktree_path, branch: result["branch"], action: "git diff",
                                                    detail: diff_err, raw_output: combined_output(diff_stat, diff_err))
       end
-      files_out, _e4, _s4 = ProcessRunner.capture("git", "diff", "--name-only", "#{base_commit}..HEAD", chdir: worktree_path)
-      head_out, _e5, _s5 = ProcessRunner.capture("git", "rev-parse", "--short", "HEAD", chdir: worktree_path)
+      files_out, _e4, _s4 = git_capture("diff", "--name-only", "#{base_commit}..HEAD", chdir: worktree_path)
+      head_out, _e5, _s5 = git_capture("rev-parse", "--short", "HEAD", chdir: worktree_path)
 
       result["kept_branch"] = true
       result["head_commit"] = head_out.strip unless head_out.strip.empty?
@@ -243,6 +252,23 @@ module AuditManager
                               "timestamp_tag" => timestamp_tag,
                               "created_at" => Time.now.utc.iso8601
                             })
+    end
+
+    # Every git invocation that touches the worktree or the user's repo goes
+    # through here, so untrusted repo-local config cannot execute code:
+    # GitInspector neutralizes fsmonitor and clean/smudge/process filters, and
+    # core.hooksPath disables prepare-commit-msg, post-commit,
+    # reference-transaction and friends (the commit also passes --no-verify).
+    def git_capture(*, chdir:)
+      env = (@inert_git_env ||= {})[chdir] ||= GitInspector.inert_git_env(chdir: chdir) || {}
+      ProcessRunner.capture("git", *GitInspector::INERT_GIT_OPTIONS, "-c", "core.hooksPath=#{no_hooks_dir}",
+                            *, chdir: chdir, env: env)
+    end
+
+    # An empty directory is the only portable way to point hooksPath at "no
+    # hooks"; a missing path makes git fall back to the default hooks dir.
+    def no_hooks_dir
+      @no_hooks_dir ||= File.join(Dir.tmpdir, "klim-no-hooks").tap { |dir| FileUtils.mkdir_p(dir) }
     end
 
     def ensure_within_worktrees_dir!(path)
@@ -287,15 +313,15 @@ module AuditManager
         FileUtils.rm_f(worktree_meta_path(worktree_path))
         return true
       end
-      _out, remove_err, remove_status = ProcessRunner.capture("git", "worktree", "remove", "--force", worktree_path, chdir: repo_dir)
+      _out, remove_err, remove_status = git_capture("worktree", "remove", "--force", worktree_path, chdir: repo_dir)
       unless remove_status.success?
         raise CleanupError, "Cannot clean up worktree because git worktree remove failed: #{LogSanitizer.sanitize_message(remove_err)}. To fix, inspect the worktree at '#{LogSanitizer.sanitize_message(worktree_path)}'."
       end
 
       remove_worktree_dir!(worktree_path)
       FileUtils.rm_f(worktree_meta_path(worktree_path))
-      ProcessRunner.capture("git", "worktree", "prune", chdir: repo_dir)
-      ProcessRunner.capture("git", "branch", "-D", branch, chdir: repo_dir) unless keep_branch
+      git_capture("worktree", "prune", chdir: repo_dir)
+      git_capture("branch", "-D", branch, chdir: repo_dir) unless keep_branch
       true
     rescue CleanupError
       raise
