@@ -12,7 +12,7 @@ English | [Türkçe](README.tr.md)
 User-level, cross-platform Ruby CLI and optional local dashboard for scheduling and running headless coding-agent jobs (`agy`, `claude`, `codex`, `opencode`, `gemini`, `custom`) across local Git repositories. Never requires root privileges or touches system directories (`/etc`, `/var/log`, `/usr/local/bin`).
 
 > [!NOTE]
-> All runtime state (`jobs.json`, `prompts.json`, `chains.json`, `chains/`, `scripts/`, `reports/`, `locks/`, `logs/`, `history.jsonl`) is stored in your OS user data directory:
+> All runtime state (`jobs.json`, `prompts.json`, `chains.json`, `chains/`, `worktrees/`, `worktree_meta/`, `scripts/`, `reports/`, `locks/`, `logs/`, `history.jsonl`) is stored in your OS user data directory:
 > - **Linux:** `$XDG_DATA_HOME/klim` (default: `~/.local/share/klim`)
 > - **macOS:** `~/Library/Application Support/klim`
 > - **Windows:** `%LOCALAPPDATA%\klim`

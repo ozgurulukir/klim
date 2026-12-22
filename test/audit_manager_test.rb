@@ -6564,6 +6564,41 @@ class AuditManagerTest < Minitest::Test
     end
   end
 
+  def test_worktree_cleanup_preserves_manifest_when_directory_removal_fails
+    wm = AuditManager::WorktreeManager.new(@config)
+    worktree_path = nil
+    manifest_path = nil
+    original_within_check = wm.method(:ensure_within_worktrees_dir!)
+    # Fail only after the worktree directory exists, forcing cleanup down its
+    # rm_rf fallback; stubbing rm_rf to a no-op leaves the directory in place.
+    fail_when_present = lambda do |path|
+      raise AuditManager::ValidationError, "simulated symlink mismatch" if File.exist?(path)
+
+      original_within_check.call(path)
+    end
+
+    FileUtils.stub(:rm_rf, ->(*_args, **_kwargs) {}) do
+      wm.stub(:ensure_within_worktrees_dir!, fail_when_present) do
+        err = nil
+        _out, err_log = capture_io do
+          err = assert_raises(AuditManager::CleanupError) do
+            wm.with_isolated_worktree(repo_dir: @repo_dir, job_id: "cleanup-manifest", timestamp_tag: "20261222-120000") do |wt|
+              worktree_path = wt[:path]
+              manifest_path = File.join(@config.worktree_meta_dir, "#{File.basename(worktree_path)}.json")
+              File.write(File.join(worktree_path, "keep.txt"), "x\n")
+            end
+          end
+        end
+        assert_includes err.message, File.basename(worktree_path)
+        assert_includes err.message, "still exists"
+        assert_includes err_log, "still exists"
+        assert Dir.exist?(worktree_path), "worktree directory must remain when removal fails"
+        assert_path_exists manifest_path
+        assert_equal 1, Dir.children(@config.worktree_meta_dir).size
+      end
+    end
+  end
+
   def test_process_runner_timeout_kills_detached_descendants_and_reaps
     skip "setsid not available" unless system("command -v setsid >/dev/null 2>&1")
 
