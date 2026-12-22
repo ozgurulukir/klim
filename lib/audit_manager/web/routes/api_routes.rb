@@ -142,7 +142,15 @@ module AuditManager
               return json_response({ "ok" => false, "error" => "Path is required." }, status: 403)
             end
 
-            expanded = File.expand_path(requested)
+            # expand_path/realpath raise ArgumentError on NUL bytes and on
+            # over-long names; treat those as a bad request instead of a 500.
+            expanded = begin
+              File.expand_path(requested)
+            rescue ArgumentError
+              nil
+            end
+            return json_response({ "ok" => false, "error" => "Invalid path." }, status: 400) if expanded.nil?
+
             real = begin
               File.realpath(requested)
             rescue StandardError
@@ -155,7 +163,14 @@ module AuditManager
             # Nonexistent paths are inert (inspect_detailed returns early).
             # Existing paths must stay inside an allowed root even when they
             # are Git repositories: a .git directory alone is not authority.
-            unless contained || !File.exist?(real)
+            exists = begin
+              File.exist?(real)
+            rescue ArgumentError, SystemCallError
+              # Unrepresentable / unreadable paths cannot be inspected.
+              nil
+            end
+            return json_response({ "ok" => false, "error" => "Invalid path." }, status: 400) if exists.nil?
+            unless contained || !exists
               return json_response({ "ok" => false, "error" => "Path is not a configured local repository." }, status: 403)
             end
 

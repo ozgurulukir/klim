@@ -31,6 +31,9 @@ module AuditManager
           rescue AuditManager::ValidationError => e
             @page_title = t("ui.prompts.new_title")
             @creating = true
+            # Re-rendered forms need the same helpers as the GET paths, or the
+            # AI-draft card renders with agents: nil.
+            @agents = AgentRegistry.all_with_status
             @prompt = {
               "id" => params["id"].to_s,
               "title" => params["title"].to_s,
@@ -63,6 +66,7 @@ module AuditManager
             rescue AuditManager::ValidationError => e
               @page_title = t("ui.prompts.edit_title", title: existing["title"])
               @creating = false
+              @agents = AgentRegistry.all_with_status
               @prompt = {
                 "id" => existing["id"],
                 "title" => params["title"].to_s,
@@ -116,6 +120,7 @@ module AuditManager
           rescue AuditManager::ValidationError => e
             @page_title = t("ui.scripts.new_title")
             @creating = true
+            @agents = AgentRegistry.all_with_status
             @templates = script_store.templates
             @script = { "name" => params["name"].to_s, "content" => params["content"].to_s }
             @error = e.message
@@ -152,6 +157,7 @@ module AuditManager
             rescue AuditManager::ValidationError => e
               @page_title = t("ui.scripts.edit_title", name: existing["filename"] || "#{existing["name"]}#{config.default_script_ext}")
               @creating = false
+              @agents = AgentRegistry.all_with_status
               @templates = script_store.templates
               @script = { "name" => existing["name"], "filename" => existing["filename"], "content" => params["content"].to_s }
               @error = e.message

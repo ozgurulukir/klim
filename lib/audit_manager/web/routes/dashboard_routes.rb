@@ -279,8 +279,10 @@ module AuditManager
             subtitle: (parsed["job_id"] && parsed["job_name"] && parsed["job_id"] != parsed["job_name"] ? parsed["job_id"] : parsed["chain_id"])&.to_s,
             agent: parsed["agent_type"]&.to_s,
             workspace_mode: parsed["workspace_mode"]&.to_s,
-            duration_sec: parsed["duration_sec"],
-            exit_code: parsed["exit_code"],
+            # Untrusted JSON: duration_sec may be an object and exit_code a
+            # boolean. Coerce so the view's to_f / to_i never blow up.
+            duration_sec: coerce_numeric(parsed["duration_sec"]),
+            exit_code: coerce_numeric(parsed["exit_code"]),
             repo_dir: parsed["repo_dir"]&.to_s,
             report_file: valid_report_path?(report_file) ? report_file : nil,
             error: parsed["error"]&.to_s,
@@ -344,10 +346,26 @@ module AuditManager
           nil
         end
 
+        # Log payloads are untrusted JSON: duration_sec may be an object and
+        # exit_code a boolean. Only real numerics survive, so views can call
+        # to_f / to_i safely.
+        def self.coerce_numeric(value)
+          case value
+          when Numeric then value
+          when String
+            # Keep integers integral so exit codes render as "127", not "127.0".
+            value.match?(/\A-?\d+\z/) ? Integer(value, 10) : Float(value, exception: false)
+          end
+        end
+
         def self.valid_report_path?(report_file)
           !report_file.empty? &&
             (report_file.end_with?(".md") || report_file.end_with?(".err.log")) &&
             File.file?(report_file)
+        rescue ArgumentError, SystemCallError
+          # NUL bytes / over-long names raise ArgumentError, unreadable
+          # directories raise SystemCallError: treat as "not a report".
+          false
         end
 
         def self.build_text_entry(raw_line, line_number)

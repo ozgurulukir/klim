@@ -8157,6 +8157,84 @@ class AuditManagerTest < Minitest::Test
     assert_equal "ok", history.first["status"]
   end
 
+  # --- #188: web request robustness -------------------------------------------
+
+  def test_api_jobs_returns_400_for_invalid_json_bodies
+    ["{not json", "\u0000\u0000\u0000", "\xff\xfe".dup.force_encoding("UTF-8")].each do |body|
+      post "/api/jobs", body, { "CONTENT_TYPE" => "application/json" }
+      assert_equal 400, last_response.status, "body=#{body.inspect}"
+      assert_equal false, JSON.parse(last_response.body)["ok"]
+    end
+  end
+
+  def test_repo_inspect_rejects_nul_byte_path_without_500
+    post "/api/repo-inspect", { "path" => "#{@repo_dir}\u0000evil" }
+
+    assert_equal 400, last_response.status
+    assert_equal false, JSON.parse(last_response.body)["ok"]
+  end
+
+  def test_job_toggle_and_delete_with_malformed_ids_render_404_not_500
+    post "/jobs/invalid%00id/toggle"
+    assert_equal 404, last_response.status
+    post "/jobs/invalid%00id/delete"
+    assert_equal 404, last_response.status
+  end
+
+  def test_logs_page_survives_non_scalar_duration_and_exit_code
+    # /logs only reads the allowlisted ui-spawn log via SystemInspector.
+    log_file = File.join(@config.logs_dir, "ui-spawn.log")
+    FileUtils.mkdir_p(File.dirname(log_file))
+    File.write(log_file, [
+      JSON.generate("timestamp" => "2026-01-01T00:00:00Z", "status" => "ok",
+                    "job_id" => "weird", "duration_sec" => { "nested" => 1 }, "exit_code" => true),
+      JSON.generate("timestamp" => "2026-01-01T00:00:01Z", "status" => "failed",
+                    "job_id" => "weird2", "duration_sec" => "12.5", "exit_code" => 127)
+    ].join("\n"))
+
+    get "/logs"
+
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "weird2"
+  end
+
+  def test_library_forms_render_agents_on_validation_error
+    # A rejected create re-renders the form; the AI-draft card needs @agents
+    # and would previously render with agents: nil.
+    post "/prompts", { "title" => "", "content" => "" }
+    assert_equal 422, last_response.status
+    assert_includes last_response.body, 'id="ai_draft_agent"'
+
+    post "/scripts", { "name" => "broken-form", "content" => "#!/usr/bin/env bash\nif true; then\n" }
+    assert_equal 422, last_response.status
+    assert_includes last_response.body, 'id="ai_draft_agent"'
+  end
+
+  # --- #189: report links ----------------------------------------------------
+
+  def test_report_url_only_links_paths_that_reports_page_can_serve
+    test_config = @config
+    harness = Object.new
+    harness.extend(AuditManager::Web::Helpers)
+    harness.define_singleton_method(:app) { AuditManager::DashboardApp }
+    harness.define_singleton_method(:config) { test_config }
+
+    custom_dir = File.join(@tmp_dir, "custom-reports")
+    FileUtils.mkdir_p(custom_dir)
+    custom_report = File.join(custom_dir, "audit-custom.md")
+    File.write(custom_report, "# Custom\n")
+
+    # A file outside every allowed root must not produce a (always-403) link.
+    assert_nil harness.report_url(custom_report)
+
+    # A report inside reports_dir still links.
+    inside = File.join(@config.reports_dir, "audit-inside.md")
+    File.write(inside, "# Inside\n")
+    assert_equal "/reports?file=#{URI.encode_www_form_component(inside)}", harness.report_url(inside)
+    assert_nil harness.report_url(nil)
+    assert_nil harness.report_url("")
+  end
+
   private
 
   def init_temp_git_repo(dir)

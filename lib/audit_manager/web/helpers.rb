@@ -123,7 +123,9 @@ module AuditManager
 
         result = yield(payload)
         json_response(result, status: result["ok"] ? 200 : 422)
-      rescue JSON::ParserError, EncodingError
+      # ArgumentError covers non-JSON bodies such as NUL bytes that
+      # JSON.parse rejects before it can raise JSON::ParserError.
+      rescue JSON::ParserError, EncodingError, ArgumentError
         json_response({ "ok" => false, "error" => "Invalid JSON request body." }, status: 400)
       rescue AuditManager::ValidationError => e
         json_response({ "ok" => false, "error" => e.message }, status: 422)
@@ -180,7 +182,10 @@ module AuditManager
       end
 
       def report_url(report_file, raw: false, download: false)
-        return nil unless report_file
+        return nil if report_file.to_s.empty?
+        # /reports only serves paths under the configured report roots, so a
+        # link for anything else would always 403. Gate it here instead.
+        return nil unless resolve_safe_report_path(report_file)
 
         query = "file=#{URI.encode_www_form_component(report_file)}"
         query += "&view=raw" if raw
