@@ -151,7 +151,7 @@ module AuditManager
       opts = { dry_run: false, json: false }
       parser = OptionParser.new do |o|
         o.banner = "Usage: klim chains run <CHAIN_ID> [--dry-run] [--json]"
-        o.on("-n", "--dry-run", "Run without invoking AI agents (AUDIT_DRY_RUN=1)") { opts[:dry_run] = true }
+        o.on("-n", "--dry-run", "Run without invoking AI agents or custom scripts (AUDIT_DRY_RUN=1)") { opts[:dry_run] = true }
         o.on("-j", "--json", "Emit JSON output") { opts[:json] = true }
       end
       rest = parser.parse(args)

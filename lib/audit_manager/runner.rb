@@ -266,7 +266,11 @@ module AuditManager
         end
       end
 
-      if job["source_type"] == "prompt" || job["script_path"].to_s.strip.empty?
+      # In dry-run mode, custom scripts are skipped by default: a --source
+      # file/inline script may have side effects and cannot be trusted to
+      # inspect AUDIT_DRY_RUN itself. Emit the same synthetic report/handoff
+      # as prompt jobs instead of executing any script.
+      if ENV["AUDIT_DRY_RUN"] == "1" || job["source_type"] == "prompt" || job["script_path"].to_s.strip.empty?
         return run_prompt_directly(job, env, repo_dir, agent_type, agent_bin, timeout_sec, chain_context: chain_context, worktree: worktree)
       end
 
@@ -286,28 +290,7 @@ module AuditManager
     def run_prompt_directly(job, env, repo_dir, agent_type, agent_bin, timeout_sec, chain_context: nil, worktree: nil)
       dry_run = ENV["AUDIT_DRY_RUN"] == "1"
       git_info, inspection_error = safe_git_info(repo_dir)
-      if dry_run
-        body = <<~MD
-          # #{I18n.t("defaults.dry_run_title")} (#{job["id"]})
-
-          - **Workspace Mode:** `#{job["workspace_mode"] || "read_only"}`
-          - **Agent:** `#{agent_type}` (`#{agent_bin}`)
-          - **Mode:** `#{I18n.t("defaults.dry_run_mode")}`
-          - **Repo Inspection:** Skipped in dry-run mode; no repository state or commit was read.
-        MD
-        if chain_context
-          is_last = chain_context[:step_index].to_i >= chain_context[:total_steps].to_i
-          handoff_json = JSON.pretty_generate(
-            "continue" => !is_last,
-            "severity" => "info",
-            "summary" => "Dry-run completed for #{job["id"]} (step #{chain_context[:step_index]}/#{chain_context[:total_steps]}).",
-            "next_focus" => [],
-            "data" => { "dry_run" => true }
-          )
-          body += "\n```json klim-handoff\n#{handoff_json}\n```\n"
-        end
-        return [body, "", 0, "ok"]
-      end
+      return dry_run_report(job, agent_type, agent_bin, chain_context: chain_context) if dry_run
 
       resolved = AgentRegistry.resolve_binary(agent_bin)
       unless resolved
@@ -342,6 +325,31 @@ module AuditManager
       stdout, stderr, exit_code, status = execute_with_timeout(env, cmd, repo_dir, timeout_sec)
       stderr += inspection_error_message(inspection_error) if inspection_error
       [stdout, stderr, exit_code, status]
+    end
+
+    # Synthetic dry-run report (plus handoff envelope for chain steps) shared
+    # by prompt jobs and skipped custom scripts.
+    def dry_run_report(job, agent_type, agent_bin, chain_context: nil)
+      body = <<~MD
+        # #{I18n.t("defaults.dry_run_title")} (#{job["id"]})
+
+        - **Workspace Mode:** `#{job["workspace_mode"] || "read_only"}`
+        - **Agent:** `#{agent_type}` (`#{agent_bin}`)
+        - **Mode:** `#{I18n.t("defaults.dry_run_mode")}`
+        - **Repo Inspection:** Skipped in dry-run mode; no repository state or commit was read.
+      MD
+      if chain_context
+        is_last = chain_context[:step_index].to_i >= chain_context[:total_steps].to_i
+        handoff_json = JSON.pretty_generate(
+          "continue" => !is_last,
+          "severity" => "info",
+          "summary" => "Dry-run completed for #{job["id"]} (step #{chain_context[:step_index]}/#{chain_context[:total_steps]}).",
+          "next_focus" => [],
+          "data" => { "dry_run" => true }
+        )
+        body += "\n```json klim-handoff\n#{handoff_json}\n```\n"
+      end
+      [body, "", 0, "ok"]
     end
 
     # Resolves the opt-in context_report_path through the same realpath +

@@ -1536,6 +1536,62 @@ class AuditManagerTest < Minitest::Test
     refute none[:valid]
   end
 
+  def test_chain_handoff_tolerates_single_layer_escaped_quotes
+    escaped = <<~'MD'
+      ```json klim-handoff
+      {\"continue\": true, \"severity\": \"low\", \"summary\": \"ok\", \"data\": {\"dry_run\": false}}
+      ```
+    MD
+    res = AuditManager::ChainHandoff.extract(escaped)
+    assert res[:found]
+    assert res[:valid], res[:error]
+    assert_equal true, res[:data]["continue"]
+    assert_equal "low", res[:data]["severity"]
+    assert_equal "ok", res[:data]["summary"]
+    assert_equal({ "dry_run" => false }, res[:data]["data"])
+
+    malformed = <<~'MD'
+      ```json klim-handoff
+      {\"continue\": true,}
+      ```
+    MD
+    bad = AuditManager::ChainHandoff.extract(malformed)
+    assert bad[:found]
+    refute bad[:valid]
+    assert_includes bad[:error], "Invalid JSON"
+
+    contract = AuditManager::ChainHandoff.build_output_instructions(step_index: 1, total_steps: 2)
+    assert_includes contract, "raw, unescaped JSON"
+  end
+
+  def test_strict_chain_accepts_single_layer_escaped_handoff
+    job_store = AuditManager::JobStore.new(@config)
+    chain_store = AuditManager::ChainStore.new(@config)
+    escaped_script = <<~'SH'
+      #!/usr/bin/env bash
+      echo '# Escaped Handoff'
+      echo '```json klim-handoff'
+      echo '{\"continue\": false, \"severity\": \"info\", \"summary\": \"Escaped ok\"}'
+      echo '```'
+    SH
+    job_store.save(
+      { "id" => "escaped-handoff-job", "name" => "Escaped Handoff", "repo_dir" => @repo_dir,
+        "source_type" => "inline", "timeout_sec" => 30, "enabled" => false },
+      inline_script: escaped_script,
+      creating: true
+    )
+    chain_store.save(
+      { "id" => "escaped-strict-chain", "name" => "Escaped Strict", "steps" => %w[escaped-handoff-job],
+        "handoff_mode" => "strict", "enabled" => false },
+      creating: true
+    )
+
+    manifest = AuditManager::ChainRunner.new(config: @config).run_chain("escaped-strict-chain")
+    assert_equal "ok", manifest["status"]
+    assert_equal "ok", manifest["steps"][0]["status"]
+    assert_equal "Escaped ok", manifest["steps"][0]["handoff"]["summary"]
+  end
+
   def test_chain_runner_handoff_passing_early_stop_and_strict_mode
     job_store = AuditManager::JobStore.new(@config)
     chain_store = AuditManager::ChainStore.new(@config)
@@ -1770,6 +1826,50 @@ class AuditManagerTest < Minitest::Test
     get "/scripts/new"
     assert_predicate last_response, :ok?
     assert_includes last_response.body, "klim-script-draft"
+  end
+
+  def test_dry_run_skips_side_effecting_custom_scripts_in_run_and_chains
+    marker = File.join(@tmp_dir, "script-ran")
+    script_path = File.join(@tmp_dir, "side-effect.sh")
+    File.write(script_path, "#!/usr/bin/env bash\nset -euo pipefail\ntouch '#{marker}'\n")
+    File.chmod(0o755, script_path)
+
+    store = AuditManager::JobStore.new(@config)
+    store.save({ "id" => "dry-run-file-job", "name" => "Dry Run File", "enabled" => true,
+                 "repo_dir" => @repo_dir, "source_type" => "file", "script_path" => script_path,
+                 "timeout_sec" => 30 }, creating: true)
+    store.save({ "id" => "dry-run-inline-job", "name" => "Dry Run Inline", "enabled" => true,
+                 "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 30 },
+               inline_script: "#!/usr/bin/env bash\ntouch '#{marker}'\n", creating: true)
+    AuditManager::ChainStore.new(@config).save(
+      { "id" => "dry-run-chain", "name" => "Dry Run Chain",
+        "steps" => %w[dry-run-file-job dry-run-inline-job], "handoff_mode" => "strict", "enabled" => true },
+      creating: true
+    )
+
+    code, out, err = run_cli(["run", "dry-run-file-job", "--dry-run", "--json"])
+    assert_equal 0, code, err
+    rec = JSON.parse(out)
+    assert_equal "ok", rec["status"]
+    assert_includes File.read(rec["report_file"]), "Dry-Run Report"
+    refute_path_exists marker
+
+    code, out, err = run_cli(["run", "dry-run-inline-job", "--dry-run", "--json"])
+    assert_equal 0, code, err
+    assert_equal "ok", JSON.parse(out)["status"]
+    refute_path_exists marker
+
+    code, out, err = run_cli(["chains", "run", "dry-run-chain", "--dry-run", "--json"])
+    assert_equal 0, code, err
+    manifest = JSON.parse(out)
+    assert_equal "ok", manifest["status"]
+    assert_equal 2, manifest["steps"].size
+    manifest["steps"].each do |step|
+      assert_equal "ok", step["status"]
+      assert_equal true, step["handoff_valid"]
+      assert_equal true, step["handoff"]["data"]["dry_run"]
+    end
+    refute_path_exists marker
   end
 
   def test_worktree_write_isolation_local_commit_and_cleanup
