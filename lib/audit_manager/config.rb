@@ -32,6 +32,7 @@ module AuditManager
     def reports_dir = File.join(data_dir, "reports")
     def chains_dir = File.join(data_dir, "chains")
     def worktrees_dir = File.join(data_dir, "worktrees")
+    def worktree_meta_dir = File.join(data_dir, "worktree_meta")
     def locks_dir = File.join(data_dir, "locks")
     def logs_dir = File.join(data_dir, "logs")
     def history_file = File.join(data_dir, "history.jsonl")
@@ -71,7 +72,7 @@ module AuditManager
     end
 
     def ensure_directories!
-      [data_dir, scripts_dir, inline_scripts_dir, reports_dir, chains_dir, worktrees_dir, locks_dir, logs_dir].each do |dir|
+      [data_dir, scripts_dir, inline_scripts_dir, reports_dir, chains_dir, worktrees_dir, worktree_meta_dir, locks_dir, logs_dir].each do |dir|
         FileUtils.mkdir_p(dir)
         begin
           File.chmod(0o700, dir)

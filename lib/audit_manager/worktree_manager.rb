@@ -2,7 +2,10 @@
 
 require "English"
 require "fileutils"
+require "json"
 require "securerandom"
+require "time"
+require_relative "atomic_file"
 require_relative "log_sanitizer"
 
 module AuditManager
@@ -54,8 +57,11 @@ module AuditManager
       end
 
       @config.ensure_directories!
+      # Keep the filesystem path compact: long job IDs plus nested test socket
+      # paths can exceed Linux's 108-byte AF_UNIX sun_path limit. The readable
+      # job ID and timestamp stay in the branch name and metadata manifest.
       suffix = SecureRandom.hex(2)
-      worktree_path = File.expand_path(File.join(@config.worktrees_dir, "#{job_id}-#{timestamp_tag}-#{suffix}"))
+      worktree_path = File.expand_path(File.join(@config.worktrees_dir, SecureRandom.hex(6)))
       ensure_within_worktrees_dir!(worktree_path)
 
       reused_branch = !continue_branch.to_s.strip.empty?
@@ -66,7 +72,6 @@ module AuditManager
         branch = "klim/#{job_id}/#{timestamp_tag}-#{suffix}"
         base_commit = create_new_branch!(repo_dir, worktree_path, branch, base_ref)
       end
-
       result = {
         "branch" => branch,
         "kept_branch" => reused_branch,
@@ -78,6 +83,7 @@ module AuditManager
       }
 
       begin
+        write_worktree_meta!(worktree_path, job_id: job_id, branch: branch, repo_dir: repo_dir, timestamp_tag: timestamp_tag)
         yield({ path: worktree_path, branch: branch, base_commit: base_commit, reused_branch: reused_branch })
         finalize_changes!(worktree_path, base_commit, job_id, timestamp_tag, result)
       ensure
@@ -143,32 +149,48 @@ module AuditManager
       return unless Dir.exist?(worktree_path)
 
       porcelain, status_err, st = ProcessRunner.capture("git", "status", "--porcelain", chdir: worktree_path)
-      preserve_and_raise!(result, worktree_path, branch: result["branch"], action: "git status", detail: status_err) unless st.success?
+      unless st.success?
+        preserve_and_raise!(result, worktree_path, branch: result["branch"], action: "git status",
+                                                   detail: status_err, raw_output: combined_output("", status_err))
+      end
 
       unless porcelain.strip.empty?
-        _o, add_err, add_st = ProcessRunner.capture("git", "add", "-A", chdir: worktree_path)
-        preserve_and_raise!(result, worktree_path, branch: result["branch"], action: "git add -A", detail: add_err) unless add_st.success?
+        add_out, add_err, add_st = ProcessRunner.capture("git", "add", "-A", chdir: worktree_path)
+        unless add_st.success?
+          preserve_and_raise!(result, worktree_path, branch: result["branch"], action: "git add -A",
+                                                     detail: add_err, raw_output: combined_output(add_out, add_err))
+        end
 
-        _o, commit_err, commit_st = ProcessRunner.capture(
+        commit_out, commit_err, commit_st = ProcessRunner.capture(
           "git",
           "-c", "user.name=Klim Bot",
           "-c", "user.email=klim@localhost",
-          # Autonomous commits must never depend on the user's signing setup.
+          # Autonomous commits must never depend on the user's signing setup or
+          # target-repo hooks: the branch is isolated and CI/review re-run checks.
           "-c", "commit.gpgsign=false",
-          "commit",
+          "commit", "--no-verify",
           "-m", "klim(#{job_id}): automated changes from run #{timestamp_tag}",
           chdir: worktree_path
         )
-        preserve_and_raise!(result, worktree_path, branch: result["branch"], action: "git commit", detail: commit_err) unless commit_st.success?
+        unless commit_st.success?
+          preserve_and_raise!(result, worktree_path, branch: result["branch"], action: "git commit",
+                                                     detail: commit_err, raw_output: combined_output(commit_out, commit_err))
+        end
       end
 
       ahead_out, ahead_err, ahead_st = ProcessRunner.capture("git", "rev-list", "--count", "#{base_commit}..HEAD", chdir: worktree_path)
-      preserve_and_raise!(result, worktree_path, branch: result["branch"], action: "git rev-list", detail: ahead_err) unless ahead_st.success?
+      unless ahead_st.success?
+        preserve_and_raise!(result, worktree_path, branch: result["branch"], action: "git rev-list",
+                                                   detail: ahead_err, raw_output: combined_output(ahead_out, ahead_err))
+      end
       commits_ahead = ahead_out.strip.to_i
       return unless commits_ahead > 0
 
       diff_stat, diff_err, diff_st = ProcessRunner.capture("git", "diff", "--stat", "#{base_commit}..HEAD", chdir: worktree_path)
-      preserve_and_raise!(result, worktree_path, branch: result["branch"], action: "git diff", detail: diff_err) unless diff_st.success?
+      unless diff_st.success?
+        preserve_and_raise!(result, worktree_path, branch: result["branch"], action: "git diff",
+                                                   detail: diff_err, raw_output: combined_output(diff_stat, diff_err))
+      end
       files_out, _e4, _s4 = ProcessRunner.capture("git", "diff", "--name-only", "#{base_commit}..HEAD", chdir: worktree_path)
       head_out, _e5, _s5 = ProcessRunner.capture("git", "rev-parse", "--short", "HEAD", chdir: worktree_path)
 
@@ -179,11 +201,39 @@ module AuditManager
     end
 
     # Marks the worktree/branch as preserved (cleanup must not delete them)
-    # and raises so the run is recorded as failed with the git stderr.
-    def preserve_and_raise!(result, worktree_path, branch:, action:, detail:)
+    # and raises so the run is recorded as failed with the full git output.
+    def preserve_and_raise!(result, worktree_path, branch:, action:, detail:, raw_output: "")
       result["kept_branch"] = true
       result["preserve_worktree"] = true
-      raise ValidationError, "Cannot finalize worktree changes because #{action} failed: #{detail.to_s.strip}. To fix, inspect the preserved worktree at '#{worktree_path}' on branch '#{branch}'."
+      raise WorktreeFinalizeError.new(
+        "Cannot finalize worktree changes because #{action} failed: #{detail.to_s.strip}. To fix, inspect the preserved worktree at '#{worktree_path}' on branch '#{branch}'.",
+        raw_output: raw_output
+      )
+    end
+
+    def combined_output(stdout, stderr)
+      out = stdout.to_s
+      err = stderr.to_s
+      return "" if out.empty? && err.empty?
+      return err if out.empty?
+      return out if err.empty?
+
+      out.end_with?("\n") ? "#{out}#{err}" : "#{out}\n#{err}"
+    end
+
+    def worktree_meta_path(worktree_path)
+      File.join(@config.worktree_meta_dir, "#{File.basename(worktree_path)}.json")
+    end
+
+    def write_worktree_meta!(worktree_path, job_id:, branch:, repo_dir:, timestamp_tag:)
+      AtomicFile.write_json(worktree_meta_path(worktree_path), {
+                              "worktree_dir" => worktree_path,
+                              "job_id" => job_id,
+                              "branch" => branch,
+                              "repo_dir" => File.expand_path(repo_dir),
+                              "timestamp_tag" => timestamp_tag,
+                              "created_at" => Time.now.utc.iso8601
+                            })
     end
 
     def ensure_within_worktrees_dir!(path)
@@ -218,6 +268,7 @@ module AuditManager
         end
 
         FileUtils.rm_rf(worktree_path)
+        FileUtils.rm_f(worktree_meta_path(worktree_path))
         return true
       end
       _out, remove_err, remove_status = ProcessRunner.capture("git", "worktree", "remove", "--force", worktree_path, chdir: repo_dir)
@@ -226,6 +277,7 @@ module AuditManager
       end
 
       FileUtils.rm_rf(worktree_path)
+      FileUtils.rm_f(worktree_meta_path(worktree_path))
       ProcessRunner.capture("git", "worktree", "prune", chdir: repo_dir)
       ProcessRunner.capture("git", "branch", "-D", branch, chdir: repo_dir) unless keep_branch
       true

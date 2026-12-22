@@ -63,7 +63,8 @@ When executing a job with `source_type: "inline"` or `"file"`, `Runner` sets `cw
 | `<data_dir>/chains/<id>/latest.json` | Pointer to the latest `chain_run_id` (Windows-safe, no symlink required) |
 | `<data_dir>/chains/<id>/runs/<run_id>/manifest.json` | Chain run summary and step statuses |
 | `<data_dir>/chains/<id>/runs/<run_id>/step-NN-<job_id>/{input.json,handoff.json}` | Per-step input context and parsed `klim-handoff` JSON |
-| `<data_dir>/worktrees/` | Ephemeral Git worktrees for `worktree_write` jobs (automatically cleaned up after each run) |
+| `<data_dir>/worktrees/` | Ephemeral Git worktrees with short fixed-length directory names for `worktree_write` / `worktree_autonomous` jobs (automatically cleaned up after each run) |
+| `<data_dir>/worktree_meta/<short-dir>.json` | Worktree manifest (`job_id`, `branch`, `repo_dir`, `timestamp_tag`, `created_at`) used for lookup and stale-worktree GC |
 | `<data_dir>/scripts/*.sh` (POSIX) / `*.ps1` (Windows) | Saved `inline` / library scripts (extension from `Config.default_script_ext`) |
 | `<data_dir>/reports/audit-<id>-YYYYMMDD-HHMMSS.md` | Timestamped Markdown reports |
 | `<data_dir>/reports/audit-<id>-YYYYMMDD-HHMMSS.err.log` | Captured `stderr` (written only when non-empty) |
