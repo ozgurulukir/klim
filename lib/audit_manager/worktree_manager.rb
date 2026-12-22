@@ -261,6 +261,13 @@ module AuditManager
       expanded
     end
 
+    def remove_worktree_dir!(worktree_path)
+      FileUtils.rm_rf(worktree_path)
+      return unless File.exist?(worktree_path) || File.symlink?(worktree_path)
+
+      raise CleanupError, "Cannot clean up worktree because '#{LogSanitizer.sanitize_message(worktree_path)}' still exists after removal. To fix, inspect and remove it manually, then retry."
+    end
+
     def cleanup_worktree!(repo_dir, worktree_path, branch, keep_branch:)
       begin
         ensure_within_worktrees_dir!(worktree_path)
@@ -272,7 +279,7 @@ module AuditManager
           raise CleanupError, "Cannot clean up worktree because '#{LogSanitizer.sanitize_message(worktree_path)}' is outside '#{expanded_root}'. To fix, use a path under the configured worktrees directory."
         end
 
-        FileUtils.rm_rf(worktree_path)
+        remove_worktree_dir!(worktree_path)
         FileUtils.rm_f(worktree_meta_path(worktree_path))
         return true
       end
@@ -281,7 +288,7 @@ module AuditManager
         raise CleanupError, "Cannot clean up worktree because git worktree remove failed: #{LogSanitizer.sanitize_message(remove_err)}. To fix, inspect the worktree at '#{LogSanitizer.sanitize_message(worktree_path)}'."
       end
 
-      FileUtils.rm_rf(worktree_path)
+      remove_worktree_dir!(worktree_path)
       FileUtils.rm_f(worktree_meta_path(worktree_path))
       ProcessRunner.capture("git", "worktree", "prune", chdir: repo_dir)
       ProcessRunner.capture("git", "branch", "-D", branch, chdir: repo_dir) unless keep_branch

@@ -22,7 +22,7 @@ $env:KLIM_DATA_DIR = "$env:LOCALAPPDATA\klim"
 
 | Değişken | Varsayılan | Kaynak | Kullanım |
 |---|---|---|---|
-| `KLIM_DATA_DIR` | Linux: `$XDG_DATA_HOME/klim` (`~/.local/share/klim`), macOS: `~/Library/Application Support/klim`, Windows: `%LOCALAPPDATA%\klim` | `lib/audit_manager/platform.rb`, `lib/audit_manager/config.rb` | Tüm çalışma verisinin (`jobs.json`, `prompts.json`, `scripts/`, `reports/`, `locks/`, `logs/`, `history.jsonl`) saklandığı kullanıcı veri dizini. |
+| `KLIM_DATA_DIR` | Linux: `$XDG_DATA_HOME/klim` (`~/.local/share/klim`), macOS: `~/Library/Application Support/klim`, Windows: `%LOCALAPPDATA%\klim` | `lib/audit_manager/platform.rb`, `lib/audit_manager/config.rb` | Tüm çalışma verisinin (`jobs.json`, `prompts.json`, `worktrees/`, `worktree_meta/`, `scripts/`, `reports/`, `locks/`, `logs/`, `history.jsonl`) saklandığı kullanıcı veri dizini. |
 | `KLIM_LANG` | `en` | `lib/audit_manager/i18n.rb` | Varsayılan dil (UI ve seed dili; `en` veya `tr`). |
 | `KLIM_UI_HOST` (alias: `AUDIT_UI_HOST`) | `127.0.0.1` | `lib/audit_manager/platform.rb` | Dashboard Puma sunucusunun dinleyeceği arayüz adresi. Boş veya yalnızca boşluk içeren değerler ayarlanmamış sayılır: çözümleme `KLIM_UI_HOST` → `AUDIT_UI_HOST` → varsayılan sırasını izler ve boş `--host ""` değeri de ortamdan çözümlenen değere düşer. |
 | `KLIM_UI_PORT` (alias: `AUDIT_UI_PORT`) | `4567` | `lib/audit_manager/platform.rb` | Dashboard Puma sunucusunun dinleyeceği port (tam sayı). Boş veya yalnızca boşluk içeren değerler ayarlanmamış sayılır: çözümleme `KLIM_UI_PORT` → `AUDIT_UI_PORT` → varsayılan sırasını izler ve boş `--port ""` değeri de ortamdan çözümlenen değere düşer. |
@@ -73,7 +73,7 @@ Tüm dosya yolları `AuditManager::Platform.default_data_dir` ve `AuditManager::
 | `<data_dir>/chains/<id>/runs/<run_id>/manifest.json` | JSON | Zincir koşum özeti ve adım durumları. |
 | `<data_dir>/chains/<id>/runs/<run_id>/step-NN-<job_id>/{input.json,handoff.json}` | JSON | Adım başına girdi bağlamı ve ayrıştırılmış `klim-handoff` JSON'u. |
 | `<data_dir>/worktrees/` | Geçici Git worktree'leri | `worktree_write` / `worktree_autonomous` işleri için kısa sabit uzunluklu dizin adlı izole çalışma alanları (her koşumdan sonra otomatik temizlenir). |
-| `<data_dir>/worktree_meta/<kısa-dizin>.json` | JSON | Worktree manifesti (`job_id`, `branch`, `repo_dir`, `timestamp_tag`, `created_at`); arama ve bayat worktree temizliği için kullanılır. |
+| `<data_dir>/worktree_meta/<kısa-dizin>.json` | JSON | Worktree manifesti (`worktree_dir`, `job_id`, `branch`, `repo_dir`, `timestamp_tag`, `created_at`); arama ve bayat worktree temizliği için kullanılır. |
 | `<data_dir>/scripts/<job_id>.sh` (POSIX) / `.ps1` (Windows) | Çalıştırılabilir betik (`0755`) | `source_type: "inline"` işlerin saklanan betikleri (uzantı `Config.default_script_ext`'ten gelir). |
 | `<data_dir>/reports/audit-<job_id>-YYYYMMDD-HHMMSS.md` | Markdown | Tarihli rapor çıktısı. |
 | `<data_dir>/reports/audit-<job_id>-YYYYMMDD-HHMMSS.err.log` | Düz metin | `stderr` çıktısı (yalnızca boş değilse oluşturulur). |
