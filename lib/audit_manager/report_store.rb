@@ -2,6 +2,7 @@
 
 require "fileutils"
 require "pathname"
+require_relative "log_sanitizer"
 
 module AuditManager
   # Single source of truth for report persistence, latest-pointer management,
@@ -190,8 +191,11 @@ module AuditManager
       false
     end
 
+    # Reports and error logs are untrusted agent/script output. Strip terminal
+    # escape sequences at the shared read boundary so every display path
+    # (CLI, dashboard raw/download/HTML, chain handoff) gets inert text.
     def read_safe_text(path)
-      sanitize_utf8(File.binread(path))
+      LogSanitizer.strip_escape_sequences(sanitize_utf8(File.binread(path)))
     end
 
     def infer_job_id_from_filename(filename)

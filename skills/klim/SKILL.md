@@ -154,9 +154,9 @@ klim completion pwsh | Out-String | Invoke-Expression
 
 ## 3. Guardrails for agents
 
-- **Prefer `--json`** on all read/run commands so output is deterministic and easy to parse.
+- **Prefer `--json`** on all read/run commands so output is deterministic and easy to parse: `klim run --json` emits NDJSON (one compact JSON object per line; empty stdout when no jobs ran), while other `--json` commands emit one JSON value (object, or array with `[]` when empty for list commands).
 - **Dry-run first (`--dry-run`)** after creating or modifying a job before invoking paid/slow AI CLIs.
-- **Check exit codes:** `0` = success (or `skipped_locked`), `1` = job `error` or `timeout`, `2` = invalid usage or `ValidationError`.
+- **Check exit codes:** `0` = success (or `skipped_locked`), `1` = job or chain run `error`/`timeout`, scheduler failure, unwritable data dir (`doctor`), failed stale worktree removal (`gc`), or no recorded runs for an existing chain (`chains runs`), `2` = invalid usage or `ValidationError`.
 - **Never touch system directories:** Klim operates strictly in the user data directory (`$XDG_DATA_HOME/klim`, `~/Library/Application Support/klim`, `%LOCALAPPDATA%\klim`, or `KLIM_DATA_DIR`).
 - **Keep CLI commands canonical English:** Use `--lang tr` or `KLIM_LANG=tr` only if localized CLI messages/UI are requested; CLI subcommands and flags are always English.
 

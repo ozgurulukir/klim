@@ -4,19 +4,19 @@
 
 | Command | Flags | Output |
 |---|---|---|
-| `klim run [JOB_ID]` | `--all`, `--dry-run`, `--json` | NDJSON run records with `--json`, table otherwise |
+| `klim run [JOB_ID]` | `--all`, `--dry-run`, `--json` | NDJSON run records with `--json` (one compact JSON object per line; empty stdout when no results), table otherwise |
 | `klim status` | `--json` | Version, data dir, enabled/total jobs, run summary |
 | `klim doctor` | `--json`, `--no-update-check` | OS, Ruby, data dir writability, Git, scheduler, installed agents |
 | `klim jobs list` | `--json` | Configured jobs |
 | `klim jobs show <id>` | `--json` | Single job definition |
 | `klim jobs create` | `--id`, `--name`, `--repo`, `--agent`, `--bin`, `--model`, `--args`, `--source`, `--workspace`, `--script`, `--inline-file`, `--prompt`, `--context-report`, `--prompt-id`, `--cron`, `--timeout`, `--report-dir`, `--disabled`, `--json` | Created job (`--workspace`: `read_only` [default], `worktree_write`, or `worktree_autonomous`) |
-| `klim jobs enable\|disable\|delete <id>` | — | Confirmation line |
+| `klim jobs enable\|disable\|delete <id>` | `--json` | JSON job record (enable/disable) or `{"deleted":true,"job_id":...}` (delete) with `--json`; confirmation line otherwise |
 | `klim chains list\|show\|create` | `--id`, `--name`, `--description`, `--steps`, `--cron`, `--handoff`, `--continue-on-error`, `--disabled`, `--json` | Chain definitions |
-| `klim chains delete\|enable\|disable <id>` | — | Confirmation line |
+| `klim chains delete\|enable\|disable <id>` | `--json` | JSON chain record (enable/disable) or `{"deleted":true,"chain_id":...}` (delete) with `--json`; confirmation line otherwise |
 | `klim chains run <id>` | `--dry-run`, `--json` | Chain `manifest.json` with per-step statuses and parsed handoffs |
-| `klim chains runs <id>` | `--limit`, `--json` | Recent chain run manifests |
+| `klim chains runs <id>` | `--limit`, `--json` | Recent chain run manifests (`[]` with exit `1` when no runs are recorded) |
 | `klim prompts list\|show\|create` | `--id`, `--title`, `--description`, `--content`, `--file`, `--json` | Prompt records |
-| `klim prompts delete <id>` | — | Confirmation line |
+| `klim prompts delete <id>` | `--json` | `{"deleted":true,"prompt_id":...}` with `--json`; confirmation line otherwise |
 | `klim agents` | `--json` | Supported providers (`agy`, `claude`, `codex`, `opencode`, `gemini`, `custom`) and `PATH` status |
 | `klim history` | `--job`, `--status`, `--limit`, `--json` | Filtered `history.jsonl` entries |
 | `klim reports [JOB_ID]` | `--path` | Latest Markdown report body or resolved file path |
@@ -45,5 +45,5 @@ Scripts are only needed for custom pre/post processing, conditional logic, or no
 ## Exit Codes
 
 - `0`: Success (`ok` or `skipped_locked`).
-- `1`: One or more jobs ended in `error` or `timeout`, or scheduler command failed.
+- `1`: One or more jobs ended in `error` or `timeout`, a chain run ended in `error` or `timeout`, scheduler command failed, `klim doctor` found the data dir unwritable, `klim gc` failed to remove a stale worktree, or `klim chains runs <id>` found no recorded runs for an existing chain.
 - `2`: Invalid CLI syntax, unknown command, unsupported shell, or `ValidationError`.

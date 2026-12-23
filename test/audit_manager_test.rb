@@ -11,6 +11,7 @@ require "open3"
 require "stringio"
 require "timeout"
 require "etc"
+require "socket"
 require_relative "../lib/audit_manager"
 require_relative "../bin/ui"
 
@@ -1315,6 +1316,15 @@ class AuditManagerTest < Minitest::Test
     assert_equal true, doc["data_dir_writable"]
     assert_includes %w[linux macos windows], doc["platform"]
     assert_includes %w[crontab launchd task_scheduler], doc["scheduler_backend"]
+  end
+
+  def test_cli_doctor_exits_one_when_data_dir_is_unwritable
+    @config.bootstrap!
+    File.stub(:writable?, false) do
+      code, out, err = run_cli(["doctor", "--json"])
+      assert_equal 1, code, err
+      assert_equal false, JSON.parse(out)["data_dir_writable"]
+    end
   end
 
   def test_i18n_canonical_en_and_tr_switching
@@ -3112,8 +3122,9 @@ class AuditManagerTest < Minitest::Test
     assert_equal 1, platform.validate_ui_port!("1")
     assert_equal 65_535, platform.validate_ui_port!("65535")
     assert_equal 5000, platform.validate_ui_port!(" 5000 ")
+    assert_equal 4567, platform.validate_ui_port!("04567"), "leading zero is decimal, not octal"
 
-    ["garbage", "", "0", "-1", "65536", "12.5"].each do |port|
+    ["garbage", "", "0", "-1", "65536", "12.5", "0x10", "010x"].each do |port|
       error = assert_raises(AuditManager::ValidationError) { platform.validate_ui_port!(port) }
       assert_includes error.message, "65535"
     end
@@ -3862,6 +3873,61 @@ class AuditManagerTest < Minitest::Test
     get "/reports", { "file" => written[:report_path] }
     assert_equal 200, last_response.status
     assert_includes last_response.body, "Report"
+  end
+
+  def test_cli_reports_strips_terminal_escapes_and_preserves_newlines_tabs_and_path_output
+    store = AuditManager::ReportStore.new(@config)
+    job = { "id" => "esc-job", "name" => "Escape Job", "report_dir" => @config.reports_dir }
+    long_line = "L" * 1200
+    body = "# Report\n\e[31mRED\e[0m\tindented\n" \
+           "\e]8;;https://evil.example\e\\link\e]8;;\e\\\n" \
+           "\e]0;pwned\asecond line\r\n#{long_line}"
+
+    written = store.write_report(job: job, timestamp_tag: "20261215-150000", report_body: body)
+    File.write(@config.jobs_file, JSON.pretty_generate([{
+                                                         "id" => "esc-job",
+                                                         "name" => "Escape Job",
+                                                         "enabled" => true,
+                                                         "repo_dir" => @repo_dir,
+                                                         "source_type" => "prompt",
+                                                         "agent_type" => "agy",
+                                                         "audit_prompt" => "Read-only",
+                                                         "timeout_sec" => 60,
+                                                         "cron_expr" => "0 2 * * *"
+                                                       }]))
+
+    code, out, err = run_cli(["reports", "esc-job"])
+    assert_equal 0, code, err
+    assert_predicate out, :valid_encoding?
+    refute_includes out, "\e"
+    refute_includes out, "https://evil.example"
+    refute_includes out, "\r"
+    assert_includes out, "# Report\nRED\tindented\nlink\nsecond line\n#{long_line}"
+    assert_includes out, "link"
+
+    code_path, out_path, err_path = run_cli(["reports", "esc-job", "--path"])
+    assert_equal 0, code_path, err_path
+    assert_equal File.realpath(written[:report_path]), out_path.strip
+  end
+
+  def test_ui_report_views_and_download_strip_terminal_escape_sequences
+    store = AuditManager::ReportStore.new(@config)
+    body = "# Audit\n\e[31mRED\e[0m\n\e]8;;https://evil.example\e\\link\e]8;;\e\\"
+    written = store.write_report(
+      job: { "id" => "ui-esc-job", "report_dir" => @config.reports_dir },
+      timestamp_tag: "20261215-150100",
+      report_body: body
+    )
+    path = written[:report_path]
+
+    [{ "view" => "raw" }, { "download" => "1" }, {}].each do |params|
+      get "/reports", { "file" => path }.merge(params)
+      assert_equal 200, last_response.status
+      refute_includes last_response.body, "\e"
+      refute_includes last_response.body, "https://evil.example"
+      assert_includes last_response.body, "RED"
+      assert_includes last_response.body, "link"
+    end
   end
 
   def test_agent_registry_build_command_flags_for_all_agents_and_overrides
@@ -8748,14 +8814,23 @@ class AuditManagerTest < Minitest::Test
     assert_equal(["h1"], JSON.parse(out).map { |record| record["job_id"] })
   end
 
-  def test_cli_run_all_dry_run_json_emits_empty_array
+  def test_cli_run_all_dry_run_json_emits_ndjson_or_empty_stdout
     code, out, err = run_cli(["run", "--all", "--dry-run", "--json"])
     assert_equal 0, code, err
-    assert_equal [], JSON.parse(out)
+    assert_empty out
 
     code, out, err = run_cli(["run", "--all", "--dry-run"])
     assert_equal 0, code, err
     assert_includes out, "No enabled jobs to run."
+
+    create_sample_job("ndjson-job-a")
+    create_sample_job("ndjson-job-b")
+    code, out, err = run_cli(["run", "--all", "--dry-run", "--json"])
+    assert_equal 0, code, err
+    lines = out.lines.map(&:strip)
+    assert_equal 2, lines.size
+    assert_equal(%w[ndjson-job-a ndjson-job-b], lines.map { |line| JSON.parse(line)["job_id"] })
+    lines.each { |line| assert_equal "ok", JSON.parse(line)["status"] }
   end
 
   def test_cli_job_subcommands_reject_trailing_args_and_leading_json
@@ -8778,20 +8853,217 @@ class AuditManagerTest < Minitest::Test
     assert_includes err, "JOB_ID is missing"
   end
 
-  def test_cli_chains_runs_with_no_data_exits_nonzero
+  def test_cli_chains_runs_with_no_data_exits_one_in_text_and_json_modes
     create_sample_job("empty-chain-step")
     code, _out, err = run_cli(["chains", "create", "--id", "empty-chain", "--name", "Empty", "--steps", "empty-chain-step", "--json"])
     assert_equal 0, code, err
 
     code, out, _err = run_cli(["chains", "runs", "empty-chain"])
+    assert_equal 1, code
     assert_includes out, "No runs recorded"
-    refute_equal 0, code
+
+    code, out, err = run_cli(["chains", "runs", "empty-chain", "--json"])
+    assert_equal 1, code, err
+    assert_equal [], JSON.parse(out)
   end
 
   def test_cli_help_includes_chain_alias
     code, out, _err = run_cli(["help"])
     assert_equal 0, code
     assert_includes out, "Alias for chains"
+  end
+
+  def test_cli_create_commands_reject_trailing_positionals_and_unknown_options
+    [
+      [["jobs", "create", "--id", "extra-job", "--name", "Extra", "--repo", @repo_dir,
+        "--prompt", "Check", "extra"], "Unexpected arguments: extra"],
+      [["jobs", "create", "--id", "extra-job", "--name", "Extra", "--repo", @repo_dir,
+        "--prompt", "Check", "--bogus"], "invalid option: --bogus"],
+      [["prompts", "create", "--id", "extra-prompt", "--title", "Extra", "--content", "Body",
+        "extra"], "Unexpected arguments: extra"],
+      [["prompts", "create", "--id", "extra-prompt", "--title", "Extra", "--content", "Body",
+        "--bogus"], "invalid option: --bogus"]
+    ].each do |argv, expected|
+      code, out, err = run_cli(argv)
+      assert_equal 2, code, "#{argv.inspect}: #{err}"
+      assert_empty out
+      assert_includes err, expected
+    end
+
+    assert_empty AuditManager::JobStore.new(@config).all
+    assert_empty AuditManager::PromptStore.new(@config).all
+  end
+
+  def test_cli_history_ui_completion_and_cron_reject_leftover_and_unknown_arguments
+    {
+      ["history", "extra"] => "Unexpected arguments: extra",
+      ["history", "--bogus"] => "invalid option: --bogus",
+      ["completion", "bash", "extra"] => "Unexpected arguments: extra",
+      ["completion", "bash", "--bogus"] => "invalid option: --bogus",
+      ["cron", "preview", "--bogus"] => "invalid option: --bogus",
+      ["cron", "status", "--json"] => "invalid option: --json",
+      ["cron", "install", "extra"] => "Unexpected arguments: extra",
+      ["cron", "remove", "--json"] => "invalid option: --json"
+    }.each do |argv, expected|
+      code, out, err = run_cli(argv)
+      assert_equal 2, code, "#{argv.inspect}: #{err}"
+      assert_empty out
+      assert_includes err, expected
+    end
+
+    # Reject before exec so a regression cannot replace the test process.
+    [["ui", "--port", "4599", "extra"], ["ui", "--bogus"], ["ui", "--version"]].each do |argv|
+      out = StringIO.new
+      err = StringIO.new
+      cli = AuditManager::CLI.new(argv, config: @config, stdout: out, stderr: err)
+      code = cli.stub(:exec, ->(*) { flunk "ui exec'd despite invalid arguments: #{argv.inspect}" }) { cli.run }
+      assert_equal 2, code, "#{argv.inspect}: #{err.string}"
+      assert_empty out.string
+      assert_includes err.string, "Error:"
+    end
+  end
+
+  def test_cli_rejects_unknown_options_across_all_subcommands
+    create_sample_job("unknown-opt-job")
+    AuditManager::ChainStore.new(@config).save({
+                                                 "id" => "unknown-opt-chain",
+                                                 "name" => "Unknown Opt Chain",
+                                                 "enabled" => true,
+                                                 "steps" => ["unknown-opt-job"],
+                                                 "cron_expr" => "",
+                                                 "description" => ""
+                                               })
+
+    [
+      ["run", "--bogus"], ["status", "--bogus"], ["doctor", "--bogus"],
+      ["jobs", "list", "--bogus"], ["jobs", "show", "unknown-opt-job", "--bogus"],
+      ["jobs", "delete", "--bogus"], ["jobs", "enable", "--bogus"],
+      ["prompts", "list", "--bogus"], ["prompts", "show", "--bogus"],
+      ["agents", "--bogus"], ["history", "--bogus"], ["reports", "--bogus"],
+      ["chains", "list", "--bogus"], ["chains", "create", "--bogus"],
+      ["chains", "runs", "unknown-opt-chain", "--bogus"],
+      ["gc", "--bogus"], ["version", "--bogus"]
+    ].each do |argv|
+      code, out, err = run_cli(argv)
+      assert_equal 2, code, "#{argv.inspect}: #{err}"
+      assert_empty out
+      assert_includes err, "invalid option: --bogus"
+    end
+  end
+
+  def test_cli_version_flag_is_global_only
+    [["--version"], ["-v"], ["version"]].each do |argv|
+      code, out, err = run_cli(argv)
+      assert_equal 0, code, "#{argv.inspect}: #{err}"
+      assert_includes out, AuditManager::VERSION
+    end
+
+    [
+      ["status", "--version"], ["jobs", "show", "--version"], ["doctor", "--version"],
+      ["version", "--version"], ["history", "--version"], ["chains", "list", "--version"],
+      ["cron", "preview", "--version"], ["completion", "bash", "--version"], ["status", "-v"]
+    ].each do |argv|
+      code, out, err = run_cli(argv)
+      assert_equal 2, code, "#{argv.inspect}: #{err}"
+      assert_empty out
+      assert_includes err, "klim version"
+      refute_includes err, "version unknown"
+    end
+
+    [["cron", "--version"], ["jobs", "--version"], ["chains", "--version"]].each do |argv|
+      code, out, err = run_cli(argv)
+      assert_equal 2, code, "#{argv.inspect}: #{err}"
+      assert_empty out
+      refute_includes err, "version unknown"
+    end
+  end
+
+  def test_cli_rejects_prompt_id_combined_with_prompt_in_either_order
+    AuditManager::PromptStore.new(@config).save({
+                                                  "id" => "stored-prompt",
+                                                  "title" => "Stored",
+                                                  "content" => "FROM_STORE"
+                                                })
+
+    [
+      ["jobs", "create", "--id", "both-a", "--name", "Both A", "--repo", @repo_dir,
+       "--prompt-id", "stored-prompt", "--prompt", "FROM_FLAG", "--json"],
+      ["jobs", "create", "--id", "both-b", "--name", "Both B", "--repo", @repo_dir,
+       "--prompt", "FROM_FLAG", "--prompt-id", "stored-prompt", "--json"]
+    ].each do |argv|
+      code, out, err = run_cli(argv)
+      assert_equal 2, code, "#{argv.inspect}: #{err}"
+      assert_empty out
+      assert_includes err, "--prompt-id"
+      assert_includes err, "--prompt"
+      assert_includes err, "To fix"
+    end
+    assert_empty AuditManager::JobStore.new(@config).all
+
+    code, out, err = run_cli(["jobs", "create", "--id", "from-store", "--name", "From Store",
+                              "--repo", @repo_dir, "--prompt-id", "stored-prompt", "--json"])
+    assert_equal 0, code, err
+    assert_equal "FROM_STORE\n", JSON.parse(out)["audit_prompt"]
+  end
+
+  def test_cli_numeric_options_accept_decimal_digits_only
+    code, out, err = run_cli(["jobs", "create", "--id", "decimal-timeout", "--name", "Decimal",
+                              "--repo", @repo_dir, "--prompt", "Check", "--timeout", "010", "--json"])
+    assert_equal 0, code, err
+    assert_equal 10, JSON.parse(out)["timeout_sec"]
+
+    code, _out, err = run_cli(["jobs", "create", "--id", "hex-timeout", "--name", "Hex",
+                               "--repo", @repo_dir, "--prompt", "Check", "--timeout", "0x10", "--json"])
+    assert_equal 2, code
+    assert_includes err, "invalid argument: --timeout 0x10"
+
+    history = AuditManager::HistoryStore.new(@config)
+    12.times { |i| history.append({ "job_id" => "h#{i}", "status" => "ok", "timestamp" => "t#{i}" }) }
+    code, out, err = run_cli(["history", "--limit", "010", "--json"])
+    assert_equal 0, code, err
+    assert_equal 10, JSON.parse(out).size
+
+    code, _out, err = run_cli(["history", "--limit", "0x10", "--json"])
+    assert_equal 2, code
+    assert_includes err, "invalid argument: --limit 0x10"
+
+    create_sample_job("decimal-chain-step")
+    code, _out, err = run_cli(["chains", "create", "--id", "decimal-chain", "--name", "Decimal",
+                               "--steps", "decimal-chain-step", "--json"])
+    assert_equal 0, code, err
+    fake_chain_store = Object.new
+    fake_chain_store.define_singleton_method(:find) { |_id| { "id" => "decimal-chain" } }
+    fake_chain_store.define_singleton_method(:list_runs) { |_id, limit:| [limit] }
+    AuditManager::ChainStore.stub(:new, fake_chain_store) do
+      code, out, err = run_cli(["chains", "runs", "decimal-chain", "--limit", "010", "--json"])
+      assert_equal 0, code, err
+      assert_equal [10], JSON.parse(out)
+    end
+
+    assert_equal 4567, AuditManager::Platform.validate_ui_port!("04567")
+    code, _out, err = run_cli(["ui", "--port", "0x10"])
+    assert_equal 2, code
+    assert_includes err, "Cannot start UI"
+
+    out = StringIO.new
+    err = StringIO.new
+    cli = AuditManager::CLI.new(["ui", "--port", "04567"], config: @config, stdout: out, stderr: err)
+    captured_env = nil
+    cli.stub(:exec, ->(env, *_args) { captured_env = env }) { cli.run }
+    assert_equal "04567", captured_env["KLIM_UI_PORT"]
+    assert_equal 4567, AuditManager::Platform.validate_ui_port!(captured_env["KLIM_UI_PORT"])
+
+    job_store = AuditManager::JobStore.new(@config)
+    assert_equal 10, job_store.send(:validate_timeout!, "010")
+    assert_raises(AuditManager::ValidationError) { job_store.send(:validate_timeout!, "0x10") }
+
+    previous = ENV["KLIM_INLINE_REPORT_MAX_BYTES"]
+    begin
+      ENV["KLIM_INLINE_REPORT_MAX_BYTES"] = "010"
+      assert_equal 10, @config.inline_report_max_bytes
+    ensure
+      previous.nil? ? ENV.delete("KLIM_INLINE_REPORT_MAX_BYTES") : ENV["KLIM_INLINE_REPORT_MAX_BYTES"] = previous
+    end
   end
 
   def test_log_writer_bounds_archive_count_across_repeated_rotations
@@ -9586,6 +9858,96 @@ class AuditManagerTest < Minitest::Test
     assert_equal @config.default_agent_bin_for("opencode"), suggested["agent_bin"]
   end
 
+  def test_read_text_file_rejects_non_utf8_with_empathetic_validation_error
+    cli = AuditManager::CLI.new([], config: @config)
+    binary_path = File.join(@tmp_dir, "binary.txt")
+    File.binwrite(binary_path, "bad\xff\xfe".b)
+
+    error = assert_raises(AuditManager::ValidationError) do
+      cli.send(:read_text_file!, binary_path, "prompt body")
+    end
+    assert_includes error.message, "prompt body"
+    assert_includes error.message, "UTF-8"
+    assert_includes error.message, "To fix"
+
+    valid_path = File.join(@tmp_dir, "valid.txt")
+    File.binwrite(valid_path, "hello\r\nworld\n".b)
+    assert_equal "hello\nworld\n", cli.send(:read_text_file!, valid_path, "prompt body")
+  end
+
+  def test_cli_prompt_and_inline_job_creation_reject_non_utf8_files_without_backtrace
+    binary_path = File.join(@tmp_dir, "binary.txt")
+    File.binwrite(binary_path, "bad\xff\xfe".b)
+
+    [
+      ["prompts", "create", "--id", "bin-prompt", "--title", "Binary", "--file", binary_path],
+      ["jobs", "create", "--id", "bin-job", "--name", "Binary", "--repo", @repo_dir,
+       "--source", "inline", "--inline-file", binary_path]
+    ].each do |argv|
+      code, _out, err = run_cli(argv)
+      assert_equal 2, code, err
+      assert_equal 1, err.lines.count, err
+      assert_includes err, "Error:"
+      assert_includes err, "UTF-8"
+      assert_includes err, "To fix"
+      refute_match(/:\d+:in /, err)
+    end
+  end
+
+  def test_exe_klim_rejects_non_utf8_file_with_one_sanitized_line_and_exit_two
+    binary_path = File.join(@tmp_dir, "binary.txt")
+    File.binwrite(binary_path, "bad\xff\xfe".b)
+    env = ISOLATED_ENV_KEYS.to_h { |key| [key, nil] }
+    env["KLIM_DATA_DIR"] = @data_dir
+    env["AUDIT_DATA_DIR"] = @data_dir
+    env["KLIM_NO_UPDATE_CHECK"] = "1"
+
+    exe = File.expand_path("../exe/klim", __dir__)
+    _out, err, status = Open3.capture3(env, RbConfig.ruby, exe,
+                                       "prompts", "create", "--id", "bin-prompt",
+                                       "--title", "Binary", "--file", binary_path,
+                                       chdir: @tmp_dir)
+
+    assert_equal 2, status.exitstatus, err
+    assert_equal 1, err.lines.count, err
+    assert_includes err, "UTF-8"
+    refute_match(/:\d+:in /, err)
+  end
+
+  def test_cli_main_sanitizes_unresolved_home_argument_error_without_backtrace
+    err = StringIO.new
+    original_stderr = $stderr
+    $stderr = err
+    raising_data_dir = ->(*, **) { raise ArgumentError, "Cannot resolve a user home directory. To fix, set HOME." }
+    code = AuditManager::Platform.stub(:default_data_dir, raising_data_dir) do
+      AuditManager::CLI.main(["status"])
+    end
+
+    assert_equal 2, code
+    assert_equal 1, err.string.lines.count, err.string
+    assert_includes err.string, "Error:"
+    assert_includes err.string, "home directory"
+    refute_match(/:\d+:in /, err.string)
+  ensure
+    $stderr = original_stderr
+  end
+
+  def test_cli_run_sanitizes_encoding_and_argument_errors_to_one_line
+    [Encoding::CompatibilityError, ArgumentError].each do |error_class|
+      broken_store = Object.new
+      broken_store.define_singleton_method(:all) { raise error_class, "bad\xff\xfe byte\r\n" }
+
+      AuditManager::JobStore.stub(:new, broken_store) do
+        code, _out, err = run_cli(["status"])
+        assert_equal 2, code, err
+        assert_equal 1, err.lines.count, err
+        assert_includes err, "Error:"
+        assert_predicate err, :valid_encoding?
+        refute_match(/:\d+:in /, err)
+      end
+    end
+  end
+
   def test_chain_handoff_linear_scan_on_large_backtick_runs_and_extraction_semantics
     adversarial = ("```" * 20_000) + "\n"
     started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
@@ -10015,6 +10377,44 @@ class AuditManagerTest < Minitest::Test
         assert_includes err, "unbalanced quotes"
       end
     end
+  end
+
+  def test_runner_bootstrap_failure_is_one_sanitized_line_without_backtrace
+    blocker = File.join(@tmp_dir, "runner-blocker")
+    File.write(blocker, "data")
+    bad_data_dir = File.join(blocker, "data")
+    env = ISOLATED_ENV_KEYS.to_h { |key| [key, nil] }
+    env["KLIM_DATA_DIR"] = bad_data_dir
+    env["AUDIT_DATA_DIR"] = bad_data_dir
+
+    runner_rb = File.expand_path("../bin/runner.rb", __dir__)
+    _out, err, status = Open3.capture3(env, RbConfig.ruby, runner_rb, chdir: @tmp_dir)
+
+    refute_predicate status, :success?
+    assert_equal 1, err.lines.count, err
+    assert_includes err, "Error:"
+    refute_match(/:\d+:in /, err)
+  end
+
+  def test_ui_run_bootstrap_failure_is_sanitized_without_backtrace
+    server = TCPServer.new("127.0.0.1", 0)
+    port = server.addr[1]
+    env = ISOLATED_ENV_KEYS.to_h { |key| [key, nil] }
+    env["KLIM_DATA_DIR"] = @data_dir
+    env["AUDIT_DATA_DIR"] = @data_dir
+    env["KLIM_UI_HOST"] = "127.0.0.1"
+    env["KLIM_UI_PORT"] = port.to_s
+    env["AUDIT_UI_HOST"] = nil
+    env["AUDIT_UI_PORT"] = nil
+
+    ui_rb = File.expand_path("../bin/ui.rb", __dir__)
+    _out, err, status = Open3.capture3(env, RbConfig.ruby, ui_rb, chdir: @tmp_dir)
+
+    refute_predicate status, :success?
+    assert_includes err.lines.last, "Error:"
+    refute_match(/:\d+:in /, err)
+  ensure
+    server&.close
   end
 
   def test_windows_runner_tokenizer_matches_shellwords_and_round_trips_legacy_arguments

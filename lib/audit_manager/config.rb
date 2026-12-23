@@ -117,7 +117,7 @@ module AuditManager
     # malformed env value cannot disable prompt-context bounding.
     def inline_report_max_bytes
       raw = ENV["KLIM_INLINE_REPORT_MAX_BYTES"].to_s.strip
-      limit = Integer(raw, exception: false)
+      limit = Integer(raw, 10, exception: false)
       limit&.positive? ? limit : DEFAULT_INLINE_REPORT_MAX_BYTES
     end
 

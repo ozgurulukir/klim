@@ -20,7 +20,7 @@ module AuditManager
     set :bind, Platform.ui_host
     resolved_port = Platform.ui_port
     Platform.validate_ui_port!(resolved_port)
-    set :port, Integer(resolved_port)
+    set :port, Integer(resolved_port, 10)
     set :server, :puma
     set :protection, except: :json_csrf
     set :show_exceptions, false
