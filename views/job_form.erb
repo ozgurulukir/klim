@@ -154,7 +154,7 @@
         </div>
       </div>
 
-      <div class="form-row form-row-3">
+      <div class="form-row">
         <div class="field">
           <label for="timeout_sec"><%= h(t("ui.jobs.field_timeout")) %></label>
           <input id="timeout_sec" name="timeout_sec" type="number" inputmode="numeric" min="<%= AuditManager::Config::MIN_TIMEOUT_SEC %>" max="<%= AuditManager::Config::MAX_TIMEOUT_SEC %>" required value="<%= h(@job["timeout_sec"]) %>">
@@ -168,10 +168,6 @@
             <button type="button" class="chip-btn" data-cron-expr="0 9 * * 1-5"><%= h(t("ui.jobs.preset_weekdays")) %></button>
             <button type="button" class="chip-btn" data-cron-expr="0 3 * * 0"><%= h(t("ui.jobs.preset_sunday")) %></button>
           </div>
-        </div>
-        <div class="field">
-          <label for="report_dir"><%= h(t("ui.jobs.field_report_dir")) %></label>
-          <input id="report_dir" name="report_dir" type="text" autocomplete="off" spellcheck="false" value="<%= h(@job["report_dir"]) %>">
         </div>
       </div>
     </fieldset>
@@ -262,7 +258,7 @@
               <option value=""><%= h(t("ui.jobs.pick_script_option")) %></option>
               <option value="<%= h(@sample_file_script) %>">examples/sample_file_audit.sh</option>
               <% @saved_scripts.each do |sc| %>
-                <option value="<%= h(sc["path"]) %>" data-script-name="<%= h(sc["name"]) %>" <%= @job["script_path"] == sc["path"] ? "selected" : "" %>>
+                <option value="<%= h(sc["path"]) %>" data-script-name="<%= h(sc["name"]) %>" <%= same_script_path?(@job["script_path"], sc["path"]) ? "selected" : "" %>>
                   scripts/<%= h(sc["filename"]) %>
                 </option>
               <% end %>

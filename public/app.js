@@ -88,9 +88,12 @@
 
   // Clear a stale custom validity message and notify dirty tracking/listeners
   // after a programmatic value change (AI drafts, auto-slug, step builder).
-  function clearFieldValidity(field) {
+  // Pass notify=false when the field's own input listener must not interpret
+  // a programmatic update as a user edit.
+  function clearFieldValidity(field, notify) {
     if (!field || typeof field.setCustomValidity !== "function") return;
     field.setCustomValidity("");
+    if (notify === false) return;
     field.dispatchEvent(new Event("input", { bubbles: true }));
     field.dispatchEvent(new Event("change", { bubbles: true }));
   }
@@ -274,8 +277,16 @@
 
     var toggleBtn = document.getElementById("live-poll-toggle");
     var paused = false;
-    var baseline = null;
     var timer = null;
+    // Seed from the server-rendered dashboard state instead of waiting for the
+    // first poll: a job finishing during the initial 3s window would otherwise
+    // be absorbed into the baseline and leave a stale "Running" banner.
+    var pollState = document.getElementById("dashboard-poll-state");
+    var baseline = pollState ? {
+      total: parseInt(pollState.getAttribute("data-total-runs") || "0", 10) || 0,
+      running: (pollState.getAttribute("data-running-ids") || "").split(",").filter(Boolean).sort().join(","),
+      lastRunAt: pollState.getAttribute("data-last-run-at") || null
+    } : null;
 
     if (toggleBtn) {
       toggleBtn.addEventListener("click", function () {
@@ -306,10 +317,10 @@
         .then(function (r) { return r.json(); })
         .then(function (data) {
           var running = (data.running_job_ids || []).slice().sort().join(",");
-          var current = { total: data.total_runs, running: running };
+          var current = { total: data.total_runs, running: running, lastRunAt: data.last_run_at || null };
           if (baseline === null) {
             baseline = current;
-          } else if (current.total !== baseline.total || current.running !== baseline.running) {
+          } else if (current.total !== baseline.total || current.running !== baseline.running || current.lastRunAt !== baseline.lastRunAt) {
             window.location.reload();
             return;
           }
@@ -325,32 +336,35 @@
   }
 
   // 8. Turkish native validation messages (replaces browser English "Please fill out this field.")
+  // Delegated so chain-step rows cloned from <template> after DOMContentLoaded
+  // get the same validation; `invalid` does not bubble, so listen in capture phase.
   function initTurkishValidation() {
-    document.querySelectorAll("input, select, textarea").forEach(function (field) {
-      field.addEventListener("invalid", function () {
-        var v = field.validity;
-        if (v.valueMissing) {
-          field.setCustomValidity(t("ui.js.validation_value_missing"));
-        } else if (v.patternMismatch) {
-          field.setCustomValidity(field.getAttribute("data-pattern-msg") || t("ui.js.validation_pattern_mismatch"));
-        } else if (v.rangeUnderflow) {
-          field.setCustomValidity(t("ui.js.validation_range_underflow", { min: field.min }));
-        } else if (v.rangeOverflow) {
-          field.setCustomValidity(t("ui.js.validation_range_overflow", { max: field.max }));
-        } else if (v.badInput) {
-          field.setCustomValidity(t("ui.js.validation_bad_input"));
-        } else {
-          field.setCustomValidity("");
-        }
-      });
+    document.addEventListener("invalid", function (e) {
+      var field = e.target;
+      if (!field || !field.validity || typeof field.setCustomValidity !== "function") return;
+      var v = field.validity;
+      if (v.valueMissing) {
+        field.setCustomValidity(t("ui.js.validation_value_missing"));
+      } else if (v.patternMismatch) {
+        field.setCustomValidity(field.getAttribute("data-pattern-msg") || t("ui.js.validation_pattern_mismatch"));
+      } else if (v.rangeUnderflow) {
+        field.setCustomValidity(t("ui.js.validation_range_underflow", { min: field.min }));
+      } else if (v.rangeOverflow) {
+        field.setCustomValidity(t("ui.js.validation_range_overflow", { max: field.max }));
+      } else if (v.badInput) {
+        field.setCustomValidity(t("ui.js.validation_bad_input"));
+      } else {
+        field.setCustomValidity("");
+      }
+    }, true);
 
-      field.addEventListener("input", function () {
-        field.setCustomValidity("");
-      });
-      field.addEventListener("change", function () {
-        field.setCustomValidity("");
-      });
-    });
+    function clearValidity(e) {
+      if (e.target && typeof e.target.setCustomValidity === "function") {
+        e.target.setCustomValidity("");
+      }
+    }
+    document.addEventListener("input", clearValidity);
+    document.addEventListener("change", clearValidity);
   }
 
   // 9. Confirm dialogs: forms carrying data-confirm="message". Capture
@@ -773,11 +787,19 @@
         method: "POST",
         body: new URLSearchParams({ path: path })
       })
-        .then(function (r) { return r.json(); })
-        .then(function (data) {
-          if (!data.exists) {
+        .then(function (r) {
+          return r.json().then(function (data) {
+            return { responseOk: r.ok, data: data };
+          });
+        })
+        .then(function (result) {
+          var data = result.data || {};
+          if (!result.responseOk || data.ok === false) {
             el.className = "helper-status text-err";
-            el.textContent = i18n.dirMissing + data.path;
+            el.textContent = data.error || i18n.repoReqFail;
+          } else if (!data.exists) {
+            el.className = "helper-status text-err";
+            el.textContent = i18n.dirMissing + (data.path || path);
           } else if (!data.is_git_repo) {
             el.className = "helper-status text-warn";
             el.textContent = i18n.notGitRepo;
@@ -841,7 +863,7 @@
         nameInput.addEventListener("input", function () {
           if (!userEditedId && !idFromAi) {
             idInput.value = window.klimSlugify(nameInput.value);
-            clearFieldValidity(idInput);
+            clearFieldValidity(idInput, false);
           }
         });
         // Clone flows prefill the name (e.g. "My Job (Copy)") without an
@@ -850,7 +872,7 @@
           var seeded = window.klimSlugify(nameInput.value);
           if (seeded) {
             idInput.value = seeded;
-            clearFieldValidity(idInput);
+            clearFieldValidity(idInput, false);
           }
         }
       }
@@ -876,6 +898,9 @@
       var checkEl = document.getElementById("confirm_workspace_mode");
       if (!wsEl || !box || !textEl || !labelEl || !checkEl) return;
 
+      // Switching to a valid mode must drop any stale custom "fill out this
+      // field" message left by the native invalid event on the consent box.
+      if (typeof checkEl.setCustomValidity === "function") checkEl.setCustomValidity("");
       var mode = wsEl.value || "read_only";
       var initialMode = box.getAttribute("data-initial-mode") || "read_only";
       var rank = WORKSPACE_RANK[mode] || 0;
@@ -1007,7 +1032,7 @@
         titleInput.addEventListener("input", function () {
           if (!userEdited && !idFromAi) {
             idInput.value = window.klimSlugify(titleInput.value);
-            clearFieldValidity(idInput);
+            clearFieldValidity(idInput, false);
           }
         });
       }

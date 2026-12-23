@@ -783,29 +783,42 @@ class AuditManagerTest < Minitest::Test
 
   def test_app_js_job_creation_flows_send_consent_and_seed_clone_slug
     app_js = File.read(File.expand_path("../public/app.js", __dir__))
+    validity_start = app_js.index("  function clearFieldValidity(field, notify) {")
+    validity_end = app_js.index("  // 1. Format <time data-iso=", validity_start)
     slug_start = app_js.index("    // Auto-slug: name -> id while creating")
     slug_end = app_js.index("    var agentTypeSel = document.getElementById(\"agent_type\");")
     create_start = app_js.index("    function createSuggestedJobs() {")
     create_end = app_js.index("    // Delegation covers rows cloned from the template")
+    assert validity_start && validity_end && validity_start < validity_end, "clearFieldValidity not found"
     assert slug_start && slug_end && slug_start < slug_end, "auto-slug block not found"
     assert create_start && create_end && create_start < create_end, "createSuggestedJobs block not found"
 
+    validity_code = app_js[validity_start...validity_end]
     slug_code = app_js[slug_start...slug_end]
     create_code = app_js[create_start...create_end]
 
     Dir.mktmpdir("klim-js-job-flows-") do |dir|
       harness_path = File.join(dir, "harness.js")
       File.write(harness_path, <<~JS)
-        var slugCode = process.argv[2];
-        var createCode = process.argv[3];
-        var mode = process.argv[4];
+        var validityCode = process.argv[2];
+        var slugCode = process.argv[3];
+        var createCode = process.argv[4];
+        var mode = process.argv[5];
         var captured = { options: [], steps: null, body: null, status: null, statusClass: null };
+
+        global.Event = function (type) { this.type = type; };
+        eval(validityCode);
 
         function makeField(id, value) {
           return {
             id: id, value: value, readOnly: false, checked: false,
-            listeners: {},
-            addEventListener: function (event, fn) { this.listeners[event] = fn; }
+            customValidity: "not-cleared", listeners: {},
+            setCustomValidity: function (msg) { this.customValidity = msg; },
+            addEventListener: function (event, fn) { this.listeners[event] = fn; },
+            dispatchEvent: function (e) {
+              if (this.listeners[e.type]) this.listeners[e.type](e);
+              return true;
+            }
           };
         }
 
@@ -820,12 +833,23 @@ class AuditManagerTest < Minitest::Test
         global.window = { klimSlugify: function (text) {
           return String(text || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
         } };
-        global.clearFieldValidity = function () {};
         var idFromAi = false;
         eval(slugCode);
 
         if (mode === "slug") {
-          process.stdout.write(JSON.stringify({ id: idInput.value, listeners: Object.keys(idInput.listeners) }));
+          var seeded = { id: idInput.value, validity: idInput.customValidity,
+                         listeners: Object.keys(idInput.listeners) };
+          // Subsequent name edits must keep updating the auto-generated slug.
+          nameInput.value = "My Job";
+          nameInput.dispatchEvent(new Event("input"));
+          seeded.afterNameEdit = idInput.value;
+          // A deliberate edit to the id must stop auto-slug updates.
+          idInput.value = "custom-id";
+          idInput.dispatchEvent(new Event("input"));
+          nameInput.value = "Another Job";
+          nameInput.dispatchEvent(new Event("input"));
+          seeded.afterManualId = idInput.value;
+          process.stdout.write(JSON.stringify(seeded));
         } else {
           var panel = { getAttribute: function () { return "Created jobs: %{jobs}"; } };
           var btn = { textContent: "Create jobs", disabled: false };
@@ -861,14 +885,17 @@ class AuditManagerTest < Minitest::Test
           createSuggestedJobs();
         }
       JS
-      slug_out, slug_err, slug_status = Open3.capture3("node", harness_path, slug_code, create_code, "slug")
+      slug_out, slug_err, slug_status = Open3.capture3("node", harness_path, validity_code, slug_code, create_code, "slug")
       assert_predicate slug_status, :success?, "node harness failed: #{slug_err}"
       slug_result = JSON.parse(slug_out)
       assert_equal "my-job-copy", slug_result["id"]
+      assert_equal "", slug_result["validity"], "seeding a clone slug must clear custom validity"
       assert_includes slug_result["listeners"], "input"
+      assert_equal "my-job", slug_result["afterNameEdit"], "auto-slug must keep following name edits"
+      assert_equal "custom-id", slug_result["afterManualId"], "manual id edits must stop auto-slug"
 
       %w[success partial].each do |mode|
-        out, err, status = Open3.capture3("node", harness_path, slug_code, create_code, mode)
+        out, err, status = Open3.capture3("node", harness_path, validity_code, slug_code, create_code, mode)
         assert_predicate status, :success?, "node harness failed: #{err}"
         result = JSON.parse(out)
         assert_equal "1", result["body"]["confirm_workspace_mode"], mode
@@ -887,6 +914,228 @@ class AuditManagerTest < Minitest::Test
         end
       end
     end
+  end
+
+  def test_app_js_prompt_slug_consent_validity_and_dynamic_step_validation
+    app_js = File.read(File.expand_path("../public/app.js", __dir__))
+    slice = lambda do |start_marker, end_marker, start_from = 0|
+      from = app_js.index(start_marker, start_from)
+      to = app_js.index(end_marker, from)
+      assert from && to && from < to, "app.js snippet not found: #{start_marker}"
+      app_js[from...to]
+    end
+
+    validity_code = slice.call("  function clearFieldValidity(field, notify) {", "  // 1. Format <time data-iso=")
+    turkish_code = slice.call("  // 8. Turkish native validation messages", "  // 9. Confirm dialogs")
+    consent_code = slice.call("    function syncWorkspaceConsent(userChanged) {", "    var wsModeSel = document.getElementById(\"workspace_mode\");")
+    prompt_slug_code = slice.call("  // 13. Prompt form: title -> id slug while creating, AI draft fill.", "  // 14. Script form: templates, bash syntax check, AI draft fill.")
+
+    harness = <<~JS
+      var validityCode = process.argv[2];
+      var turkishCode = process.argv[3];
+      var consentCode = process.argv[4];
+      var promptSlugCode = process.argv[5];
+      var mode = process.argv[6];
+      global.Event = function (type) { this.type = type; };
+      eval(validityCode);
+
+      function makeField(id, value) {
+        return {
+          id: id, value: value, readOnly: false, checked: false, required: false,
+          customValidity: "stale-error", listeners: {},
+          setCustomValidity: function (msg) { this.customValidity = msg; },
+          addEventListener: function (event, fn) { this.listeners[event] = fn; },
+          dispatchEvent: function (e) {
+            if (this.listeners[e.type]) this.listeners[e.type](e);
+            return true;
+          },
+          getAttribute: function (name) { return this.attrs ? this.attrs[name] : null; }
+        };
+      }
+
+      if (mode === "prompt-slug") {
+        var titleInput = makeField("title", "My Prompt");
+        var idInput = makeField("id", "");
+        var form = { getAttribute: function () { return "true"; } };
+        global.document = { getElementById: function (id) {
+          return { "prompt-form": form, "title": titleInput, "id": idInput }[id] || null;
+        } };
+        global.window = { klimSlugify: function (text) {
+          return String(text || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+        } };
+        var idFromAi = false;
+        global.bindAiDraft = function () {};
+        eval(promptSlugCode);
+        initPromptForm();
+        titleInput.dispatchEvent(new Event("input"));
+        var first = { id: idInput.value, validity: idInput.customValidity };
+        titleInput.value = "Second Title";
+        titleInput.dispatchEvent(new Event("input"));
+        first.afterEdit = idInput.value;
+        process.stdout.write(JSON.stringify(first));
+      } else if (mode === "consent") {
+        var wsEl = makeField("workspace_mode", "read_only");
+        var box = { hidden: false, classList: { toggle: function () {} },
+                    attrs: { "data-msg-write": "Write warning", "data-label-write": "I agree" },
+                    getAttribute: function (name) { return this.attrs[name] || ""; } };
+        var textEl = { textContent: "" };
+        var labelEl = { textContent: "" };
+        var checkEl = makeField("confirm_workspace_mode", "");
+        global.document = { getElementById: function (id) {
+          return { "workspace_mode": wsEl, "workspace-consent-box": box,
+                   "workspace-consent-text": textEl, "workspace-consent-label": labelEl,
+                   "confirm_workspace_mode": checkEl }[id] || null;
+        } };
+        var WORKSPACE_RANK = { read_only: 0, worktree_write: 1, worktree_autonomous: 2 };
+        eval(consentCode);
+        syncWorkspaceConsent(false);
+        var readOnly = { validity: checkEl.customValidity, hidden: box.hidden, required: checkEl.required };
+        checkEl.customValidity = "stale-error";
+        wsEl.value = "worktree_write";
+        syncWorkspaceConsent(true);
+        readOnly.writeValidity = checkEl.customValidity;
+        readOnly.writeRequired = checkEl.required;
+        process.stdout.write(JSON.stringify(readOnly));
+      } else {
+        var listeners = {};
+        global.document = {
+          addEventListener: function (event, fn) { listeners[event] = fn; }
+        };
+        function t(key) { return key === "ui.js.validation_value_missing" ? "Lütfen bu alanı doldurun." : key; }
+        eval(turkishCode);
+        initTurkishValidation();
+        var dynamicSelect = makeField("chain-step-select-1", "");
+        dynamicSelect.validity = { valueMissing: true };
+        listeners.invalid({ target: dynamicSelect });
+        var invalidMsg = dynamicSelect.customValidity;
+        listeners.input({ target: dynamicSelect });
+        process.stdout.write(JSON.stringify({
+          listeners: Object.keys(listeners),
+          invalidMsg: invalidMsg,
+          afterInput: dynamicSelect.customValidity
+        }));
+      }
+    JS
+
+    prompt = run_node_harness(harness, validity_code, turkish_code, consent_code, prompt_slug_code, "prompt-slug")
+    assert_equal "my-prompt", prompt["id"]
+    assert_equal "", prompt["validity"]
+    assert_equal "second-title", prompt["afterEdit"], "prompt auto-slug must keep following title edits"
+
+    consent = run_node_harness(harness, validity_code, turkish_code, consent_code, prompt_slug_code, "consent")
+    assert_equal "", consent["validity"], "switching to read_only must clear stale custom validity"
+    assert_equal true, consent["hidden"]
+    assert_equal false, consent["required"]
+    assert_equal "", consent["writeValidity"], "switching to a consent mode must clear stale validity too"
+    assert_equal true, consent["writeRequired"]
+
+    dynamic = run_node_harness(harness, validity_code, turkish_code, consent_code, prompt_slug_code, "dynamic-validation")
+    assert_includes dynamic["listeners"], "invalid"
+    assert_equal "Lütfen bu alanı doldurun.", dynamic["invalidMsg"], "cloned chain-step selects must get localized invalid messages"
+    assert_equal "", dynamic["afterInput"]
+  end
+
+  def test_app_js_polling_baseline_and_repo_inspect_errors
+    app_js = File.read(File.expand_path("../public/app.js", __dir__))
+    slice = lambda do |start_marker, end_marker|
+      from = app_js.index(start_marker)
+      to = app_js.index(end_marker, from)
+      assert from && to && from < to, "app.js snippet not found: #{start_marker}"
+      app_js[from...to]
+    end
+
+    poll_code = slice.call("  // 7. Adaptive live polling on the dashboard.", "  // 8. Turkish native validation messages")
+    inspect_code = slice.call("    function inspectRepo() {", "    function pickLocalRepo() {")
+
+    harness = <<~JS
+      var pollCode = process.argv[2];
+      var inspectCode = process.argv[3];
+      var mode = process.argv[4];
+      var state = JSON.parse(process.argv[5]);
+      var origSetTimeout = global.setTimeout;
+      var captured = { reloaded: false, delays: [] };
+
+      if (mode.indexOf("poll-") === 0) {
+        global.document = {
+          body: { dataset: { page: "dashboard" } },
+          hidden: false,
+          activeElement: null,
+          getElementById: function (id) {
+            if (id === "dashboard-poll-state") return {
+              getAttribute: function (name) {
+                var key = name.replace(/^data-/, "");
+                return state.rendered[key] === undefined ? null : String(state.rendered[key]);
+              }
+            };
+            return null;
+          }
+        };
+        global.window = { location: { reload: function () { captured.reloaded = true; } } };
+        global.fetch = function () {
+          return Promise.resolve({ ok: true, json: function () { return Promise.resolve(state.api); } });
+        };
+        global.setTimeout = function (fn, delay) {
+          captured.delays.push(delay);
+          captured.next = fn;
+          return 1;
+        };
+        global.clearTimeout = function () {};
+        eval(pollCode);
+        initLivePolling();
+        captured.next();
+        origSetTimeout(function () {
+          global.setTimeout = origSetTimeout;
+          process.stdout.write(JSON.stringify(captured));
+        }, 0);
+      } else {
+        var el = { className: "", textContent: "" };
+        var i18n = {
+          enterDir: "Enter a dir", checkingRepo: "Checking",
+          dirMissing: "Directory not found: ", notGitRepo: "Not git",
+          repoOk: "Repo OK", branch: "branch", tree: "tree",
+          dirty: "dirty", clean: "clean",
+          repoReqFail: "Repository verification request failed."
+        };
+        global.document = { getElementById: function (id) {
+          if (id === "repo_dir") return { value: "/some/path" };
+          if (id === "repo-status") return el;
+          return null;
+        } };
+        global.fetch = function () {
+          return Promise.resolve({ ok: mode !== "forbidden", json: function () { return Promise.resolve(state.api); } });
+        };
+        eval(inspectCode);
+        inspectRepo();
+        origSetTimeout(function () {
+          process.stdout.write(JSON.stringify({ className: el.className, textContent: el.textContent }));
+        }, 0);
+      }
+    JS
+
+    rendered = { "total-runs" => 5, "running-ids" => "job-a", "last-run-at" => "2026-01-01T00:00:00Z" }
+    unchanged_state = { "rendered" => rendered, "api" => { "total_runs" => 5, "running_job_ids" => ["job-a"], "last_run_at" => "2026-01-01T00:00:00Z" } }
+    unchanged = run_node_harness(harness, poll_code, inspect_code, "poll-unchanged", JSON.generate(unchanged_state))
+    assert_equal false, unchanged["reloaded"], "unchanged status must not reload"
+    assert_equal [3000, 3000], unchanged["delays"]
+
+    changed_state = { "rendered" => rendered, "api" => { "total_runs" => 6, "running_job_ids" => [], "last_run_at" => "2026-01-01T00:00:03Z" } }
+    changed = run_node_harness(harness, poll_code, inspect_code, "poll-changed", JSON.generate(changed_state))
+    assert_equal true, changed["reloaded"], "a run completing before the first poll must trigger reload"
+
+    forbidden_state = { "api" => { "ok" => false, "error" => "Path is not a configured local repository." } }
+    forbidden = run_node_harness(harness, poll_code, inspect_code, "forbidden", JSON.generate(forbidden_state))
+    assert_equal "helper-status text-err", forbidden["className"]
+    assert_equal "Path is not a configured local repository.", forbidden["textContent"]
+
+    missing = run_node_harness(harness, poll_code, inspect_code, "missing", JSON.generate({ "api" => { "exists" => false } }))
+    assert_equal "helper-status text-err", missing["className"]
+    assert_equal "Directory not found: /some/path", missing["textContent"]
+    refute_includes missing["textContent"], "undefined"
+
+    ok_state = { "api" => { "exists" => true, "is_git_repo" => true, "branch" => "main", "commit" => { "hash" => "abc123" }, "dirty_tree" => false } }
+    ok = run_node_harness(harness, poll_code, inspect_code, "ok", JSON.generate(ok_state))
+    assert_equal "helper-status text-ok", ok["className"]
+    assert_includes ok["textContent"], "Repo OK"
   end
 
   def test_render_suggested_jobs_displays_workspace_mode_and_implications
@@ -9858,6 +10107,97 @@ class AuditManagerTest < Minitest::Test
     assert_equal @config.default_agent_bin_for("opencode"), suggested["agent_bin"]
   end
 
+  def test_dashboard_poll_state_is_unconditional_and_job_form_has_no_report_dir_input
+    get "/"
+    assert_equal 200, last_response.status
+    assert_match(/<div id="dashboard-poll-state"[^>]*data-total-runs="0"[^>]*data-running-ids=""[^>]*data-last-run-at=""/, last_response.body)
+
+    create_sample_job
+    lock_path = File.join(@config.locks_dir, "sample-local-audit.lock")
+    File.open(lock_path, File::RDWR | File::CREAT, 0o644) do |f|
+      assert f.flock(File::LOCK_EX | File::LOCK_NB)
+      get "/"
+      assert_match(/data-running-ids="sample-local-audit"/, last_response.body)
+      assert_includes last_response.body, "live-poll-banner"
+      f.flock(File::LOCK_UN)
+    end
+
+    # report_dir is server-controlled; the form must not offer a misleading
+    # editable field whose value is discarded on submit.
+    get "/jobs/new"
+    assert_equal 200, last_response.status
+    refute_match(/name="report_dir"/, last_response.body)
+  end
+
+  def test_script_views_match_jobs_through_symlinked_data_dir
+    real_data = File.join(@tmp_dir, "real-data")
+    linked_data = File.join(@tmp_dir, "linked-data")
+    FileUtils.mkdir_p(File.join(real_data, "scripts"))
+    begin
+      File.symlink(real_data, linked_data)
+    rescue NotImplementedError, Errno::EPERM, Errno::EACCES
+      skip "symlinks are not permitted on this platform"
+    end
+
+    ENV["KLIM_DATA_DIR"] = linked_data
+    ENV["AUDIT_DATA_DIR"] = linked_data
+    config = AuditManager::Config.new(data_dir: linked_data)
+    config.bootstrap!
+    real_script = File.join(real_data, "scripts", "view-match.sh")
+    File.write(real_script, "#!/usr/bin/env bash\necho ok\n")
+    File.chmod(0o755, real_script)
+
+    job_attrs = {
+      "id" => "uses-view-match",
+      "name" => "Uses View Match",
+      "repo_dir" => @repo_dir,
+      "source_type" => "file",
+      "script_path" => File.join(linked_data, "scripts", "view-match.sh"),
+      "timeout_sec" => 60
+    }
+    AuditManager::JobStore.new(config).save(job_attrs, creating: true)
+
+    get "/scripts"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "uses-view-match", "scripts page must resolve symlinked script paths"
+
+    get "/jobs/uses-view-match/edit"
+    assert_equal 200, last_response.status
+    assert_match(/<option value="[^"]*" data-script-name="view-match" selected>/, last_response.body)
+  end
+
+  def test_chain_run_view_escapes_manifest_step_index
+    create_sample_job
+    chain_store = AuditManager::ChainStore.new(@config)
+    chain_store.save({
+                       "id" => "escape-chain",
+                       "name" => "Escape Chain",
+                       "steps" => ["sample-local-audit"],
+                       "enabled" => true
+                     }, creating: true)
+    manifest_dir = File.join(@config.chains_dir, "escape-chain", "runs", "run-1")
+    FileUtils.mkdir_p(manifest_dir)
+    manifest = {
+      "chain_run_id" => "run-1",
+      "chain_id" => "escape-chain",
+      "status" => "ok",
+      "started_at" => "2026-01-01T00:00:00Z",
+      "duration_sec" => 1.0,
+      "steps" => [{
+        "step_index" => "<img src=x onerror=alert(1)>",
+        "job_id" => "sample-local-audit",
+        "status" => "ok",
+        "duration_sec" => 1.0
+      }]
+    }
+    File.write(File.join(manifest_dir, "manifest.json"), JSON.generate(manifest))
+
+    get "/chains/escape-chain/runs", { "run_id" => "run-1" }
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "&lt;img src=x onerror=alert(1)&gt;"
+    refute_includes last_response.body, "<img src=x onerror=alert(1)>"
+  end
+
   # --- #187 & #202: web routes boundary --------------------------------------
 
   def test_api_jobs_preserves_inline_file_and_context_report_fields
@@ -11048,6 +11388,25 @@ class AuditManagerTest < Minitest::Test
   end
 
   private
+
+  # Runs a node harness against real snippets extracted from public/app.js and
+  # returns its JSON stdout. Keeps browser-logic regressions testable without
+  # adding a JS test framework dependency.
+  def run_node_harness(harness_js, *args)
+    path_dirs = ENV.fetch("PATH", "").split(File::PATH_SEPARATOR)
+    node_available = path_dirs.any? do |dir|
+      %w[node node.exe node.cmd].any? { |name| File.executable?(File.join(dir, name)) }
+    end
+    skip "node is required to test public/app.js behavior" unless node_available
+
+    Dir.mktmpdir("klim-js-harness-") do |dir|
+      harness_path = File.join(dir, "harness.js")
+      File.write(harness_path, harness_js)
+      out, err, status = Open3.capture3("node", harness_path, *args)
+      assert_predicate status, :success?, "node harness failed: #{err}"
+      JSON.parse(out)
+    end
+  end
 
   # Native console stub avoids MSYS shebang path mangling and cmd.exe's
   # newline truncation, so argv arrives verbatim on both bash and PowerShell.

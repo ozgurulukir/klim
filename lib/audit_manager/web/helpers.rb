@@ -101,6 +101,21 @@ module AuditManager
         candidate.start_with?(prefix)
       end
 
+      # ScriptStore returns realpaths while JobStore stores expanded paths.
+      # Resolve both (falling back to the expanded path) so a symlinked data
+      # dir still matches jobs referencing the same script in views.
+      def same_script_path?(stored_path, script_path)
+        return false if stored_path.to_s.empty? || script_path.to_s.empty?
+
+        resolved = lambda do |path|
+          expanded = File.expand_path(path.to_s)
+          File.realpath(expanded)
+        rescue StandardError
+          expanded
+        end
+        resolved.call(stored_path) == resolved.call(script_path)
+      end
+
       def parse_json_or_params
         return params unless request.content_type.to_s.include?("application/json")
 

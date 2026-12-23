@@ -66,7 +66,7 @@
           <div class="chain-step-card">
             <div class="chain-step-card-head">
               <div class="chip-list">
-                <span class="chain-step-num num"><%= step["step_index"] %></span>
+                <span class="chain-step-num num"><%= h(step["step_index"]) %></span>
                 <strong><code translate="no"><%= h(step["job_id"]) %></code></strong>
                 <span class="badge <%= status_badge_class(step["status"]) %>"><%= h(status_label(step["status"])) %></span>
                 <span class="subtle-sm num"><%= h("#{step["duration_sec"]}s") %></span>
