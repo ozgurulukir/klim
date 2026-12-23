@@ -2,6 +2,39 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.8.0] - 2026-12-24
+
+### Breaking Changes
+- **Custom scripts are skipped during dry-run (#158):** `Runner#run_script` no longer executes `--source inline` or `--source file` scripts when `AUDIT_DRY_RUN=1` (affecting `klim run --dry-run`, `klim chains run --dry-run`, and UI dry-runs). They now receive the same synthetic dry-run Markdown report and `klim-handoff` envelope as prompt jobs, with no runner opt-in to execute them during dry-run. Invoke scripts directly if you need to test script-specific dry-run behavior.
+- **Unsupported `AUDIT_DEFAULT_AGENT_TYPE` fails fast:** Setting `AUDIT_DEFAULT_AGENT_TYPE` to an unsupported provider now raises an error instead of falling back silently.
+
+### Added
+- **Stale worktree garbage collection (`klim gc`) & `core.bare` pre-flight check (#157):** Added `klim gc [--dry-run] [--json]` (`AuditManager::WorktreeGC`) to remove stale ephemeral worktrees tracked by per-worktree metadata manifests under `<data_dir>/worktree_meta/<short-dir>.json`. Active job and chain locks are skipped via nonblocking `flock`, GC runs are serialized with `_worktree_gc.lock`, unidentifiable or escaping entries are skipped, `git worktree prune` runs best-effort, and `klim/...` branches are preserved. Added a `core.bare` pre-flight check in `WorktreeManager#with_isolated_worktree` with actionable `git config --local core.bare false` remediation. Updated CLI help, `bash`/`zsh`/`fish`/`pwsh` completions, EN/TR docs, and the skill CLI reference.
+
+### Security & Hardening
+- **Process spawning, inert Git & worktree isolation (#201, #207, #219, #220):** Fixed `ProcessRunner` argv spawning by passing the explicit `[cmdname, argv0]` pair to `Open3` and validating flattened `String` arguments (previously `[env, argv]` ran singletons through the shell, dropped the argument on two-arg commands, and raised `ArgumentError` on three or more). Routed worktree Git calls—including the finalize commit and `WorktreeGC`—through `git_capture`'s inert-config helper with a private per-process empty hooks directory (`Dir.mktmpdir`), `gpgsign=false`, `--untracked-files=all` on `git status`, and fail-closed `ValidationError` when the inert env is unavailable or `git < 2.31`. Expanded `PATH`-resolved agent binaries to absolute paths, preserved worktrees on interrupts, cleaned up failed creation, hardened `cmd.exe` quoting and Git filter discovery (`--null`), and delegated Web UI `build_spawn_env` to `ProcessRunner.build_child_env`.
+- **Markdown sanitizer & bounded rendering (#204):** Closed sanitizer bypasses and bounded report rendering in `MarkdownRenderer`.
+- **Runner scripts on PowerShell 5.1 & POSIX (#205, #219):** Neutralized `=`-bearing Git driver names via `GIT_CONFIG_*` overrides alongside inert `hooksPath`/`fsmonitor` settings; fixed PowerShell 5.1 native stderr safety and argument escaping (`ProcessStartInfo`/`CommandLineToArgvW`, `.cmd`/`.bat` quoting, host-matched `.ps1` dispatch with host binary guard, bare `--` rejection) and achieved `Shellwords` parity across Bash and PowerShell runners. Bounded and case-sensitized PowerShell scans and fixed branch/work-tree/`CDPATH` handling.
+- **Agent arguments & validation parity (#206):** Aligned `agent_args` validation with supported flags and documentation.
+- **Scheduler safety & Windows task quoting (#211, #221):** Hardened Windows scheduled tasks, serialized scheduler mutations with a per-user lock path, isolated Windows item errors, quoted `cmd` metacharacters in `windows_quote_arg` with normalized `/TR` slashes, and tightened cron validation.
+- **Worktree finalize hook bypass, short paths & full diagnostics (#156):** Passed `--no-verify` on the ephemeral finalize `git commit` (now executed through inert Git config via #201), shortened worktree directory names to fixed 12-hex-char names to stay under Linux's 108-byte `AF_UNIX` `sun_path` limit (keeping human-readable job ID and timestamp in the branch name and manifest), added atomic `<data_dir>/worktree_meta/<short-dir>.json` manifests (retained when cleanup fails), and persisted full untruncated Git output via `WorktreeFinalizeError#raw_output` into `.err.log`.
+- **Stores, locking & encoding (#208, #209):** Serialized lifecycle operations, bounded log archives, fixed PowerShell syntax checks, prevented an infinite loop in `HistoryStore#cap_oversized_line`, and hardened encoding handling, ID uniqueness, and partial-failure behavior across stores.
+- **Web request, route & UI hardening (#199, #214, #215, #218):** Returned `4xx` instead of `500` for malformed JSON bodies, invalid-encoding bytes (such as raw `0xFF`), NUL bytes in paths, unrescued `ValidationError`, non-scalar log fields, and `agents: nil`; returned HTTP `409` (`JobLockedError`) when toggling or deleting a running job; guarded `repo-inspect` and allowed-roots `realpath` against `ArgumentError`; failed closed on `report_url` outside allowed roots and hid `nil` report links; preserved API job fields, validated form args, scrubbed JSON encoding, restored `@prefill_intent`, and fixed polling baseline, path matching, and view escaping.
+- **CLI & drafter hardening (#200, #213):** Validated CLI arguments, sanitized errors/reports, and aligned JSON contracts. Escaped PowerShell dry-run intents via a collapsed single-quoted `$Intent` literal, guarded `timeout_sec_value` against non-finite floats (`Infinity`/`NaN`), narrowed execution rescues to `SystemCallError`, `ArgumentError`, and `EncodingError` while preserving the sanitized `{ok: false}` contract, matched `.ps1` extensions case-insensitively, passed explicit script extensions to `check_syntax`, derived chain dry-run `agent_bin` from config instead of hardcoding `opencode`, and propagated `workspace_mode` into suggested jobs.
+
+### Changed
+- **Centralized domain defaults in `Config`:** Encoded timeout (`300`), nightly schedule (`02:00`), `workspace_mode` (`read_only`), `source_type` (`prompt`), handoff mode, enabled flags, timeout bounds, and inline-report cap in `AuditManager::Config`, and UI host/port defaults in `Platform`. Wired `AUDIT_DEFAULT_AGENT_TYPE` and `AUDIT_DEFAULT_AGENT_BIN` (honoring the legacy alias when blank) into `JobStore` hydration and CLI creation; new jobs and drafts now default `repo_dir` to the first configured job or current working directory instead of Klim's install directory.
+
+### Fixed
+- **Chain handoff parsing, worktree scoping & probes (#158, #210):** Added a narrow single-layer quote-unescape fallback in `ChainHandoff.extract` when a fenced handoff block starts with escaped object quotes (`{\"continue\": true}`), linearized handoff parsing, clarified the injected prompt to request raw unescaped JSON, scoped worktree context, and fixed discovery/probes. Removed a dead fence helper and unlocked explicitly.
+- **Shell completions (#212):** Handled `--lang` in multiple positions and value-taking options across generated completion scripts.
+- **Cleanup warning isolation (#201):** Guarded the worktree cleanup warning against sanitizer failures so cleanup errors cannot mask the original run error.
+- **Windows inline migration CRLF & portability:** Normalized CRLF on Windows inline script migration and fixed Windows test portability.
+
+### Chore & Tooling
+- **Docs parity & security policy (#159, #216, #220):** Added `test_documented_workspace_modes_match_allowed_modes` to assert skill docs and `jobs create --workspace` help text match `JobStore::ALLOWED_WORKSPACE_MODES`; aligned config, data layout, `README`, `SECURITY.md`, and `CONTRIBUTING.md` with the implementation; updated `SECURITY.md` supported release line to `0.8.x`.
+- **Test isolation & coverage (#217):** Isolated test fixtures, strengthened concurrency, completion, and draft coverage, and fixed POSIX fake-`bash` shim PATH recursion (`/bin/sh` shebang).
+
 ## [0.7.4] - 2026-12-21
 
 ### Security & Hardening
