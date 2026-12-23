@@ -18,19 +18,68 @@ REPO_DIR="${AUDIT_REPO_DIR:-$(pwd)}"
 JOB_NAME="${AUDIT_JOB_NAME:-Repo Job}"
 PROMPT_BODY="${AUDIT_PROMPT:-Produce a read-only repository audit report in Markdown.}"
 
-cd "$REPO_DIR"
+CDPATH='' cd -- "$REPO_DIR"
 PWD="$(pwd)"
 export PWD
 unset OLDPWD INIT_CWD GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_SUPER_PREFIX
 
+# Mirror GitInspector::INERT_GIT_OPTIONS and neutralize repo-local hooks,
+# fsmonitor, signature checks, and clean/smudge/process filters so read-only
+# git probes cannot execute untrusted repository config.
+INERT_HOOKS_DIR="$(mktemp -d 2>/dev/null || true)"
+if [ -n "$INERT_HOOKS_DIR" ]; then
+  chmod 700 "$INERT_HOOKS_DIR"
+  trap 'rm -rf -- "$INERT_HOOKS_DIR"' EXIT
+fi
+INERT_GIT_OPTS=(-c core.fsmonitor=false --no-optional-locks --no-pager -c log.showSignature=false)
+if [ -n "$INERT_HOOKS_DIR" ]; then
+  INERT_GIT_OPTS+=(-c "core.hooksPath=$INERT_HOOKS_DIR")
+else
+  INERT_GIT_OPTS+=(-c core.hooksPath=)
+fi
+
+# GIT_CONFIG_* overrides (highest precedence) handle filter driver names
+# containing '=' that cannot be expressed with `-c key=value`.
+INERT_GIT_COUNT=0
+while IFS= read -r -d '' _cfg_entry; do
+  _cfg_key="${_cfg_entry%%$'\n'*}"
+  case "$_cfg_key" in
+    filter.*.clean|filter.*.smudge|filter.*.process|filter.*.required)
+      _cfg_setting="${_cfg_key##*.}"
+      _cfg_driver="${_cfg_key#filter.}"
+      _cfg_driver="${_cfg_driver%.*}"
+      if [ "$_cfg_setting" = "required" ]; then _cfg_value="false"; else _cfg_value=""; fi
+      export "GIT_CONFIG_KEY_${INERT_GIT_COUNT}=filter.${_cfg_driver}.${_cfg_setting}"
+      export "GIT_CONFIG_VALUE_${INERT_GIT_COUNT}=${_cfg_value}"
+      INERT_GIT_COUNT=$((INERT_GIT_COUNT + 1))
+      ;;
+  esac
+done < <(git "${INERT_GIT_OPTS[@]}" config --list --null 2>/dev/null || true)
+export GIT_CONFIG_COUNT="$INERT_GIT_COUNT"
+
+inert_git() {
+  git "${INERT_GIT_OPTS[@]}" "$@"
+}
+
+# Remove the private hooks dir before `exec` (which replaces the shell and
+# would otherwise bypass the EXIT trap).
+run_agent_cmd() {
+  if [ -n "$INERT_HOOKS_DIR" ]; then
+    rm -rf -- "$INERT_HOOKS_DIR"
+    INERT_HOOKS_DIR=""
+  fi
+  trap - EXIT
+  exec "${CMD[@]}"
+}
+
 GIT_BRANCH="(not a git repository)"
 GIT_STATUS="(not a git repository)"
 GIT_LAST_COMMIT="(none)"
-if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  GIT_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo 'detached')"
-  GIT_STATUS="$(git status --short 2>/dev/null | head -n 50 || true)"
+if [ "$(inert_git rev-parse --is-inside-work-tree 2>/dev/null || true)" = "true" ]; then
+  GIT_BRANCH="$(inert_git symbolic-ref --quiet --short HEAD 2>/dev/null || echo 'detached')"
+  GIT_STATUS="$(inert_git status --short 2>/dev/null | head -n 50 || true)"
   [ -z "$GIT_STATUS" ] && GIT_STATUS="(clean)"
-  GIT_LAST_COMMIT="$(git log -1 --pretty='%h %s' 2>/dev/null || echo '(no commits)')"
+  GIT_LAST_COMMIT="$(inert_git log -1 --pretty='%h %s' 2>/dev/null || echo '(no commits)')"
 fi
 
 LARGE_FILES="$(find . -maxdepth 4 -not -path '*/.git/*' -type f -size +1M 2>/dev/null | head -n 20 || true)"
@@ -107,21 +156,80 @@ if [ -n "${KLIM_CHAIN_PROMPT_SUFFIX:-}" ]; then
 ${KLIM_CHAIN_PROMPT_SUFFIX}"
 fi
 
+# Pure-Bash Shellwords-compatible splitter: no Ruby dependency, so quoted
+# flags, paths with spaces, escapes, and multiline inputs behave identically
+# with or without Ruby, matching AgentRegistry (Shellwords.split).
+split_shellwords() {
+  local raw="$1" i=0 len=${#1} ch next tok="" has_token=0 in_single=0 in_double=0
+  local ws=$' \t\n\r\f\v'
+  while [ "$i" -lt "$len" ]; do
+    ch="${raw:i:1}"
+    if [ "$in_single" -eq 1 ]; then
+      if [ "$ch" = "'" ]; then in_single=0; else tok+="$ch"; fi
+    elif [ "$in_double" -eq 1 ]; then
+      if [ "$ch" = '"' ]; then
+        in_double=0
+      elif [ "$ch" = "\\" ] && [ $((i + 1)) -lt "$len" ]; then
+        next="${raw:i+1:1}"
+        case "$next" in
+          '$'|'`'|'"'|"\\"|$'\n')
+            # Shellwords drops the backslash and keeps the escaped character.
+            tok+="$next"
+            i=$((i + 1))
+            ;;
+          *) tok+="$ch" ;;
+        esac
+      else
+        tok+="$ch"
+      fi
+    else
+      case "$ch" in
+        "'") in_single=1; has_token=1 ;;
+        '"') in_double=1; has_token=1 ;;
+        "\\")
+          if [ $((i + 1)) -lt "$len" ]; then
+            next="${raw:i+1:1}"
+            if [ "$next" = $'\n' ]; then
+              # Shellwords keeps backslash + newline outside quotes.
+              tok+="$ch$next"
+            else
+              tok+="$next"
+            fi
+            i=$((i + 1))
+          else
+            tok+="$ch"
+          fi
+          has_token=1
+          ;;
+        *)
+          if [[ "$ws" == *"$ch"* ]]; then
+            if [ "$has_token" -eq 1 ] || [ -n "$tok" ]; then
+              EXTRA_ARGS+=("$tok")
+              tok=""
+              has_token=0
+            fi
+          else
+            tok+="$ch"
+            has_token=1
+          fi
+          ;;
+      esac
+    fi
+    i=$((i + 1))
+  done
+  if [ "$has_token" -eq 1 ] || [ -n "$tok" ]; then
+    EXTRA_ARGS+=("$tok")
+  fi
+  if [ "$in_single" -eq 1 ] || [ "$in_double" -eq 1 ]; then
+    printf 'Cannot parse AUDIT_AGENT_ARGS: unbalanced quotes\n' >&2
+    return 2
+  fi
+}
+
 EXTRA_ARGS=()
 if [ -n "$AGENT_ARGS_RAW" ]; then
-  # Quote-aware split matching AgentRegistry (Shellwords): quoted flags and
-  # paths with spaces must survive as single arguments instead of being
-  # whitespace-split with literal quotes retained.
-  if command -v ruby >/dev/null 2>&1; then
-    if ! ruby -rshellwords -e 'Shellwords.split(ENV.fetch("AUDIT_AGENT_ARGS", ""))' >/dev/null 2>&1; then
-      printf 'Cannot parse AUDIT_AGENT_ARGS: unbalanced quotes\n' >&2
-      exit 2
-    fi
-    while IFS= read -r -d '' arg; do
-      EXTRA_ARGS+=("$arg")
-    done < <(ruby -rshellwords -e 'Shellwords.split(ENV.fetch("AUDIT_AGENT_ARGS", "")).each { |a| print "#{a}\0" }')
-  else
-    read -r -a EXTRA_ARGS <<< "$AGENT_ARGS_RAW"
+  if ! split_shellwords "$AGENT_ARGS_RAW"; then
+    exit 2
   fi
 fi
 
@@ -165,7 +273,7 @@ case "$AGENT_TYPE" in
       CMD+=("--mode" "accept-edits")
     fi
     CMD+=("-p=${FULL_PROMPT}")
-    exec "${CMD[@]}"
+    run_agent_cmd
     ;;
   claude)
     CMD=("$AGENT_BIN")
@@ -175,7 +283,7 @@ case "$AGENT_TYPE" in
       CMD+=("--permission-mode" "acceptEdits")
     fi
     CMD+=("-p" "--" "$FULL_PROMPT")
-    exec "${CMD[@]}"
+    run_agent_cmd
     ;;
   codex)
     CODEX_SANDBOX="read-only"
@@ -190,7 +298,7 @@ case "$AGENT_TYPE" in
       CMD+=("-C" "$PWD")
     fi
     CMD+=("--" "$FULL_PROMPT")
-    exec "${CMD[@]}"
+    run_agent_cmd
     ;;
   opencode)
     CMD=("$AGENT_BIN" "run")
@@ -200,7 +308,7 @@ case "$AGENT_TYPE" in
       CMD+=("--dir" "$PWD")
     fi
     CMD+=("--" "$FULL_PROMPT")
-    exec "${CMD[@]}"
+    run_agent_cmd
     ;;
   gemini)
     CMD=("$AGENT_BIN")
@@ -210,13 +318,13 @@ case "$AGENT_TYPE" in
       CMD+=("--approval-mode" "auto_edit")
     fi
     CMD+=("-p" "$FULL_PROMPT")
-    exec "${CMD[@]}"
+    run_agent_cmd
     ;;
   custom)
     CMD=("$AGENT_BIN")
     [ "${#EXTRA_ARGS[@]}" -gt 0 ] && CMD+=("${EXTRA_ARGS[@]}")
     CMD+=("$FULL_PROMPT")
-    exec "${CMD[@]}"
+    run_agent_cmd
     ;;
   *)
     # Strip control bytes so the value stays one inert diagnostic line.

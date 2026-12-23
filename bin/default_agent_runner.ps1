@@ -21,38 +21,164 @@ foreach ($leakVar in @("OLDPWD", "INIT_CWD", "GIT_DIR", "GIT_WORK_TREE", "GIT_IN
   Remove-Item -Path "Env:$leakVar" -ErrorAction SilentlyContinue
 }
 
-$GitBranch = "(not a git repository)"
-$GitStatus = "(not a git repository)"
-$GitLastCommit = "(none)"
+# Mirror GitInspector::INERT_GIT_OPTIONS and neutralize repo-local hooks,
+# fsmonitor, signature checks, and clean/smudge/process filters so read-only
+# git probes cannot execute untrusted repository config.
+$InertHooksDir = Join-Path ([System.IO.Path]::GetTempPath()) ("klim-inert-hooks-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $InertHooksDir -Force | Out-Null
+$InertGitOptions = @("-c", "core.fsmonitor=false", "--no-optional-locks", "--no-pager", "-c", "log.showSignature=false", "-c", "core.hooksPath=$InertHooksDir")
 
-$null = & git rev-parse --is-inside-work-tree 2>$null
-if ($LASTEXITCODE -eq 0) {
-  $branchOut = (& git rev-parse --abbrev-ref HEAD 2>$null)
-  $GitBranch = if ($branchOut) { ($branchOut | Out-String).Trim() } else { "detached" }
-
-  $statusOut = (& git status --short 2>$null | Select-Object -First 50 | Out-String).Trim()
-  $GitStatus = if ($statusOut) { $statusOut } else { "(clean)" }
-
-  $commitOut = (& git log -1 --pretty="%h %s" 2>$null | Out-String).Trim()
-  $GitLastCommit = if ($commitOut) { $commitOut } else { "(no commits)" }
+# Quote arguments for Windows CommandLineToArgvW so both ProcessStartInfo
+# calls (inert git probes and agent dispatch) preserve empty args and quotes
+# under Windows PowerShell 5.1's Legacy argument passing.
+function ConvertTo-NativeArgument {
+  param([string]$Value)
+  if ($Value.Length -eq 0 -or $Value -match '[\s"]') {
+    $sb = [System.Text.StringBuilder]::new()
+    [void]$sb.Append('"')
+    $backslashes = 0
+    foreach ($ch in $Value.ToCharArray()) {
+      if ($ch -eq '\') { $backslashes++; continue }
+      if ($ch -eq '"') {
+        [void]$sb.Append('\', ($backslashes * 2 + 1))
+        [void]$sb.Append('"')
+        $backslashes = 0
+        continue
+      }
+      if ($backslashes -gt 0) { [void]$sb.Append('\', $backslashes); $backslashes = 0 }
+      [void]$sb.Append($ch)
+    }
+    if ($backslashes -gt 0) { [void]$sb.Append('\', ($backslashes * 2)) }
+    [void]$sb.Append('"')
+    return $sb.ToString()
+  }
+  return $Value
 }
 
-$LargeFiles = "(none over 1MB)"
-try {
-  $foundLarge = Get-ChildItem -Path . -Recurse -File -ErrorAction SilentlyContinue |
-    Where-Object { $_.FullName -notmatch '[\\/]\.git[\\/]' -and $_.Length -gt 1MB } |
-    Select-Object -First 20
-  if ($foundLarge) { $LargeFiles = ($foundLarge | ForEach-Object { $_.FullName }) -join "`n" }
-} catch { }
+# GIT_CONFIG_* overrides (highest precedence) neutralize every configured
+# clean/smudge/process filter, including driver names containing '=' that
+# cannot be expressed with `-c key=value` (matching GitInspector). Empty
+# values are set on ProcessStartInfo.EnvironmentVariables, which unlike
+# [Environment]::SetEnvironmentVariable can hold empty values on Windows.
+$InertFilterEnv = @{}
 
-$TodoHits = "(none)"
+function Resolve-ExecutablePath {
+  param([string]$Command)
+  if ([string]::IsNullOrWhiteSpace($Command)) { return $Command }
+  try {
+    $literal = [System.Management.Automation.WildcardPattern]::Escape($Command)
+    $found = Get-Command -Name $literal -CommandType Application -ErrorAction Stop |
+      Select-Object -First 1
+    if ($found -and $found.Source) { return $found.Source }
+  } catch { }
+  return $Command
+}
+
+# Direct Process.Start avoids PS 5.1 promoting native stderr to terminating
+# ErrorRecords under $ErrorActionPreference="Stop"; stderr is drained async.
+$InertGitBin = Resolve-ExecutablePath "git"
+function Invoke-InertGit {
+  param([string[]]$GitArgs)
+  $psi = [System.Diagnostics.ProcessStartInfo]::new()
+  $psi.FileName = $InertGitBin
+  $psi.Arguments = (($InertGitOptions + $GitArgs) | ForEach-Object { ConvertTo-NativeArgument $_ }) -join " "
+  $psi.UseShellExecute = $false
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.WorkingDirectory = (Get-Location).Path
+  foreach ($entry in $InertFilterEnv.GetEnumerator()) {
+    $psi.EnvironmentVariables[$entry.Key] = $entry.Value
+  }
+  try {
+    $proc = [System.Diagnostics.Process]::Start($psi)
+  } catch [System.ComponentModel.Win32Exception], [System.InvalidOperationException] {
+    return [pscustomobject]@{ Output = @(); ExitCode = 127 }
+  }
+  $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+  $stderrTask = $proc.StandardError.ReadToEndAsync()
+  $proc.WaitForExit()
+  $stdout = $stdoutTask.GetAwaiter().GetResult()
+  [void]$stderrTask.GetAwaiter().GetResult()
+  $code = $proc.ExitCode
+  $proc.Dispose()
+  $lines = @($stdout -split "`r?`n" | Where-Object { $_ -ne "" })
+  return [pscustomobject]@{ Output = $lines; ExitCode = $code }
+}
+
 try {
-  $foundTodo = Get-ChildItem -Path . -Recurse -File -ErrorAction SilentlyContinue |
-    Where-Object { $_.FullName -notmatch '[\\/](\.git|node_modules|vendor|data)[\\/]' } |
-    Select-String -Pattern 'TODO|FIXME|HACK' -ErrorAction SilentlyContinue |
-    Select-Object -First 30
-  if ($foundTodo) { $TodoHits = ($foundTodo | ForEach-Object { "$($_.Path):$($_.LineNumber):$($_.Line.Trim())" }) -join "`n" }
-} catch { }
+  $configRes = Invoke-InertGit @("config", "--name-only", "--list")
+  $seenFilterKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+  $filterIdx = 0
+  $InertFilterEnv["GIT_CONFIG_COUNT"] = "0"
+  if ($configRes.ExitCode -eq 0) {
+    foreach ($cfgKey in $configRes.Output) {
+      if ($cfgKey -imatch '^filter\.(.+)\.(clean|smudge|process|required)$') {
+        $setting = $Matches[2].ToLowerInvariant()
+        $normalizedKey = "filter.$($Matches[1]).$setting"
+        if ($seenFilterKeys.Add($normalizedKey)) {
+          $value = if ($setting -eq "required") { "false" } else { "" }
+          $InertFilterEnv["GIT_CONFIG_KEY_$filterIdx"] = $normalizedKey
+          $InertFilterEnv["GIT_CONFIG_VALUE_$filterIdx"] = $value
+          $InertFilterEnv["GIT_CONFIG_COUNT"] = "$($filterIdx + 1)"
+          $filterIdx++
+        }
+      }
+    }
+  }
+
+  $GitBranch = "(not a git repository)"
+  $GitStatus = "(not a git repository)"
+  $GitLastCommit = "(none)"
+
+  $insideRes = Invoke-InertGit @("rev-parse", "--is-inside-work-tree")
+  if ($insideRes.ExitCode -eq 0 -and ($insideRes.Output | Out-String).Trim() -eq "true") {
+    $branchRes = Invoke-InertGit @("symbolic-ref", "--quiet", "--short", "HEAD")
+    $branchOut = ($branchRes.Output | Out-String).Trim()
+    $GitBranch = if ($branchRes.ExitCode -eq 0 -and $branchOut) { $branchOut } else { "detached" }
+
+    $statusRes = Invoke-InertGit @("status", "--short")
+    $statusOut = ($statusRes.Output | Select-Object -First 50 | Out-String).Trim()
+    $GitStatus = if ($statusOut) { $statusOut } else { "(clean)" }
+
+    $commitRes = Invoke-InertGit @("log", "-1", "--pretty=%h %s")
+    $commitOut = ($commitRes.Output | Out-String).Trim()
+    $GitLastCommit = if ($commitRes.ExitCode -eq 0 -and $commitOut) { $commitOut } else { "(no commits)" }
+  }
+
+  $LargeFiles = "(none over 1MB)"
+  try {
+    # Parity with `find . -maxdepth 4 -not -path '*/.git/*' -type f -size +1M`
+    # (PowerShell -Depth 3 counts recursion levels below the starting dir).
+    $foundLarge = Get-ChildItem -Path . -Force -Recurse -Depth 3 -File -ErrorAction SilentlyContinue |
+      Where-Object { $_.FullName -notmatch '[\\/]\.git[\\/]' -and $_.Length -gt 1MB } |
+      Select-Object -First 20
+    if ($foundLarge) { $LargeFiles = ($foundLarge | ForEach-Object { $_.FullName }) -join "`n" }
+  } catch { }
+
+  $ExcludedScanDirs = @(".git", "node_modules", "vendor", "data")
+  function Get-PrunedFiles {
+    # Prune excluded directories before recursing, matching POSIX
+    # `grep -rnE ... --exclude-dir=...` (hidden files included, unbounded depth).
+    $queue = [System.Collections.Generic.Queue[string]]::new()
+    $queue.Enqueue((Get-Location).Path)
+    while ($queue.Count -gt 0) {
+      $dirPath = $queue.Dequeue()
+      Get-ChildItem -LiteralPath $dirPath -Force -File -ErrorAction SilentlyContinue
+      foreach ($child in (Get-ChildItem -LiteralPath $dirPath -Force -Directory -ErrorAction SilentlyContinue)) {
+        if ($ExcludedScanDirs -ccontains $child.Name) { continue }
+        if ($child.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { continue }
+        $queue.Enqueue($child.FullName)
+      }
+    }
+  }
+
+  $TodoHits = "(none)"
+  try {
+    $foundTodo = Get-PrunedFiles |
+      Select-String -Pattern 'TODO|FIXME|HACK' -CaseSensitive -ErrorAction SilentlyContinue |
+      Select-Object -First 30
+    if ($foundTodo) { $TodoHits = ($foundTodo | ForEach-Object { "$($_.Path):$($_.LineNumber):$($_.Line.Trim())" }) -join "`n" }
+  } catch { }
 
 if ($env:AUDIT_DRY_RUN -eq "1") {
   Write-Output @"
@@ -124,14 +250,16 @@ if ($env:KLIM_CHAIN_PROMPT_SUFFIX) {
   $FullPrompt = "$FullPrompt`n`n$env:KLIM_CHAIN_PROMPT_SUFFIX"
 }
 
-# Quote-aware tokenizer matching AgentRegistry (Shellwords): single/double
-# quotes group one argument; backslash escapes the next character outside
-# single quotes. Whitespace splitting would corrupt quoted paths.
+# Quote-aware tokenizer matching AgentRegistry (Shellwords.split): ASCII
+# whitespace splits tokens; single/double quotes group one argument; backslash
+# escapes the next character outside single quotes (a dangling trailing
+# backslash is kept literally, as Shellwords does).
 function ConvertTo-ArgList {
   param([string]$Raw)
   $list = @()
   $current = [System.Text.StringBuilder]::new()
   $inSingle = $false; $inDouble = $false; $hasToken = $false
+  $asciiSpace = [char[]]@("` ", "`t", "`r", "`n", "`f", "`v")
   for ($i = 0; $i -lt $Raw.Length; $i++) {
     $ch = $Raw[$i]
     if ($inSingle) {
@@ -140,28 +268,37 @@ function ConvertTo-ArgList {
     }
     if ($inDouble) {
       if ($ch -eq '"') { $inDouble = $false }
-      elseif ($ch -eq '\' -and $i + 1 -lt $Raw.Length -and @('"', '\', '$', '`') -contains $Raw[$i + 1]) { $i++; [void]$current.Append($Raw[$i]) }
+      elseif ($ch -eq '\' -and $i + 1 -lt $Raw.Length) {
+        $next = $Raw[$i + 1]
+        if (@('$', '`', '"', '\', "`n") -ccontains $next) {
+          # Shellwords drops the backslash and keeps the escaped character.
+          $i++
+          [void]$current.Append($next)
+        } else { [void]$current.Append($ch) }
+      }
       else { [void]$current.Append($ch) }
       continue
     }
     if ($ch -eq "'") { $inSingle = $true; $hasToken = $true }
     elseif ($ch -eq '"') { $inDouble = $true; $hasToken = $true }
-    elseif ($ch -eq '\' -and $i + 1 -lt $Raw.Length) { $i++; [void]$current.Append($Raw[$i]); $hasToken = $true }
-    elseif ([char]::IsWhiteSpace($ch)) {
+    elseif ($ch -eq '\') {
+      if ($i + 1 -lt $Raw.Length) {
+        $i++
+        if ($Raw[$i] -eq "`n") {
+          # Shellwords keeps backslash + newline outside quotes and stays in the token.
+          [void]$current.Append('\')
+          [void]$current.Append("`n")
+        } else { [void]$current.Append($Raw[$i]) }
+      } else { [void]$current.Append($ch) }
+      $hasToken = $true
+    }
+    elseif ($asciiSpace -ccontains $ch) {
       if ($hasToken -or $current.Length -gt 0) { $list += $current.ToString(); [void]$current.Clear(); $hasToken = $false }
     }
     else { [void]$current.Append($ch); $hasToken = $true }
   }
   if ($hasToken -or $current.Length -gt 0) { $list += $current.ToString() }
   if ($inSingle -or $inDouble) {
-    [Console]::Error.WriteLine("Cannot parse AUDIT_AGENT_ARGS: unbalanced quotes")
-    exit 2
-  }
-  # A trailing backslash outside single quotes is an escape with no target;
-  # an even run is an escaped literal, so only an odd count is dangling.
-  $trailing = 0
-  for ($j = $Raw.Length - 1; $j -ge 0 -and $Raw[$j] -eq '\'; $j--) { $trailing++ }
-  if ($trailing % 2 -eq 1) {
     [Console]::Error.WriteLine("Cannot parse AUDIT_AGENT_ARGS: unbalanced quotes")
     exit 2
   }
@@ -262,5 +399,43 @@ switch ($AgentType) {
   }
 }
 
-& $AgentBin @CmdArgs
-exit $LASTEXITCODE
+# Resolve $AgentBin the same way PowerShell's `&` does (PATHEXT .cmd/.bat
+# shims and .ps1 scripts), then start the executable directly with a
+# CommandLineToArgvW-compatible command line so both PS 5.1 and 7+ receive
+# the exact argv.
+$agentFileName = $AgentBin
+$agentPrefixArgs = @()
+if (-not [string]::IsNullOrWhiteSpace($AgentBin)) {
+  try {
+    $literalAgent = [System.Management.Automation.WildcardPattern]::Escape($AgentBin)
+    $agentLookup = Get-Command -Name $literalAgent -ErrorAction Stop | Select-Object -First 1
+    if ($agentLookup.CommandType -eq "ExternalScript") {
+      $agentFileName = Resolve-ExecutablePath "powershell.exe"
+      $agentPrefixArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $agentLookup.Source)
+    } elseif ($agentLookup.Source) {
+      $agentFileName = $agentLookup.Source
+    }
+  } catch { }
+}
+
+$psi = [System.Diagnostics.ProcessStartInfo]::new()
+$psi.FileName = $agentFileName
+$psi.Arguments = (($agentPrefixArgs + $CmdArgs) | ForEach-Object { ConvertTo-NativeArgument $_ }) -join ' '
+$psi.UseShellExecute = $false
+$psi.WorkingDirectory = (Get-Location).Path
+foreach ($entry in $InertFilterEnv.GetEnumerator()) {
+  $psi.EnvironmentVariables[$entry.Key] = $entry.Value
+}
+try {
+  $proc = [System.Diagnostics.Process]::Start($psi)
+} catch [System.ComponentModel.Win32Exception], [System.InvalidOperationException] {
+  [Console]::Error.WriteLine("Cannot start agent '$AgentBin': $($_.Exception.Message)")
+  exit 127
+}
+$proc.WaitForExit()
+$agentExitCode = $proc.ExitCode
+$proc.Dispose()
+exit $agentExitCode
+} finally {
+  Remove-Item -LiteralPath $InertHooksDir -Recurse -Force -ErrorAction SilentlyContinue
+}

@@ -66,15 +66,22 @@ module AuditManager
 
     # Filter names may contain '=', which a `-c key=value` argument cannot
     # express. GIT_CONFIG_* passes key and value as separate values so every
-    # discovered driver is neutralized regardless of its name.
+    # discovered driver is neutralized regardless of its name. Config keys are
+    # raw bytes; an undecodable key would be scrubbed to U+FFFD and its
+    # override would no longer match git's key, so fail closed instead.
     def inert_git_env(chdir:)
-      out, _err, status = ProcessRunner.capture("git", "--no-pager", "-c", "core.fsmonitor=false", "config", "--list", "--null", chdir: chdir, timeout_sec: 10)
+      out, _err, status = ProcessRunner.capture("git", "--no-pager", "-c", "core.fsmonitor=false", "config", "--list", "--null",
+                                                chdir: chdir, timeout_sec: 10, raw_output: true)
       return nil unless status.success?
 
-      out = scrub_output(out)
-      overrides = out.split("\0").filter_map do |entry|
+      keys = out.split("\0").map do |entry|
         key, _value = entry.split("\n", 2)
-        match = FILTER_KEY.match(key.to_s)
+        key.to_s.dup.force_encoding(Encoding::UTF_8)
+      end
+      return nil unless keys.all?(&:valid_encoding?)
+
+      overrides = keys.filter_map do |key|
+        match = FILTER_KEY.match(key)
         next unless match
 
         setting = match[2].downcase
