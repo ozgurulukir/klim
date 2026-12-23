@@ -209,25 +209,19 @@ module AuditManager
       planned = steps.dup
 
       if intent.match?(/2nd|second|2\.|görüş|review/i)
-        new_id = "second-opinion-review"
-        unless jobs.any? { |j| j["id"] == new_id }
-          suggested << {
-            "id" => new_id,
-            "name" => "Second Opinion Review",
-            "repo_dir" => default_repo,
-            "workspace_mode" => Config::DEFAULT_WORKSPACE_MODE,
-            "agent_type" => "opencode",
-            "agent_bin" => @config.default_agent_bin_for("opencode"),
-            "agent_model" => "",
-            "agent_args" => "--pure",
-            "source_type" => Config::DEFAULT_SOURCE_TYPE,
-            "audit_prompt" => "READ-ONLY 2nd opinion: review previous step findings and prioritize actions.",
-            "timeout_sec" => Config::DEFAULT_TIMEOUT_SEC,
-            "cron_expr" => "",
-            "enabled" => false
-          }
-          planned << new_id
-        end
+        raw_suggestion = {
+          "id" => "second-opinion-review",
+          "name" => "Second Opinion Review",
+          "repo_dir" => default_repo,
+          "workspace_mode" => Config::DEFAULT_WORKSPACE_MODE,
+          "agent_type" => "opencode",
+          "agent_model" => "",
+          "agent_args" => "--pure",
+          "audit_prompt" => "READ-ONLY 2nd opinion: review previous step findings and prioritize actions.",
+          "timeout_sec" => Config::DEFAULT_TIMEOUT_SEC
+        }
+        suggested = normalize_suggested_jobs([raw_suggestion], jobs.map { |j| j["id"] }, default_repo)
+        planned.concat(suggested.map { |j| j["id"] })
       end
 
       {
