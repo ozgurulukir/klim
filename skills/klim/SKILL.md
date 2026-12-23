@@ -43,7 +43,7 @@ Choose `--source` explicitly only when a custom script is needed:
 | `--source` | Stored script | When to use |
 |---|---|---|
 | `prompt` *(default, recommended)* | None | Standard agent tasks. Runs directly in Ruby across Linux, macOS, and Windows (no Bash required). |
-| `inline` | `<data_dir>/scripts/<job_id>.sh` (POSIX) / `.ps1` (Windows) | One-off wrapper script for custom pre/post steps or conditional logic (pass `--inline-file <path>`). |
+| `inline` | `<data_dir>/scripts/inline/<job_id>.sh` (POSIX) / `.ps1` (Windows) | One-off wrapper script for custom pre/post steps or conditional logic (pass `--inline-file <path>`). |
 | `file` | Existing script path | Shared script reused across jobs (`.sh`, `.ps1`, `.bat`, `.cmd`; pass `--script <path>`). |
 
 ```bash
@@ -109,7 +109,7 @@ How `klim-handoff` and worktree chains work:
 - Klim appends a compact output contract to chained steps asking the agent to finish its Markdown report with a fenced ```` ```json klim-handoff ```` block (`continue`, `severity`, `summary`, `next_focus`, `data`).
 - Klim parses the block and writes `<data_dir>/chains/<chain_id>/runs/<run_id>/step-NN-<job_id>/{input.json, handoff.json}` plus `manifest.json` and `latest.json` (never touching target repos).
 - Returning `"continue": false` cleanly stops remaining steps (`skipped_by_handoff`), saving tokens.
-- **Worktree branch flow:** On the same repo, `worktree_write` bases new branches on the latest chain branch (local-only, never pushes). `worktree_autonomous` (use ONLY when the user explicitly requests push/PR/merge automation) **reuses the exact same `klim/...` branch** across consecutive steps so follow-up fixes update the same PR; intermediate `read_only` steps receive `KLIM_PREV_WORKTREE_BRANCH`. When using `agy` for autonomous shell commands (`git push`, `gh pr`), pass `--args "--mode auto"`.
+- **Worktree branch flow:** On the same repo, `worktree_write` bases new branches on the latest chain branch (local-only, never pushes). `worktree_autonomous` (use ONLY when the user explicitly requests push/PR/merge automation) **reuses the exact same `klim/...` branch** across consecutive steps so follow-up fixes update the same PR; intermediate `read_only` steps receive `KLIM_PREV_WORKTREE_BRANCH`. `--mode` is rejected in `agent_args` as a sandbox/approval override; Klim automatically appends `--mode accept-edits` for `agy` in `worktree_write`/`worktree_autonomous` modes. For autonomous shell commands (`git push`, `gh pr`), grant shell permissions in the agent's own CLI/settings rather than `agent_args`.
 
 ### Manage jobs and reusable prompts
 
@@ -154,10 +154,10 @@ klim completion pwsh | Out-String | Invoke-Expression
 
 ## 3. Guardrails for agents
 
-- **Prefer `--json`** on all read/run commands so output is deterministic and easy to parse.
+- **Prefer `--json`** on all read/run commands so output is deterministic and easy to parse: `klim run --json` emits NDJSON (one compact JSON object per line; empty stdout when no jobs ran), while other `--json` commands emit one JSON value (object, or array with `[]` when empty for list commands).
 - **Dry-run first (`--dry-run`)** after creating or modifying a job before invoking paid/slow AI CLIs.
-- **Check exit codes:** `0` = success (or `skipped_locked`), `1` = job `error` or `timeout`, `2` = invalid usage or `ValidationError`.
+- **Check exit codes:** `0` = success (or `skipped_locked`), `1` = job or chain run `error`/`timeout`, scheduler failure, unwritable data dir (`doctor`), failed stale worktree removal (`gc`), or no recorded runs for an existing chain (`chains runs`), `2` = invalid usage or `ValidationError`.
 - **Never touch system directories:** Klim operates strictly in the user data directory (`$XDG_DATA_HOME/klim`, `~/Library/Application Support/klim`, `%LOCALAPPDATA%\klim`, or `KLIM_DATA_DIR`).
-- **Keep CLI commands canonical English:** Use `--lang tr` or `KLIM_LANG=tr` only if localized seeds/UI are requested; CLI subcommands and flags are always English.
+- **Keep CLI commands canonical English:** Use `--lang tr` or `KLIM_LANG=tr` only if localized CLI messages/UI are requested; CLI subcommands and flags are always English.
 
 For full option flags, environment variables, and JSON schemas, read [references/cli-reference.md](references/cli-reference.md).

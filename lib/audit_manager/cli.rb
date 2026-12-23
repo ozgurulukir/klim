@@ -19,21 +19,15 @@ module AuditManager
 
     # Options whose following token is a required value. The global --lang
     # extractor must skip those tokens so a value such as `--lang=tr` stays
-    # with the option that owns it. Includes both long and short forms from
-    # CLICommands and CLIChainCommands.
-    VALUE_TAKING_OPTIONS = %w[
-      --id --name --repo --agent --bin --model --args --source --workspace
-      --script --inline-file --prompt --context-report --prompt-id --cron
-      --timeout --report-dir --title --description --content --file --job
-      --status --limit --host --port --steps --handoff -l
-    ].freeze
+    # with the option that owns it. Shared with shell completion generators.
+    VALUE_TAKING_OPTIONS = Completions::VALUE_TAKING_OPTIONS
 
     # Entrypoint used by exe/klim and bin/klim: construction (which bootstraps
     # the data dir) happens outside #run, so rescue bootstrap failures here as
     # well and keep the output to one sanitized line without a backtrace.
     def self.main(argv)
       new(argv).run
-    rescue OptionParser::ParseError, ValidationError, SystemCallError => e
+    rescue OptionParser::ParseError, ValidationError, SystemCallError, EncodingError, ArgumentError => e
       warn "Error: #{LogSanitizer.sanitize_message(e.message)}"
       2
     end
@@ -85,7 +79,7 @@ module AuditManager
 
       maybe_print_update_notice(cmd, json_requested: json_requested) if code == 0
       code
-    rescue OptionParser::ParseError, AuditManager::ValidationError, SystemCallError => e
+    rescue OptionParser::ParseError, AuditManager::ValidationError, SystemCallError, EncodingError, ArgumentError => e
       @stderr.puts "Error: #{LogSanitizer.sanitize_message(e.message)}"
       2
     end
@@ -138,7 +132,10 @@ module AuditManager
     end
 
     def cmd_completion(args)
-      shell = args.first
+      rest = build_option_parser("Usage: klim completion <#{Completions::SUPPORTED_SHELLS.join("|")}>").parse(args)
+      raise ValidationError, "Unexpected arguments: #{rest.drop(1).join(" ")}" if rest.length > 1
+
+      shell = rest.first
       if shell.to_s.empty?
         @stderr.puts "Usage: klim completion <#{Completions::SUPPORTED_SHELLS.join("|")}>"
         return 2
@@ -169,8 +166,7 @@ module AuditManager
 
     def parse_json_flag(args, banner, keep_rest: false)
       json_mode = false
-      parser = OptionParser.new do |o|
-        o.banner = banner
+      parser = build_option_parser(banner) do |o|
         o.on("-j", "--json", "Emit JSON output") { json_mode = true }
       end
       if keep_rest

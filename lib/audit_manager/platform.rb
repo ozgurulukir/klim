@@ -91,7 +91,8 @@ module AuditManager
     # not a usable bind port and the CLI already rejects it. ui_port itself
     # stays a plain string resolver so its pass-through contract is intact.
     def validate_ui_port!(port)
-      number = Integer(port.to_s, exception: false)
+      text = port.to_s.strip
+      number = text.match?(/\A\d+\z/) ? Integer(text, 10, exception: false) : nil
       return number if number&.between?(1, 65_535)
 
       raise ValidationError, "Cannot start UI because --port '#{port}' is invalid. To fix, use a port between 1 and 65535."

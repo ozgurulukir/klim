@@ -64,6 +64,12 @@ module AuditManager
       --sandbox -s --yolo -y
     ].freeze
 
+    # Short options that consume an immediately attached value (`-mopus`,
+    # `-tfast`, `-C/tmp/evil`, `-sdanger`). Letters after one of these belong to
+    # its value, not to further combined short flags; the value-taking flag
+    # itself is still checked against the forbidden/dangerous lists.
+    SHORT_VALUE_FLAGS = %w[-m -t -p -C -s].freeze
+
     module_function
 
     def valid?(agent_type)
@@ -101,6 +107,7 @@ module AuditManager
       bin = agent_bin.to_s.strip
       bin = default_bin_for(agent_type) if bin.empty?
       extra = agent_args.to_s.strip.empty? ? [] : Shellwords.split(agent_args.to_s)
+      ensure_no_argument_separator!(extra)
       model = agent_model.to_s.strip
       write_mode = WorktreeManager.worktree_mode?(workspace_mode)
       target_dir = workdir.to_s.strip
@@ -166,11 +173,12 @@ module AuditManager
 
     # Validation-only expansion of a combined short-option token: every leading
     # short flag is checked, not just the first one (`-vC/path` exposes `-C`).
-    # Expansion stops at the first non-letter, which begins an attached value
-    # (`-C/tmp/evil` -> `-C`, never `/`, `t`, `m`, ...). Kept separate from
-    # normalize_arg_flags so flag_present? keeps its leading-flag semantics:
-    # treating attached values as flags there would suppress the isolation
-    # flags build_command appends as a last line of defence.
+    # Expansion stops at the first non-letter or after a short option that
+    # consumes an attached value (`-mopus` -> `-m`, never `-o`, `-p`, `-u`, `-s`).
+    # Kept separate from normalize_arg_flags so flag_present? keeps its
+    # leading-flag semantics: treating attached values as flags there would
+    # suppress the isolation flags build_command appends as a last line of
+    # defence.
     def expand_short_flags(token)
       head = token.to_s.split("=", 2).first.to_s
       return [] unless head.match?(/\A-[A-Za-z]/)
@@ -178,14 +186,24 @@ module AuditManager
       flags = []
       index = 1
       while index < head.length && head[index].match?(/[A-Za-z]/)
-        flags << "-#{head[index]}"
+        flag = "-#{head[index]}"
+        flags << flag
+        break if SHORT_VALUE_FLAGS.include?(flag)
+
         index += 1
       end
       flags
     end
 
+    def ensure_no_argument_separator!(args)
+      return unless args.include?("--")
+
+      raise ValidationError, "Cannot use '--' in agent_args: it turns Klim's isolation flags into positional operands. To fix, remove '--' from the job's agent_args."
+    end
+
     def validate_agent_args!(raw_args)
       tokens = raw_args.to_s.strip.empty? ? [] : Shellwords.split(raw_args.to_s)
+      ensure_no_argument_separator!(tokens)
       tokens.each do |token|
         normalized = normalize_arg_flags(token)
         flag = normalized.first
