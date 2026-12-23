@@ -46,7 +46,7 @@
         </thead>
         <tbody>
           <% @scripts.each do |sc| %>
-            <% used_by = @jobs.select { |j| j["script_path"] == sc["path"] } %>
+            <% used_by = @jobs.select { |j| same_script_path?(j["script_path"], sc["path"]) } %>
             <tr>
               <td>
                 <div class="cell-title" translate="no"><%= h(sc["filename"]) %></div>

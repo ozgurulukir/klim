@@ -167,7 +167,6 @@ ui:
     preset_6h: "Every 6h"
     preset_weekdays: "Weekdays 09:00"
     preset_sunday: "Sunday 03:00"
-    field_report_dir: "Output / Report Directory"
     field_workspace_mode: "Workspace Safety Mode"
     workspace_read_only: "Read-Only (default — inspects repo without editing files)"
     workspace_worktree_write: "Isolated Git Worktree Write (auto-branch klim/<job>/<ts>, local commit, never pushes)"

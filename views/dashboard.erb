@@ -29,8 +29,12 @@
   </div>
 <% end %>
 
+<%# Rendered snapshot seeds the live poll baseline so a run completing
+    before the first poll still triggers a refresh. %>
+<div id="dashboard-poll-state" data-total-runs="<%= @summary["total"] %>" data-running-ids="<%= h(@running_ids.join(",")) %>" data-last-run-at="<%= h(@summary["last_run_at"]) %>" hidden></div>
+
 <% unless @running_ids.empty? %>
-  <div id="live-poll-banner" class="live-banner" data-total-runs="<%= @summary["total"] %>" role="status" aria-live="polite">
+  <div id="live-poll-banner" class="live-banner" role="status" aria-live="polite">
     <div class="live-banner-text">
       <span class="pulse-dot" aria-hidden="true"></span>
       <span><strong><%= @running_ids.size %></strong> · <code translate="no"><%= h(@running_ids.join(", ")) %></code></span>

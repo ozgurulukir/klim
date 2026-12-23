@@ -167,7 +167,6 @@ ui:
     preset_6h: "6 saatte bir"
     preset_weekdays: "Hafta içi 09:00"
     preset_sunday: "Pazar 03:00"
-    field_report_dir: "Çıktı / Rapor Dizini"
     field_workspace_mode: "Çalışma Alanı Güvenlik Modu"
     workspace_read_only: "Salt-Okunur (varsayılan — dosya değiştirmeden inceler)"
     workspace_worktree_write: "İzole Git Worktree Yazma (otomatik klim/<iş>/<ts> branch, yerel commit, asla push yok)"
