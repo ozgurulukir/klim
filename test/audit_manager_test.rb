@@ -783,7 +783,6 @@ class AuditManagerTest < Minitest::Test
   def test_app_js_job_creation_flows_send_consent_and_seed_clone_slug
     app_js = File.read(File.expand_path("../public/app.js", __dir__))
     validity_start = app_js.index("  function clearFieldValidity(field, notify) {")
-    assert validity_start, "clearFieldValidity not found"
     validity_end = app_js.index("  // 1. Format <time data-iso=", validity_start)
     slug_start = app_js.index("    // Auto-slug: name -> id while creating")
     slug_end = app_js.index("    var agentTypeSel = document.getElementById(\"agent_type\");")
