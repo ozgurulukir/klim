@@ -533,6 +533,7 @@ ui:
     script_placeholder: "e.g. Collect git diff stats from the last 7 days, run the configured agent, and print a Markdown header"
   errors:
     job_not_found: "Job not found."
+    job_locked: "Cannot modify or delete job because a run is in progress. To fix, wait for the run to finish and try again."
     chain_not_found: "Chain not found."
     chain_delete_locked: "Cannot delete chain because a run is in progress. To fix, wait for the run to finish and try again."
     prompt_not_found: "Prompt not found."

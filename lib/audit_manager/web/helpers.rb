@@ -312,14 +312,16 @@ module AuditManager
       end
 
       def build_spawn_env(dry_run: false)
-        env = AuditManager::ProcessRunner::CONTEXT_UNSET_ENV_KEYS.to_h { |key| [key, nil] }
-        env["PWD"] = File.expand_path(settings.root)
-        env["KLIM_DATA_DIR"] = config.data_dir
-        env["AUDIT_DATA_DIR"] = config.data_dir
-        # nil unsets the key in the child; leaving it out would inherit an
-        # AUDIT_DRY_RUN=1 from the dashboard process into normal runs.
-        env["AUDIT_DRY_RUN"] = dry_run ? "1" : nil
-        env
+        AuditManager::ProcessRunner.build_child_env(
+          settings.root,
+          {
+            "KLIM_DATA_DIR" => config.data_dir,
+            "AUDIT_DATA_DIR" => config.data_dir,
+            # nil unsets the key in the child; leaving it out would inherit an
+            # AUDIT_DRY_RUN=1 from the dashboard process into normal runs.
+            "AUDIT_DRY_RUN" => dry_run ? "1" : nil
+          }
+        )
       end
 
       def verify_same_origin!

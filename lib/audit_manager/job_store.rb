@@ -196,7 +196,7 @@ module AuditManager
       path = File.join(@config.locks_dir, "#{job_id}.lock")
       File.open(path, File::RDWR | File::CREAT, 0o600) do |file|
         unless file.flock(File::LOCK_EX | File::LOCK_NB)
-          raise ValidationError, "Cannot #{action} job '#{job_id}' because it is currently running. To fix, wait for the run to finish and try again."
+          raise JobLockedError, "Cannot #{action} job '#{job_id}' because it is currently running. To fix, wait for the run to finish and try again."
         end
 
         begin

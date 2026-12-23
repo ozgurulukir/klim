@@ -533,6 +533,7 @@ ui:
     script_placeholder: "Örn. Son 7 günün git diff özetini topla, seçili agent'ı çalıştır ve Markdown başlıkla raporla"
   errors:
     job_not_found: "İş bulunamadı."
+    job_locked: "Bir çalıştırma sürerken iş güncellenemez veya silinemez. Lütfen çalıştırmanın bitmesini bekleyip tekrar deneyin."
     chain_not_found: "Zincir bulunamadı."
     chain_delete_locked: "Çalışan bir zincir çalıştırması sürerken zincir silinemez. Lütfen çalıştırmanın bitmesini bekleyip tekrar deneyin."
     prompt_not_found: "Prompt bulunamadı."

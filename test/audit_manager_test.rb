@@ -1503,6 +1503,9 @@ class AuditManagerTest < Minitest::Test
     # not a batch file), so it must be rejected rather than silently doubled.
     win = AuditManager::Scheduler.new(@config, os: :windows)
     assert_equal '"say ""hi"""', win.send(:windows_quote_arg, 'say "hi"')
+    %w[a&b a|b a<b a>b (a) a^b].each do |tok|
+      assert_equal "\"#{tok}\"", win.send(:windows_quote_arg, tok), "expected cmd metacharacter token #{tok.inspect} to be quoted"
+    end
     err = assert_raises(AuditManager::ValidationError) do
       win.send(:windows_quote_arg, "100%")
     end
@@ -6383,7 +6386,7 @@ class AuditManagerTest < Minitest::Test
     args = scheduler.build_schtasks_create_args({ "id" => "win-job", "cron_expr" => "0 2 * * *" }, :job, write_launcher: true)
     tr = args[args.index("/TR") + 1]
     launcher = File.join(@config.data_dir, "launchers", "klim-job-win-job.cmd")
-    assert_equal "\"#{launcher}\"", tr
+    assert_equal "\"#{launcher.tr("/", "\\")}\"", tr
     assert_operator tr.length, :<=, AuditManager::Scheduler::WINDOWS_TR_MAX_LENGTH
     assert_path_exists launcher
     content = File.read(launcher)
@@ -7038,7 +7041,7 @@ class AuditManagerTest < Minitest::Test
       tr = args[args.index("/TR") + 1]
       launcher = File.join(@config.data_dir, "launchers", "klim-job-long-path-job.cmd")
       assert_operator tr.length, :<=, AuditManager::Scheduler::WINDOWS_TR_MAX_LENGTH
-      assert_equal "\"#{launcher}\"", tr
+      assert_equal "\"#{launcher.tr("/", "\\")}\"", tr
       assert_path_exists launcher
       content = File.read(launcher)
       assert_includes content, "set \"PATH=#{long_path}\""
@@ -7052,7 +7055,7 @@ class AuditManagerTest < Minitest::Test
     args = scheduler.build_schtasks_create_args({ "id" => "nightly", "cron_expr" => "0 2 * * *" }, :chain, write_launcher: true)
     tr = args[args.index("/TR") + 1]
     launcher = File.join(@config.data_dir, "launchers", "klim-chain-nightly.cmd")
-    assert_equal "\"#{launcher}\"", tr
+    assert_equal "\"#{launcher.tr("/", "\\")}\"", tr
     assert_includes File.read(launcher), "chains run nightly"
 
     long_dir = File.join(@data_dir, "d" * 250)
@@ -7648,10 +7651,25 @@ class AuditManagerTest < Minitest::Test
     def app.config = @config ||= AuditManager::Config.new(data_dir: ENV["KLIM_DATA_DIR"])
 
     ENV["AUDIT_DRY_RUN"] = "1"
-    normal = app.build_spawn_env(dry_run: false)
-    assert_equal true, normal.key?("AUDIT_DRY_RUN")
-    assert_nil normal["AUDIT_DRY_RUN"]
-    assert_equal "1", app.build_spawn_env(dry_run: true)["AUDIT_DRY_RUN"]
+    orig_rubyopt = ENV["RUBYOPT"]
+    orig_bundler_orig = ENV["BUNDLER_ORIG_RUBYOPT"]
+    begin
+      ENV["RUBYOPT"] = "-rbundler/setup"
+      ENV["BUNDLER_ORIG_RUBYOPT"] = "BUNDLER_ENVIRONMENT_PRESERVER_INTENTIONALLY_NIL"
+      normal = app.build_spawn_env(dry_run: false)
+      assert_equal true, normal.key?("AUDIT_DRY_RUN")
+      assert_nil normal["AUDIT_DRY_RUN"]
+      assert_equal "1", app.build_spawn_env(dry_run: true)["AUDIT_DRY_RUN"]
+      AuditManager::ProcessRunner::UNSET_ENV_KEYS.each do |key|
+        assert_equal true, normal.key?(key), "expected build_spawn_env to unset #{key}"
+        assert_nil normal[key], "expected build_spawn_env[#{key}] to be nil"
+      end
+      assert_equal true, normal.key?("RUBYOPT")
+      assert_nil normal["RUBYOPT"]
+    ensure
+      ENV["RUBYOPT"] = orig_rubyopt
+      ENV["BUNDLER_ORIG_RUBYOPT"] = orig_bundler_orig
+    end
   end
 
   def test_repo_inspect_rejects_arbitrary_existing_paths
@@ -9809,10 +9827,27 @@ class AuditManagerTest < Minitest::Test
         err = assert_raises(AuditManager::ValidationError) { action.call }
         assert_includes err.message, "currently running"
       end
+      post "/jobs/running-edit/toggle"
+      assert_equal 409, last_response.status
+      assert_includes last_response.body, "run is in progress"
+      refute_includes last_response.body, "Job not found"
+
+      post "/jobs/running-edit/delete"
+      assert_equal 409, last_response.status
+      assert_includes last_response.body, "run is in progress"
+      refute_includes last_response.body, "Job not found"
+
       assert_equal true, jobs.find("running-edit")["enabled"]
       assert_includes jobs.read_inline_script("running-edit"), "original"
       lock.flock(File::LOCK_UN)
     end
+
+    post "/jobs/missing-job/toggle"
+    assert_equal 404, last_response.status
+    assert_includes last_response.body, "Job not found"
+    post "/jobs/missing-job/delete"
+    assert_equal 404, last_response.status
+    assert_includes last_response.body, "Job not found"
 
     assert_equal false, jobs.toggle_enabled!("running-edit")["enabled"]
     jobs.save({ "id" => "running-edit", "name" => "Running Edit", "repo_dir" => @repo_dir,
@@ -11442,6 +11477,36 @@ class AuditManagerTest < Minitest::Test
       assert_equal Shellwords.split(raw), argv[0...-1], "argv mismatch for #{agent_name}"
       assert argv.last.start_with?(prompt), "prompt mismatch for #{agent_name}"
     end
+  end
+
+  def test_shipped_scripts_harden_git_filters_shim_host_and_reject_bare_double_dash
+    ps_source = File.read(File.expand_path("../bin/default_agent_runner.ps1", __dir__))
+    assert_includes ps_source, 'Invoke-InertGit @("config", "--list", "--null")'
+    assert_includes ps_source, "ConvertTo-CmdArgument"
+    assert_includes ps_source, "MainModule.FileName"
+    assert_includes ps_source, "bare -- is not allowed"
+
+    env = {
+      "AUDIT_AGENT_TYPE" => "custom",
+      "AUDIT_AGENT_BIN" => "echo",
+      "AUDIT_REPO_DIR" => @repo_dir,
+      "AUDIT_AGENT_ARGS" => "-- -x",
+      "AUDIT_PROMPT" => "should be rejected"
+    }
+
+    %w[bin/default_agent_runner.sh examples/sample_file_audit.sh].each do |script|
+      next unless find_test_tool("bash")
+
+      _out, err, status = run_bash_script(script, env)
+      assert_equal 2, status.exitstatus, "#{script} should reject bare --"
+      assert_includes err, "bare -- is not allowed"
+    end
+
+    skip "powershell.exe or pwsh is required to test default_agent_runner.ps1" unless powershell_test_bin
+
+    _out, err, status = run_powershell_script("bin/default_agent_runner.ps1", env)
+    assert_equal 2, status.exitstatus, "default_agent_runner.ps1 should reject bare --"
+    assert_includes err, "bare -- is not allowed"
   end
 
   def test_shipped_scripts_branch_worktree_probes_and_cdpath_safety

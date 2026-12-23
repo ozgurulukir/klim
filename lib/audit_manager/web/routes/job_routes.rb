@@ -155,6 +155,8 @@ module AuditManager
             # for that is the same 404 as a missing job.
             job = begin
               job_store.toggle_enabled!(params["id"])
+            rescue AuditManager::JobLockedError
+              halt 409, t("ui.errors.job_locked")
             rescue AuditManager::ValidationError
               nil
             end
@@ -167,6 +169,8 @@ module AuditManager
           app.post "/jobs/:id/delete" do
             deleted = begin
               job_store.delete(params["id"])
+            rescue AuditManager::JobLockedError
+              halt 409, t("ui.errors.job_locked")
             rescue AuditManager::ValidationError
               false
             end

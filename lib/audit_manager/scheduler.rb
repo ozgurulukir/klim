@@ -754,9 +754,9 @@ module AuditManager
       slug = windows_task_slug({ "id" => id }, kind)
       raise ValidationError, "Cannot create a Windows scheduled task for #{kind} '#{id}' because its id is invalid." unless slug
 
-      quoted_launcher = windows_quote_arg(windows_launcher_path(slug))
-      # /TR is a command line: always quote the launcher path even when the
-      # path separator is '/' and contains no whitespace.
+      quoted_launcher = windows_quote_arg(windows_launcher_path(slug).tr("/", "\\"))
+      # /TR is a command line: always quote the launcher path even when it
+      # contains no whitespace or metacharacters.
       tr = quoted_launcher.start_with?('"') ? quoted_launcher : "\"#{quoted_launcher}\""
       if tr.length > WINDOWS_TR_MAX_LENGTH
         raise ValidationError, "Cannot create a Windows scheduled task for #{kind} '#{id}' because the /TR value is #{tr.length} characters " \
@@ -828,13 +828,14 @@ module AuditManager
       "set \"#{name}=#{text}\""
     end
 
-    # Minimal cmd.exe quoting: wrap in quotes when the token contains a
-    # space, quote or backslash; double embedded quotes because cmd.exe has
-    # no backslash escape for a quote inside a quoted argument.
+    # Minimal cmd.exe quoting: wrap in quotes when the token contains
+    # whitespace, a quote, backslash, or cmd.exe metacharacter; double
+    # embedded quotes because cmd.exe has no backslash escape for a quote
+    # inside a quoted argument.
     def windows_quote_arg(raw)
       text = reject_percent!(raw, "command argument").gsub(/[\r\n\p{Cc}]/, "")
       text = text.gsub('"', '""')
-      text.match?(/[\s"^\\]/) ? "\"#{text}\"" : text
+      text.match?(/[\s"^\\&|<>()]/) ? "\"#{text}\"" : text
     end
 
     # schtasks /TR runs `cmd.exe /c ...`, not a batch file: '%%' does not

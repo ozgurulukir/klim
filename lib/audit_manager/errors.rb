@@ -7,6 +7,9 @@ module AuditManager
   # Raised when user-supplied configuration, IDs, or resource attributes fail validation.
   class ValidationError < Error; end
 
+  # Raised when a job cannot be modified or deleted because it is currently running.
+  class JobLockedError < ValidationError; end
+
   # Raised when an isolated worktree could not be cleaned up after a run.
   class CleanupError < Error; end
 

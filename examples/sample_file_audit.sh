@@ -215,6 +215,14 @@ if [ -n "$AGENT_ARGS_RAW" ]; then
   if ! split_shellwords "$AGENT_ARGS_RAW"; then
     exit 2
   fi
+  if [ "${#EXTRA_ARGS[@]}" -gt 0 ]; then
+    for _ea in "${EXTRA_ARGS[@]}"; do
+      if [ "$_ea" = "--" ]; then
+        printf 'Cannot parse AUDIT_AGENT_ARGS: bare -- is not allowed\n' >&2
+        exit 2
+      fi
+    done
+  fi
 fi
 
 # Mirrors AgentRegistry.normalize_arg_flags/flag_present?: a token may be a

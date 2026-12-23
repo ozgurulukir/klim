@@ -32,8 +32,11 @@ $InertGitOptions = @("-c", "core.fsmonitor=false", "--no-optional-locks", "--no-
 # calls (inert git probes and agent dispatch) preserve empty args and quotes
 # under Windows PowerShell 5.1's Legacy argument passing.
 function ConvertTo-NativeArgument {
-  param([string]$Value)
-  if ($Value.Length -eq 0 -or $Value -match '[\s"]') {
+  param(
+    [string]$Value,
+    [string]$QuotePattern = '[\s"]'
+  )
+  if ($Value.Length -eq 0 -or $Value -match $QuotePattern) {
     $sb = [System.Text.StringBuilder]::new()
     [void]$sb.Append('"')
     $backslashes = 0
@@ -53,6 +56,14 @@ function ConvertTo-NativeArgument {
     return $sb.ToString()
   }
   return $Value
+}
+
+# For .cmd/.bat shims, CreateProcess invokes cmd.exe which re-parses unquoted
+# shell metacharacters (& | < > ^ ( ) ! %). Quote tokens containing them so
+# cmd.exe treats them as literal argument characters.
+function ConvertTo-CmdArgument {
+  param([string]$Value)
+  return ConvertTo-NativeArgument -Value $Value -QuotePattern '[\s"&|<>^()!%]'
 }
 
 # GIT_CONFIG_* overrides (highest precedence) neutralize every configured
@@ -92,7 +103,7 @@ function Invoke-InertGit {
   try {
     $proc = [System.Diagnostics.Process]::Start($psi)
   } catch [System.ComponentModel.Win32Exception], [System.InvalidOperationException] {
-    return [pscustomobject]@{ Output = @(); ExitCode = 127 }
+    return [pscustomobject]@{ Output = @(); RawOutput = ""; ExitCode = 127 }
   }
   $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
   $stderrTask = $proc.StandardError.ReadToEndAsync()
@@ -102,16 +113,20 @@ function Invoke-InertGit {
   $code = $proc.ExitCode
   $proc.Dispose()
   $lines = @($stdout -split "`r?`n" | Where-Object { $_ -ne "" })
-  return [pscustomobject]@{ Output = $lines; ExitCode = $code }
+  return [pscustomobject]@{ Output = $lines; RawOutput = $stdout; ExitCode = $code }
 }
 
 try {
-  $configRes = Invoke-InertGit @("config", "--name-only", "--list")
+  # Use NUL-delimited output (matching Bash/Ruby) so filter names or values
+  # containing literal newlines cannot split across entries.
+  $configRes = Invoke-InertGit @("config", "--list", "--null")
   $seenFilterKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
   $filterIdx = 0
   $InertFilterEnv["GIT_CONFIG_COUNT"] = "0"
-  if ($configRes.ExitCode -eq 0) {
-    foreach ($cfgKey in $configRes.Output) {
+  if ($configRes.ExitCode -eq 0 -and $configRes.RawOutput) {
+    foreach ($entry in ($configRes.RawOutput -split "`0")) {
+      if ($entry -eq "") { continue }
+      $cfgKey = ($entry -split "`n", 2)[0]
       if ($cfgKey -imatch '^filter\.(.+)\.(clean|smudge|process|required)$') {
         $setting = $Matches[2].ToLowerInvariant()
         $normalizedKey = "filter.$($Matches[1]).$setting"
@@ -308,6 +323,10 @@ function ConvertTo-ArgList {
 $ExtraArgs = @()
 if ($AgentArgsRaw.Trim().Length -gt 0) {
   $ExtraArgs = ConvertTo-ArgList $AgentArgsRaw
+  if ($ExtraArgs -ccontains "--") {
+    [Console]::Error.WriteLine("Cannot parse AUDIT_AGENT_ARGS: bare -- is not allowed")
+    exit 2
+  }
 }
 
 # Mirrors AgentRegistry.normalize_arg_flags/flag_present?: a token may be a
@@ -410,7 +429,15 @@ if (-not [string]::IsNullOrWhiteSpace($AgentBin)) {
     $literalAgent = [System.Management.Automation.WildcardPattern]::Escape($AgentBin)
     $agentLookup = Get-Command -Name $literalAgent -ErrorAction Stop | Select-Object -First 1
     if ($agentLookup.CommandType -eq "ExternalScript") {
-      $agentFileName = Resolve-ExecutablePath "powershell.exe"
+      # Match the current PowerShell host so PS 7+-only syntax in .ps1 shims
+      # runs under pwsh when hosted in pwsh and powershell.exe under 5.1.
+      $hostExe = $null
+      try { $hostExe = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName } catch { }
+      if (-not $hostExe -or [System.IO.Path]::GetFileName($hostExe) -inotmatch '^(pwsh|powershell)(\.exe)?$') {
+        $fallbackHost = if ($PSVersionTable.PSEdition -eq "Core") { "pwsh" } else { "powershell.exe" }
+        $hostExe = Resolve-ExecutablePath $fallbackHost
+      }
+      $agentFileName = $hostExe
       $agentPrefixArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $agentLookup.Source)
     } elseif ($agentLookup.Source) {
       $agentFileName = $agentLookup.Source
@@ -418,9 +445,13 @@ if (-not [string]::IsNullOrWhiteSpace($AgentBin)) {
   } catch { }
 }
 
+$isCmdShim = $agentFileName -imatch '\.(cmd|bat)$'
 $psi = [System.Diagnostics.ProcessStartInfo]::new()
 $psi.FileName = $agentFileName
-$psi.Arguments = (($agentPrefixArgs + $CmdArgs) | ForEach-Object { ConvertTo-NativeArgument $_ }) -join ' '
+$formattedArgs = ($agentPrefixArgs + $CmdArgs) | ForEach-Object {
+  if ($isCmdShim) { ConvertTo-CmdArgument $_ } else { ConvertTo-NativeArgument $_ }
+}
+$psi.Arguments = $formattedArgs -join ' '
 $psi.UseShellExecute = $false
 $psi.WorkingDirectory = (Get-Location).Path
 foreach ($entry in $InertFilterEnv.GetEnumerator()) {
