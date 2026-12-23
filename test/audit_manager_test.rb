@@ -4922,6 +4922,182 @@ class AuditManagerTest < Minitest::Test
     end
   end
 
+  def test_process_runner_singleton_path_with_space_and_semicolon_runs_literally_without_shell
+    skip "executable sh scripts are not applicable on Windows" if AuditManager::Platform.windows?
+
+    Dir.mktmpdir do |dir|
+      script = File.join(dir, "run me;touch pwned.sh")
+      File.write(script, "#!/bin/sh\necho singleton-ok\nprintf 'ARG<%s>\\n' \"$@\"\n")
+      File.chmod(0o755, script)
+
+      res = AuditManager::ProcessRunner.run([script], chdir: dir, timeout_sec: 5)
+      assert_equal "ok", res[:status], res.inspect
+      assert_includes res[:stdout], "singleton-ok"
+      refute_path_exists File.join(dir, "pwned.sh")
+
+      res2 = AuditManager::ProcessRunner.run([script, "a b; touch pwned2.sh", "$HOME", "*"], chdir: dir, timeout_sec: 5)
+      assert_equal "ok", res2[:status], res2.inspect
+      assert_includes res2[:stdout], "ARG<a b; touch pwned2.sh>"
+      assert_includes res2[:stdout], "ARG<$HOME>"
+      assert_includes res2[:stdout], "ARG<*>"
+      refute_path_exists File.join(dir, "pwned2.sh")
+    end
+  end
+
+  def test_process_runner_two_arg_command_passes_second_argument
+    res = AuditManager::ProcessRunner.run([RbConfig.ruby, "--version"], chdir: @repo_dir, timeout_sec: 5)
+    assert_equal "ok", res[:status], res.inspect
+    assert_includes res[:stdout], "ruby"
+  end
+
+  def test_process_runner_rejects_empty_and_non_string_commands
+    assert_raises(ArgumentError) do
+      AuditManager::ProcessRunner.run([], chdir: @repo_dir, timeout_sec: 5)
+    end
+    assert_raises(ArgumentError) do
+      AuditManager::ProcessRunner.run([nil], chdir: @repo_dir, timeout_sec: 5)
+    end
+    assert_raises(ArgumentError) do
+      AuditManager::ProcessRunner.run([[["true"]]], chdir: @repo_dir, timeout_sec: 5)
+    end
+    assert_raises(ArgumentError) do
+      AuditManager::ProcessRunner.run(["true", 42], chdir: @repo_dir, timeout_sec: 5)
+    end
+  end
+
+  def test_process_runner_flattens_nested_argv
+    res = AuditManager::ProcessRunner.run([[RbConfig.ruby, "-e", "puts ARGV[0]"], "nested-arg"],
+                                          chdir: @repo_dir, timeout_sec: 5)
+    assert_equal "nested-arg", res[:stdout].strip
+
+    res2 = AuditManager::ProcessRunner.run([RbConfig.ruby, ["-e", "puts ARGV[0]"], "mixed-arg"],
+                                           chdir: @repo_dir, timeout_sec: 5)
+    assert_equal "mixed-arg", res2[:stdout].strip
+  end
+
+  def test_process_runner_resolved_relative_path_binary_runs_from_other_chdir
+    skip "executable sh scripts are not applicable on Windows" if AuditManager::Platform.windows?
+
+    bin_dir = File.join(@tmp_dir, "bin-rel")
+    FileUtils.mkdir_p(bin_dir)
+    script = File.join(bin_dir, "myagent")
+    File.write(script, "#!/bin/sh\necho relative-path-ok\n")
+    File.chmod(0o755, script)
+
+    prev_path = ENV["PATH"]
+    begin
+      ENV["PATH"] = "bin-rel#{File::PATH_SEPARATOR}#{prev_path}"
+      resolved = Dir.chdir(@tmp_dir) { AuditManager::AgentRegistry.resolve_binary("myagent") }
+      assert_equal File.realpath(script), File.realpath(resolved)
+      assert resolved.start_with?(File::SEPARATOR)
+
+      res = AuditManager::ProcessRunner.run([resolved], chdir: @repo_dir, timeout_sec: 5)
+      assert_equal "ok", res[:status], res.inspect
+      assert_equal "relative-path-ok", res[:stdout].strip
+    ensure
+      ENV["PATH"] = prev_path
+    end
+  end
+
+  def test_worktree_no_hooks_dir_is_private_memoized_and_empty
+    dir = AuditManager::WorktreeManager.no_hooks_dir
+    assert Dir.exist?(dir)
+    assert_equal dir, AuditManager::WorktreeManager.no_hooks_dir
+    assert_empty Dir.children(dir)
+    assert_equal 0o700, File.stat(dir).mode & 0o777 unless AuditManager::Platform.windows?
+  end
+
+  def test_worktree_git_capture_fails_closed_when_inert_env_unavailable
+    wm = AuditManager::WorktreeManager.new(@config)
+    unavailable = ->(**_kwargs) {}
+    AuditManager::GitInspector.stub(:inert_git_env, unavailable) do
+      assert_raises(AuditManager::ValidationError) do
+        wm.send(:git_capture, "status", chdir: @repo_dir)
+      end
+    end
+
+    # nil was not cached as {}: the real env resolves on the next call.
+    _out, _err, st = wm.send(:git_capture, "rev-parse", "--show-toplevel", chdir: @repo_dir)
+    assert_predicate st, :success?
+  end
+
+  def test_worktree_finalize_commit_is_inert_to_hooks_and_fsmonitor
+    skip "sh hook scripts are not applicable on Windows" if AuditManager::Platform.windows?
+
+    marker_dir = File.join(@tmp_dir, "markers")
+    FileUtils.mkdir_p(marker_dir)
+    %w[prepare-commit-msg post-commit].each do |hook_name|
+      hook = File.join(@repo_dir, ".git", "hooks", hook_name)
+      File.write(hook, "#!/bin/sh\ntouch \"#{File.join(marker_dir, hook_name)}\"\n")
+      File.chmod(0o755, hook)
+    end
+    fsmonitor = File.join(marker_dir, "fsmonitor.sh")
+    File.write(fsmonitor, "#!/bin/sh\ntouch \"#{File.join(marker_dir, "fsmonitor")}\"\nexit 0\n")
+    File.chmod(0o755, fsmonitor)
+    _out, err, st = Open3.capture3("git", "config", "core.fsmonitor", fsmonitor, chdir: @repo_dir)
+    assert_predicate st, :success?, err
+
+    manager = AuditManager::WorktreeManager.new(@config)
+    result = manager.with_isolated_worktree(repo_dir: @repo_dir, job_id: "inert-commit-job",
+                                            timestamp_tag: "20261222-140000") do |wt|
+      File.write(File.join(wt[:path], "inert.txt"), "inert\n")
+    end
+
+    assert_equal ["inert.txt"], result["changed_files"]
+    refute_path_exists File.join(marker_dir, "prepare-commit-msg")
+    refute_path_exists File.join(marker_dir, "post-commit")
+    refute_path_exists File.join(marker_dir, "fsmonitor")
+  end
+
+  def test_worktree_finalize_commits_untracked_files_despite_status_config
+    _out, err, st = Open3.capture3("git", "config", "status.showUntrackedFiles", "no", chdir: @repo_dir)
+    assert_predicate st, :success?, err
+
+    manager = AuditManager::WorktreeManager.new(@config)
+    result = manager.with_isolated_worktree(repo_dir: @repo_dir, job_id: "untracked-job",
+                                            timestamp_tag: "20261222-170000") do |wt|
+      File.write(File.join(wt[:path], "agent_new.txt"), "new\n")
+    end
+
+    assert_equal ["agent_new.txt"], result["changed_files"]
+    files_out, _err, files_st = Open3.capture3("git", "ls-tree", "-r", "--name-only", result["branch"], chdir: @repo_dir)
+    assert_predicate files_st, :success?
+    assert_includes files_out.lines.map(&:strip), "agent_new.txt"
+  end
+
+  def test_worktree_cleanup_failure_does_not_mask_original_error
+    wm = AuditManager::WorktreeManager.new(@config)
+    cleanup_boom = ->(*) { raise "cleanup exploded" }
+    wm.stub(:cleanup_worktree!, cleanup_boom) do
+      _out, err_log = capture_io do
+        err = assert_raises(RuntimeError) do
+          wm.with_isolated_worktree(repo_dir: @repo_dir, job_id: "cleanup-guard-job",
+                                    timestamp_tag: "20261222-150000") do |_wt|
+            raise "agent exploded"
+          end
+        end
+        assert_equal "agent exploded", err.message
+      end
+      assert_includes err_log, "cleanup exploded"
+    end
+
+    sanitizer_boom = ->(_message) { raise "sanitizer exploded" }
+    AuditManager::LogSanitizer.stub(:sanitize_message, sanitizer_boom) do
+      wm.stub(:cleanup_worktree!, cleanup_boom) do
+        _out2, err_log2 = capture_io do
+          err2 = assert_raises(RuntimeError) do
+            wm.with_isolated_worktree(repo_dir: @repo_dir, job_id: "cleanup-guard-two",
+                                      timestamp_tag: "20261222-160000") do |_wt|
+              raise "agent exploded again"
+            end
+          end
+          assert_equal "agent exploded again", err2.message
+        end
+        assert_includes err_log2, "worktree cleanup failed"
+      end
+    end
+  end
+
   def test_process_runner_timeout_with_detached_descendant_returns_promptly
     skip "setsid not available" unless system("command -v setsid >/dev/null 2>&1")
 

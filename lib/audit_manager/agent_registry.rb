@@ -216,7 +216,9 @@ module AuditManager
 
         exts.each do |ext|
           candidate = File.join(dir, "#{name}#{ext}")
-          return candidate if File.file?(candidate) && File.executable?(candidate)
+          # PATH entries may be relative; resolve against the current working
+          # directory now so a later chdir cannot point the job at another binary.
+          return File.expand_path(candidate) if File.file?(candidate) && File.executable?(candidate)
         end
       end
       nil

@@ -2,6 +2,7 @@
 
 require "fileutils"
 require "json"
+require_relative "git_inspector"
 
 module AuditManager
   # Removes stale ephemeral worktrees left behind by interrupted or failed runs.
@@ -179,10 +180,18 @@ module AuditManager
       end
     end
 
+    # Route git calls through the inert helper so repo-local fsmonitor,
+    # filters and hooks (e.g. reference-transaction on prune) cannot execute
+    # code during GC of a possibly untrusted repo. capture_inert_git fails
+    # closed (failure status) instead of running git unprotected.
+    def git_capture(*, chdir:)
+      GitInspector.capture_inert_git("-c", "core.hooksPath=#{WorktreeManager.no_hooks_dir}", *, chdir: chdir)
+    end
+
     def prune_stale_worktree!(entry, repo_dir)
       repo_exists = !repo_dir.empty? && Dir.exist?(repo_dir)
       if repo_exists
-        ProcessRunner.capture("git", "worktree", "remove", "--force", entry, chdir: repo_dir)
+        git_capture("worktree", "remove", "--force", entry, chdir: repo_dir)
       end
       FileUtils.rm_rf(entry)
       return { removed: false, pruned: false } if File.exist?(entry) || File.symlink?(entry)
@@ -190,7 +199,7 @@ module AuditManager
       FileUtils.rm_f(File.join(@config.worktree_meta_dir, "#{File.basename(entry)}.json"))
       pruned = false
       if repo_exists
-        _out, _err, prune_status = ProcessRunner.capture("git", "worktree", "prune", chdir: repo_dir)
+        _out, _err, prune_status = git_capture("worktree", "prune", chdir: repo_dir)
         pruned = prune_status.success?
       end
       { removed: true, pruned: pruned }
