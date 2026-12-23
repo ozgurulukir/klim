@@ -8297,7 +8297,7 @@ class AuditManagerTest < Minitest::Test
       refute_nil json_block
       parsed = JSON.parse(json_block)
       assert parsed.key?("content")
-      assert_includes parsed["content"], "$ErrorActionPreference"
+      assert_equal "$ErrorActionPreference = \"Stop\"\n...", parsed["content"]
     end
   end
 
@@ -8314,6 +8314,144 @@ class AuditManagerTest < Minitest::Test
         result = drafter.send(:dry_run_script, "list large files", "agy")
         assert_includes result.dig("draft", "content"), "$ErrorActionPreference"
         assert_equal ".ps1", seen_ext
+      end
+    end
+  end
+
+  def test_drafting_pipeline_dry_run_powershell_script_escapes_intent_metacharacters
+    drafter = AuditManager::ResourceDrafter.new(config: @config)
+    syntax = ->(_content, **_opts) { { ok: true, error: nil } }
+    intent = "audit $(calc) \"quote\" $env:X `tick` it's\nWrite-Output pwned"
+
+    # Uppercase ".PS1" also covers case-insensitive ext matching.
+    @config.stub(:default_script_ext, ".PS1") do
+      drafter.instance_variable_get(:@script_store).stub(:check_syntax, syntax) do
+        result = drafter.send(:dry_run_script, intent, "agy")
+        script = result.dig("draft", "content")
+        refute_nil script
+
+        # Intent is assigned via a true single-quoted literal variable on its
+        # own line: CR/LF collapsed to a space, ' doubled, $(...)/$var/
+        # backtick/" stay literal inside the quotes and cannot execute.
+        expected_assignment = "$Intent = 'audit $(calc) \"quote\" $env:X `tick` it''s Write-Output pwned'"
+        assert_includes script, expected_assignment
+
+        # The Write-Output line interpolates only the variable, never raw intent.
+        intent_line = script.lines.grep(/Write-Output "- Intent:/).first
+        refute_nil intent_line
+        assert_equal 'Write-Output "- Intent: $Intent"', intent_line.strip
+        refute_includes intent_line, "calc"
+        refute_includes intent_line, "$env"
+
+        # No executable breakout: the embedded newline was collapsed, so
+        # "Write-Output pwned" never appears as its own line, and the only
+        # line containing $(calc) is the single-quoted $Intent assignment.
+        refute(script.lines.any? { |line| line.strip == "Write-Output pwned" })
+        calc_lines = script.lines.select { |line| line.include?("$(calc)") }
+        assert_equal 1, calc_lines.size
+        assert calc_lines.first.start_with?("$Intent = '"), "expected $(calc) only inside single-quoted $Intent assignment: #{calc_lines.first.inspect}"
+      end
+    end
+  end
+
+  def test_drafting_pipeline_powershell_prompt_treats_uppercase_ps1_ext_as_powershell
+    drafter = AuditManager::ResourceDrafter.new(config: @config)
+
+    @config.stub(:default_script_ext, ".PS1") do
+      prompt = drafter.send(:build_script_prompt, "list large files")
+      assert_includes prompt, "PowerShell"
+      json_block = prompt[/```json klim-script-draft\s*\n(.*?)```/m, 1]
+      parsed = JSON.parse(json_block)
+      assert_equal "$ErrorActionPreference = \"Stop\"\n...", parsed["content"]
+    end
+  end
+
+  def test_drafting_pipeline_dry_run_bash_script_passes_sh_ext_to_check_syntax
+    drafter = AuditManager::ResourceDrafter.new(config: @config)
+    seen_ext = nil
+    syntax = lambda do |_content, ext: nil|
+      seen_ext = ext
+      { ok: true, error: nil }
+    end
+
+    @config.stub(:default_script_ext, ".sh") do
+      drafter.instance_variable_get(:@script_store).stub(:check_syntax, syntax) do
+        result = drafter.send(:dry_run_script, "list large files", "agy")
+        assert result.dig("draft", "content").start_with?("#!/usr/bin/env bash")
+        assert_equal ".sh", seen_ext
+      end
+    end
+  end
+
+  def test_drafting_pipeline_normalize_script_draft_passes_configured_ext_to_check_syntax
+    drafter = AuditManager::ResourceDrafter.new(config: @config)
+    seen_ext = nil
+    syntax = lambda do |_content, ext: nil|
+      seen_ext = ext
+      { ok: true, error: nil }
+    end
+
+    @config.stub(:default_script_ext, ".sh") do
+      drafter.instance_variable_get(:@script_store).stub(:check_syntax, syntax) do
+        result = drafter.send(:normalize_script_draft, { "name" => "wrapper", "content" => "#!/usr/bin/env bash\n" }, "agy")
+        assert_equal true, result["ok"]
+        assert_equal ".sh", seen_ext
+      end
+    end
+  end
+
+  def test_drafting_pipeline_timeout_sec_value_handles_non_finite_and_non_scalar
+    value = ->(raw) { AuditManager::AgentDrafter.timeout_sec_value(raw) }
+
+    assert_equal 0, value.call(Float::INFINITY)
+    assert_equal 0, value.call(-Float::INFINITY)
+    assert_equal 0, value.call(Float::NAN)
+    assert_equal 0, value.call(nil)
+    assert_equal 0, value.call(true)
+    assert_equal 0, value.call(false)
+    assert_equal 0, value.call([])
+    assert_equal 0, value.call({})
+    assert_equal 0, value.call("abc")
+    assert_equal(-5, value.call(-5))
+    assert_equal 0, value.call(0)
+    assert_equal 12, value.call(12.9)
+    assert_equal 300, value.call("300")
+    # String branch: "1e999".to_i is 1 (unlike Float 1e999 -> Infinity).
+    assert_equal 1, value.call("1e999")
+  end
+
+  def test_drafting_pipeline_resource_job_draft_ignores_non_scalar_and_non_finite_timeout_sec
+    drafter = AuditManager::ResourceDrafter.new(config: @config)
+    default = AuditManager::Config::DEFAULT_TIMEOUT_SEC
+
+    [
+      { "id" => "array-timeout", "timeout_sec" => [5] },
+      { "id" => "hash-timeout", "timeout_sec" => { "nested" => true } },
+      { "id" => "bool-timeout", "timeout_sec" => true },
+      { "id" => "infinity-timeout", "timeout_sec" => Float::INFINITY },
+      { "id" => "nan-timeout", "timeout_sec" => Float::NAN }
+    ].each do |parsed|
+      result = drafter.send(:normalize_job_draft, parsed, "agy", @repo_dir)
+      assert_equal default, result.dig("draft", "timeout_sec"), "expected default timeout for #{parsed["id"]}"
+    end
+  end
+
+  def test_drafting_pipeline_request_json_sanitizes_argument_error_with_control_bytes
+    drafter = AuditManager::AgentDrafter.new(config: @config)
+    # ArgumentError is what a NUL-byte prompt raises from Open3 spawn
+    # ("string contains null byte"); its message must be sanitized.
+    raising = ->(**) { raise ArgumentError, "bad\x00prompt\r\n\e[31mRED\e[0m" }
+
+    AuditManager::AgentRegistry.stub(:resolve_binary, "/fake/agy") do
+      drafter.stub(:execute_readonly, raising) do
+        result = drafter.request_json(prompt: "bad\x00prompt", agent_type: "agy")
+        assert_equal false, result[:ok]
+        assert_includes result[:error], "could not be executed"
+        assert_predicate result[:error], :valid_encoding?
+        refute_includes result[:error], "\x00"
+        refute_includes result[:error], "\e"
+        refute_includes result[:error], "\r"
+        refute_includes result[:error], "\n"
       end
     end
   end
@@ -8342,6 +8480,7 @@ class AuditManagerTest < Minitest::Test
     suggested = result["suggested_new_jobs"].first
     refute_nil suggested
     assert_equal AuditManager::Config::DEFAULT_WORKSPACE_MODE, suggested["workspace_mode"]
+    assert_equal @config.default_agent_bin_for("opencode"), suggested["agent_bin"]
   end
 
   private

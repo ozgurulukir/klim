@@ -209,7 +209,7 @@ module AuditManager
 
     def build_script_prompt(clean)
       ext = @config.default_script_ext
-      is_ps1 = ext == ".ps1"
+      is_ps1 = ext.to_s.downcase == ".ps1"
       shell_rule =
         if is_ps1
           "Must be valid PowerShell compatible with Windows PowerShell 5.1 and PowerShell 7+ (`$ErrorActionPreference = \"Stop\"`)."
@@ -254,6 +254,7 @@ module AuditManager
       slug = @agent_drafter.slugify(p["name"].to_s.sub(/\.(sh|ps1)\z/i, ""))
       slug = "ai-draft-script" if slug.empty?
       content = p["content"].to_s
+      ext = @config.default_script_ext
 
       {
         "ok" => true,
@@ -262,7 +263,7 @@ module AuditManager
           "name" => slug,
           "content" => content
         },
-        "syntax" => @script_store.check_syntax(content),
+        "syntax" => @script_store.check_syntax(content, ext: ext),
         "notes" => p["notes"].to_s.strip
       }
     end
@@ -341,22 +342,28 @@ module AuditManager
     end
 
     def dry_run_powershell_script(intent)
-      # Single-quoted PowerShell literal: only ' needs doubling, no interpolation.
-      quoted_intent = "'#{intent.to_s.gsub("'", "''")}'"
+      # Collapse CR/LF first so the intent cannot break out of its line, then
+      # build a true single-quoted literal (only ' needs doubling, no
+      # interpolation of $(...), $var, backtick, or "). Assign it to a
+      # variable on its own line and interpolate only the variable, mirroring
+      # the $RepoDir/$JobName assignment style in ScriptStore templates.
+      flat_intent = intent.to_s.gsub(/[\r\n]+/, " ")
+      quoted_intent = "'#{flat_intent.gsub("'", "''")}'"
       <<~PS1
         $ErrorActionPreference = "Stop"
+        $Intent = #{quoted_intent}
 
         Write-Output "# Wrapper Report ($($env:AUDIT_JOB_ID -as [string] | ForEach-Object { if ($_) { $_ } else { 'local' } }))"
         Write-Output "- Repo: $(if ($env:AUDIT_REPO_DIR) { $env:AUDIT_REPO_DIR } else { (Get-Location).Path })"
         Write-Output "- Branch: $(git rev-parse --abbrev-ref HEAD 2>$null; if ($LASTEXITCODE -ne 0) { 'N/A' })"
-        Write-Output "- Intent: #{quoted_intent}"
+        Write-Output "- Intent: $Intent"
       PS1
     end
 
     def dry_run_script(intent, chosen)
       slug = @agent_drafter.prefixed_slug("script", intent, max_len: 24)
       ext = @config.default_script_ext
-      content = ext == ".ps1" ? dry_run_powershell_script(intent) : dry_run_bash_script(intent)
+      content = ext.to_s.downcase == ".ps1" ? dry_run_powershell_script(intent) : dry_run_bash_script(intent)
       {
         "ok" => true,
         "agent_type" => chosen,

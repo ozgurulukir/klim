@@ -29,7 +29,8 @@ module AuditManager
     def self.timeout_sec_value(raw)
       case raw
       when Integer then raw
-      when String, Float then raw.to_i
+      when String then raw.to_i
+      when Float then raw.finite? ? raw.to_i : 0
       else 0
       end
     end
@@ -61,13 +62,13 @@ module AuditManager
           agent_bin: resolved,
           agent_args: agent_args.to_s.strip,
           prompt: prompt,
-          timeout_sec: timeout_sec.to_i
+          timeout_sec: self.class.timeout_sec_value(timeout_sec)
         )
-      rescue StandardError => e
+      rescue SystemCallError, ArgumentError, EncodingError => e
         return { ok: false, error: "Agent '#{chosen}' could not be executed: #{LogSanitizer.sanitize_message(e.message)}" }
       end
       if timed_out
-        return { ok: false, error: "Agent '#{chosen}' timed out after #{timeout_sec}s while drafting." }
+        return { ok: false, error: "Agent '#{chosen}' timed out after #{self.class.timeout_sec_value(timeout_sec)}s while drafting." }
       end
 
       if exit_code != 0

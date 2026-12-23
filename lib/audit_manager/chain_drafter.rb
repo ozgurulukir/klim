@@ -217,7 +217,7 @@ module AuditManager
             "repo_dir" => default_repo,
             "workspace_mode" => Config::DEFAULT_WORKSPACE_MODE,
             "agent_type" => "opencode",
-            "agent_bin" => "opencode",
+            "agent_bin" => @config.default_agent_bin_for("opencode"),
             "agent_model" => "",
             "agent_args" => "--pure",
             "source_type" => Config::DEFAULT_SOURCE_TYPE,
