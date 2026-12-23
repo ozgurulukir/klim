@@ -132,12 +132,8 @@ module AuditManager
       chain_id = args.first
       raise ValidationError, "Cannot update chain because CHAIN_ID is missing." if chain_id.to_s.empty?
 
-      chain = @chain_store.find(chain_id)
+      chain = @chain_store.set_enabled!(chain_id, target_state)
       raise ValidationError, "Chain '#{chain_id}' was not found." unless chain
-
-      if chain["enabled"] != target_state
-        chain = @chain_store.toggle_enabled!(chain_id)
-      end
 
       if json_mode
         @stdout.puts JSON.pretty_generate(chain)
