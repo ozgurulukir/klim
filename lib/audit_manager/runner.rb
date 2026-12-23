@@ -32,6 +32,10 @@ module AuditManager
       validate_job_id!(job["id"])
 
       @config.ensure_directories!
+      # Scheduled cron/launchd/task-scheduler runs append straight to cron.log
+      # without ever calling Scheduler#install!, so rotate on each run to keep
+      # the log and its bounded archives from growing without limit.
+      LogWriter.rotate_if_needed!(File.join(@config.logs_dir, "cron.log"))
       lock_path = File.join(@config.locks_dir, "#{job["id"]}.lock")
       File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |lock_file|
         unless lock_file.flock(File::LOCK_EX | File::LOCK_NB)

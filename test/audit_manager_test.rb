@@ -8338,6 +8338,200 @@ class AuditManagerTest < Minitest::Test
     assert_includes out, "Alias for chains"
   end
 
+  def test_log_writer_bounds_archive_count_across_repeated_rotations
+    @config.ensure_directories!
+    path = File.join(@config.logs_dir, "bounded-rotations.log")
+    limit = AuditManager::LogWriter::MAX_ARCHIVES
+    (limit + 4).times do
+      File.write(path, "a" * 128)
+      AuditManager::LogWriter.rotate_if_needed!(path, max_bytes: 64)
+    end
+
+    archives = Dir.glob("#{path}.1.*")
+    assert_equal limit, archives.size, "archives must be pruned to the configured cap"
+    assert_equal 0, File.size(path)
+    assert_equal 128, File.size("#{path}.1")
+  end
+
+  def test_scheduled_run_rotates_oversized_cron_log
+    create_sample_job("sched-log-rotate")
+    cron_log = File.join(@config.logs_dir, "cron.log")
+    oversized = AuditManager::LogWriter::MAX_BYTES + 1
+    File.write(cron_log, "x" * oversized)
+
+    # The scheduled command generated for cron/launchd/schtasks invokes this
+    # same CLI `run` path; dry-run avoids spawning an external agent.
+    argv = AuditManager::Scheduler.new(@config).send(:job_command_argv, "sched-log-rotate")
+    assert_equal "run", argv[-2]
+    assert_equal "sched-log-rotate", argv[-1]
+
+    ENV["AUDIT_DRY_RUN"] = "1"
+    begin
+      code, _out, err = run_cli(argv.drop(2))
+      assert_equal 0, code, err
+    ensure
+      ENV.delete("AUDIT_DRY_RUN")
+    end
+
+    assert_equal 0, File.size(cron_log), "a scheduled run must rotate cron.log"
+    assert_equal oversized, File.size("#{cron_log}.1")
+  end
+
+  def test_script_store_checks_powershell_syntax_with_valid_and_invalid_scripts
+    ps_bin = AuditManager::AgentRegistry.resolve_binary("pwsh") || AuditManager::AgentRegistry.resolve_binary("powershell")
+    skip "PowerShell is not installed" unless ps_bin
+
+    scripts = AuditManager::ScriptStore.new(@config)
+    valid = "$x = 1\nWrite-Output $x\n"
+    invalid = "if ($x -eq 1 { Write-Output $x\n"
+    assert_equal({ ok: true, error: nil }, scripts.check_syntax(valid, ext: ".ps1"))
+    invalid_result = scripts.check_syntax(invalid, ext: ".ps1")
+    refute invalid_result[:ok]
+    refute_includes invalid_result[:error].to_s, "The file could not be read"
+
+    # Force the .ps1 extension on every platform so save() exercises the
+    # PowerShell checker regardless of the platform's default script ext.
+    File.write(File.join(@config.scripts_dir, "ps-syntax.ps1"), "")
+    assert_includes scripts.save("ps-syntax", valid)["content"], "Write-Output $x"
+    err = assert_raises(AuditManager::ValidationError) { scripts.save("ps-syntax", invalid) }
+    assert_includes err.message, "syntax check failed"
+  end
+
+  def test_script_store_serializes_concurrent_delete_and_save
+    scripts = AuditManager::ScriptStore.new(@config)
+    scripts.save("racy", "#!/usr/bin/env bash\necho v1\n")
+    script_path = File.join(@config.scripts_dir, "racy#{@config.default_script_ext}")
+
+    original_write_text = AuditManager::AtomicFile.method(:write_text)
+    at_write = Queue.new
+    release_write = Queue.new
+    paused_write = lambda do |path, content, **kwargs|
+      if path == script_path
+        at_write << true
+        release_write.pop
+      end
+      original_write_text.call(path, content, **kwargs)
+    end
+
+    saver = nil
+    deleter = nil
+    AuditManager::AtomicFile.stub(:write_text, paused_write) do
+      saver = Thread.new { scripts.save("racy", "#!/usr/bin/env bash\necho v2\n") }
+      Timeout.timeout(5) { at_write.pop }
+      deleter_started = Queue.new
+      deleter = Thread.new do
+        deleter_started << true
+        scripts.delete("racy")
+      end
+      Timeout.timeout(5) { deleter_started.pop }
+      sleep 0.05
+      assert_predicate deleter, :alive?, "delete must block on the store lock while save holds it"
+      assert_path_exists script_path
+      release_write << true
+      Timeout.timeout(10) { [saver, deleter].each(&:join) }
+    end
+
+    assert_nil scripts.find("racy"), "the queued delete should remove the saved script cleanly"
+    refute_path_exists script_path
+  end
+
+  def test_job_store_unreadable_inline_script_raises_and_is_not_overwritten
+    jobs = AuditManager::JobStore.new(@config)
+    jobs.save({ "id" => "unreadable-inline", "name" => "Unreadable", "repo_dir" => @repo_dir,
+                "source_type" => "inline", "timeout_sec" => 30 },
+              inline_script: "#!/usr/bin/env bash\necho custom-script\n", creating: true)
+    script_path = jobs.script_path_for("unreadable-inline")
+    original_read = File.method(:read)
+    deny_read = lambda do |path, *args|
+      raise Errno::EACCES, "Permission denied" if File.basename(path) == File.basename(script_path)
+
+      original_read.call(path, *args)
+    end
+
+    err = assert_raises(AuditManager::ValidationError) do
+      File.stub(:read, deny_read) { jobs.read_inline_script("unreadable-inline") }
+    end
+    assert_includes err.message, "Cannot read inline script"
+
+    # A source-type change must fail loudly rather than silently rolling back
+    # to the default template or overwriting the custom script.
+    save_err = assert_raises(AuditManager::ValidationError) do
+      File.stub(:read, deny_read) do
+        jobs.save({ "id" => "unreadable-inline", "name" => "Unreadable", "repo_dir" => @repo_dir,
+                    "source_type" => "prompt", "audit_prompt" => "new prompt", "timeout_sec" => 30 })
+      end
+    end
+    assert_includes save_err.message, "Cannot read inline script"
+    assert_equal "inline", jobs.find("unreadable-inline")["source_type"]
+    assert_includes File.read(script_path), "custom-script"
+  end
+
+  def test_job_store_delete_toggle_and_source_change_refuse_while_job_is_running
+    jobs = AuditManager::JobStore.new(@config)
+    jobs.save({ "id" => "running-edit", "name" => "Running Edit", "repo_dir" => @repo_dir,
+                "source_type" => "inline", "enabled" => true, "timeout_sec" => 30 },
+              inline_script: "#!/usr/bin/env bash\necho original\n", creating: true)
+    lock_path = File.join(@config.locks_dir, "running-edit.lock")
+
+    File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |lock|
+      lock.flock(File::LOCK_EX)
+      [
+        -> { jobs.delete("running-edit") },
+        -> { jobs.toggle_enabled!("running-edit") },
+        lambda do
+          jobs.save({ "id" => "running-edit", "name" => "Running Edit", "repo_dir" => @repo_dir,
+                      "source_type" => "prompt", "audit_prompt" => "changed", "timeout_sec" => 30 })
+        end
+      ].each do |action|
+        err = assert_raises(AuditManager::ValidationError) { action.call }
+        assert_includes err.message, "currently running"
+      end
+      assert_equal true, jobs.find("running-edit")["enabled"]
+      assert_includes jobs.read_inline_script("running-edit"), "original"
+      lock.flock(File::LOCK_UN)
+    end
+
+    assert_equal false, jobs.toggle_enabled!("running-edit")["enabled"]
+    jobs.save({ "id" => "running-edit", "name" => "Running Edit", "repo_dir" => @repo_dir,
+                "source_type" => "prompt", "audit_prompt" => "changed", "timeout_sec" => 30 })
+    refute_path_exists jobs.script_path_for("running-edit")
+    assert jobs.delete("running-edit")
+  end
+
+  def test_cli_jobs_enable_disable_only_updates_enabled_flag
+    jobs = AuditManager::JobStore.new(@config)
+    jobs.save({ "id" => "cli-toggle-inline", "name" => "CLI Toggle Inline", "repo_dir" => @repo_dir,
+                "source_type" => "inline", "enabled" => false, "timeout_sec" => 30 },
+              inline_script: "#!/usr/bin/env bash\necho toggle-content\n", creating: true)
+    script_path = jobs.script_path_for("cli-toggle-inline")
+    original_content = File.read(script_path)
+
+    code, out, err = run_cli(["jobs", "enable", "cli-toggle-inline", "--json"])
+    assert_equal 0, code, err
+    assert_equal true, JSON.parse(out)["enabled"]
+    assert_equal original_content, File.read(script_path)
+
+    code, out, err = run_cli(["jobs", "enable", "cli-toggle-inline", "--json"])
+    assert_equal 0, code, err
+    assert_equal true, JSON.parse(out)["enabled"], "enable must be idempotent"
+
+    FileUtils.rm_f(script_path)
+    code, _out, err = run_cli(["jobs", "disable", "cli-toggle-inline"])
+    assert_equal 0, code, err
+    refute_path_exists script_path, "toggling must not recreate a missing inline script"
+    assert_equal false, jobs.find("cli-toggle-inline")["enabled"]
+  end
+
+  def test_cli_chains_toggle_handles_concurrent_delete_gracefully
+    fake_chain_store = Object.new
+    fake_chain_store.define_singleton_method(:set_enabled!) { |*_args| nil }
+    AuditManager::ChainStore.stub(:new, ->(*) { fake_chain_store }) do
+      code, _out, err = run_cli(["chains", "enable", "vanishing-chain"])
+      assert_equal 2, code
+      assert_includes err, "was not found"
+    end
+  end
+
   private
 
   def create_malicious_git_repo

@@ -91,6 +91,23 @@ module AuditManager
       end
     end
 
+    # Idempotently sets the enabled flag under the store lock so concurrent
+    # enable/disable requests cannot flip each other's intended state.
+    def set_enabled!(chain_id, enabled)
+      validate_chain_id!(chain_id)
+
+      with_lock do
+        chains = all
+        chain = chains.find { |c| c["id"] == chain_id }
+        return nil unless chain
+
+        chain["enabled"] = enabled ? true : false
+        chain["updated_at"] = Time.now.utc.iso8601
+        write_chains!(chains)
+        chain
+      end
+    end
+
     def chain_dir(chain_id)
       validate_chain_id!(chain_id)
       File.join(@config.chains_dir, chain_id)
