@@ -8780,14 +8780,14 @@ class AuditManagerTest < Minitest::Test
 
     assert_nil store.latest_report_path(bad_job)
     assert_equal File.realpath(written[:report_path]), store.latest_report_path(valid_job)
-    assert_equal [File.realpath(written[:report_path])],
-                 (store.list_reports([@config.reports_dir], jobs: jobs).map { |r| r["path"] })
+    assert_equal([File.realpath(written[:report_path])],
+                 store.list_reports([@config.reports_dir], jobs: jobs).map { |r| r["path"] })
 
     # Non-UTF-8 .md filenames must be skipped by listing and newest-report scans.
     bad_md = File.join(@config.reports_dir, "audit-bad\xFFid-20261215-160001.md".b)
     File.binwrite(bad_md, "# Bad\n".b)
-    assert_equal [File.realpath(written[:report_path])],
-                 (store.list_reports([@config.reports_dir], jobs: jobs).map { |r| r["path"] })
+    assert_equal([File.realpath(written[:report_path])],
+                 store.list_reports([@config.reports_dir], jobs: jobs).map { |r| r["path"] })
     assert_equal File.realpath(written[:report_path]), store.send(:find_newest_job_report, @config.reports_dir, "valid-job")
     assert_nil store.send(:infer_job_id_from_filename, "audit-bad\xFFid-20261215-160001.md".dup.force_encoding(Encoding::UTF_8))
 
@@ -8820,7 +8820,7 @@ class AuditManagerTest < Minitest::Test
       assert_match(/conflicts|already exists/, err.message)
       assert_raises(AuditManager::ValidationError) { scripts.save("myscript", "echo hi\n") }
     end
-    assert_equal ["MyScript"], (scripts.all.map { |s| s["name"] })
+    assert_equal(["MyScript"], scripts.all.map { |s| s["name"] })
 
     create_sample_job("sample-local-audit")
     chains = AuditManager::ChainStore.new(@config)
@@ -8832,7 +8832,7 @@ class AuditManagerTest < Minitest::Test
     assert_raises(AuditManager::ValidationError) do
       chains.save({ "id" => "chainone", "name" => "Two", "steps" => ["sample-local-audit"] })
     end
-    assert_equal ["ChainOne"], (chains.all.map { |c| c["id"] })
+    assert_equal(["ChainOne"], chains.all.map { |c| c["id"] })
   end
 
   def test_chain_delete_lock_contention_cli_and_web_report_active_run
