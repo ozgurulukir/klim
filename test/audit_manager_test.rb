@@ -6304,7 +6304,7 @@ class AuditManagerTest < Minitest::Test
         lock_calls += 1
         lock_calls == 2
       end
-      b_at_lock << :waiting if is_second && lock_path.end_with?("_scheduler_linux_crontab.lock")
+      b_at_lock << :waiting if is_second && lock_path.end_with?(".klim-linux-crontab.lock")
       original_with_lock.call(lock_path, &block)
     end
 
