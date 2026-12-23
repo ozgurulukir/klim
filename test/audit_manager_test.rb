@@ -8926,7 +8926,8 @@ class AuditManagerTest < Minitest::Test
       File.write(File.join(fake_bin, "pwsh.CMD"), "@echo off\r\nexit /b 0\r\n")
     else
       fake_bash = File.join(fake_bin, "bash")
-      File.write(fake_bash, "#!/usr/bin/env bash\nexit 0\n")
+      # Use /bin/sh: an env bash shebang would re-resolve bash through the overridden PATH and recurse.
+      File.write(fake_bash, "#!/bin/sh\nexit 0\n")
       File.chmod(0o755, fake_bash)
     end
 
