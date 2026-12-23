@@ -82,8 +82,7 @@ module AuditManager
       }
       json_mode = false
 
-      parser = OptionParser.new do |o|
-        o.banner = "Usage: klim chains create --id ID --name NAME --steps JOB1,JOB2 [options]"
+      parser = build_option_parser("Usage: klim chains create --id ID --name NAME --steps JOB1,JOB2 [options]") do |o|
         o.on("--id ID", "Unique chain ID") { |v| opts["id"] = v }
         o.on("--name NAME", "Display name") { |v| opts["name"] = v }
         o.on("--description DESC", "Optional description") { |v| opts["description"] = v }
@@ -149,8 +148,7 @@ module AuditManager
 
     def chains_run(args)
       opts = { dry_run: false, json: false }
-      parser = OptionParser.new do |o|
-        o.banner = "Usage: klim chains run <CHAIN_ID> [--dry-run] [--json]"
+      parser = build_option_parser("Usage: klim chains run <CHAIN_ID> [--dry-run] [--json]") do |o|
         o.on("-n", "--dry-run", "Run without invoking AI agents or custom scripts (AUDIT_DRY_RUN=1)") { opts[:dry_run] = true }
         o.on("-j", "--json", "Emit JSON output") { opts[:json] = true }
       end
@@ -196,8 +194,7 @@ module AuditManager
 
     def chains_runs(args)
       opts = { limit: 10, json: false }
-      parser = OptionParser.new do |o|
-        o.banner = "Usage: klim chains runs <CHAIN_ID> [--limit N] [--json]"
+      parser = build_option_parser("Usage: klim chains runs <CHAIN_ID> [--limit N] [--json]") do |o|
         o.on("-l", "--limit N", Integer, "Max runs to show (default: 10)") { |v| opts[:limit] = [v, 1].max }
         o.on("-j", "--json", "Emit JSON output") { opts[:json] = true }
       end

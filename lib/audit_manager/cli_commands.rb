@@ -8,10 +8,25 @@ module AuditManager
   module CLICommands
     private
 
+    # Shared factory for every subcommand parser: keeps integer options decimal
+    # (OptionParser's built-in Integer accepts octal/hex such as 010 or 0x10)
+    # and replaces the officious --version/-v handler, which otherwise prints
+    # "klim: version unknown" and exits 1 on subcommands.
+    def build_option_parser(banner)
+      OptionParser.new do |o|
+        o.banner = banner
+        o.accept(Integer, /\A\d+\z/) { |value| Integer(value, 10) }
+        o.on("-v", "--version") do
+          raise ValidationError,
+                "Cannot use --version with this command. To fix, run 'klim version' or 'klim --version'."
+        end
+        yield o if block_given?
+      end
+    end
+
     def cmd_run(args)
       opts = { all: false, dry_run: false, json: false }
-      parser = OptionParser.new do |o|
-        o.banner = "Usage: klim run [JOB_ID] [--all] [--dry-run] [--json]"
+      parser = build_option_parser("Usage: klim run [JOB_ID] [--all] [--dry-run] [--json]") do |o|
         o.on("-a", "--all", "Run all enabled jobs") { opts[:all] = true }
         o.on("-n", "--dry-run", "Run without invoking the AI agent or custom scripts (AUDIT_DRY_RUN=1)") { opts[:dry_run] = true }
         o.on("-j", "--json", "Emit JSON output") { opts[:json] = true }
@@ -31,11 +46,7 @@ module AuditManager
       end
 
       if opts[:json]
-        if results.empty?
-          @stdout.puts "[]"
-        else
-          results.each { |res| @stdout.puts JSON.generate(res) }
-        end
+        results.each { |res| @stdout.puts JSON.generate(res) }
       elsif results.empty?
         @stdout.puts "No enabled jobs to run."
       else
@@ -84,8 +95,7 @@ module AuditManager
 
     def cmd_version(args)
       opts = { check: false, json: false }
-      parser = OptionParser.new do |o|
-        o.banner = "Usage: klim version [--check] [--json]"
+      parser = build_option_parser("Usage: klim version [--check] [--json]") do |o|
         o.on("-c", "--check", "Check RubyGems for a newer release") { opts[:check] = true }
         o.on("-j", "--json", "Emit JSON output") { opts[:json] = true }
       end
@@ -113,8 +123,7 @@ module AuditManager
 
     def cmd_doctor(args)
       opts = { json: false, no_update_check: false }
-      parser = OptionParser.new do |o|
-        o.banner = "Usage: klim doctor [--json] [--no-update-check]"
+      parser = build_option_parser("Usage: klim doctor [--json] [--no-update-check]") do |o|
         o.on("-j", "--json", "Emit JSON output") { opts[:json] = true }
         o.on("--no-update-check", "Skip RubyGems update check") { opts[:no_update_check] = true }
       end
@@ -254,8 +263,7 @@ module AuditManager
       inline_script = nil
       json_mode = false
 
-      parser = OptionParser.new do |o|
-        o.banner = "Usage: klim jobs create --id ID --name NAME --repo DIR [options]"
+      parser = build_option_parser("Usage: klim jobs create --id ID --name NAME --repo DIR [options]") do |o|
         o.on("--id ID", "Unique job ID") { |v| opts["id"] = v }
         o.on("--name NAME", "Display name") { |v| opts["name"] = v }
         o.on("--repo DIR", "Target repository directory") { |v| opts["repo_dir"] = v }
@@ -276,9 +284,15 @@ module AuditManager
         o.on("--disabled", "Create job in disabled state") { opts["enabled"] = false }
         o.on("-j", "--json", "Emit JSON output") { json_mode = true }
       end
-      parser.parse!(args)
+      rest = parser.parse(args)
+      raise ValidationError, "Unexpected arguments: #{rest.join(" ")}" unless rest.empty?
 
       if prompt_id
+        if opts.key?("audit_prompt")
+          raise ValidationError,
+                "Cannot create job because --prompt-id and --prompt both define the job prompt. To fix, pass only one of them."
+        end
+
         prompt = @prompt_store.find(prompt_id)
         raise ValidationError, "Prompt '#{prompt_id}' not found." unless prompt
 
@@ -387,8 +401,7 @@ module AuditManager
     def prompts_create(args)
       opts = {}
       json_mode = false
-      parser = OptionParser.new do |o|
-        o.banner = "Usage: klim prompts create --id ID --title TITLE --content TEXT [--description DESC] [--json]"
+      parser = build_option_parser("Usage: klim prompts create --id ID --title TITLE --content TEXT [--description DESC] [--json]") do |o|
         o.on("--id ID", "Unique prompt ID") { |v| opts["id"] = v }
         o.on("--title TITLE", "Prompt title") { |v| opts["title"] = v }
         o.on("--description DESC", "Short description") { |v| opts["description"] = v }
@@ -396,7 +409,8 @@ module AuditManager
         o.on("--file PATH", "Read prompt body from file") { |v| opts["content"] = read_text_file!(v, "prompt body") }
         o.on("-j", "--json", "Emit JSON output") { json_mode = true }
       end
-      parser.parse!(args)
+      rest = parser.parse(args)
+      raise ValidationError, "Unexpected arguments: #{rest.join(" ")}" unless rest.empty?
 
       prompt = @prompt_store.save(opts, creating: true)
       if json_mode
@@ -442,14 +456,14 @@ module AuditManager
 
     def cmd_history(args)
       opts = { job: nil, status: nil, limit: 20, json: false }
-      parser = OptionParser.new do |o|
-        o.banner = "Usage: klim history [--job ID] [--status STATUS] [--limit N] [--json]"
+      parser = build_option_parser("Usage: klim history [--job ID] [--status STATUS] [--limit N] [--json]") do |o|
         o.on("--job ID", "Filter by job ID") { |v| opts[:job] = v }
         o.on("--status STATUS", "Filter by status (ok, error, timeout, skipped_locked)") { |v| opts[:status] = v }
         o.on("-l", "--limit N", Integer, "Maximum records to return (default: 20)") { |v| opts[:limit] = v }
         o.on("-j", "--json", "Emit JSON output") { opts[:json] = true }
       end
-      parser.parse!(args)
+      rest = parser.parse(args)
+      raise ValidationError, "Unexpected arguments: #{rest.join(" ")}" unless rest.empty?
 
       if opts[:status] && !VALID_STATUSES.include?(opts[:status])
         raise ValidationError,
@@ -484,8 +498,7 @@ module AuditManager
 
     def cmd_reports(args)
       path_only = false
-      parser = OptionParser.new do |o|
-        o.banner = "Usage: klim reports [JOB_ID] [--path]"
+      parser = build_option_parser("Usage: klim reports [JOB_ID] [--path]") do |o|
         o.on("--path", "Print latest report file path only") { path_only = true }
       end
       rest = parser.parse(args)
@@ -519,6 +532,13 @@ module AuditManager
 
     def cmd_cron(args)
       action = args.shift || "preview"
+      unless %w[preview install remove status].include?(action)
+        raise ValidationError, "Unknown cron subcommand '#{action}'. Expected: preview, install, remove, status."
+      end
+
+      rest = build_option_parser("Usage: klim cron #{action}").parse(args)
+      raise ValidationError, "Unexpected arguments: #{rest.join(" ")}" unless rest.empty?
+
       manager = Scheduler.new(@config)
       case action
       when "preview"
@@ -545,15 +565,12 @@ module AuditManager
           @stderr.puts LogSanitizer.sanitize_message(res[:error])
           1
         end
-      else
-        raise ValidationError, "Unknown cron subcommand '#{action}'. Expected: preview, install, remove, status."
       end
     end
 
     def cmd_gc(args)
       opts = { dry_run: false, json: false }
-      parser = OptionParser.new do |o|
-        o.banner = "Usage: klim gc [--dry-run] [--json]"
+      parser = build_option_parser("Usage: klim gc [--dry-run] [--json]") do |o|
         o.on("-n", "--dry-run", "Report stale worktrees without removing them") { opts[:dry_run] = true }
         o.on("-j", "--json", "Emit JSON output") { opts[:json] = true }
       end
@@ -593,12 +610,12 @@ module AuditManager
     def cmd_ui(args)
       host_override = nil
       port_override = nil
-      parser = OptionParser.new do |o|
-        o.banner = "Usage: klim ui [--host HOST] [--port PORT]"
+      parser = build_option_parser("Usage: klim ui [--host HOST] [--port PORT]") do |o|
         o.on("--host HOST", "Bind address (default: #{Platform::DEFAULT_UI_HOST})") { |v| host_override = v }
         o.on("--port PORT", "Listen port (default: #{Platform::DEFAULT_UI_PORT})") { |v| port_override = v }
       end
-      parser.parse!(args)
+      rest = parser.parse(args)
+      raise ValidationError, "Unexpected arguments: #{rest.join(" ")}" unless rest.empty?
 
       # Blank CLI values (e.g. --host "") fall back to the env-resolved
       # default instead of propagating "" into the exec env for bin/ui.rb.
@@ -629,9 +646,16 @@ module AuditManager
     end
 
     def read_text_file!(path, label)
-      File.read(path)
+      text = File.binread(path).force_encoding(Encoding::UTF_8)
+      unless text.valid_encoding?
+        raise ValidationError, "Cannot read #{label} from '#{path}' because it is not valid UTF-8 text. To fix, save the file using UTF-8 encoding."
+      end
+
+      text.gsub("\r\n", "\n")
     rescue SystemCallError => e
       raise ValidationError, "Cannot read #{label} from '#{path}' because #{e.message}. To fix, check the path and permissions."
+    rescue ArgumentError => e
+      raise ValidationError, "Cannot read #{label} from '#{path}' because #{e.message}. To fix, pass a valid file path."
     end
 
     def validate_ui_bind!(host, port)

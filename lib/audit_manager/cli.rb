@@ -33,7 +33,7 @@ module AuditManager
     # well and keep the output to one sanitized line without a backtrace.
     def self.main(argv)
       new(argv).run
-    rescue OptionParser::ParseError, ValidationError, SystemCallError => e
+    rescue OptionParser::ParseError, ValidationError, SystemCallError, EncodingError, ArgumentError => e
       warn "Error: #{LogSanitizer.sanitize_message(e.message)}"
       2
     end
@@ -85,7 +85,7 @@ module AuditManager
 
       maybe_print_update_notice(cmd, json_requested: json_requested) if code == 0
       code
-    rescue OptionParser::ParseError, AuditManager::ValidationError, SystemCallError => e
+    rescue OptionParser::ParseError, AuditManager::ValidationError, SystemCallError, EncodingError, ArgumentError => e
       @stderr.puts "Error: #{LogSanitizer.sanitize_message(e.message)}"
       2
     end
@@ -138,7 +138,10 @@ module AuditManager
     end
 
     def cmd_completion(args)
-      shell = args.first
+      rest = build_option_parser("Usage: klim completion <#{Completions::SUPPORTED_SHELLS.join("|")}>").parse(args)
+      raise ValidationError, "Unexpected arguments: #{rest.drop(1).join(" ")}" if rest.length > 1
+
+      shell = rest.first
       if shell.to_s.empty?
         @stderr.puts "Usage: klim completion <#{Completions::SUPPORTED_SHELLS.join("|")}>"
         return 2
@@ -169,8 +172,7 @@ module AuditManager
 
     def parse_json_flag(args, banner, keep_rest: false)
       json_mode = false
-      parser = OptionParser.new do |o|
-        o.banner = banner
+      parser = build_option_parser(banner) do |o|
         o.on("-j", "--json", "Emit JSON output") { json_mode = true }
       end
       if keep_rest

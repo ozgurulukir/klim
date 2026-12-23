@@ -263,7 +263,7 @@ module AuditManager
       text = raw.to_s.strip
       return Config::DEFAULT_TIMEOUT_SEC if text.empty?
 
-      timeout_sec = Integer(text, exception: false)
+      timeout_sec = Integer(text, 10, exception: false)
       return timeout_sec if timeout_sec&.between?(Config::MIN_TIMEOUT_SEC, Config::MAX_TIMEOUT_SEC)
 
       raise ValidationError, "Cannot save job because timeout_sec must be between #{Config::MIN_TIMEOUT_SEC} and #{Config::MAX_TIMEOUT_SEC}. To fix, enter a valid number of seconds."

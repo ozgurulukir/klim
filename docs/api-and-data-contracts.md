@@ -13,9 +13,9 @@ Global option: `--lang <en|tr>` (or `KLIM_LANG=en|tr`). Default is canonical Eng
 | `klim run [JOB_ID]` | Run one job or all enabled jobs | `--all`, `--dry-run`, `--json` |
 | `klim status` | Show summary metrics and active data directory | `--json` |
 | `klim doctor` | Diagnose OS, Ruby, data dir, Git, scheduler, and agents | `--json`, `--no-update-check` |
-| `klim jobs <action>` | Manage jobs (`list`, `show`, `create`, `delete`, `enable`, `disable`) | `--id`, `--name`, `--repo`, `--agent`, `--prompt-id`, `--source`, `--json` (`list`/`show`/`create` only) |
-| `klim chains <action>` | Manage and run linear job chains (`list`, `show`, `create`, `delete`, `enable`, `disable`, `run`, `runs`) | `--id`, `--name`, `--steps`, `--cron`, `--handoff`, `--continue-on-error`, `--dry-run`, `--json` (`list`/`show`/`create`/`run`/`runs` only) |
-| `klim prompts <action>` | Manage reusable prompts (`list`, `show`, `create`, `delete`) | `--id`, `--title`, `--content`, `--file`, `--json` (`list`/`show`/`create` only) |
+| `klim jobs <action>` | Manage jobs (`list`, `show`, `create`, `delete`, `enable`, `disable`) | `--id`, `--name`, `--repo`, `--agent`, `--prompt-id`, `--source`, `--json` (all actions) |
+| `klim chains <action>` | Manage and run linear job chains (`list`, `show`, `create`, `delete`, `enable`, `disable`, `run`, `runs`) | `--id`, `--name`, `--steps`, `--cron`, `--handoff`, `--continue-on-error`, `--dry-run`, `--json` (all actions) |
+| `klim prompts <action>` | Manage reusable prompts (`list`, `show`, `create`, `delete`) | `--id`, `--title`, `--content`, `--file`, `--json` (all actions) |
 | `klim agents` | List supported headless agents and local installation status | `--json` |
 | `klim history` | Inspect run history | `--job`, `--status`, `--limit`, `--json` |
 | `klim reports [JOB_ID]` | Print latest report content or list report paths | `--path` |
@@ -25,11 +25,23 @@ Global option: `--lang <en|tr>` (or `KLIM_LANG=en|tr`). Default is canonical Eng
 | `klim completion <shell>` | Print shell completion script | `bash`, `zsh`, `fish`, `pwsh` |
 | `klim version` | Print version, or check RubyGems for a newer release | `--check`, `--json` |
 
+### JSON output contracts
+
+- `klim run --json` emits NDJSON: one compact JSON object per executed job (one line each), and empty stdout when no jobs ran. `--all` runs every enabled job sequentially and emits one line per job.
+- All other `--json` commands emit a single pretty-printed JSON value: an object for single-record commands (`status`, `doctor`, `version`, `jobs show|create|delete|enable|disable`, `chains show|create|delete|enable|disable|run`, `prompts show|create|delete`, `gc`), and an array (`[]` when empty) for list commands (`jobs list`, `chains list`, `chains runs`, `prompts list`, `agents`, `history`).
+- `--json` is accepted by every action of `jobs`, `chains`, and `prompts`, including `delete`, `enable`, and `disable`.
+
 ### Exit codes
 
 - `0`: Command succeeded, or all executed jobs finished with `ok` / `skipped_locked`.
-- `1`: One or more jobs finished with `error` or `timeout`, or scheduler command failed.
+- `1`: One or more jobs finished with `error` or `timeout`, a chain run ended with `error` or `timeout`, a scheduler command failed, `klim doctor` found the data directory unwritable, `klim gc` failed to remove a stale worktree, or `klim chains runs <CHAIN_ID>` found an existing chain with no recorded runs (emits `[]` with `--json`).
 - `2`: Unknown command, invalid flags, unsupported shell, or `ValidationError`.
+
+### CLI argument validation
+
+- `--version` / `-v` is global-only; subcommands reject it with exit code `2` (use `klim version` or `klim --version`).
+- Numeric options (`--timeout`, `--limit`, `--port`) accept decimal digits only (base 10): `0x10` is rejected and `010` means `10`, not `8`.
+- `--prompt-id` and `--prompt` are mutually exclusive in `klim jobs create`; unknown options and extra positional arguments are rejected with exit code `2`.
 
 ## HTTP endpoints (`klim ui`, default `http://127.0.0.1:4567`)
 
