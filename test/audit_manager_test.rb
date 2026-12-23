@@ -8096,7 +8096,7 @@ class AuditManagerTest < Minitest::Test
     assert_equal 0, code, err
     lines = out.lines.map(&:strip)
     assert_equal 2, lines.size
-    assert_equal %w[ndjson-job-a ndjson-job-b], (lines.map { |line| JSON.parse(line)["job_id"] })
+    assert_equal(%w[ndjson-job-a ndjson-job-b], lines.map { |line| JSON.parse(line)["job_id"] })
     lines.each { |line| assert_equal "ok", JSON.parse(line)["status"] }
   end
 
