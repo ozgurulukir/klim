@@ -145,6 +145,7 @@ module AuditManager
     before do
       headers(SECURITY_HEADERS)
       verify_same_origin!
+      reject_invalid_param_encoding!
       requested = AuditManager::I18n.normalize_locale(params["lang"])
       if requested
         response.set_cookie("klim_lang", value: requested, path: "/", same_site: :lax)

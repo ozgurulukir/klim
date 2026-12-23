@@ -9858,6 +9858,136 @@ class AuditManagerTest < Minitest::Test
     assert_equal @config.default_agent_bin_for("opencode"), suggested["agent_bin"]
   end
 
+  # --- #187 & #202: web routes boundary --------------------------------------
+
+  def test_api_jobs_preserves_inline_file_and_context_report_fields
+    store = AuditManager::JobStore.new(@config)
+    evil_reports = File.join(@tmp_dir, "evil-reports")
+    inline_script = "#!/usr/bin/env bash\necho 'API inline report'\n"
+
+    post "/api/jobs", JSON.generate({ "id" => "api-inline", "name" => "API Inline",
+                                      "repo_dir" => @repo_dir, "source_type" => "inline",
+                                      "inline_script" => inline_script, "report_dir" => evil_reports }),
+         "CONTENT_TYPE" => "application/json"
+    assert_equal 201, last_response.status, last_response.body
+    inline = JSON.parse(last_response.body)["created"].first
+    assert_equal "inline", inline["source_type"]
+    assert_equal store.script_path_for("api-inline"), inline["script_path"]
+    assert_includes File.read(inline["script_path"]), "API inline report"
+    assert_equal @config.reports_dir, store.find("api-inline")["report_dir"]
+
+    script_file = File.join(@tmp_dir, "library-audit.sh")
+    File.write(script_file, "#!/usr/bin/env bash\necho 'library'\n")
+    post "/api/jobs", JSON.generate({ "id" => "api-file", "name" => "API File",
+                                      "repo_dir" => @repo_dir, "source_type" => "file",
+                                      "script_path" => script_file, "report_dir" => evil_reports }),
+         "CONTENT_TYPE" => "application/json"
+    assert_equal 201, last_response.status, last_response.body
+    assert_equal File.expand_path(script_file), store.find("api-file")["script_path"]
+    assert_equal @config.reports_dir, store.find("api-file")["report_dir"]
+
+    context_report = "audit-context.md"
+    File.write(File.join(@config.reports_dir, context_report), "# Context\n")
+    post "/api/jobs", JSON.generate({ "id" => "api-context", "name" => "API Context",
+                                      "repo_dir" => @repo_dir, "source_type" => "prompt",
+                                      "audit_prompt" => "do work", "context_report_path" => context_report,
+                                      "report_dir" => evil_reports }),
+         "CONTENT_TYPE" => "application/json"
+    assert_equal 201, last_response.status, last_response.body
+    assert_equal context_report, store.find("api-context")["context_report_path"]
+    assert_equal @config.reports_dir, store.find("api-context")["report_dir"]
+
+    # Validation still applies to the fields newly preserved by the whitelist.
+    invalid_jobs = [
+      { "id" => "api-inline-empty", "name" => "Empty Inline", "repo_dir" => @repo_dir,
+        "source_type" => "inline", "inline_script" => "  " },
+      { "id" => "api-file-empty", "name" => "Empty File", "repo_dir" => @repo_dir,
+        "source_type" => "file" },
+      { "id" => "api-bad-context", "name" => "Bad Context", "repo_dir" => @repo_dir,
+        "source_type" => "prompt", "audit_prompt" => "do work", "context_report_path" => "not-a-report.txt" }
+    ]
+    post "/api/jobs", JSON.generate({ "jobs" => invalid_jobs }), "CONTENT_TYPE" => "application/json"
+    assert_equal 422, last_response.status
+    errors = JSON.parse(last_response.body)["errors"]
+    assert_equal 3, errors.size
+    assert_includes errors[0], "script content is empty"
+    assert_includes errors[1], "script_path is empty"
+    assert_includes errors[2], "context_report_path must be a .md file"
+  end
+
+  def test_job_forms_reject_forbidden_agent_args_on_create_and_update
+    base = {
+      "id" => "form-args-job", "name" => "Form Args Job", "enabled" => "true",
+      "repo_dir" => @repo_dir, "source_type" => "prompt", "audit_prompt" => "do work",
+      "agent_type" => "agy", "agent_args" => "--model gpt-5"
+    }
+    store = AuditManager::JobStore.new(@config)
+
+    post "/jobs", base.merge("agent_args" => "--dangerously-skip-permissions -C /tmp/evil")
+    assert_equal 422, last_response.status
+    assert_includes last_response.body, "sandbox/approval override flag"
+    assert_nil store.find("form-args-job")
+
+    post "/jobs", base.merge("agent_args" => "-C /tmp/evil")
+    assert_equal 422, last_response.status
+    assert_includes last_response.body, "directory override flag"
+    assert_nil store.find("form-args-job")
+
+    post "/jobs", base
+    assert_equal 302, last_response.status
+    assert_equal "--model gpt-5", store.find("form-args-job")["agent_args"]
+
+    post "/jobs/form-args-job", base.merge("agent_args" => "--dangerously-skip-permissions -C /tmp/evil")
+    assert_equal 422, last_response.status
+    assert_includes last_response.body, "sandbox/approval override flag"
+    assert_equal "--model gpt-5", store.find("form-args-job")["agent_args"]
+
+    post "/jobs/form-args-job", base.merge("agent_args" => "--model claude-sonnet")
+    assert_equal 302, last_response.status
+    assert_equal "--model claude-sonnet", store.find("form-args-job")["agent_args"]
+  end
+
+  def test_json_body_invalid_utf8_returns_400_across_routes
+    bodies = [
+      "{\"intent\":\"\xFF\"}".b,
+      "{\"agent_type\":\"agy\",\"agent_args\":\"--model \xFF\"}".b,
+      "{\"id\":\"\xFF\",\"name\":\"x\"}".b
+    ]
+    routes = ["/api/jobs", "/api/chains/draft", "/api/jobs/draft", "/api/prompts/draft", "/api/scripts/draft"]
+
+    routes.each do |route|
+      bodies.each do |body|
+        post route, body, { "CONTENT_TYPE" => "application/json" }
+        assert_equal 400, last_response.status, "#{route} body=#{body.inspect}"
+        assert_equal false, JSON.parse(last_response.body)["ok"]
+      end
+    end
+
+    # Valid multibyte UTF-8 still parses correctly at the boundary.
+    post "/api/jobs", JSON.generate({ "id" => "utf8-api", "name" => "Café ✓",
+                                      "repo_dir" => @repo_dir, "source_type" => "prompt",
+                                      "audit_prompt" => "café" }), "CONTENT_TYPE" => "application/json"
+    assert_equal 201, last_response.status, last_response.body
+    assert_equal "Café ✓", AuditManager::JobStore.new(@config).find("utf8-api")["name"]
+  end
+
+  def test_chains_runs_rejects_invalid_encoding_run_id_without_500
+    create_sample_job("runs-boundary-job")
+    chain_store = AuditManager::ChainStore.new(@config)
+    chain_store.save({ "id" => "runs-boundary-chain", "name" => "Runs Boundary", "steps" => ["runs-boundary-job"] }, creating: true)
+
+    assert_nil chain_store.read_run("runs-boundary-chain", "\xFFbad".dup.force_encoding("UTF-8"))
+
+    ["%FF", "run-%FF"].each do |encoded|
+      get "/chains/runs-boundary-chain/runs?run_id=#{encoded}"
+      assert_includes 400..499, last_response.status, "run_id=#{encoded}"
+      refute_equal 500, last_response.status
+    end
+
+    get "/?lang=%FF"
+    assert_equal 400, last_response.status
+  end
+
   def test_read_text_file_rejects_non_utf8_with_empathetic_validation_error
     cli = AuditManager::CLI.new([], config: @config)
     binary_path = File.join(@tmp_dir, "binary.txt")
