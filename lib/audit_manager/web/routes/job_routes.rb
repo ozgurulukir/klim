@@ -149,7 +149,13 @@ module AuditManager
           end
 
           app.post "/jobs/:id/toggle" do
-            job = job_store.toggle_enabled!(params["id"])
+            # An unknown / malformed id raises ValidationError; the UI answer
+            # for that is the same 404 as a missing job.
+            job = begin
+              job_store.toggle_enabled!(params["id"])
+            rescue AuditManager::ValidationError
+              nil
+            end
             halt 404, t("ui.errors.job_not_found") unless job
 
             state = job["enabled"] ? t("status.enabled") : t("status.paused")
@@ -157,7 +163,11 @@ module AuditManager
           end
 
           app.post "/jobs/:id/delete" do
-            deleted = job_store.delete(params["id"])
+            deleted = begin
+              job_store.delete(params["id"])
+            rescue AuditManager::ValidationError
+              false
+            end
             halt 404, t("ui.errors.job_not_found") unless deleted
 
             redirect "/?notice=#{URI.encode_www_form_component(t("ui.jobs.notice_deleted", id: params["id"]))}"

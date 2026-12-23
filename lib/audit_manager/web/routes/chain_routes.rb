@@ -138,7 +138,11 @@ module AuditManager
           end
 
           app.post "/chains/:id/toggle" do
-            chain = chain_store.toggle_enabled!(params["id"])
+            chain = begin
+              chain_store.toggle_enabled!(params["id"])
+            rescue AuditManager::ValidationError
+              nil
+            end
             halt 404, t("ui.errors.chain_not_found") unless chain
 
             key = chain["enabled"] ? "ui.chains.notice_enabled" : "ui.chains.notice_paused"
