@@ -173,7 +173,12 @@ module AuditManager
 
       Dir.glob(File.join(@config.locks_dir, "chain-*.lock")).any? do |path|
         File.open(path, File::RDWR) do |file|
-          !file.flock(File::LOCK_EX | File::LOCK_NB)
+          if file.flock(File::LOCK_SH | File::LOCK_NB)
+            file.flock(File::LOCK_UN)
+            false
+          else
+            true
+          end
         end
       rescue SystemCallError
         true

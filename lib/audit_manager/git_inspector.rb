@@ -160,22 +160,28 @@ module AuditManager
 
     def discover_local_repos(roots: nil, limit: 100)
       search_roots = roots || default_discovery_roots
+      max = limit.to_i
       found = []
+      return [] if max <= 0
 
       search_roots.each do |root|
+        break if found.size >= max
         next unless root && Dir.exist?(root)
 
-        found << File.expand_path(root) if Dir.exist?(File.join(root, ".git"))
+        if Dir.exist?(File.join(root, ".git"))
+          found << File.expand_path(root)
+          break if found.size >= max
+        end
         Dir.children(root).sort.each do |entry|
+          break if found.size >= max
           next if entry.start_with?(".")
 
           child = File.join(root, entry)
           next unless Dir.exist?(child)
 
           found << File.expand_path(child) if Dir.exist?(File.join(child, ".git"))
-          break if found.size >= limit
         end
-        break if found.size >= limit
+        break if found.size >= max
       rescue SystemCallError
         next
       end
