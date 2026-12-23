@@ -6294,12 +6294,18 @@ class AuditManagerTest < Minitest::Test
   end
 
   def test_validate_draft_agent_args_rejects_flags_embedded_in_combined_short_tokens
-    ["-vC/tmp/evil", "-vsdanger", "-vy"].each do |args|
+    ["-vC/tmp/evil", "-vsdanger", "-vy", "-yvC/tmp/evil"].each do |args|
       assert_raises(AuditManager::ValidationError, "expected rejection of #{args}") do
         AuditManager::AgentDrafter.validate_draft_agent_args!(args)
       end
     end
     AuditManager::AgentDrafter.validate_draft_agent_args!("--model m1")
+  end
+
+  def test_validate_draft_agent_args_allows_attached_alphabetic_short_values
+    ["-mopus", "-mYes", "-mfast", "-tfast", "--model m1"].each do |args|
+      assert_silent { AuditManager::AgentDrafter.validate_draft_agent_args!(args) }
+    end
   end
 
   def test_validate_draft_agent_args_rejects_cd_directory_override
@@ -7047,7 +7053,7 @@ class AuditManagerTest < Minitest::Test
 
   def test_agent_registry_validation_rejects_flags_embedded_in_combined_short_tokens
     reg = AuditManager::AgentRegistry
-    ["-vC/tmp/evil", "-vsdanger", "-vy", "-yvC/tmp/evil"].each do |args|
+    ["-vC/tmp/evil", "-vsdanger", "-vy", "-yvC/tmp/evil", "-sdanger-full-access", "-C/etc"].each do |args|
       assert_raises(AuditManager::ValidationError, "expected rejection of #{args}") do
         reg.validate_agent_args!(args)
       end
@@ -7055,6 +7061,24 @@ class AuditManagerTest < Minitest::Test
     # The attached value after a short flag is not itself treated as a flag.
     reg.validate_agent_args!("-v/tmp/evil")
     reg.validate_agent_args!("--model m1")
+  end
+
+  def test_agent_registry_validation_allows_attached_alphabetic_short_values
+    reg = AuditManager::AgentRegistry
+    ["-mopus", "-mYes", "-mfast", "-tfast", "-v/tmp/evil", "--model m1"].each do |args|
+      assert_silent { reg.validate_agent_args!(args) }
+    end
+  end
+
+  def test_agent_registry_validation_rejects_bare_argument_separator
+    reg = AuditManager::AgentRegistry
+    ["--", "-mopus --", "-- --model m1"].each do |args|
+      err = assert_raises(AuditManager::ValidationError) { reg.validate_agent_args!(args) }
+      assert_includes err.message, "positional operands"
+    end
+    assert_raises(AuditManager::ValidationError) do
+      reg.build_command(agent_type: "agy", agent_bin: "agy", prompt: "hi", agent_args: "--", workspace_mode: "worktree_write")
+    end
   end
 
   def test_agent_registry_validation_rejects_cd_directory_override
@@ -7113,6 +7137,22 @@ class AuditManagerTest < Minitest::Test
     report = File.read(rec["report_file"])
     assert_includes report, "agent_args"
     assert_includes report, "directory override flag"
+  end
+
+  def test_runner_rejects_agent_args_with_bare_argument_separator
+    jobs = [{
+      "id" => "separator-args-job", "name" => "Separator Args", "enabled" => true,
+      "repo_dir" => @repo_dir, "source_type" => "prompt", "agent_type" => "agy",
+      "audit_prompt" => "hi", "timeout_sec" => 30,
+      "agent_args" => "--"
+    }]
+    File.write(@config.jobs_file, JSON.pretty_generate(jobs))
+
+    rec = AuditManager::Runner.new(config: @config).run_job("separator-args-job")
+    assert_equal "error", rec["status"]
+    report = File.read(rec["report_file"])
+    assert_includes report, "agent_args"
+    assert_includes report, "positional operands"
   end
 
   def test_runner_sanitizes_runner_error_message_in_report_and_err_log
