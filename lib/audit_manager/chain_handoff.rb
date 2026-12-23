@@ -57,13 +57,6 @@ module AuditManager
       last_block
     end
 
-    def fence_at_line_start?(str, idx)
-      return true if idx <= 0
-
-      line_start = (str.rindex("\n", idx - 1) || -1) + 1
-      str[line_start...idx].match?(/\A[ \t]*\z/)
-    end
-
     # Parse a fenced `json klim-handoff` block from a Markdown report (or a raw JSON object).
     # Returns { found:, valid:, data:, error:, raw: }.
     def extract(text)
