@@ -208,8 +208,11 @@ module AuditManager
         return nil unless key
 
         # Shrink the longest string field with margin for JSON escaping.
-        keep = [value.bytesize - excess - 16, 1].max
-        record[key] = value.byteslice(0, keep).scrub("")
+        keep = [value.bytesize - excess - 16, 0].max
+        new_value = value.byteslice(0, keep).scrub("")
+        return nil if new_value == value
+
+        record[key] = new_value
       end
       JSON.generate(record) + "\n"
     rescue JSON::ParserError, EncodingError, ArgumentError

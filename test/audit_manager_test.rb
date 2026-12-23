@@ -8696,6 +8696,17 @@ class AuditManagerTest < Minitest::Test
     assert_equal records.size, history.summary["total"]
   end
 
+  def test_history_trim_terminates_on_oversized_non_string_record_with_one_byte_string
+    history = AuditManager::HistoryStore.new(@config)
+    history.append({ "job_id" => "keep", "status" => "ok" })
+    oversized = { "k" => "x", "nums" => Array.new((AuditManager::HistoryStore::MAX_BYTES / 2) + 100, 1) }
+
+    history.append(oversized)
+
+    assert_operator File.size(@config.history_file), :<=, AuditManager::HistoryStore::MAX_BYTES
+    assert_equal ["keep"], history.all.map { |record| record["job_id"] }
+  end
+
   def test_delete_report_reconciles_latest_pointer_when_err_log_deletion_fails
     store = AuditManager::ReportStore.new(@config)
     job = { "id" => "err-fail", "name" => "Err Fail", "report_dir" => @config.reports_dir }
