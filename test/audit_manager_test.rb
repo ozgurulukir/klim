@@ -1016,6 +1016,94 @@ class AuditManagerTest < Minitest::Test
     assert_includes out.lines.map(&:strip), "sample-local-audit"
   end
 
+  def test_completion_lang_positions_and_value_option_candidates
+    bash = AuditManager::Completions.generate("bash")
+
+    # --lang is global and may appear anywhere before `--`.
+    assert_equal %w[en tr], bash_completion_candidates(bash, ["klim", "--lang", ""])
+    assert_equal %w[en tr], bash_completion_candidates(bash, ["klim", "jobs", "--lang", ""])
+    assert_includes bash_completion_candidates(bash, ["klim", "--lang", "tr", ""]), "jobs"
+    assert_includes bash_completion_candidates(bash, ["klim", "--lang=tr", ""]), "jobs"
+    assert_equal %w[list show create delete enable disable],
+                 bash_completion_candidates(bash, ["klim", "jobs", "--lang", "tr", ""])
+    assert_includes bash_completion_candidates(bash, ["klim", "jobs", "--lang", "tr", "create", ""]), "--name"
+
+    # Value-taking options own the next token even when they have no candidates.
+    %w[--id --name --cron --timeout --title --steps --limit --host --port].each do |flag|
+      assert_empty bash_completion_candidates(bash, ["klim", "jobs", "create", flag, ""]),
+                   "bash must not offer flags in the value position of #{flag}"
+    end
+    assert_empty bash_completion_candidates(bash, ["klim", "jobs", "create", "--lang", "tr", "--name", ""])
+    assert_equal %w[agy claude], bash_completion_candidates(bash, ["klim", "jobs", "create", "--agent", ""])
+
+    # `--` ends option parsing, including global --lang.
+    assert_equal %w[j1 j2], bash_completion_candidates(bash, ["klim", "run", "--", ""])
+    assert_empty bash_completion_candidates(bash, ["klim", "run", "--", "-"])
+    refute_includes bash_completion_candidates(bash, ["klim", "--", ""]), "--lang"
+
+    if pwsh_completion_available?
+      pwsh = AuditManager::Completions.generate("pwsh")
+      lines = ["klim --lang ", "klim jobs --lang ", "klim --lang tr ", "klim --lang=tr ",
+               "klim jobs --lang tr ", "klim jobs --lang tr create ",
+               "klim jobs create --name ", "klim jobs create --lang tr --name ",
+               "klim jobs create --agent ", "klim run -- ", "klim -- ",
+               *%w[--id --name --cron --timeout --title --steps --limit --host --port].map do |flag|
+                 "klim jobs create #{flag} "
+               end]
+      results = pwsh_completion_candidates(pwsh, lines)
+
+      assert_equal %w[en tr], results["klim --lang "]
+      assert_equal %w[en tr], results["klim jobs --lang "]
+      assert_includes results["klim --lang tr "], "jobs"
+      assert_includes results["klim --lang=tr "], "jobs"
+      assert_equal %w[list show create delete enable disable], results["klim jobs --lang tr "]
+      assert_includes results["klim jobs --lang tr create "], "--name"
+      assert_equal %w[agy claude], results["klim jobs create --agent "]
+      assert_equal %w[j1 j2], results["klim run -- "]
+      assert_empty results["klim -- "]
+      %w[--id --name --cron --timeout --title --steps --limit --host --port].each do |flag|
+        assert_empty results["klim jobs create #{flag} "],
+                     "pwsh must not offer flags in the value position of #{flag}"
+      end
+      assert_empty results["klim jobs create --lang tr --name "]
+    end
+
+    refute_includes AuditManager::Completions.generate("zsh"), "lang_offset"
+    assert_includes AuditManager::Completions.generate("fish"), "__fish_klim_use_subcommand"
+  end
+
+  def test_zsh_completion_lang_and_double_dash_behavior
+    skip "zsh is not available" unless zsh_completion_available?
+
+    zsh = AuditManager::Completions.generate("zsh")
+    assert_includes zsh_completion_behavior(zsh, ["klim", "--lang", ""]), "DESCRIBE:locale:en tr"
+    assert_includes zsh_completion_behavior(zsh, ["klim", "jobs", "--lang", ""]), "DESCRIBE:locale:en tr"
+    assert_includes zsh_completion_behavior(zsh, ["klim", "--lang", "tr", ""]).join("\n"),
+                    "--lang:Set locale (en, tr)"
+    assert_includes zsh_completion_behavior(zsh, ["klim", "--lang=tr", ""]).join("\n"),
+                    "--lang:Set locale (en, tr)"
+    assert_includes zsh_completion_behavior(zsh, ["klim", "jobs", "--lang", "tr", ""]),
+                    "DESCRIBE:jobs subcommand:list show create delete enable disable"
+    assert_empty zsh_completion_behavior(zsh, ["klim", "--", ""])
+  end
+
+  def test_fish_completion_lang_and_double_dash_behavior
+    skip "fish is not available" unless fish_completion_available?
+
+    fish = AuditManager::Completions.generate("fish")
+    assert_equal %w[en tr], fish_completion_candidates(fish, "klim --lang ")
+    assert_equal %w[en tr], fish_completion_candidates(fish, "klim jobs --lang ")
+    assert_equal %w[en tr], fish_completion_candidates(fish, "klim jobs create --lang ")
+    assert_includes fish_completion_candidates(fish, "klim --lang tr "), "jobs"
+    assert_includes fish_completion_candidates(fish, "klim --lang=tr "), "jobs"
+    jobs_subcommands = fish_completion_candidates(fish, "klim jobs --lang tr ")
+    %w[create delete disable enable list show].each do |subcommand|
+      assert_includes jobs_subcommands, subcommand
+    end
+    refute_includes fish_completion_candidates(fish, "klim -- "), "--lang"
+    assert_empty fish_completion_candidates(fish, "klim jobs create --lang tr --name ")
+  end
+
   def test_platform_data_dir_resolution
     # Explicit env overrides take precedence
     assert_equal "/tmp/custom-klim",
@@ -6502,6 +6590,15 @@ class AuditManagerTest < Minitest::Test
     assert_includes scripts["zsh"], "-c"
     assert_includes scripts["fish"], "-s c"
     assert_includes scripts["pwsh"], "-c"
+
+    # Completion scanners and the CLI share one value-taking option list.
+    assert_equal AuditManager::Completions::VALUE_TAKING_OPTIONS,
+                 AuditManager::CLI::VALUE_TAKING_OPTIONS
+    %w[bash zsh pwsh].each do |shell|
+      AuditManager::Completions::COMPLETION_VALUE_OPTIONS.each do |option|
+        assert_includes scripts[shell], option, "#{shell} completion scanner is missing #{option}"
+      end
+    end
   end
 
   def test_opt_in_context_report_is_inlined_into_prompt_with_truncation
@@ -8682,5 +8779,125 @@ class AuditManagerTest < Minitest::Test
                                           "created_at" => "2026-12-22T12:00:00Z"
                                         })
     path
+  end
+
+  def bash_completion_candidates(script, words)
+    quoted = words.map { |word| "'#{word}'" }.join(" ")
+    harness = <<~BASH
+      klim() {
+        case "$2" in
+          jobs) printf 'j1\\nj2\\n' ;;
+          agents) printf 'agy\\nclaude\\n' ;;
+          prompts) printf 'p1\\n' ;;
+          sources) printf 'prompt\\ninline\\nfile\\n' ;;
+          statuses) printf 'ok\\nerror\\n' ;;
+        esac
+      }
+      eval "COMP_WORDS=(#{quoted})"
+      COMP_CWORD=#{words.length - 1}
+      _klim_completions
+      printf '%s\\n' "${COMPREPLY[@]}"
+    BASH
+    out, err, status = Open3.capture3("bash", "-s", stdin_data: "#{script.gsub("\r\n", "\n")}\n#{harness}")
+    assert_predicate status, :success?, "bash completion harness failed: #{err}"
+    out.lines.map(&:strip).reject(&:empty?)
+  end
+
+  def pwsh_completion_available?
+    return @pwsh_available unless @pwsh_available.nil?
+
+    @pwsh_available = system("pwsh", "--version", out: File::NULL, err: File::NULL)
+  end
+
+  def pwsh_completion_candidates(script, lines)
+    script_path = File.join(@tmp_dir, "klim-completion.pwsh")
+    harness_path = File.join(@tmp_dir, "pwsh-completion-harness.ps1")
+    File.write(script_path, script)
+    File.write(harness_path, <<~PWSH)
+      param($scriptPath)
+      function Register-ArgumentCompleter {
+          param([switch]$Native, $CommandName, $ScriptBlock)
+          $global:__klimCompleter = $ScriptBlock
+      }
+      function klim {
+          param($cmd, $topic)
+          switch ($topic) {
+              'jobs' { 'j1'; 'j2' }
+              'agents' { 'agy'; 'claude' }
+              'prompts' { 'p1' }
+              'sources' { 'prompt'; 'inline'; 'file' }
+              'statuses' { 'ok'; 'error' }
+          }
+      }
+      Invoke-Expression (Get-Content -Raw $scriptPath)
+      foreach ($line in $args) {
+          $ast = [System.Management.Automation.Language.Parser]::ParseInput($line, [ref]$null, [ref]$null)
+          $cmdAst = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true)
+          $results = & $global:__klimCompleter '' $cmdAst $line.Length
+          Write-Output '__KLIM_CASE__'
+          $results | ForEach-Object { $_.CompletionText }
+      }
+    PWSH
+    out, err, status = Open3.capture3("pwsh", "-NoProfile", "-File", harness_path, script_path, *lines)
+    assert_predicate status, :success?, "pwsh completion harness failed: #{err}"
+    chunks = out.split("__KLIM_CASE__").drop(1).map { |chunk| chunk.lines.map(&:strip).reject(&:empty?) }
+    assert_equal lines.length, chunks.length, "Unexpected pwsh harness output: #{out}"
+    lines.zip(chunks).to_h
+  end
+
+  def zsh_completion_available?
+    return @zsh_available unless @zsh_available.nil?
+
+    @zsh_available = system("zsh", "--version", out: File::NULL, err: File::NULL)
+  end
+
+  def zsh_completion_behavior(script, words)
+    script_path = File.join(@tmp_dir, "klim-completion.zsh")
+    File.write(script_path, script.gsub("\r\n", "\n"))
+    harness = <<~ZSH
+      compdef() { : }
+      _describe() { printf 'DESCRIBE:%s:%s\\n' "$1" "${(P)2}"; }
+      _arguments() { printf 'ARGUMENTS:%s\\n' "$*"; }
+      klim() { :; }
+      source '#{script_path}'
+      words=(#{words.map { |word| "'#{word}'" }.join(" ")})
+      CURRENT=${#words}
+      _klim
+    ZSH
+    out, err, status = Open3.capture3("zsh", "-c", harness.gsub("\r\n", "\n"))
+    assert_predicate status, :success?, "zsh completion harness failed: #{err}"
+    out.lines.map(&:strip).reject(&:empty?)
+  end
+
+  def fish_completion_available?
+    return @fish_available unless @fish_available.nil?
+
+    @fish_available = system("fish", "--version", out: File::NULL, err: File::NULL)
+  end
+
+  def fish_completion_candidates(script, command_line)
+    script_path = File.join(@tmp_dir, "klim-completion.fish")
+    File.write(script_path, script.gsub("\r\n", "\n"))
+    harness = <<~FISH
+      function klim
+          switch "$2"
+              case jobs
+                  printf 'j1\\nj2\\n'
+              case agents
+                  printf 'agy\\nclaude\\n'
+              case prompts
+                  printf 'p1\\n'
+              case sources
+                  printf 'prompt\\ninline\\nfile\\n'
+              case statuses
+                  printf 'ok\\nerror\\n'
+          end
+      end
+      source '#{script_path}'
+      complete -C '#{command_line}'
+    FISH
+    out, err, status = Open3.capture3("fish", "-c", harness.gsub("\r\n", "\n"))
+    assert_predicate status, :success?, "fish completion harness failed: #{err}"
+    out.lines.map { |line| line.split("\t").first.strip }.reject(&:empty?)
   end
 end
