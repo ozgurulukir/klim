@@ -406,7 +406,9 @@ module AuditManager
 
       content = File.binread(legacy)
       write_inline_script!(job["id"], content)
-      return unless File.binread(current) == inline_content(content)
+      written = File.binread(current)
+      written = written.gsub("\r\n", "\n") if Platform.windows?
+      return unless written == inline_content(content)
       # Windows synthesizes executable modes, so an exact 0755 check fails
       # there; trust the write on Windows and check executability on POSIX.
       return unless Platform.windows? || File.executable?(current)

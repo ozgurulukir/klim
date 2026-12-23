@@ -115,7 +115,8 @@ class AuditManagerTest < Minitest::Test
     assert_equal "inline", inline_job["source_type"]
     assert_equal "agy", inline_job["agent_bin"]
     refute inline_job.key?("agy_bin"), "saved jobs must not emit legacy agy_bin key"
-    assert File.executable?(inline_job["script_path"])
+    assert_path_exists inline_job["script_path"]
+    assert File.executable?(inline_job["script_path"]) unless AuditManager::Platform.windows?
     assert_includes store.read_inline_script("proj-inline"), "Inline OK"
 
     ext_script = File.join(@tmp_dir, "ext.sh")
@@ -164,6 +165,11 @@ class AuditManagerTest < Minitest::Test
 
   def test_runner_executes_job_records_history_git_info_and_reports
     store = AuditManager::JobStore.new(@config)
+    inline_script = if AuditManager::Platform.windows?
+                      "Write-Output '# Audit OK'\n[Console]::Error.WriteLine('minor warning')\n"
+                    else
+                      "#!/usr/bin/env bash\necho '# Audit OK'\necho 'minor warning' >&2\n"
+                    end
     store.save(
       {
         "id" => "ok-job",
@@ -173,7 +179,7 @@ class AuditManagerTest < Minitest::Test
         "source_type" => "inline",
         "timeout_sec" => "30"
       },
-      inline_script: "#!/usr/bin/env bash\necho '# Audit OK'\necho 'minor warning' >&2\n",
+      inline_script: inline_script,
       creating: true
     )
 
@@ -192,7 +198,7 @@ class AuditManagerTest < Minitest::Test
     assert_includes File.read(rec["report_file"]), "# Audit OK"
 
     latest = File.join(@config.reports_dir, "latest-ok-job.md")
-    assert File.symlink?(latest)
+    assert File.symlink?(latest) unless AuditManager::Platform.windows?
 
     err_log = rec["report_file"].sub(/\.md\z/, ".err.log")
     assert File.file?(err_log)
@@ -305,6 +311,11 @@ class AuditManagerTest < Minitest::Test
 
     # Add a fast inline job with stderr and run it
     store = AuditManager::JobStore.new(@config)
+    inline_script = if AuditManager::Platform.windows?
+                      "Write-Output '# Filter OK'\n[Console]::Error.WriteLine('warn line')\n"
+                    else
+                      "#!/usr/bin/env bash\necho '# Filter OK'\necho 'warn line' >&2\n"
+                    end
     store.save(
       {
         "id" => "filter-job",
@@ -314,7 +325,7 @@ class AuditManagerTest < Minitest::Test
         "source_type" => "inline",
         "timeout_sec" => "30"
       },
-      inline_script: "#!/usr/bin/env bash\necho '# Filter OK'\necho 'warn line' >&2\n",
+      inline_script: inline_script,
       creating: true
     )
 
@@ -346,10 +357,11 @@ class AuditManagerTest < Minitest::Test
       f.flock(File::LOCK_UN)
     end
 
-    # Cron preview page renders without touching user's crontab
+    # Cron preview page renders without touching user's scheduler
     get "/cron"
     assert_equal 200, last_response.status
-    assert_includes last_response.body, "BEGIN KLIM MANAGED BLOCK"
+    expected_preview = AuditManager::Platform.windows? ? "schtasks /Create" : "BEGIN KLIM MANAGED BLOCK"
+    assert_includes last_response.body, expected_preview
 
     # Logs page, clear allowed log, reject unknown/traversal key
     File.write(File.join(@config.logs_dir, "ui-spawn.log"), "sample spawn output\n")
@@ -385,8 +397,10 @@ class AuditManagerTest < Minitest::Test
       "content" => "#!/usr/bin/env bash\necho '# Custom Script v1'\n"
     }
     assert_equal 302, last_response.status
-    created_path = File.join(@config.scripts_dir, "my-custom-audit.sh")
-    assert File.executable?(created_path)
+    ext = @config.default_script_ext
+    created_path = File.join(@config.scripts_dir, "my-custom-audit#{ext}")
+    assert_path_exists created_path
+    assert File.executable?(created_path) unless AuditManager::Platform.windows?
 
     # Edit script via Web UI
     get "/scripts/my-custom-audit/edit"
@@ -402,7 +416,7 @@ class AuditManagerTest < Minitest::Test
     # Job form lists saved scripts for file-mode selection
     get "/jobs/new"
     assert_equal 200, last_response.status
-    assert_includes last_response.body, "my-custom-audit.sh"
+    assert_includes last_response.body, "my-custom-audit#{ext}"
 
     # Syntax check API
     post "/api/script-check", { "content" => "#!/usr/bin/env bash\necho ok\n" }
@@ -435,13 +449,16 @@ class AuditManagerTest < Minitest::Test
 
   def test_multi_agent_profiles_agy_flag_fix_and_runner_dispatch
     refute_includes @config.default_inline_script, "-p --disable-slash-commands"
-    assert_includes @config.default_inline_script, "-p=${FULL_PROMPT}"
+    expected_flag = AuditManager::Platform.windows? ? "-p=$FullPrompt" : "-p=${FULL_PROMPT}"
+    assert_includes @config.default_inline_script, expected_flag
 
     get "/api/agents"
     assert_equal 200, last_response.status
     agents = JSON.parse(last_response.body)
     ids = agents.map { |a| a["id"] }
     assert_equal %w[agy claude codex opencode gemini custom], ids
+
+    skip "executable fake-agent.sh dispatch requires POSIX" if AuditManager::Platform.windows?
 
     # Create a fake agent binary that echoes received argv lines as Markdown
     fake_bin = File.join(@tmp_dir, "fake-agent.sh")
@@ -1366,12 +1383,12 @@ class AuditManagerTest < Minitest::Test
 
   def test_platform_data_dir_resolution
     # Explicit env overrides take precedence
-    assert_equal "/tmp/custom-klim",
+    assert_equal File.expand_path("/tmp/custom-klim"),
                  AuditManager::Platform.default_data_dir(
                    env: { "KLIM_DATA_DIR" => "/tmp/custom-klim", "AUDIT_DATA_DIR" => "/tmp/legacy" },
                    host_os: "linux-gnu"
                  )
-    assert_equal "/tmp/legacy",
+    assert_equal File.expand_path("/tmp/legacy"),
                  AuditManager::Platform.default_data_dir(
                    env: { "AUDIT_DATA_DIR" => "/tmp/legacy" },
                    host_os: "linux-gnu"
@@ -2195,7 +2212,8 @@ class AuditManagerTest < Minitest::Test
     script_draft = JSON.parse(last_response.body)
     assert script_draft["ok"]
     assert script_draft.dig("syntax", "ok")
-    assert_includes script_draft.dig("draft", "content"), "set -euo pipefail"
+    expected_guard = AuditManager::Platform.windows? ? '$ErrorActionPreference = "Stop"' : "set -euo pipefail"
+    assert_includes script_draft.dig("draft", "content"), expected_guard
 
     get "/jobs/new?intent=Check+security"
     assert_predicate last_response, :ok?
@@ -2628,27 +2646,35 @@ class AuditManagerTest < Minitest::Test
     job_store = AuditManager::JobStore.new(@config)
     chain_store = AuditManager::ChainStore.new(@config)
 
-    step1_script = <<~SH
-      #!/usr/bin/env bash
-      set -euo pipefail
-      echo "from-step-1" > step1.txt
-      echo "# Step 1 Wrote File"
-    SH
-
-    step2_script = <<~SH
-      #!/usr/bin/env bash
-      set -euo pipefail
-      echo "# Step 2 Read-Only Review"
-      echo "prev_branch=${KLIM_PREV_WORKTREE_BRANCH:-}"
-    SH
-
-    step3_script = <<~SH
-      #!/usr/bin/env bash
-      set -euo pipefail
-      test -f step1.txt
-      echo "from-step-3" > step3.txt
-      echo "# Step 3 Continued Branch"
-    SH
+    step1_script, step2_script, step3_script = if AuditManager::Platform.windows?
+                                                 [
+                                                   "Set-Content -Path step1.txt -Value 'from-step-1'\nWrite-Output '# Step 1 Wrote File'\n",
+                                                   "Write-Output '# Step 2 Read-Only Review'\nWrite-Output \"prev_branch=$($env:KLIM_PREV_WORKTREE_BRANCH)\"\n",
+                                                   "if (-not (Test-Path step1.txt)) { exit 1 }\nSet-Content -Path step3.txt -Value 'from-step-3'\nWrite-Output '# Step 3 Continued Branch'\n"
+                                                 ]
+                                               else
+                                                 [
+                                                   <<~SH,
+                                                     #!/usr/bin/env bash
+                                                     set -euo pipefail
+                                                     echo "from-step-1" > step1.txt
+                                                     echo "# Step 1 Wrote File"
+                                                   SH
+                                                   <<~SH,
+                                                     #!/usr/bin/env bash
+                                                     set -euo pipefail
+                                                     echo "# Step 2 Read-Only Review"
+                                                     echo "prev_branch=${KLIM_PREV_WORKTREE_BRANCH:-}"
+                                                   SH
+                                                   <<~SH
+                                                     #!/usr/bin/env bash
+                                                     set -euo pipefail
+                                                     test -f step1.txt
+                                                     echo "from-step-3" > step3.txt
+                                                     echo "# Step 3 Continued Branch"
+                                                   SH
+                                                 ]
+                                               end
 
     job_store.save({
                      "id" => "wt-step-1",
@@ -4292,11 +4318,19 @@ class AuditManagerTest < Minitest::Test
           "AUDIT_PROMPT" => "PROMPT",
           "STUB_ARGV_FILE" => stub_out
         }
-        _stdout, stderr, status = Open3.capture3(env, "bash", script, chdir: @repo_dir)
+        _stdout, stderr, status = run_bash_script(
+          File.join(File.basename(File.dirname(script)), File.basename(script)),
+          env
+        )
         assert_predicate status, :success?, "#{File.basename(script)} #{agent_type} #{agent_args}: #{stderr}"
 
         # A stub script's "$@" excludes argv[0], which is the agent bin.
         argv = [stub_bin] + File.binread(stub_out).split("\0")
+        if msys_bash?
+          # run_bash_script translates AUDIT_REPO_DIR with cygpath -u inside MSYS bash.
+          msys_repo = Open3.capture2(bash_test_bin, "-c", "cygpath -u #{Shellwords.escape(@repo_dir)}").first.strip
+          argv = argv.map { |tok| tok == msys_repo ? @repo_dir : tok }
+        end
         expected = AuditManager::AgentRegistry.build_command(
           agent_type: agent_type,
           agent_bin: stub_bin,
@@ -4404,7 +4438,8 @@ class AuditManagerTest < Minitest::Test
 
       assert_equal "ok", res[:status], "stderr: #{res[:stderr]}"
       observed = JSON.parse(res[:stdout])
-      assert_equal File.expand_path(target_dir), observed["pwd"]
+      expected_pwd = AuditManager::Platform.windows? ? File.expand_path(target_dir).tr("/", "\\") : File.expand_path(target_dir)
+      assert_equal expected_pwd, observed["pwd"]
       assert_equal File.realpath(target_dir), File.realpath(observed["dir_pwd"])
       assert_nil observed["oldpwd"]
       assert_nil observed["init_cwd"]
@@ -4578,6 +4613,7 @@ class AuditManagerTest < Minitest::Test
   end
 
   def test_chain_worktree_autonomous_continues_same_branch_across_review_and_fix
+    skip "executable sh scripts are not applicable on Windows" if AuditManager::Platform.windows?
     job_store = AuditManager::JobStore.new(@config)
     chain_store = AuditManager::ChainStore.new(@config)
 
@@ -4909,6 +4945,7 @@ class AuditManagerTest < Minitest::Test
   end
 
   def test_stores_use_private_file_modes_and_bootstrap_is_atomic_shape
+    skip "POSIX file mode bits are not enforced on Windows" if AuditManager::Platform.windows?
     assert_equal 0o700, File.stat(@config.data_dir).mode & 0o777
     assert_equal 0o600, File.stat(@config.jobs_file).mode & 0o777
     prompt_store = AuditManager::PromptStore.new(@config)
@@ -4969,14 +5006,15 @@ class AuditManagerTest < Minitest::Test
                 "source_type" => "inline", "timeout_sec" => 30 },
               inline_script: "#!/usr/bin/env bash\necho inline-job\n", creating: true)
 
-    assert_includes File.read(File.join(@config.inline_scripts_dir, "shared.sh")), "inline-job"
+    inline_path = jobs.script_path_for("shared")
+    assert_includes File.read(inline_path), "inline-job"
     assert_equal "#!/usr/bin/env bash\necho library\n", scripts.find("shared")["content"]
     assert_equal(["shared"], scripts.all.map { |s| s["name"] })
 
     # Switching away from inline removes the job script, not the library one.
     jobs.save({ "id" => "shared", "name" => "Shared Inline", "repo_dir" => @repo_dir,
                 "source_type" => "prompt", "audit_prompt" => "now a prompt", "timeout_sec" => 30 })
-    refute_path_exists File.join(@config.inline_scripts_dir, "shared.sh")
+    refute_path_exists inline_path
     assert_equal "#!/usr/bin/env bash\necho library\n", scripts.find("shared")["content"]
   end
 
@@ -4986,8 +5024,9 @@ class AuditManagerTest < Minitest::Test
                 "source_type" => "inline", "timeout_sec" => 30 },
               inline_script: "#!/usr/bin/env bash\necho legacy\n", creating: true)
 
-    legacy = File.join(@config.scripts_dir, "legacy-job.sh")
-    FileUtils.mv(File.join(@config.inline_scripts_dir, "legacy-job.sh"), legacy)
+    legacy = jobs.legacy_script_path_for("legacy-job")
+    current = jobs.script_path_for("legacy-job")
+    FileUtils.mv(current, legacy)
     records = JSON.parse(File.read(@config.jobs_file))
     records.first["script_path"] = legacy
     File.write(@config.jobs_file, JSON.pretty_generate(records))
@@ -4995,7 +5034,7 @@ class AuditManagerTest < Minitest::Test
     jobs.migrate_legacy_inline_scripts!
 
     migrated = jobs.all.first
-    assert_equal File.join(@config.inline_scripts_dir, "legacy-job.sh"), migrated["script_path"]
+    assert_equal current, migrated["script_path"]
     assert_path_exists migrated["script_path"]
     refute_path_exists legacy
     assert_includes jobs.read_inline_script("legacy-job"), "legacy"
@@ -6106,6 +6145,7 @@ class AuditManagerTest < Minitest::Test
   end
 
   def test_default_runner_script_quoted_args_and_chain_suffix
+    skip "default_agent_runner.sh bash-stub test requires POSIX" if AuditManager::Platform.windows?
     fake_bin = File.join(@tmp_dir, "fake-agent")
     File.write(fake_bin, "#!/usr/bin/env bash\nprintf 'ARG<%s>\\n' \"$@\"\n")
     File.chmod(0o755, fake_bin)
@@ -6123,6 +6163,7 @@ class AuditManagerTest < Minitest::Test
   end
 
   def test_sample_script_leading_dash_prompt_and_dir_flags
+    skip "sample_file_audit.sh bash-stub test requires POSIX" if AuditManager::Platform.windows?
     fake_bin = File.join(@tmp_dir, "fake-codex")
     File.write(fake_bin, "#!/usr/bin/env bash\nprintf 'ARG<%s>\\n' \"$@\"\n")
     File.chmod(0o755, fake_bin)
@@ -6139,6 +6180,7 @@ class AuditManagerTest < Minitest::Test
   end
 
   def test_strict_inline_chain_with_default_runner_template
+    skip "default_agent_runner.sh inline chain test requires POSIX" if AuditManager::Platform.windows?
     fake_bin = File.join(@tmp_dir, "fake-chain-agent")
     File.write(fake_bin, <<~BASH)
       #!/usr/bin/env bash
@@ -6268,7 +6310,7 @@ class AuditManagerTest < Minitest::Test
 
     assert_equal [[:read, true], [:write, true], [:read, true], [:write, true]], observed
     assert_path_exists lock_path
-    assert_equal 0o600, File.stat(lock_path).mode & 0o777
+    assert_equal 0o600, File.stat(lock_path).mode & 0o777 unless AuditManager::Platform.windows?
     assert written.all? { |content| content.include?("# keep-me") }, "external crontab lines must survive"
     assert_includes written.first, AuditManager::Scheduler::CRON_BEGIN
     refute_includes written.last, AuditManager::Scheduler::CRON_BEGIN
@@ -7580,10 +7622,15 @@ class AuditManagerTest < Minitest::Test
     draft = drafter.draft_script(intent: 'audit $(touch MARKER) `touch MARKER2` "quote"')
     script = draft.dig("draft", "content")
     assert_includes script, "MARKER"
-    intent_line = script.lines.grep(/Intent:/).first
-    assert_includes intent_line, '\$'
-    assert_includes intent_line, '\`'
-    refute_match(/Intent: [^\\]*\$\(touch/, script)
+    if AuditManager::Platform.windows?
+      assert_includes script, "$Intent = 'audit $(touch MARKER) `touch MARKER2` \"quote\"'"
+      assert_includes script, 'Write-Output "- Intent: $Intent"'
+    else
+      intent_line = script.lines.grep(/Intent:/).first
+      assert_includes intent_line, '\$'
+      assert_includes intent_line, '\`'
+      refute_match(/Intent: [^\\]*\$\(touch/, script)
+    end
   end
 
   def test_array_query_params_do_not_crash_dashboard_and_reports
@@ -8505,6 +8552,7 @@ class AuditManagerTest < Minitest::Test
   end
 
   def test_runner_reports_missing_posix_powershell_interpreter_in_job_report
+    skip "POSIX-only missing pwsh behavior" if AuditManager::Platform.windows?
     script_path = File.join(@tmp_dir, "audit.ps1")
     File.write(script_path, "Write-Output 'never'\n")
     jobs = [{
@@ -11400,6 +11448,7 @@ class AuditManagerTest < Minitest::Test
     branch = `git -C "#{@repo_dir}" symbolic-ref --quiet --short HEAD`.strip
     normal = @repo_dir
     unborn = create_probe_repo("unborn-repo", commit: false)
+    unborn_branch = `git -C "#{unborn}" symbolic-ref --quiet --short HEAD`.strip
     detached = create_probe_repo("detached-repo", detached: true)
     bare = create_probe_repo("bare-repo.git", bare: true)
     env = { "AUDIT_DRY_RUN" => "1", "AUDIT_AGENT_BIN" => "echo", "AUDIT_AGENT_TYPE" => "custom" }
@@ -11413,7 +11462,7 @@ class AuditManagerTest < Minitest::Test
       out, err, status = run_bash_script(script, env.merge("AUDIT_REPO_DIR" => unborn))
       assert_predicate status, :success?, "#{script} unborn: #{err}"
       refute_includes out, "HEAD\ndetached"
-      assert_includes out, "`#{branch}`"
+      assert_includes out, "`#{unborn_branch}`"
 
       out, err, status = run_bash_script(script, env.merge("AUDIT_REPO_DIR" => detached))
       assert_predicate status, :success?, "#{script} detached: #{err}"
@@ -11440,7 +11489,7 @@ class AuditManagerTest < Minitest::Test
 
     [
       [normal, "`#{branch}`"],
-      [unborn, "`#{branch}`"],
+      [unborn, "`#{unborn_branch}`"],
       [detached, "`detached`"],
       [bare, "(not a git repository)"]
     ].each do |dir, expected|
