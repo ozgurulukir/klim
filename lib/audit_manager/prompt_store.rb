@@ -41,6 +41,15 @@ module AuditManager
           raise ValidationError, "Cannot create prompt '#{prompt["id"]}' because it already exists. To fix, choose a unique prompt ID."
         end
 
+        if idx.nil?
+          clash = prompts.find do |p|
+            p["id"].is_a?(String) && p["id"].valid_encoding? && p["id"].casecmp?(prompt["id"])
+          end
+          if clash
+            raise ValidationError, "Cannot save prompt '#{prompt["id"]}' because it conflicts with existing prompt '#{clash["id"]}'. To fix, choose a different prompt ID."
+          end
+        end
+
         if idx
           prompts[idx] = prompt
         else
@@ -69,7 +78,8 @@ module AuditManager
     private
 
     def normalize_and_validate(attrs)
-      id = attrs["id"].to_s.strip
+      raw_id = attrs["id"]
+      id = raw_id.is_a?(String) && raw_id.valid_encoding? ? raw_id.strip : raw_id.to_s
       validate_id!(id)
 
       title = attrs["title"].to_s.strip
@@ -92,9 +102,9 @@ module AuditManager
     end
 
     def validate_id!(prompt_id)
-      return if prompt_id.is_a?(String) && prompt_id.match?(PROMPT_ID_REGEX)
+      return if prompt_id.is_a?(String) && prompt_id.valid_encoding? && prompt_id.match?(PROMPT_ID_REGEX)
 
-      raise ValidationError, "Cannot use prompt ID '#{prompt_id}' because it contains invalid characters. To fix, use only letters, digits, '-' or '_'."
+      raise ValidationError, "Cannot use prompt ID '#{LogSanitizer.sanitize_message(prompt_id)}' because it contains invalid characters. To fix, use only letters, digits, '-' or '_'."
     end
 
     def write_prompts!(prompts)

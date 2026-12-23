@@ -21,13 +21,15 @@ $env:KLIM_DATA_DIR = "$env:LOCALAPPDATA\klim"
 | Variable | Default | Purpose |
 |---|---|---|
 | `KLIM_DATA_DIR` | Linux: `$XDG_DATA_HOME/klim` (`~/.local/share/klim`), macOS: `~/Library/Application Support/klim`, Windows: `%LOCALAPPDATA%\klim` | Root directory for all runtime state. |
-| `KLIM_LANG` | `en` | Default locale (`en` or `tr`) for CLI seeds and Web UI fallback. |
+| `AUDIT_DATA_DIR` | Same as `KLIM_DATA_DIR` | Legacy alias for `KLIM_DATA_DIR`, used only when `KLIM_DATA_DIR` is unset or blank. |
+| `KLIM_LANG` | `en` | Default locale (`en` or `tr`) for CLI messages and Web UI fallback. |
 | `KLIM_UI_HOST` (alias: `AUDIT_UI_HOST`) | `127.0.0.1` | Bind host for `klim ui`. Blank/whitespace-only values are treated as unset: resolution falls through `KLIM_UI_HOST` → `AUDIT_UI_HOST` → default, and a blank `--host ""` likewise falls through to the env-resolved value. |
 | `KLIM_UI_PORT` (alias: `AUDIT_UI_PORT`) | `4567` | Listen port for `klim ui`. Blank/whitespace-only values are treated as unset: resolution falls through `KLIM_UI_PORT` → `AUDIT_UI_PORT` → default, and a blank `--port ""` likewise falls through to the env-resolved value. |
 | `AUDIT_DEFAULT_AGENT_TYPE` | `agy` | Default headless agent provider for new jobs. Unsupported values are rejected. |
 | `AUDIT_DEFAULT_AGENT_BIN` (legacy alias: `AUDIT_DEFAULT_AGY_BIN`) | Provider default | Default agent CLI binary or path. **Trusted input only:** set it deliberately, never from untrusted or generated data. Accepted values are a bare executable name (`codex`) or a single absolute path under a trusted root (a `PATH` directory, the Klim data dir, or the Klim install dir). Values containing whitespace, embedded arguments, or paths outside those roots are rejected. A non-registry override is logged to stderr on use; it applies to the default agent type, while other providers keep their registry binary. The legacy alias is honoured when the primary variable is unset or blank. |
 | `AUDIT_DRY_RUN` | `0` | When `1`, generates a safe no-op report without invoking external AI CLIs. For prompt jobs (including `worktree_write`/`worktree_autonomous`), guarantees are: no external agent is spawned, no worktree is created, and no repository inspection is performed — the report is a preview of the job configuration and explicitly says repository state/commit were not read. It never reports real-repo identifiers or git subprocess output. `inline`/`file` custom scripts are not executed under dry-run and receive the same synthetic report/handoff as prompt jobs, so side-effecting scripts are never executed; no runner opt-in is provided to execute them during dry-run. |
 | `KLIM_NO_UPDATE_CHECK` | unset | When `1` (`true`/`yes`/`on`), disables RubyGems update checks and CLI/UI update notices. |
+| `KLIM_INLINE_REPORT_MAX_BYTES` | `16384` | Caps inlined `context_report_path` report bodies appended to agent prompts; read by `Config` and inherited by custom scripts. Invalid/non-positive values fall back to the default. |
 
 ## Script environment variables (`inline` and `file` modes)
 
@@ -40,6 +42,7 @@ When executing a job with `source_type: "inline"` or `"file"`, `Runner` sets `cw
 | `AUDIT_REPO_DIR` | `job["repo_dir"]` | Absolute target repository path |
 | `AUDIT_AGENT_TYPE` | `job["agent_type"]` | Configured provider (`agy`, `claude`, `codex`, `opencode`, `gemini`, `custom`) |
 | `AUDIT_AGENT_BIN` | `job["agent_bin"]` | Agent CLI binary or path. |
+| `AUDIT_AGY_BIN` | `agent_bin` | Legacy alias carrying the same resolved agent binary/path as `AUDIT_AGENT_BIN`. |
 | `AUDIT_AGENT_MODEL` | `job["agent_model"]` | Optional model identifier |
 | `AUDIT_AGENT_ARGS` | `job["agent_args"]` | Optional extra CLI flags |
 | `AUDIT_PROMPT` | `job["audit_prompt"]` | Task prompt text configured on the job |
@@ -47,7 +50,6 @@ When executing a job with `source_type: "inline"` or `"file"`, `Runner` sets `cw
 | `KLIM_CHAIN_INPUT_FILE`, `KLIM_PREV_JOB_ID`, `KLIM_PREV_STATUS`, `KLIM_PREV_REPORT_FILE`, `KLIM_PREV_HANDOFF_FILE`, `KLIM_PREV_WORKTREE_BRANCH` | `ChainRunner` | Paths and metadata for the previous chain step's input/output artifacts (including `prev_worktree_branch` when the previous step committed changes in `worktree_write` mode) |
 | `AUDIT_WORKSPACE_MODE`, `AUDIT_WORKTREE_DIR`, `AUDIT_WORKTREE_BRANCH`, `AUDIT_SOURCE_REPO_DIR` | `Runner` | Set during execution; worktree variables are populated in both `worktree_write` and `worktree_autonomous` modes |
 | `KLIM_CHAIN_PROMPT_SUFFIX` | `ChainRunner` | Previous-step context + `klim-handoff` contract appended to script-job prompts |
-| `KLIM_INLINE_REPORT_MAX_BYTES` | Environment (default `16384`) | Caps inlined `context_report_path` bodies; invalid/non-positive values fall back. |
 
 **Cross-platform script execution (`Runner#resolve_script_command`):**
 - On Linux/macOS: runs directly if executable, otherwise via `/bin/bash <script>`.
@@ -82,7 +84,8 @@ Source: `lib/audit_manager/config.rb`
 | `<data_dir>/chains/<id>/runs/<run_id>/step-NN-<job_id>/{input.json,handoff.json}` | Per-step input context and parsed `klim-handoff` JSON |
 | `<data_dir>/worktrees/` | Ephemeral Git worktrees with short fixed-length directory names for `worktree_write` / `worktree_autonomous` jobs (automatically cleaned up after each run) |
 | `<data_dir>/worktree_meta/<short-dir>.json` | Worktree manifest (`worktree_dir`, `job_id`, `branch`, `repo_dir`, `timestamp_tag`, `created_at`) used for lookup and stale-worktree GC |
-| `<data_dir>/scripts/*.sh` (POSIX) / `*.ps1` (Windows) | Saved `inline` / library scripts (extension from `Config.default_script_ext`) |
+| `<data_dir>/scripts/*.sh` (POSIX) / `*.ps1` (Windows) | Library scripts (`ScriptStore`) and legacy location migrated from by `inline` jobs |
+| `<data_dir>/scripts/inline/<job_id>.sh` (POSIX) / `.ps1` (Windows) | Saved `inline` job scripts (extension from `Config.default_script_ext`) |
 | `<data_dir>/reports/audit-<id>-YYYYMMDD-HHMMSS.md` | Timestamped Markdown reports |
 | `<data_dir>/reports/audit-<id>-YYYYMMDD-HHMMSS.err.log` | Captured `stderr` (written only when non-empty) |
 | `<data_dir>/reports/latest-<id>.md` | Symlink (or copy fallback on Windows) to latest report |

@@ -13,9 +13,9 @@ Global seçenek: `--lang <en|tr>` (veya `KLIM_LANG=en|tr`). Varsayılan dil kano
 | `klim run [JOB_ID]` | Tek bir işi veya tüm aktif işleri çalıştır | `--all`, `--dry-run`, `--json` |
 | `klim status` | Özet metrikleri ve aktif veri dizinini göster | `--json` |
 | `klim doctor` | OS, Ruby, veri dizini, Git, zamanlayıcı ve agent durumunu kontrol et | `--json`, `--no-update-check` |
-| `klim jobs <action>` | İş yönetimi (`list`, `show`, `create`, `delete`, `enable`, `disable`) | `--id`, `--name`, `--repo`, `--agent`, `--prompt-id`, `--source`, `--json` (yalnızca `list`/`show`/`create`) |
-| `klim chains <action>` | Lineer iş zincirlerini yönetme ve çalıştırma (`list`, `show`, `create`, `delete`, `enable`, `disable`, `run`, `runs`) | `--id`, `--name`, `--steps`, `--cron`, `--handoff`, `--continue-on-error`, `--dry-run`, `--json` (yalnızca `list`/`show`/`create`/`run`/`runs`) |
-| `klim prompts <action>` | Yeniden kullanılabilir prompt yönetimi (`list`, `show`, `create`, `delete`) | `--id`, `--title`, `--content`, `--file`, `--json` (yalnızca `list`/`show`/`create`) |
+| `klim jobs <action>` | İş yönetimi (`list`, `show`, `create`, `delete`, `enable`, `disable`) | `--id`, `--name`, `--repo`, `--agent`, `--prompt-id`, `--source`, `--json` (tüm eylemler) |
+| `klim chains <action>` | Lineer iş zincirlerini yönetme ve çalıştırma (`list`, `show`, `create`, `delete`, `enable`, `disable`, `run`, `runs`) | `--id`, `--name`, `--steps`, `--cron`, `--handoff`, `--continue-on-error`, `--dry-run`, `--json` (tüm eylemler) |
+| `klim prompts <action>` | Yeniden kullanılabilir prompt yönetimi (`list`, `show`, `create`, `delete`) | `--id`, `--title`, `--content`, `--file`, `--json` (tüm eylemler) |
 | `klim agents` | Desteklenen headless agent'ları ve yerel kurulum durumlarını listele | `--json` |
 | `klim history` | Koşum geçmişini incele | `--job`, `--status`, `--limit`, `--json` |
 | `klim reports [JOB_ID]` | Son rapor içeriğini yazdır veya rapor yollarını listele | `--path` |
@@ -25,11 +25,23 @@ Global seçenek: `--lang <en|tr>` (veya `KLIM_LANG=en|tr`). Varsayılan dil kano
 | `klim completion <shell>` | Kabuk tamamlama betiğini yazdır | `bash`, `zsh`, `fish`, `pwsh` |
 | `klim version` | Sürümü yazdır veya RubyGems'de yeni sürüm olup olmadığını kontrol et | `--check`, `--json` |
 
+### JSON Çıktı Kontratları
+
+- `klim run --json` NDJSON üretir: çalıştırılan her iş için tek satırda tek kompakt JSON nesnesi; çalıştırılacak iş yoksa stdout boş kalır. `--all` tüm aktif işleri sırayla çalıştırır ve her iş için bir satır yazar.
+- Diğer tüm `--json` komutları tek bir biçimlendirilmiş JSON değeri üretir: tek kayıt komutlarında nesne (`status`, `doctor`, `version`, `jobs show|create|delete|enable|disable`, `chains show|create|delete|enable|disable|run`, `prompts show|create|delete`, `gc`), liste komutlarında dizi (boşsa `[]`) (`jobs list`, `chains list`, `chains runs`, `prompts list`, `agents`, `history`).
+- `--json`, `jobs`, `chains` ve `prompts` komutlarının `delete`, `enable` ve `disable` dahil tüm eylemleri tarafından kabul edilir.
+
 ### Çıkış Kodları
 
 - `0`: Komut başarılı veya çalıştırılan tüm işler `ok` / `skipped_locked` durumunda bitti.
-- `1`: Bir veya daha fazla iş `error` ya da `timeout` ile bitti veya zamanlayıcı komutu başarısız oldu.
+- `1`: Bir veya daha fazla iş `error` ya da `timeout` ile bitti, bir zincir koşumu `error` veya `timeout` ile sonuçlandı, zamanlayıcı komutu başarısız oldu, `klim doctor` veri dizininin yazılabilir olmadığını saptadı, `klim gc` bayat bir worktree'yi kaldıramadı veya `klim chains runs <CHAIN_ID>` mevcut bir zincirde kayıtlı koşum bulamadı (`--json` ile `[]` üretir).
 - `2`: Bilinmeyen komut, geçersiz bayrak, desteklenmeyen kabuk veya `ValidationError`.
+
+### CLI Argüman Doğrulaması
+
+- `--version` / `-v` yalnızca global seçenektir; alt komutlar bunu `2` çıkış koduyla reddeder (`klim version` veya `klim --version` kullanın).
+- Sayısal seçenekler (`--timeout`, `--limit`, `--port`) yalnızca onluk basamak kabul eder (taban 10): `0x10` reddedilir, `010` ise `8` değil `10` anlamına gelir.
+- `klim jobs create` içinde `--prompt-id` ve `--prompt` birlikte kullanılamaz; bilinmeyen seçenekler ve fazla konumsal argümanlar `2` çıkış koduyla reddedilir.
 
 ## HTTP Uç Noktaları (`klim ui`, varsayılan `http://127.0.0.1:4567`)
 

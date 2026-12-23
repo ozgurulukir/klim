@@ -16,6 +16,10 @@ module AuditManager
   # Escape-sequence quantifiers are possessive so crafted ESC[000... input
   # cannot trigger polynomial backtracking.
   module LogSanitizer
+    # Single source of truth for stripping ANSI/OSC/APC/etc. terminal escape
+    # sequences from both single-line log messages and multi-line report text.
+    ESCAPE_SEQUENCES = %r{\x1B(?:\[[0-?]*+[ -/]*+[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\)?|[ -/]*+[0-~])}
+
     # Cap sanitized log messages so a huge exception message cannot flood
     # a log file with one unbounded line.
     MAX_CHARS = 1000
@@ -40,13 +44,23 @@ module AuditManager
       rescue EncodingError
         sanitized = text.dup.force_encoding(Encoding::UTF_8).scrub(" ")
       end
-      sanitized = sanitized.gsub(%r{\x1B(?:\[[0-?]*+[ -/]*+[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\)?|[ -/]*+[0-~])}, "")
+      sanitized = sanitized.gsub(ESCAPE_SEQUENCES, "")
       sanitized = sanitized.gsub(/[\r\n\u0085\u2028\u2029]+/, " ")
       sanitized = sanitized.gsub(/\p{Cc}/) { |char| char == "\t" ? " " : "" }
       sanitized = sanitized.gsub(INVISIBLE_FORMAT, "")
       return sanitized if sanitized.length <= MAX_CHARS
 
       "#{sanitized[0, MAX_CHARS - 3]}..."
+    end
+
+    # Strips terminal escape sequences and remaining C0/C1/DEL control bytes
+    # from multi-line text displayed to the user (reports, raw views, logs),
+    # preserving newlines, tabs, and all printable content. Unlike
+    # sanitize_message, this neither collapses whitespace nor truncates.
+    def self.strip_escape_sequences(text)
+      sanitized = text.to_s.dup.force_encoding(Encoding::UTF_8).scrub("\uFFFD")
+      sanitized = sanitized.gsub(ESCAPE_SEQUENCES, "")
+      sanitized.gsub(/\p{Cc}/) { |char| ["\n", "\t"].include?(char) ? char : "" }
     end
   end
 end

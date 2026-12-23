@@ -20,7 +20,7 @@ module AuditManager
     set :bind, Platform.ui_host
     resolved_port = Platform.ui_port
     Platform.validate_ui_port!(resolved_port)
-    set :port, Integer(resolved_port)
+    set :port, Integer(resolved_port, 10)
     set :server, :puma
     set :protection, except: :json_csrf
     set :show_exceptions, false
@@ -145,6 +145,7 @@ module AuditManager
     before do
       headers(SECURITY_HEADERS)
       verify_same_origin!
+      reject_invalid_param_encoding!
       requested = AuditManager::I18n.normalize_locale(params["lang"])
       if requested
         response.set_cookie("klim_lang", value: requested, path: "/", same_site: :lax)

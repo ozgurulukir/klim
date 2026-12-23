@@ -167,7 +167,6 @@ ui:
     preset_6h: "Every 6h"
     preset_weekdays: "Weekdays 09:00"
     preset_sunday: "Sunday 03:00"
-    field_report_dir: "Output / Report Directory"
     field_workspace_mode: "Workspace Safety Mode"
     workspace_read_only: "Read-Only (default — inspects repo without editing files)"
     workspace_worktree_write: "Isolated Git Worktree Write (auto-branch klim/<job>/<ts>, local commit, never pushes)"
@@ -535,6 +534,7 @@ ui:
   errors:
     job_not_found: "Job not found."
     chain_not_found: "Chain not found."
+    chain_delete_locked: "Cannot delete chain because a run is in progress. To fix, wait for the run to finish and try again."
     prompt_not_found: "Prompt not found."
     script_not_found: "Script not found."
     log_not_found: "Log file not found."

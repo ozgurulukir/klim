@@ -30,7 +30,7 @@ module AuditManager
       @config.ensure_directories!
       lock_path = File.join(@config.locks_dir, "chain-#{chain["id"]}.lock")
       File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |lock_file|
-        unless lock_file.flock(File::LOCK_EX | File::LOCK_NB)
+        unless AtomicFile.try_exclusive_lock(lock_file)
           return build_locked_manifest(chain)
         end
 
@@ -52,9 +52,10 @@ module AuditManager
     private
 
     def validate_chain_id!(chain_id)
-      return if chain_id.to_s.match?(ChainStore::CHAIN_ID_REGEX)
+      text = chain_id.to_s
+      return if text.valid_encoding? && text.match?(ChainStore::CHAIN_ID_REGEX)
 
-      raise ValidationError, "Cannot run chain '#{chain_id}' because its ID is invalid. To fix, use letters, numbers, hyphens (-), or underscores (_) in #{@config.chains_file}."
+      raise ValidationError, "Cannot run chain '#{LogSanitizer.sanitize_message(chain_id)}' because its ID is invalid. To fix, use letters, numbers, hyphens (-), or underscores (_) in #{@config.chains_file}."
     end
 
     def execute_locked_chain(chain)
@@ -111,8 +112,8 @@ module AuditManager
     end
 
     def resolve_step_dir!(run_dir, step_index, job_id)
-      unless job_id.to_s.match?(JobStore::JOB_ID_REGEX)
-        raise ValidationError, "Cannot execute chain step because job_id '#{job_id}' is invalid."
+      unless job_id.to_s.valid_encoding? && job_id.to_s.match?(JobStore::JOB_ID_REGEX)
+        raise ValidationError, "Cannot execute chain step because job_id '#{LogSanitizer.sanitize_message(job_id)}' is invalid."
       end
 
       step_slug = format("step-%02d-%s", step_index, job_id)
@@ -209,13 +210,26 @@ module AuditManager
     def resolve_prev_worktree(step_job, prev_step, latest_worktree_by_repo)
       step_repo_key = step_job && !step_job["repo_dir"].to_s.strip.empty? ? canonical_path(step_job["repo_dir"]) : nil
       inherited_branch = step_repo_key ? latest_worktree_by_repo[step_repo_key] : nil
-      branch = inherited_branch || (prev_step ? prev_step["worktree_branch"] : nil)
-      repo = if inherited_branch
-               step_job["repo_dir"]
-             else
-               (prev_step ? prev_step["repo_dir"] : nil)
-             end
-      [branch, repo]
+      return [inherited_branch, step_job["repo_dir"]] if inherited_branch
+
+      # Never carry a worktree branch across repositories: it does not exist in
+      # the next step's repo and would produce a broken `git show` instruction.
+      can_inherit_prev = !step_repo_key || same_repo?(step_job, prev_step)
+      if can_inherit_prev && prev_step
+        [prev_step["worktree_branch"], prev_step["repo_dir"]]
+      else
+        [nil, nil]
+      end
+    end
+
+    def same_repo?(step_job, prev_step)
+      return false unless step_job && prev_step
+
+      step_repo = step_job["repo_dir"].to_s.strip
+      prev_repo = prev_step["repo_dir"].to_s.strip
+      return false if step_repo.empty? || prev_repo.empty?
+
+      canonical_path(step_repo) == canonical_path(prev_repo)
     end
 
     def build_chain_context(chain:, chain_run_id:, step_index:, total_steps:, input_path:, input_payload:, prev_step:, prev_worktree_branch:, prev_repo_dir:)
@@ -329,7 +343,7 @@ module AuditManager
         "prev_status" => prev_step ? prev_step["status"] : nil,
         "prev_report_file" => prev_step ? prev_step["report_file"] : nil,
         "prev_handoff_file" => prev_step ? prev_step["handoff_file"] : nil,
-        "prev_worktree_branch" => prev_worktree_branch || (prev_step ? prev_step["worktree_branch"] : nil),
+        "prev_worktree_branch" => prev_worktree_branch,
         "prev_handoff" => prev_step ? prev_step["handoff"] : nil
       }
     end

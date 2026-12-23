@@ -23,7 +23,7 @@ Most jobs do **not** need a script. Klim provides three explicit modes:
 | Mode (`source_type`) | Stored script | When to use | Cross-platform |
 |---|---|---|---|
 | `prompt` *(default, recommended)* | None (`script_path: null`) | Standard agent tasks. Klim collects Git context and invokes the selected agent directly in Ruby. | Linux, macOS, Windows (no Bash required) |
-| `inline` | `<data_dir>/scripts/<job_id>.sh` (POSIX) / `.ps1` (Windows) | Job-specific pre/post processing, conditional checks, or custom wrapper logic unique to one job. | Extension from `Config.default_script_ext`: `.sh` on POSIX, `.ps1` on Windows |
+| `inline` | `<data_dir>/scripts/inline/<job_id>.sh` (POSIX) / `.ps1` (Windows) | Job-specific pre/post processing, conditional checks, or custom wrapper logic unique to one job. | Extension from `Config.default_script_ext`: `.sh` on POSIX, `.ps1` on Windows |
 | `file` | Any existing script path | Shared script reused across multiple jobs or maintained inside a repo/library (`.sh`, `.ps1`, `.bat`, `.cmd`). | Linux/macOS (`.sh`), Windows (`.ps1` via `pwsh`, `.bat`/`.cmd` via `cmd.exe`, `.sh` via `bash`) |
 
 **Script contract (`inline` and `file`):**

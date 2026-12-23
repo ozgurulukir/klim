@@ -4,12 +4,11 @@
 require "json"
 require_relative "../lib/audit_manager"
 
-config = AuditManager::Config.new
-runner = AuditManager::Runner.new(config: config)
-
-job_id = ARGV[0]
-
 begin
+  config = AuditManager::Config.new
+  runner = AuditManager::Runner.new(config: config)
+
+  job_id = ARGV[0]
   results = job_id ? [runner.run_job(job_id)] : runner.run_all
 
   results.each do |res|
