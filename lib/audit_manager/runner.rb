@@ -32,6 +32,10 @@ module AuditManager
       validate_job_id!(job["id"])
 
       @config.ensure_directories!
+      # Scheduled cron/launchd/task-scheduler runs append straight to cron.log
+      # without ever calling Scheduler#install!, so rotate on each run to keep
+      # the log and its bounded archives from growing without limit.
+      LogWriter.rotate_if_needed!(File.join(@config.logs_dir, "cron.log"))
       lock_path = File.join(@config.locks_dir, "#{job["id"]}.lock")
       File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |lock_file|
         unless AtomicFile.try_exclusive_lock(lock_file)
@@ -49,9 +53,10 @@ module AuditManager
     private
 
     def validate_job_id!(job_id)
-      return if job_id.to_s.match?(JobStore::JOB_ID_REGEX)
+      text = job_id.to_s
+      return if text.valid_encoding? && text.match?(JobStore::JOB_ID_REGEX)
 
-      raise ValidationError, "Cannot run job '#{job_id}' because its ID is invalid. To fix, use letters, numbers, hyphens (-), or underscores (_) in #{@config.jobs_file}."
+      raise ValidationError, "Cannot run job '#{LogSanitizer.sanitize_message(job_id)}' because its ID is invalid. To fix, use letters, numbers, hyphens (-), or underscores (_) in #{@config.jobs_file}."
     end
 
     def record_skipped_locked(job, chain_context: nil)
@@ -428,7 +433,7 @@ module AuditManager
           ps_bin = AgentRegistry.resolve_binary("pwsh") || AgentRegistry.resolve_binary("powershell") || "powershell.exe"
           return [ps_bin, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", script_path]
         end
-        return ["cmd.exe", "/c", script_path] if %w[.bat .cmd].include?(ext)
+        return cmd_script_command(script_path) if %w[.bat .cmd].include?(ext)
 
         bash_bin = AgentRegistry.resolve_binary("bash")
         raise MissingInterpreterError, interpreter_missing_message("bash") unless bash_bin
@@ -445,6 +450,17 @@ module AuditManager
       return [script_path] if File.executable?(script_path)
 
       ["/bin/bash", script_path]
+    end
+
+    # cmd.exe re-parses everything after /c as a command line, and Ruby's
+    # Windows argv quoting escapes embedded quotes as \" (which cmd.exe treats
+    # literally), so passing script_path alone misparses or injects paths with
+    # spaces, &, ^, % or !. Caret-escape cmd metacharacters and prefix a space
+    # so Ruby wraps the argument in quotes that /s strips, leaving one literal
+    # command. /d disables AutoRun registry commands.
+    def cmd_script_command(script_path)
+      escaped = script_path.gsub(/[&|<>^()%!";=,\s@]/) { |ch| "^#{ch}" }
+      ["cmd.exe", "/d", "/s", "/c", " #{escaped}"]
     end
 
     def interpreter_missing_message(bin)

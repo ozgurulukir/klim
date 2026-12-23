@@ -38,6 +38,15 @@ module AuditManager
           raise ValidationError, "Cannot create chain '#{chain["id"]}' because it already exists. To fix, choose a unique chain ID."
         end
 
+        if idx.nil?
+          clash = chains.find do |c|
+            c["id"].is_a?(String) && c["id"].valid_encoding? && c["id"].casecmp?(chain["id"])
+          end
+          if clash
+            raise ValidationError, "Cannot save chain '#{chain["id"]}' because it conflicts with existing chain '#{clash["id"]}' on case-insensitive filesystems. To fix, choose a different chain ID."
+          end
+        end
+
         now = Time.now.utc.iso8601
         if idx
           chain["created_at"] = chains[idx]["created_at"] || now
@@ -62,10 +71,10 @@ module AuditManager
       # recreate the run directory on each write. Take that same lock
       # non-blockingly first so we never delete artifacts under a live run,
       # then hold it while removing both the definition and its artifacts.
-      with_chain_lock(chain_id, nonblocking: true) do
+      result = with_chain_lock(chain_id, nonblocking: true) do
         with_lock do
           chains = all
-          return false unless chains.any? { |c| c["id"] == chain_id }
+          next false unless chains.any? { |c| c["id"] == chain_id }
 
           chains.reject! { |c| c["id"] == chain_id }
           write_chains!(chains)
@@ -74,6 +83,7 @@ module AuditManager
           true
         end
       end
+      result.nil? ? :locked : result
     end
 
     def toggle_enabled!(chain_id)
@@ -85,6 +95,23 @@ module AuditManager
         return nil unless chain
 
         chain["enabled"] = !chain["enabled"]
+        chain["updated_at"] = Time.now.utc.iso8601
+        write_chains!(chains)
+        chain
+      end
+    end
+
+    # Idempotently sets the enabled flag under the store lock so concurrent
+    # enable/disable requests cannot flip each other's intended state.
+    def set_enabled!(chain_id, enabled)
+      validate_chain_id!(chain_id)
+
+      with_lock do
+        chains = all
+        chain = chains.find { |c| c["id"] == chain_id }
+        return nil unless chain
+
+        chain["enabled"] = enabled ? true : false
         chain["updated_at"] = Time.now.utc.iso8601
         write_chains!(chains)
         chain
@@ -126,7 +153,7 @@ module AuditManager
 
     def read_run(chain_id, chain_run_id)
       validate_chain_id!(chain_id)
-      return nil unless chain_run_id.to_s.match?(CHAIN_ID_REGEX)
+      return nil unless chain_run_id.to_s.valid_encoding? && chain_run_id.to_s.match?(CHAIN_ID_REGEX)
 
       manifest_path = File.join(runs_dir(chain_id), chain_run_id.to_s, "manifest.json")
       return nil unless File.file?(manifest_path)
@@ -140,7 +167,8 @@ module AuditManager
     private
 
     def normalize_and_validate(attrs)
-      id = attrs["id"].to_s.strip
+      raw_id = attrs["id"]
+      id = raw_id.is_a?(String) && raw_id.valid_encoding? ? raw_id.strip : raw_id.to_s
       validate_chain_id!(id)
 
       name = attrs["name"].to_s.strip
@@ -196,9 +224,9 @@ module AuditManager
     end
 
     def validate_chain_id!(chain_id)
-      return if chain_id.is_a?(String) && chain_id.match?(CHAIN_ID_REGEX)
+      return if chain_id.is_a?(String) && chain_id.valid_encoding? && chain_id.match?(CHAIN_ID_REGEX)
 
-      raise ValidationError, "Cannot use chain_id '#{chain_id}'. To fix, use 1-64 characters matching [a-zA-Z0-9_-]."
+      raise ValidationError, "Cannot use chain_id '#{LogSanitizer.sanitize_message(chain_id)}'. To fix, use 1-64 characters matching [a-zA-Z0-9_-]."
     end
 
     def truthy?(val)
@@ -220,7 +248,9 @@ module AuditManager
 
     # ChainRunner uses the same lock path. LOCK_EX | LOCK_NB lets delete
     # refuse immediately while a run is active instead of silently corrupting
-    # the in-flight run directory. Returns nil when the lock is contended.
+    # the in-flight run directory. Returns nil when the lock is contended;
+    # #delete translates that into :locked so callers can distinguish it from
+    # a missing chain.
     def with_chain_lock(chain_id, nonblocking: false)
       @config.ensure_directories!
       path = File.join(@config.locks_dir, "chain-#{chain_id}.lock")

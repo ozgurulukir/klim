@@ -15,6 +15,14 @@ module AuditManager
     CRON_END = "# END KLIM MANAGED BLOCK"
     LAUNCHD_PREFIX = "io.klim"
     WINDOWS_FOLDER = "Klim"
+    WINDOWS_LAUNCHERS_DIR = "launchers"
+    # schtasks.exe rejects /TR values longer than 261 characters.
+    WINDOWS_TR_MAX_LENGTH = 261
+    WINDOWS_STEP_CRON_ERROR =
+      "schtasks cannot represent '*/N' steps exactly because MINUTE/HOURLY tasks have no fixed start time (/ST); " \
+      "use an explicit numeric minute and hour schedule"
+    WINDOWS_MISSING_FOLDER_ERROR = /cannot find (?:the )?(?:path|file) specified|task folder .* does not exist|folder .* (?:not found|does not exist)|no such (?:file|directory)/i
+    WINDOWS_ACCESS_DENIED_ERROR = /access is denied|permission denied|insufficient privileges/i
     DAYS_OF_WEEK = %w[SUN MON TUE WED THU FRI SAT].freeze
     DEFAULT_POSIX_PATH = "/usr/local/bin:/usr/bin:/bin"
     # Numeric bounds for the five cron fields. Weekday keeps 7 as a valid
@@ -105,6 +113,11 @@ module AuditManager
 
         nil
       when :windows
+        # An hour step with a wildcard minute still needs an explicit reason:
+        # the general shape check below rejects '*' minute.
+        if cron[:hour].match?(%r{\A\*/\d+\z}) && cron[:minute] == "*"
+          return WINDOWS_STEP_CRON_ERROR
+        end
         unless cron[:minute].match?(%r{\A(?:\d+|\*/\d+)\z}) &&
                cron[:hour].match?(%r{\A(?:\d+|\*|\*/\d+)\z}) &&
                cron[:day] == "*" && cron[:month] == "*" &&
@@ -130,6 +143,13 @@ module AuditManager
         end
         unless dropped.empty?
           return "schtasks would silently drop #{dropped.join(" and ")} when converted to the #{schtasks_schedule_kind(cron)} schedule"
+        end
+
+        # A MINUTE/HOURLY task has no fixed start time (/ST), so '*/N' cannot
+        # preserve the cron phase (and steps that do not divide 60 change the
+        # daily frequency). Reject rather than anchor to install time.
+        if cron[:minute].match?(%r{\A\*/\d+\z}) || cron[:hour].match?(%r{\A\*/\d+\z})
+          return WINDOWS_STEP_CRON_ERROR
         end
 
         nil
@@ -205,13 +225,15 @@ module AuditManager
     end
 
     # Build a Windows schtasks.exe argument array for creating a single job or chain.
-    def build_schtasks_create_args(item, kind = :job)
+    # Preview passes write_launcher: false so it stays read-only; install writes
+    # the per-task launcher that /TR points at.
+    def build_schtasks_create_args(item, kind = :job, options = {})
       task_slug = windows_task_slug(item, kind)
       raise ValidationError, "Cannot schedule #{kind} '#{item["id"]}' on Windows because its id is invalid." unless task_slug
 
       task_name = "\\#{WINDOWS_FOLDER}\\#{task_slug}"
       cron = parse_cron(item["cron_expr"])
-      tr = windows_task_command(item["id"], kind: kind)
+      tr = windows_task_command(item["id"], kind: kind, write_launcher: options[:write_launcher] || false)
 
       args = ["schtasks", "/Create", "/F", "/TN", task_name, "/TR", tr]
       args.concat(cron_to_schtasks_schedule(cron))
@@ -235,7 +257,7 @@ module AuditManager
           raise ValidationError, "cron_expr field #{index + 1} ('#{field}') has invalid characters; " \
                                  "only digits, '*', '/', ',' and '-' are allowed (values like 'L' or '?' are not supported)."
         end
-        field.split(",").each do |segment|
+        field.split(",", -1).each do |segment|
           # A complete grammar check precedes the numeric checks: otherwise
           # malformed shapes like "1-", "-1", "**/2" or an empty list item
           # ("1,,2") reach the token splitters and either crash or are wrongly
@@ -262,7 +284,7 @@ module AuditManager
     # zero or larger than the field maximum is rejected so no renderer ever
     # receives an impossible schedule.
     def validate_cron_field_bounds(field, index, limit)
-      field.split(",").each do |segment|
+      field.split(",", -1).each do |segment|
         main, step = segment.split("/", 2)
         # validate_cron_fields checks the grammar first; use to_s so a
         # malformed segment can never raise NoMethodError here.
@@ -361,7 +383,7 @@ module AuditManager
     def valid_scheduled_id?(item, kind, platform)
       id = item["id"]
       regex = kind == :chain ? ChainStore::CHAIN_ID_REGEX : JobStore::JOB_ID_REGEX
-      return true if id.is_a?(String) && id.match?(regex)
+      return true if id.is_a?(String) && id.valid_encoding? && id.match?(regex)
 
       (@schedule_warnings ||= []) << LogSanitizer.sanitize_message(
         "Skipped #{kind} with invalid id '#{id}' while rendering #{platform} schedule."
@@ -381,14 +403,16 @@ module AuditManager
     end
 
     # Rejects CR/LF and control characters in env assignments. Values with
-    # spaces are fine because the assignment is a single crontab line.
+    # spaces are fine because the assignment is a single crontab line. Vixie
+    # cron copies environment values literally; only the command field treats
+    # '%' as a newline delimiter, so env values must not be escaped.
     def cron_env_value(raw)
       text = raw.to_s
       if text.match?(/[\r\n\u2028\u2029\p{Cc}]/)
         raise ValidationError, "Cannot render crontab because an environment value contains control characters. To fix, remove newlines from KLIM_DATA_DIR/PATH."
       end
 
-      escape_cron_percent(text)
+      text
     end
 
     def preview_linux
@@ -402,9 +426,29 @@ module AuditManager
 
     # Shared by install and remove so concurrent Klim processes cannot
     # interleave their read-modify-write cycles and clobber each other's
-    # managed-block updates or unrelated crontab lines.
+    # managed-block updates or unrelated crontab lines. The user crontab is
+    # per-user, so the lock lives in the user's home rather than the data dir:
+    # two processes with different KLIM_DATA_DIR values must serialize on the
+    # same lock.
+    def user_scheduler_lock_path(filename, action)
+      home = Platform.resolve_home.to_s
+      raise ValidationError, "Cannot #{action} because HOME is not set. To fix, set HOME (or USERPROFILE on Windows) to your user home directory." if home.empty?
+
+      File.join(home, filename)
+    end
+
     def linux_crontab_lock_path
-      File.join(@config.locks_dir, "_scheduler_linux_crontab.lock")
+      user_scheduler_lock_path(".klim-linux-crontab.lock", "modify the user crontab")
+    end
+
+    # Serializes read-modify-write cycles on user LaunchAgents / Windows Task
+    # Scheduler tasks so concurrent Klim processes cannot interleave and
+    # delete each other's freshly installed entries. These schedules are
+    # per-user, so the lock lives in the user's home rather than the data dir:
+    # two processes with different KLIM_DATA_DIR values must serialize on the
+    # same lock.
+    def scheduler_mutation_lock_path
+      user_scheduler_lock_path(".klim-#{@os}-scheduler.lock", "modify user scheduled tasks")
     end
 
     def install_linux!
@@ -546,7 +590,7 @@ module AuditManager
     def launchd_plist_path(item, kind)
       id = item["id"]
       regex = kind == :chain ? ChainStore::CHAIN_ID_REGEX : JobStore::JOB_ID_REGEX
-      return nil unless id.is_a?(String) && id.match?(regex)
+      return nil unless id.is_a?(String) && id.valid_encoding? && id.match?(regex)
 
       suffix = kind == :chain ? "chain.#{id}" : id
       File.join(launch_agents_dir, "#{LAUNCHD_PREFIX}.#{suffix}.plist")
@@ -592,76 +636,80 @@ module AuditManager
     end
 
     def install_macos!
-      FileUtils.mkdir_p(launch_agents_dir)
-      @config.ensure_directories!
-      installed = []
-      errors = []
+      AtomicFile.with_lock(scheduler_mutation_lock_path) do
+        FileUtils.mkdir_p(launch_agents_dir)
+        @config.ensure_directories!
+        installed = []
+        errors = []
 
-      desired_paths = []
-      scheduled_items.each do |item, kind|
-        path = launchd_plist_path(item, kind)
-        if path.nil?
-          errors << invalid_launchd_id_message(item, kind)
-          next
-        end
-        warning = cron_warning(item, kind, :macos)
-        if warning
-          errors << warning
-          # Skip writes and exclude from desired_paths so a stale plist for
-          # this item is cleaned up instead of firing with wrong semantics.
-          next
-        end
-        next unless valid_cron_expr?(item["cron_expr"])
+        desired_paths = []
+        scheduled_items.each do |item, kind|
+          path = launchd_plist_path(item, kind)
+          if path.nil?
+            errors << invalid_launchd_id_message(item, kind)
+            next
+          end
+          warning = cron_warning(item, kind, :macos)
+          if warning
+            errors << warning
+            # Skip writes and exclude from desired_paths so a stale plist for
+            # this item is cleaned up instead of firing with wrong semantics.
+            next
+          end
+          next unless valid_cron_expr?(item["cron_expr"])
 
-        desired_paths << path
-        File.write(path, build_launchd_plist(item, kind))
-        Open3.capture3("launchctl", "unload", path)
-        _o, err, st = Open3.capture3("launchctl", "load", "-w", path)
-        if st.success?
-          installed << path
-        else
-          errors << "#{item["id"]}: #{err.strip}"
+          desired_paths << path
+          AtomicFile.write_text(path, build_launchd_plist(item, kind))
+          Open3.capture3("launchctl", "unload", path)
+          _o, err, st = Open3.capture3("launchctl", "load", "-w", path)
+          if st.success?
+            installed << path
+          else
+            errors << "#{item["id"]}: #{err.strip}"
+          end
         end
+
+        # Convergent install: managed plists for jobs/chains that are no
+        # longer enabled (or were deleted) must not keep firing.
+        Dir.glob(File.join(launch_agents_dir, "#{LAUNCHD_PREFIX}.*.plist")).each do |path|
+          next if desired_paths.include?(path)
+
+          Open3.capture3("launchctl", "unload", path)
+          FileUtils.rm_f(path)
+          installed << "Removed stale #{path}"
+        end
+
+        {
+          ok: errors.empty?,
+          exit_code: errors.empty? ? 0 : 1,
+          stdout: installed.map { |p| "Installed #{p}\n" }.join,
+          stderr: errors.join("\n"),
+          backend: :launchd,
+          platform: :macos
+        }
       end
-
-      # Convergent install: managed plists for jobs/chains that are no
-      # longer enabled (or were deleted) must not keep firing.
-      Dir.glob(File.join(launch_agents_dir, "#{LAUNCHD_PREFIX}.*.plist")).each do |path|
-        next if desired_paths.include?(path)
-
-        Open3.capture3("launchctl", "unload", path)
-        FileUtils.rm_f(path)
-        installed << "Removed stale #{path}"
-      end
-
-      {
-        ok: errors.empty?,
-        exit_code: errors.empty? ? 0 : 1,
-        stdout: installed.map { |p| "Installed #{p}\n" }.join,
-        stderr: errors.join("\n"),
-        backend: :launchd,
-        platform: :macos
-      }
     rescue Errno::ENOENT => e
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :launchd, platform: :macos }
     end
 
     def remove_macos!
-      pattern = File.join(launch_agents_dir, "#{LAUNCHD_PREFIX}.*.plist")
-      removed = []
-      Dir.glob(pattern).each do |path|
-        Open3.capture3("launchctl", "unload", path)
-        FileUtils.rm_f(path)
-        removed << path
+      AtomicFile.with_lock(scheduler_mutation_lock_path) do
+        pattern = File.join(launch_agents_dir, "#{LAUNCHD_PREFIX}.*.plist")
+        removed = []
+        Dir.glob(pattern).each do |path|
+          Open3.capture3("launchctl", "unload", path)
+          FileUtils.rm_f(path)
+          removed << path
+        end
+        {
+          ok: true,
+          exit_code: 0,
+          stdout: removed.empty? ? "No Klim LaunchAgents found.\n" : removed.map { |p| "Removed #{p}\n" }.join,
+          stderr: "",
+          backend: :launchd,
+          platform: :macos
+        }
       end
-      {
-        ok: true,
-        exit_code: 0,
-        stdout: removed.empty? ? "No Klim LaunchAgents found.\n" : removed.map { |p| "Removed #{p}\n" }.join,
-        stderr: "",
-        backend: :launchd,
-        platform: :macos
-      }
     rescue Errno::ENOENT => e
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :launchd, platform: :macos }
     end
@@ -699,14 +747,78 @@ module AuditManager
 
     # --- Windows (Task Scheduler / schtasks.exe) ---
 
-    def windows_task_command(id, kind: :job)
+    # schtasks /TR is limited to 261 characters and cannot hold a full
+    # install-time PATH plus Ruby/entrypoint/args. Write a small per-task
+    # launcher under the user data dir and point /TR at that launcher instead.
+    def windows_task_command(id, kind: :job, write_launcher: false)
+      slug = windows_task_slug({ "id" => id }, kind)
+      raise ValidationError, "Cannot create a Windows scheduled task for #{kind} '#{id}' because its id is invalid." unless slug
+
+      quoted_launcher = windows_quote_arg(windows_launcher_path(slug))
+      # /TR is a command line: always quote the launcher path even when the
+      # path separator is '/' and contains no whitespace.
+      tr = quoted_launcher.start_with?('"') ? quoted_launcher : "\"#{quoted_launcher}\""
+      if tr.length > WINDOWS_TR_MAX_LENGTH
+        raise ValidationError, "Cannot create a Windows scheduled task for #{kind} '#{id}' because the /TR value is #{tr.length} characters " \
+                               "(schtasks allows at most #{WINDOWS_TR_MAX_LENGTH}). To fix, use a shorter KLIM_DATA_DIR path."
+      end
+
+      write_windows_launcher(slug, windows_launcher_content(id, kind: kind)) if write_launcher
+      tr
+    end
+
+    def windows_launcher_path(slug)
+      File.join(@config.data_dir, WINDOWS_LAUNCHERS_DIR, "#{slug}.cmd")
+    end
+
+    def windows_launcher_content(id, kind: :job)
       argv = kind == :chain ? chain_command_argv(id) : job_command_argv(id)
       argv = [resolve_windows_ruby_bin(argv[0]), *argv[1..]] unless argv.empty?
-      # Windows /TR is a command-line string, not an argv array: quote every
-      # argument that can be misparsed (spaces, quotes, backslashes, %).
+      # Batch files interpret '%' as variable expansion; reject it rather
+      # than silently change a value the operator did not intend.
       quoted = argv.map { |a| windows_quote_arg(a) }.join(" ")
-      "cmd.exe /c #{windows_env_assignment("KLIM_DATA_DIR", @config.data_dir)} && " \
-        "#{windows_env_assignment("PATH", ENV.fetch("PATH", ""))} && #{quoted}"
+      [
+        "@echo off",
+        windows_env_assignment("KLIM_DATA_DIR", @config.data_dir),
+        windows_env_assignment("PATH", ENV.fetch("PATH", "")),
+        quoted
+      ].join("\r\n") + "\r\n"
+    end
+
+    def write_windows_launcher(slug, content)
+      AtomicFile.write_text(windows_launcher_path(slug), content)
+    end
+
+    # Remove launcher scripts whose scheduled task is no longer present,
+    # including legacy names left by earlier Klim versions. Only files with
+    # safe single-segment names are considered so a stray file in the user
+    # data dir can never be used for path traversal.
+    def cleanup_windows_launchers(active_slugs)
+      dir = File.join(@config.data_dir, WINDOWS_LAUNCHERS_DIR)
+      Dir.glob(File.join(dir, "*.cmd")).each do |path|
+        slug = File.basename(path, ".cmd")
+        next unless slug.match?(/\A[a-zA-Z0-9][a-zA-Z0-9_-]{0,100}\z/)
+        next if active_slugs.include?(slug)
+
+        FileUtils.rm_f(path)
+      end
+    end
+
+    # schtasks /Query on a missing \Klim\ folder fails with a path-not-found
+    # error. Treat only that as "no managed tasks"; access denied and other
+    # real errors must still surface.
+    def windows_missing_folder_error?(err)
+      text = err.to_s
+      return false if text.match?(WINDOWS_ACCESS_DENIED_ERROR)
+
+      text.match?(WINDOWS_MISSING_FOLDER_ERROR)
+    end
+
+    def windows_task_names_from_csv(output)
+      output.to_s.each_line.filter_map do |line|
+        name = line.split(",").first.to_s.delete('"').strip
+        name unless name.empty?
+      end
     end
 
     # cmd.exe `set VAR="value"` stores the quotes literally, unlike argv
@@ -737,11 +849,14 @@ module AuditManager
             "To fix, use a value without '%' because cmd.exe cannot preserve a literal percent at the command line."
     end
 
+    # Namespace jobs and chains so a job named 'chain-foo' can never collide
+    # with chain 'foo'. IDs are allowlisted to <=64 safe characters, so these
+    # slugs are always valid schtasks /TN and launcher file names.
     def windows_task_slug(item, kind)
-      slug = kind == :chain ? "chain-#{item["id"]}" : item["id"].to_s
       return nil unless valid_scheduled_id?(item, kind, :windows)
 
-      slug
+      prefix = kind == :chain ? "klim-chain-" : "klim-job-"
+      "#{prefix}#{item["id"]}"
     end
 
     def resolve_windows_ruby_bin(ruby_bin)
@@ -812,7 +927,11 @@ module AuditManager
         next unless windows_task_slug(item, kind)
         next unless valid_cron_expr?(item["cron_expr"])
 
-        lines << build_schtasks_create_args(item, kind).map { |a| a.include?(" ") ? "\"#{a}\"" : a }.join(" ")
+        begin
+          lines << build_schtasks_create_args(item, kind).map { |a| a.include?(" ") ? "\"#{a}\"" : a }.join(" ")
+        rescue ValidationError => e
+          warnings << LogSanitizer.sanitize_message(e.message)
+        end
       end
       warnings = (warnings + schedule_warnings).uniq
       out = lines.empty? ? "REM No enabled jobs or chains.\n" : lines.join("\n") + "\n"
@@ -821,103 +940,135 @@ module AuditManager
     end
 
     def install_windows!
-      @schedule_warnings = []
-      outputs = []
-      errors = []
-      desired_names = []
-      scheduled_items.each do |item, kind|
-        slug = windows_task_slug(item, kind)
-        unless slug
-          errors << invalid_launchd_id_message(item, kind)
-          next
-        end
-        warning = cron_warning(item, kind, :windows)
-        if warning
-          errors << warning
-          # Skip writes and leave the name out of desired_names so a stale
-          # task with the wrong schedule is removed by convergence.
-          next
-        end
-        next unless valid_cron_expr?(item["cron_expr"])
+      AtomicFile.with_lock(scheduler_mutation_lock_path) do
+        @schedule_warnings = []
+        outputs = []
+        errors = []
+        desired_names = []
+        scheduled_items.each do |item, kind|
+          slug = windows_task_slug(item, kind)
+          unless slug
+            errors << invalid_launchd_id_message(item, kind)
+            next
+          end
+          warning = cron_warning(item, kind, :windows)
+          if warning
+            errors << warning
+            # Skip writes and leave the name out of desired_names so a stale
+            # task with the wrong schedule is removed by convergence.
+            next
+          end
+          next unless valid_cron_expr?(item["cron_expr"])
 
-        desired_names << "\\#{WINDOWS_FOLDER}\\#{slug}"
-        cmd = build_schtasks_create_args(item, kind)
-        out, err, st = Open3.capture3(*cmd)
-        if st.success?
-          outputs << out.strip
+          begin
+            cmd = build_schtasks_create_args(item, kind, write_launcher: true)
+          rescue ValidationError => e
+            errors << LogSanitizer.sanitize_message(e.message)
+            # Leave the name out of desired_names so a stale task with an
+            # outdated command is removed by convergence.
+            next
+          end
+
+          desired_names << "\\#{WINDOWS_FOLDER}\\#{slug}"
+          out, err, st = Open3.capture3(*cmd)
+          if st.success?
+            outputs << out.strip
+          else
+            errors << "#{item["id"]}: #{err.strip}"
+          end
+        end
+        errors = (errors + schedule_warnings).uniq
+
+        # Convergent install: query all tasks in our folder and delete those
+        # that no longer have a scheduled definition (disabled/deleted jobs).
+        query_out, query_err, query_st = Open3.capture3("schtasks", "/Query", "/TN", "\\#{WINDOWS_FOLDER}\\", "/FO", "CSV", "/NH")
+        failed_deletes = []
+        desired_slugs = desired_names.map { |n| n.delete_prefix("\\#{WINDOWS_FOLDER}\\") }
+        if query_st.success?
+          windows_task_names_from_csv(query_out).each do |name|
+            next if desired_names.include?(name)
+
+            _o, err, st = Open3.capture3("schtasks", "/Delete", "/TN", name, "/F")
+            if st.success?
+              outputs << "Removed stale #{name}"
+            elsif !err.to_s.include?("cannot find")
+              errors << "#{name}: #{err.strip}"
+              failed_deletes << name
+            end
+          end
+          active_slugs = desired_slugs + failed_deletes.map { |n| n.delete_prefix("\\#{WINDOWS_FOLDER}\\") }
+          cleanup_windows_launchers(active_slugs)
+        elsif windows_missing_folder_error?(query_err)
+          cleanup_windows_launchers(desired_slugs)
         else
-          errors << "#{item["id"]}: #{err.strip}"
+          # Enumeration failed for a real reason: leave launchers untouched
+          # so tasks we could not inspect keep their working command lines.
+          errors << "Cannot enumerate stale #{WINDOWS_FOLDER} tasks: #{query_err.strip}"
         end
+
+        {
+          ok: errors.empty?,
+          exit_code: errors.empty? ? 0 : 1,
+          stdout: outputs.join("\n") + (outputs.empty? ? "" : "\n"),
+          stderr: errors.join("\n"),
+          backend: :task_scheduler,
+          platform: :windows
+        }
       end
-      errors = (errors + schedule_warnings).uniq
-
-      # Convergent install: query all tasks in our folder and delete those
-      # that no longer have a scheduled definition (disabled/deleted jobs).
-      query_out, query_err, query_st = Open3.capture3("schtasks", "/Query", "/TN", "\\#{WINDOWS_FOLDER}\\", "/FO", "CSV", "/NH")
-      if query_st.success?
-        query_out.each_line do |line|
-          name = line.split(",").first.to_s.delete('"').strip
-          next if name.empty? || desired_names.include?(name)
-
-          _o, err, st = Open3.capture3("schtasks", "/Delete", "/TN", name, "/F")
-          outputs << "Removed stale #{name}" if st.success?
-          errors << "#{name}: #{err.strip}" unless st.success? || err.to_s.include?("cannot find")
-        end
-      else
-        errors << "Cannot enumerate stale #{WINDOWS_FOLDER} tasks: #{query_err.strip}"
-      end
-
-      {
-        ok: errors.empty?,
-        exit_code: errors.empty? ? 0 : 1,
-        stdout: outputs.join("\n") + (outputs.empty? ? "" : "\n"),
-        stderr: errors.join("\n"),
-        backend: :task_scheduler,
-        platform: :windows
-      }
-    rescue Errno::ENOENT => e
+    rescue Errno::ENOENT, ValidationError => e
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :task_scheduler, platform: :windows }
     end
 
     def remove_windows!
-      outputs = []
-      errors = []
-      # Enumerate the managed folder rather than the current stores: a
-      # deleted/disabled job's task would otherwise never be removed.
-      query_out, query_err, query_st = Open3.capture3("schtasks", "/Query", "/TN", "\\#{WINDOWS_FOLDER}\\", "/FO", "CSV", "/NH")
-      unless query_st.success?
-        return { ok: false, exit_code: 1, stdout: "", stderr: query_err.strip, backend: :task_scheduler, platform: :windows }
-      end
-
-      query_out.each_line do |line|
-        name = line.split(",").first.to_s.delete('"').strip
-        next if name.empty?
-
-        out, err, st = Open3.capture3("schtasks", "/Delete", "/TN", name, "/F")
-        if st.success?
-          outputs << out.strip
-        elsif !err.include?("cannot find")
-          errors << "#{name}: #{err.strip}"
+      AtomicFile.with_lock(scheduler_mutation_lock_path) do
+        outputs = []
+        errors = []
+        # Enumerate the managed folder rather than the current stores: a
+        # deleted/disabled job's task would otherwise never be removed.
+        query_out, query_err, query_st = Open3.capture3("schtasks", "/Query", "/TN", "\\#{WINDOWS_FOLDER}\\", "/FO", "CSV", "/NH")
+        unless query_st.success?
+          if windows_missing_folder_error?(query_err)
+            cleanup_windows_launchers([])
+            return { ok: true, exit_code: 0, stdout: "No Klim scheduled tasks found.\n", stderr: "",
+                     backend: :task_scheduler, platform: :windows }
+          end
+          return { ok: false, exit_code: 1, stdout: "", stderr: query_err.strip, backend: :task_scheduler, platform: :windows }
         end
+
+        remaining_names = []
+        windows_task_names_from_csv(query_out).each do |name|
+          out, err, st = Open3.capture3("schtasks", "/Delete", "/TN", name, "/F")
+          if st.success? || err.to_s.include?("cannot find")
+            outputs << out.strip unless out.to_s.strip.empty?
+          else
+            errors << "#{name}: #{err.strip}"
+            remaining_names << name
+          end
+        end
+        cleanup_windows_launchers(remaining_names.map { |n| n.delete_prefix("\\#{WINDOWS_FOLDER}\\") })
+        {
+          ok: errors.empty?,
+          exit_code: errors.empty? ? 0 : 1,
+          stdout: outputs.join("\n") + (outputs.empty? ? "" : "\n"),
+          stderr: errors.join("\n"),
+          backend: :task_scheduler,
+          platform: :windows
+        }
       end
-      {
-        ok: errors.empty?,
-        exit_code: errors.empty? ? 0 : 1,
-        stdout: outputs.join("\n") + (outputs.empty? ? "" : "\n"),
-        stderr: errors.join("\n"),
-        backend: :task_scheduler,
-        platform: :windows
-      }
     rescue Errno::ENOENT => e
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :task_scheduler, platform: :windows }
     end
 
     def status_windows
-      stdout, stderr, st = Open3.capture3("schtasks", "/Query", "/TN", "\\#{WINDOWS_FOLDER}\\", "/FO", "LIST")
-      if st.success?
-        { ok: true, content: stdout, backend: :task_scheduler, platform: :windows }
-      else
-        { ok: false, content: "", error: stderr.strip, backend: :task_scheduler, platform: :windows }
+      AtomicFile.with_lock(scheduler_mutation_lock_path) do
+        stdout, stderr, st = Open3.capture3("schtasks", "/Query", "/TN", "\\#{WINDOWS_FOLDER}\\", "/FO", "LIST")
+        if st.success?
+          { ok: true, content: stdout, backend: :task_scheduler, platform: :windows }
+        elsif windows_missing_folder_error?(stderr)
+          { ok: true, content: "", backend: :task_scheduler, platform: :windows }
+        else
+          { ok: false, content: "", error: stderr.strip, backend: :task_scheduler, platform: :windows }
+        end
       end
     rescue Errno::ENOENT => e
       { ok: false, content: "", error: e.message, backend: :task_scheduler, platform: :windows }

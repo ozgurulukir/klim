@@ -114,6 +114,9 @@ module AuditManager
       raise ValidationError, "Cannot delete chain because CHAIN_ID is missing. Usage: klim chains delete <CHAIN_ID>." if chain_id.to_s.empty?
 
       deleted = @chain_store.delete(chain_id)
+      if deleted == :locked
+        raise ValidationError, "Cannot delete chain '#{chain_id}' because a run is in progress. To fix, wait for the active run to finish and try again."
+      end
       raise ValidationError, "Chain '#{chain_id}' was not found." unless deleted
 
       if json_mode
@@ -132,12 +135,8 @@ module AuditManager
       chain_id = args.first
       raise ValidationError, "Cannot update chain because CHAIN_ID is missing." if chain_id.to_s.empty?
 
-      chain = @chain_store.find(chain_id)
+      chain = @chain_store.set_enabled!(chain_id, target_state)
       raise ValidationError, "Chain '#{chain_id}' was not found." unless chain
-
-      if chain["enabled"] != target_state
-        chain = @chain_store.toggle_enabled!(chain_id)
-      end
 
       if json_mode
         @stdout.puts JSON.pretty_generate(chain)

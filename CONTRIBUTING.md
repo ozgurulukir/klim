@@ -24,6 +24,9 @@ Run the checks that match your change before opening a pull request:
 # Run Minitest suite
 bundle exec ruby test/audit_manager_test.rb
 
+# Ruby lint (required by CI)
+bundle exec rubocop
+
 # Ruby syntax check
 shopt -s globstar
 for f in exe/klim bin/*.rb bin/klim lib/*.rb lib/audit_manager/**/*.rb test/*.rb klim.gemspec; do
@@ -49,7 +52,7 @@ gem build klim.gemspec
 
 1. Fork the repository and create a feature branch from `master`.
 2. Make focused commits describing what changed and why.
-3. Verify the test suite, syntax checks, and gem build pass locally.
+3. Verify the test suite, RuboCop lint, syntax checks, and gem build pass locally.
 4. Open a pull request using the repository PR template.
 
 ## License

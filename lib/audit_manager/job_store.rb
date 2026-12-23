@@ -53,60 +53,58 @@ module AuditManager
     end
 
     def read_inline_script(job_id)
-      [script_path_for(job_id), legacy_script_path_for(job_id)].each do |path|
-        next unless File.exist?(path)
-
-        real = File.realpath(path)
-        scripts_root = File.realpath(@config.scripts_dir)
-        unless real.start_with?("#{scripts_root}#{File::SEPARATOR}")
-          raise ValidationError, "Cannot read inline script for job '#{job_id}' because it resolves outside the scripts directory. To fix, remove the escaping symlink."
-        end
-
-        return File.read(real)
-      end
-      @config.default_inline_script
-    rescue SystemCallError
-      @config.default_inline_script
+      read_inline_script_content(job_id) || @config.default_inline_script
     end
 
     def save(attrs, inline_script: nil, creating: false)
       job = normalize_and_validate(attrs, inline_script: inline_script)
 
-      with_lock do
-        migrate_legacy_inline_scripts_locked!
-        jobs = all
-        idx = jobs.index { |j| j["id"] == job["id"] }
-        if creating && idx
-          raise ValidationError, "Cannot create job '#{job["id"]}' because it already exists. To fix, choose a unique job ID."
-        end
-
-        previous = idx ? jobs[idx] : nil
-        previous_had_inline_file = previous && previous["source_type"] == "inline" &&
-                                   (File.exist?(script_path_for(job["id"])) || File.exist?(legacy_script_path_for(job["id"])))
-        previous_inline = previous_had_inline_file ? read_inline_script(job["id"]) : nil
-        begin
-          if job["source_type"] == "inline"
-            write_inline_script!(job["id"], inline_script.to_s)
-            job["script_path"] = script_path_for(job["id"])
+      with_job_lock!(job["id"], action: "update") do
+        with_lock do
+          migrate_legacy_inline_scripts_locked!
+          jobs = all
+          idx = jobs.index { |j| j["id"] == job["id"] }
+          if creating && idx
+            raise ValidationError, "Cannot create job '#{job["id"]}' because it already exists. To fix, choose a unique job ID."
           end
 
-          if idx
-            jobs[idx] = job
-          else
-            jobs << job
+          if idx.nil?
+            clash = jobs.find { |j| same_id_ignoring_case?(j["id"], job["id"]) }
+            if clash
+              raise ValidationError, "Cannot save job '#{job["id"]}' because it conflicts with existing job '#{clash["id"]}' on case-insensitive filesystems. To fix, choose a different job ID."
+            end
           end
 
-          write_jobs!(jobs)
-        rescue StandardError
-          # Roll the inline script back so a failed record write cannot
-          # leave script content diverged from the stored job definition.
-          restore_inline_script!(job["id"], previous_inline) if job["source_type"] == "inline"
-          raise
-        end
+          previous = idx ? jobs[idx] : nil
+          previous_had_inline_file = previous && previous["source_type"] == "inline" &&
+                                     (File.exist?(script_path_for(job["id"])) || File.exist?(legacy_script_path_for(job["id"])))
+          # Read the exact prior content for rollback; never fall back to the
+          # default template, which would overwrite a custom unreadable script.
+          previous_inline = previous_had_inline_file ? read_inline_script_content(job["id"]) : nil
+          begin
+            if job["source_type"] == "inline"
+              write_inline_script!(job["id"], inline_script.to_s)
+              job["script_path"] = script_path_for(job["id"])
+            end
 
-        # A job that stopped being inline must not leave its old script behind.
-        if previous_had_inline_file && job["source_type"] != "inline"
-          remove_inline_scripts!(job["id"], legacy_owned: previous["script_path"] == legacy_script_path_for(job["id"]))
+            if idx
+              jobs[idx] = job
+            else
+              jobs << job
+            end
+
+            write_jobs!(jobs)
+          rescue StandardError
+            # Roll the inline script back so a failed record write cannot
+            # leave script content diverged from the stored job definition.
+            restore_inline_script!(job["id"], previous_inline) if job["source_type"] == "inline"
+            raise
+          end
+
+          # A job that stopped being inline must not leave its old script behind.
+          if previous_had_inline_file && job["source_type"] != "inline"
+            remove_inline_scripts!(job["id"], legacy_owned: previous["script_path"] == legacy_script_path_for(job["id"]))
+          end
         end
       end
 
@@ -116,32 +114,30 @@ module AuditManager
     def delete(job_id)
       validate_job_id!(job_id)
 
-      with_lock do
-        jobs = all
-        target = jobs.find { |j| j["id"] == job_id }
-        return false unless target
+      with_job_lock!(job_id, action: "delete") do
+        with_lock do
+          jobs = all
+          target = jobs.find { |j| j["id"] == job_id }
+          return false unless target
 
-        jobs.reject! { |j| j["id"] == job_id }
-        write_jobs!(jobs)
-        # Remove the inline script regardless of the current source_type so
-        # stale files from an earlier inline period cannot survive deletion.
-        remove_inline_scripts!(job_id, legacy_owned: target["source_type"] == "inline" && target["script_path"] == legacy_script_path_for(job_id))
-        true
+          jobs.reject! { |j| j["id"] == job_id }
+          write_jobs!(jobs)
+          # Remove the inline script regardless of the current source_type so
+          # stale files from an earlier inline period cannot survive deletion.
+          remove_inline_scripts!(job_id, legacy_owned: target["source_type"] == "inline" && target["script_path"] == legacy_script_path_for(job_id))
+          true
+        end
       end
     end
 
     def toggle_enabled!(job_id)
-      validate_job_id!(job_id)
+      update_enabled!(job_id) { |job| !job["enabled"] }
+    end
 
-      with_lock do
-        jobs = all
-        job = jobs.find { |j| j["id"] == job_id }
-        return nil unless job
-
-        job["enabled"] = !job["enabled"]
-        write_jobs!(jobs)
-        job
-      end
+    # Idempotent enable/disable used by the CLI: updates only the enabled flag
+    # under the per-job and store locks, never rewriting inline script content.
+    def set_enabled!(job_id, enabled)
+      update_enabled!(job_id) { |_job| enabled ? true : false }
     end
 
     # Moves legacy inline scripts into scripts/inline/ under the store lock.
@@ -154,12 +150,70 @@ module AuditManager
 
     private
 
+    # Reads the first existing inline script without ever substituting the
+    # default template. Only genuinely missing paths are skipped; permission or
+    # IO errors fail loudly so a custom script is never silently overwritten.
+    def read_inline_script_content(job_id)
+      [script_path_for(job_id), legacy_script_path_for(job_id)].each do |path|
+        next unless File.exist?(path)
+
+        real = File.realpath(path)
+        scripts_root = File.realpath(@config.scripts_dir)
+        unless real.start_with?("#{scripts_root}#{File::SEPARATOR}")
+          raise ValidationError, "Cannot read inline script for job '#{job_id}' because it resolves outside the scripts directory. To fix, remove the escaping symlink."
+        end
+
+        return File.read(real)
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        next
+      end
+      nil
+    rescue SystemCallError => e
+      raise ValidationError, "Cannot read inline script for job '#{job_id}' (#{e.message}). To fix, check file permissions or remove the broken script file."
+    end
+
+    def update_enabled!(job_id, &decide)
+      validate_job_id!(job_id)
+
+      with_job_lock!(job_id, action: "update") do
+        with_lock do
+          jobs = all
+          job = jobs.find { |j| j["id"] == job_id }
+          return nil unless job
+
+          job["enabled"] = decide.call(job)
+          write_jobs!(jobs)
+          job
+        end
+      end
+    end
+
+    # Runner holds locks/<job_id>.lock for an entire run. Take that same lock
+    # non-blockingly before mutating a job or its inline script so delete,
+    # toggle, and source-type changes cannot race a live run.
+    def with_job_lock!(job_id, action:)
+      @config.ensure_directories!
+      path = File.join(@config.locks_dir, "#{job_id}.lock")
+      File.open(path, File::RDWR | File::CREAT, 0o600) do |file|
+        unless file.flock(File::LOCK_EX | File::LOCK_NB)
+          raise ValidationError, "Cannot #{action} job '#{job_id}' because it is currently running. To fix, wait for the run to finish and try again."
+        end
+
+        begin
+          yield
+        ensure
+          file.flock(File::LOCK_UN)
+        end
+      end
+    end
+
     def load_jobs
       AtomicFile.load_records(@config.jobs_file, "jobs.json")
     end
 
     def normalize_and_validate(attrs, inline_script:)
-      id = attrs["id"].to_s.strip
+      raw_id = attrs["id"]
+      id = raw_id.is_a?(String) && raw_id.valid_encoding? ? raw_id.strip : raw_id.to_s
       validate_job_id!(id)
 
       name = require_present!(attrs["name"], "Cannot save job because name is empty. To fix, enter a job name.")
@@ -328,7 +382,7 @@ module AuditManager
     # migrated file exists. No filesystem mutation happens on a read; the
     # copy/delete lives in migrate_legacy_inline_scripts_locked!.
     def rewrite_legacy_inline_path!(job)
-      return unless job["source_type"] == "inline" && job["id"].to_s.match?(JOB_ID_REGEX)
+      return unless job["source_type"] == "inline" && job["id"].to_s.valid_encoding? && job["id"].to_s.match?(JOB_ID_REGEX)
 
       legacy = legacy_script_path_for(job["id"])
       current = script_path_for(job["id"])
@@ -342,7 +396,7 @@ module AuditManager
     end
 
     def migrate_record_inline_script!(job)
-      return unless job.is_a?(Hash) && job["source_type"] == "inline" && job["id"].to_s.match?(JOB_ID_REGEX)
+      return unless job.is_a?(Hash) && job["source_type"] == "inline" && job["id"].to_s.valid_encoding? && job["id"].to_s.match?(JOB_ID_REGEX)
 
       legacy = legacy_script_path_for(job["id"])
       current = script_path_for(job["id"])
@@ -353,7 +407,9 @@ module AuditManager
       content = File.binread(legacy)
       write_inline_script!(job["id"], content)
       return unless File.binread(current) == inline_content(content)
-      return unless (File.stat(current).mode & 0o777) == 0o755
+      # Windows synthesizes executable modes, so an exact 0755 check fails
+      # there; trust the write on Windows and check executability on POSIX.
+      return unless Platform.windows? || File.executable?(current)
 
       # Move semantics: the pre-split file belonged to this inline job, so
       # the legacy copy must not survive as a phantom library script.
@@ -384,9 +440,14 @@ module AuditManager
     end
 
     def validate_job_id!(job_id)
-      return if job_id.is_a?(String) && job_id.match?(JOB_ID_REGEX)
+      return if job_id.is_a?(String) && job_id.valid_encoding? && job_id.match?(JOB_ID_REGEX)
 
-      raise ValidationError, "Cannot use job ID '#{job_id}' because it contains invalid characters. To fix, use only letters, digits, '-' or '_'."
+      raise ValidationError, "Cannot use job ID '#{LogSanitizer.sanitize_message(job_id)}' because it contains invalid characters. To fix, use only letters, digits, '-' or '_'."
+    end
+
+    def same_id_ignoring_case?(left, right)
+      left.is_a?(String) && left.valid_encoding? &&
+        right.is_a?(String) && right.valid_encoding? && left.casecmp?(right)
     end
 
     def parse_bool(val)

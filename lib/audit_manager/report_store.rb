@@ -57,7 +57,8 @@ module AuditManager
     end
 
     def latest_report_path(job)
-      return nil unless job.is_a?(Hash) && job["id"].to_s.match?(JobStore::JOB_ID_REGEX)
+      return nil unless job.is_a?(Hash) && job["id"].is_a?(String) &&
+                        job["id"].valid_encoding? && job["id"].match?(JobStore::JOB_ID_REGEX)
 
       report_dir = resolve_report_dir(job)
       return nil unless Dir.exist?(report_dir)
@@ -79,12 +80,12 @@ module AuditManager
       end
 
       real_target
-    rescue SystemCallError
+    rescue SystemCallError, ArgumentError, EncodingError
       nil
     end
 
     def err_log_for_report(report_file)
-      return nil if report_file.to_s.empty? || !report_file.end_with?(".md")
+      return nil unless report_file.is_a?(String) && report_file.valid_encoding? && report_file.end_with?(".md")
 
       candidate = report_file.sub(/\.md\z/, ".err.log")
       return nil unless File.file?(candidate)
@@ -94,17 +95,17 @@ module AuditManager
       return nil unless inside_root?(real_err, real_dir)
 
       real_err
-    rescue SystemCallError
+    rescue SystemCallError, ArgumentError, EncodingError
       nil
     end
 
     def allowed_roots(jobs = [])
       roots = [@config.reports_dir] + jobs.map { |j| j["report_dir"].to_s }
       roots.uniq.filter_map do |dir|
-        next if dir.empty? || !Dir.exist?(dir)
+        next if dir.empty? || !dir.valid_encoding? || !Dir.exist?(dir)
 
         File.realpath(dir)
-      rescue SystemCallError
+      rescue SystemCallError, ArgumentError, EncodingError
         nil
       end
     end
@@ -125,7 +126,7 @@ module AuditManager
       return nil unless real.end_with?(*ALLOWED_EXTENSIONS)
 
       allowed_roots.any? { |root| inside_root?(real, root) } ? real : nil
-    rescue SystemCallError, ArgumentError
+    rescue SystemCallError, ArgumentError, EncodingError
       nil
     end
 
@@ -141,7 +142,9 @@ module AuditManager
         next unless Dir.exist?(root)
 
         real_root = File.realpath(root)
-        md_entries = Dir.children(real_root).select { |name| name.end_with?(".md") }
+        md_entries = Dir.children(real_root).select do |name|
+          name.valid_encoding? && !name.include?("\uFFFD") && name.end_with?(".md")
+        end
         job_ids_with_reports = md_entries.filter_map { |n| n[REPORT_FILENAME_REGEX, 1] }.to_set
 
         md_entries.each do |basename|
@@ -155,10 +158,10 @@ module AuditManager
 
           seen << real
           items << build_report_item(real, basename, runs_by_path, jobs_by_id, latest_targets)
-        rescue SystemCallError
+        rescue SystemCallError, ArgumentError, EncodingError
           next
         end
-      rescue SystemCallError
+      rescue SystemCallError, ArgumentError, EncodingError
         next
       end
 
@@ -174,11 +177,16 @@ module AuditManager
       err_path = safe_path.end_with?(".md") ? err_log_path_for_deletion(safe_path) : nil
 
       File.delete(safe_path)
-      File.delete(err_path) if err_path && (File.file?(err_path) || File.symlink?(err_path))
+      begin
+        File.delete(err_path) if err_path && (File.file?(err_path) || File.symlink?(err_path))
+      rescue SystemCallError
+        # Best-effort cleanup: the report itself is already gone, so the
+        # latest pointer must still be reconciled even if the err log remains.
+      end
 
       reconcile_latest_pointer!(dir, safe_path, basename) if safe_path.end_with?(".md")
       true
-    rescue SystemCallError
+    rescue SystemCallError, ArgumentError, EncodingError
       false
     end
 
@@ -187,8 +195,12 @@ module AuditManager
     end
 
     def infer_job_id_from_filename(filename)
+      return nil unless filename.is_a?(String) && filename.valid_encoding?
+
       m = filename.match(REPORT_FILENAME_REGEX) || filename.match(LATEST_FILENAME_REGEX)
       m&.[](1)
+    rescue ArgumentError, EncodingError
+      nil
     end
 
     def link_latest_report(report_path, latest_path)
@@ -266,13 +278,13 @@ module AuditManager
 
         real = File.realpath(rf)
         map[real] ||= run
-      rescue SystemCallError
+      rescue SystemCallError, ArgumentError, EncodingError
         next
       end
     end
 
     def skip_latest_entry?(basename, entry, job_ids_with_reports)
-      return false unless basename.start_with?("latest-")
+      return false unless basename.valid_encoding? && !basename.include?("\uFFFD") && basename.start_with?("latest-")
       return true if File.symlink?(entry)
 
       inferred = basename.delete_prefix("latest-").delete_suffix(".md")
@@ -304,7 +316,7 @@ module AuditManager
       return unless Dir.exist?(dir)
 
       job_id = infer_job_id_from_filename(deleted_basename)
-      if job_id&.match?(JobStore::JOB_ID_REGEX)
+      if job_id&.valid_encoding? && job_id.match?(JobStore::JOB_ID_REGEX)
         reconcile_job_latest!(dir, job_id, deleted_path)
       end
 
@@ -340,6 +352,8 @@ module AuditManager
     def find_newest_job_report(dir, job_id)
       real_dir = File.realpath(dir)
       candidates = Dir.children(real_dir).filter_map do |name|
+        next unless name.valid_encoding? && !name.include?("\uFFFD")
+
         m = name.match(REPORT_FILENAME_REGEX)
         next unless m && m[1] == job_id
 
@@ -347,7 +361,7 @@ module AuditManager
         next unless File.file?(full) && !File.symlink?(full)
 
         [File.mtime(full).to_f, m[2], m[3].to_i, full]
-      rescue SystemCallError
+      rescue SystemCallError, ArgumentError, EncodingError
         nil
       end
 
@@ -356,14 +370,14 @@ module AuditManager
 
     def cleanup_broken_symlinks!(dir, deleted_path)
       Dir.children(dir).each do |name|
-        next unless name.start_with?("latest-") && name.end_with?(".md")
+        next unless name.valid_encoding? && !name.include?("\uFFFD") && name.start_with?("latest-") && name.end_with?(".md")
 
         link = File.join(dir, name)
         next unless File.symlink?(link)
 
         target = File.expand_path(File.readlink(link), dir)
         File.delete(link) if target == deleted_path && !File.exist?(link)
-      rescue SystemCallError
+      rescue SystemCallError, ArgumentError, EncodingError
         next
       end
     end

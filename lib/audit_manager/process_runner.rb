@@ -55,13 +55,13 @@ module AuditManager
       end
     end
 
-    def capture(*cmd, chdir:, env: {}, timeout_sec: 60)
-      res = run(cmd, chdir: chdir, timeout_sec: timeout_sec, env: env)
+    def capture(*cmd, chdir:, env: {}, timeout_sec: 60, raw_output: false)
+      res = run(cmd, chdir: chdir, timeout_sec: timeout_sec, env: env, raw_output: raw_output)
       status = ResultStatus.new(res[:timed_out] ? nil : res[:exit_code])
       [res[:stdout], res[:stderr], status]
     end
 
-    def run(cmd, chdir:, timeout_sec:, env: {})
+    def run(cmd, chdir:, timeout_sec:, env: {}, raw_output: false)
       timeout = Float(timeout_sec, exception: false)
       if timeout.nil? || timeout <= 0
         raise ArgumentError, "timeout_sec must be a positive number of seconds (got #{timeout_sec.inspect})"
@@ -95,8 +95,8 @@ module AuditManager
       popen_args = [child_env, [argv.first, argv.first], *argv[1..]]
       Open3.popen3(*popen_args, **spawn_opts) do |stdin, stdout, stderr, wait_thr|
         stdin.close
-        out_reader = Thread.new { read_quietly(stdout) }
-        err_reader = Thread.new { read_quietly(stderr) }
+        out_reader = Thread.new { raw_output ? read_raw(stdout) : read_quietly(stdout) }
+        err_reader = Thread.new { raw_output ? read_raw(stderr) : read_quietly(stderr) }
 
         if wait_thr.join(timeout).nil?
           timed_out = true
@@ -152,6 +152,15 @@ module AuditManager
       AuditManager::TextNormalizer.to_utf8(io.read.to_s)
     rescue StandardError
       ""
+    end
+
+    # Raw byte capture for callers that must inspect undecodable config keys
+    # before deciding to fail closed. Callers must validate encoding before
+    # any string or regex operation on the returned bytes.
+    def read_raw(io)
+      io.read.to_s.b
+    rescue StandardError
+      "".b
     end
 
     def drain_reader(thread, io)

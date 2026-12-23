@@ -61,6 +61,11 @@ module AuditManager
           raise ValidationError, "Cannot create script '#{name}' because it already exists. To fix, choose another name or edit it."
         end
 
+        clash = case_insensitive_script_entry(name)
+        if clash && File.basename(clash, File.extname(clash)) != name
+          raise ValidationError, "Cannot save script '#{name}' because it conflicts with existing script '#{File.basename(clash, File.extname(clash))}' on case-insensitive filesystems. To fix, choose a different script name."
+        end
+
         syntax = check_syntax(body, ext: File.extname(path))
         unless syntax[:ok]
           raise ValidationError, "Cannot save script because syntax check failed: #{syntax[:error]}"
@@ -68,19 +73,21 @@ module AuditManager
 
         @config.ensure_directories!
         AtomicFile.write_text(path, body, mode: 0o755)
+        find(name)
       end
-
-      find(name)
     end
 
     def delete(name)
-      path = existing_or_default_path_for(name)
-      # Dangling symlinks have no target file but must still be removable,
-      # otherwise one broken link permanently breaks the library listing.
-      return false unless File.symlink?(path) || File.file?(path)
+      validate_name!(name)
+      with_lock do
+        path = existing_or_default_path_for(name)
+        # Dangling symlinks have no target file but must still be removable,
+        # otherwise one broken link permanently breaks the library listing.
+        return false unless File.symlink?(path) || File.file?(path)
 
-      FileUtils.rm_f(path)
-      true
+        FileUtils.rm_f(path)
+        true
+      end
     end
 
     def check_syntax(content, ext: @config.default_script_ext)
@@ -187,9 +194,20 @@ module AuditManager
     end
 
     def validate_name!(name)
-      return if name.is_a?(String) && name.match?(SCRIPT_NAME_REGEX)
+      return if name.is_a?(String) && name.valid_encoding? && name.match?(SCRIPT_NAME_REGEX)
 
-      raise ValidationError, "Cannot use script name '#{name}' because it contains invalid characters. To fix, use only letters, digits, '-' or '_'."
+      raise ValidationError, "Cannot use script name '#{LogSanitizer.sanitize_message(name)}' because it contains invalid characters. To fix, use only letters, digits, '-' or '_'."
+    end
+
+    def case_insensitive_script_entry(name)
+      return nil unless Dir.exist?(@config.scripts_dir)
+
+      Dir.children(@config.scripts_dir).find do |entry|
+        next unless entry.valid_encoding?
+        next unless [".sh", ".ps1"].include?(File.extname(entry).downcase)
+
+        File.basename(entry, File.extname(entry)).casecmp?(name)
+      end
     end
 
     def safe_path_for(name, ext: @config.default_script_ext)
@@ -199,27 +217,44 @@ module AuditManager
 
     def existing_or_default_path_for(name)
       default_path = safe_path_for(name)
-      return default_path if File.file?(default_path)
+      return default_path if File.file?(default_path) || File.symlink?(default_path)
 
       alt_ext = @config.default_script_ext == ".ps1" ? ".sh" : ".ps1"
       alt_path = safe_path_for(name, ext: alt_ext)
-      File.file?(alt_path) ? alt_path : default_path
+      File.file?(alt_path) || File.symlink?(alt_path) ? alt_path : default_path
     end
 
     def check_powershell_syntax(normalized)
       ps_bin = AgentRegistry.resolve_binary("pwsh") || AgentRegistry.resolve_binary("powershell")
       return { ok: true, error: nil, skipped: true } unless ps_bin
 
-      Tempfile.create(["audit-syntax-", ".ps1"]) do |tf|
+      tf = Tempfile.new(["audit-syntax-", ".ps1"])
+      begin
         tf.write(normalized)
         tf.flush
-        script = "$e=$null; [void][System.Management.Automation.Language.Parser]::ParseFile($args[0], [ref]$null, [ref]$e); if ($e.Count -gt 0) { $e | ForEach-Object { [Console]::Error.WriteLine($_.Message) }; exit 1 }"
-        _out, err, status = Open3.capture3(ps_bin, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script, tf.path)
+        # Close before spawning PowerShell: on Windows an open Tempfile handle
+        # prevents another process from reading the temporary script.
+        tf.close
+        # `-Command <string>` does not populate $args from trailing arguments,
+        # so embed the temp path as a single-quoted PowerShell literal (in
+        # PowerShell single-quoted strings, '' is an escaped quote).
+        quoted_path = "'#{tf.path.gsub("'", "''")}'"
+        script = "$e=$null; [void][System.Management.Automation.Language.Parser]::ParseFile(#{quoted_path}, [ref]$null, [ref]$e); if ($e.Count -gt 0) { $e | ForEach-Object { [Console]::Error.WriteLine($_.Message) }; exit 1 }"
+        args = [ps_bin, "-NoProfile", "-NonInteractive"]
+        # -WindowStyle Hidden is Windows PowerShell only; pwsh rejects it on
+        # Linux/macOS with exit 64.
+        if Platform.windows? && File.basename(ps_bin).match?(/\Apowershell(?:\.exe)?\z/i)
+          args.push("-WindowStyle", "Hidden")
+        end
+        args.push("-Command", script)
+        _out, err, status = Open3.capture3(*args)
         if status.success?
           { ok: true, error: nil }
         else
           { ok: false, error: err.to_s.gsub(tf.path, "script.ps1").strip }
         end
+      ensure
+        tf.close!
       end
     end
 
