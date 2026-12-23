@@ -112,13 +112,16 @@ try {
   $InertFilterEnv["GIT_CONFIG_COUNT"] = "0"
   if ($configRes.ExitCode -eq 0) {
     foreach ($cfgKey in $configRes.Output) {
-      if ($cfgKey -imatch '^filter\.(.+)\.(clean|smudge|process|required)$' -and $seenFilterKeys.Add($cfgKey)) {
+      if ($cfgKey -imatch '^filter\.(.+)\.(clean|smudge|process|required)$') {
         $setting = $Matches[2].ToLowerInvariant()
-        $value = if ($setting -eq "required") { "false" } else { "" }
-        $InertFilterEnv["GIT_CONFIG_KEY_$filterIdx"] = "filter.$($Matches[1]).$setting"
-        $InertFilterEnv["GIT_CONFIG_VALUE_$filterIdx"] = $value
-        $InertFilterEnv["GIT_CONFIG_COUNT"] = "$($filterIdx + 1)"
-        $filterIdx++
+        $normalizedKey = "filter.$($Matches[1]).$setting"
+        if ($seenFilterKeys.Add($normalizedKey)) {
+          $value = if ($setting -eq "required") { "false" } else { "" }
+          $InertFilterEnv["GIT_CONFIG_KEY_$filterIdx"] = $normalizedKey
+          $InertFilterEnv["GIT_CONFIG_VALUE_$filterIdx"] = $value
+          $InertFilterEnv["GIT_CONFIG_COUNT"] = "$($filterIdx + 1)"
+          $filterIdx++
+        }
       }
     }
   }
