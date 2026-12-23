@@ -6231,6 +6231,92 @@ class AuditManagerTest < Minitest::Test
     assert_includes r.render("- [x] done"), "checked=\"checked\""
   end
 
+  def test_markdown_renderer_escapes_unsafe_abbreviation_values
+    r = AuditManager::MarkdownRenderer
+    out = r.render("*[<img src=x onerror=alert(1)>]: t\n\n[<img src=x onerror=alert(1)>]\n")
+    assert_includes out, "&lt;img src=x onerror=alert(1)&gt;"
+    refute_includes out, "<img"
+    refute_includes out, "<abbr"
+
+    svg_abbr = r.render("*[<svg/onload=alert(1)>]: t\n\n[<svg/onload=alert(1)>]\n")
+    assert_includes svg_abbr, "&lt;svg/onload=alert(1)&gt;"
+    refute_includes svg_abbr, "<svg"
+
+    # Safe abbreviations and escaped titles keep their semantic markup.
+    safe = r.render("ABBR\n\n*[ABBR]: <script>alert(1)</script>\n{: onclick=\"alert(1)\"\n}\n")
+    assert_includes safe, "<abbr title=\"&lt;script&gt;alert(1)&lt;/script&gt;\">ABBR</abbr>"
+    refute_includes safe, "onclick"
+  end
+
+  def test_markdown_renderer_escapes_math_with_ial_attributes
+    r = AuditManager::MarkdownRenderer
+    inline = r.render("a $$<script>alert(1)</script>$${: .x} b")
+    assert_includes inline, "\\(&lt;script&gt;alert(1)&lt;/script&gt;\\)"
+    refute_includes inline, "<script>"
+    refute_includes inline, "<span"
+
+    block = r.render("$$<script>alert(1)</script>$${: .x}\n")
+    assert_includes block, "\\[&lt;script&gt;alert(1)&lt;/script&gt;\\]"
+    refute_includes block, "<script>"
+    refute_includes block, "<div"
+  end
+
+  def test_markdown_renderer_forbids_inline_options
+    r = AuditManager::MarkdownRenderer
+    bogus_engine = r.render("{::options math_engine=\"bogus\" /}\n\n$$<script>alert(1)</script>$$\n")
+    assert_includes bogus_engine, "\\[&lt;script&gt;alert(1)&lt;/script&gt;\\]"
+    refute_includes bogus_engine, "<script>"
+
+    prefix = r.render("{::options footnote_prefix=\"<img src=x onerror=alert(1)>\" /}\n\nx[^1]\n\n[^1]: y\n")
+    assert_includes prefix, "id=\"fnref:1\""
+    refute_includes prefix, "<img"
+    refute_includes prefix, "onerror"
+
+    link_text = r.render("{::options footnote_link_text=\"<script>alert(1)</script>\" /}\n\nx[^1]\n\n[^1]: y\n")
+    refute_includes link_text, "<script>"
+    assert_includes link_text, ">1</a>"
+
+    auto_id = r.render("{::options auto_id_prefix=\"<img src=x onerror=alert(1)>\" /}\n\n# Heading\n")
+    assert_includes auto_id, "id=\"heading\""
+    refute_includes auto_id, "<img"
+  end
+
+  def test_markdown_renderer_checks_blockquote_cite_url
+    r = AuditManager::MarkdownRenderer
+    ["javascript:alert(1)", "javascript&colon;alert(1)", "data:text/html,x"].each do |url|
+      out = r.render("> q\n{: cite=\"#{url}\"}\n")
+      assert_includes out, "<blockquote cite=\"#\">", "cite #{url.inspect} bypassed: #{out}"
+      refute_includes out, url
+    end
+    assert_includes r.render("> q\n{: cite=\"https://example.test\"}\n"),
+                    "<blockquote cite=\"https://example.test\">"
+  end
+
+  def test_markdown_renderer_preserves_safe_ial_refs_while_stripping_attrs
+    r = AuditManager::MarkdownRenderer
+    toc = r.render("* TOC\n{:toc onclick=\"alert(1)\" cite=\"javascript:alert(1)\"}\n\n# Heading\n\n## Sub\n")
+    assert_includes toc, "id=\"markdown-toc\""
+    assert_includes toc, "href=\"#heading\""
+    assert_includes toc, "href=\"#sub\""
+    refute_includes toc, "onclick"
+    refute_includes toc, "javascript:"
+
+    footnotes = r.render("x[^1]\n\n* Footnotes\n{:footnotes}\n\n[^1]: y\n")
+    assert_includes footnotes, "<div class=\"footnotes\""
+    refute_includes footnotes, "Footnotes"
+  end
+
+  def test_markdown_renderer_handles_deep_nesting_gracefully
+    r = AuditManager::MarkdownRenderer
+    deep = r.render(("- " * 300) + "x")
+    assert_includes deep, "<pre>"
+    assert_includes deep, "x</pre>"
+
+    deep_html = r.render(("- " * 300) + "<script>alert(1)</script>")
+    assert_includes deep_html, "&lt;script&gt;alert(1)&lt;/script&gt;"
+    refute_includes deep_html, "<script>"
+  end
+
   def test_api_jobs_requires_workspace_consent_and_validates_payload_shape
     post "/api/jobs", JSON.generate([]), "CONTENT_TYPE" => "application/json"
     assert_equal 400, last_response.status
