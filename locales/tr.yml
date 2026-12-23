@@ -534,6 +534,7 @@ ui:
   errors:
     job_not_found: "İş bulunamadı."
     chain_not_found: "Zincir bulunamadı."
+    chain_delete_locked: "Çalışan bir zincir çalıştırması sürerken zincir silinemez. Lütfen çalıştırmanın bitmesini bekleyip tekrar deneyin."
     prompt_not_found: "Prompt bulunamadı."
     script_not_found: "Betik bulunamadı."
     log_not_found: "Log dosyası bulunamadı."

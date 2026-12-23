@@ -53,6 +53,8 @@ module AuditManager
                 "agent_args" => raw["agent_args"],
                 "source_type" => raw["source_type"].to_s.strip.empty? ? Config::DEFAULT_SOURCE_TYPE : raw["source_type"],
                 "audit_prompt" => raw["audit_prompt"],
+                "context_report_path" => raw["context_report_path"],
+                "script_path" => raw["script_path"],
                 "timeout_sec" => raw["timeout_sec"] || Config::DEFAULT_TIMEOUT_SEC,
                 "cron_expr" => raw["cron_expr"].to_s,
                 "enabled" => raw.key?("enabled") ? raw["enabled"] : Config::DEFAULT_JOB_ENABLED
@@ -65,7 +67,7 @@ module AuditManager
                         "Cannot create job '#{id}' in workspace_mode '#{attrs["workspace_mode"]}' without confirm_workspace_mode=1."
                 end
                 AuditManager::AgentDrafter.validate_draft_agent_args!(attrs["agent_args"])
-                saved = job_store.save(attrs, creating: true)
+                saved = job_store.save(attrs, inline_script: raw["inline_script"], creating: true)
                 created << saved
               rescue AuditManager::ValidationError => e
                 errors << "#{id.empty? ? "(unnamed)" : id}: #{e.message}"

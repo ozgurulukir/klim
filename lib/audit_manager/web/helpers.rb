@@ -117,10 +117,41 @@ module AuditManager
       end
 
       def parse_json_or_params
-        if request.content_type.to_s.include?("application/json")
-          JSON.parse(request.body.read.to_s)
+        return params unless request.content_type.to_s.include?("application/json")
+
+        # Rack hands us raw bytes. JSON.parse accepts invalid UTF-8 inside
+        # JSON strings and returns UTF-8-tagged invalid strings that later
+        # raise ArgumentError from .strip/regex (HTTP 500). Reject undecodable
+        # bodies once here so every JSON route takes the existing 400 path.
+        body = request.body.read.to_s.dup.force_encoding(Encoding::UTF_8)
+        raise EncodingError, "Invalid UTF-8 in JSON request body." unless body.valid_encoding?
+
+        JSON.parse(body)
+      end
+
+      # Reject invalid UTF-8 in query/form params at the request boundary so
+      # downstream string operations cannot raise ArgumentError (HTTP 500).
+      def reject_invalid_param_encoding!
+        return unless invalid_utf8_value?(params)
+
+        message = "Invalid UTF-8 in request parameters."
+        if request.path_info.start_with?("/api/") || request.content_type.to_s.include?("application/json")
+          halt 400, json_response({ "ok" => false, "error" => message }, status: 400)
+        end
+
+        halt 400, message
+      end
+
+      def invalid_utf8_value?(value)
+        case value
+        when String
+          !value.dup.force_encoding(Encoding::UTF_8).valid_encoding?
+        when Array
+          value.any? { |item| invalid_utf8_value?(item) }
+        when Hash
+          value.any? { |key, item| invalid_utf8_value?(key) || invalid_utf8_value?(item) }
         else
-          params
+          false
         end
       end
 

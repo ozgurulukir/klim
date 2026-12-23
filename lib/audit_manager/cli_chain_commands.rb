@@ -82,8 +82,7 @@ module AuditManager
       }
       json_mode = false
 
-      parser = OptionParser.new do |o|
-        o.banner = "Usage: klim chains create --id ID --name NAME --steps JOB1,JOB2 [options]"
+      parser = build_option_parser("Usage: klim chains create --id ID --name NAME --steps JOB1,JOB2 [options]") do |o|
         o.on("--id ID", "Unique chain ID") { |v| opts["id"] = v }
         o.on("--name NAME", "Display name") { |v| opts["name"] = v }
         o.on("--description DESC", "Optional description") { |v| opts["description"] = v }
@@ -114,6 +113,9 @@ module AuditManager
       raise ValidationError, "Cannot delete chain because CHAIN_ID is missing. Usage: klim chains delete <CHAIN_ID>." if chain_id.to_s.empty?
 
       deleted = @chain_store.delete(chain_id)
+      if deleted == :locked
+        raise ValidationError, "Cannot delete chain '#{chain_id}' because a run is in progress. To fix, wait for the active run to finish and try again."
+      end
       raise ValidationError, "Chain '#{chain_id}' was not found." unless deleted
 
       if json_mode
@@ -132,12 +134,8 @@ module AuditManager
       chain_id = args.first
       raise ValidationError, "Cannot update chain because CHAIN_ID is missing." if chain_id.to_s.empty?
 
-      chain = @chain_store.find(chain_id)
+      chain = @chain_store.set_enabled!(chain_id, target_state)
       raise ValidationError, "Chain '#{chain_id}' was not found." unless chain
-
-      if chain["enabled"] != target_state
-        chain = @chain_store.toggle_enabled!(chain_id)
-      end
 
       if json_mode
         @stdout.puts JSON.pretty_generate(chain)
@@ -149,8 +147,7 @@ module AuditManager
 
     def chains_run(args)
       opts = { dry_run: false, json: false }
-      parser = OptionParser.new do |o|
-        o.banner = "Usage: klim chains run <CHAIN_ID> [--dry-run] [--json]"
+      parser = build_option_parser("Usage: klim chains run <CHAIN_ID> [--dry-run] [--json]") do |o|
         o.on("-n", "--dry-run", "Run without invoking AI agents or custom scripts (AUDIT_DRY_RUN=1)") { opts[:dry_run] = true }
         o.on("-j", "--json", "Emit JSON output") { opts[:json] = true }
       end
@@ -196,8 +193,7 @@ module AuditManager
 
     def chains_runs(args)
       opts = { limit: 10, json: false }
-      parser = OptionParser.new do |o|
-        o.banner = "Usage: klim chains runs <CHAIN_ID> [--limit N] [--json]"
+      parser = build_option_parser("Usage: klim chains runs <CHAIN_ID> [--limit N] [--json]") do |o|
         o.on("-l", "--limit N", Integer, "Max runs to show (default: 10)") { |v| opts[:limit] = [v, 1].max }
         o.on("-j", "--json", "Emit JSON output") { opts[:json] = true }
       end
