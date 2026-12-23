@@ -18,6 +18,9 @@ module AuditManager
     WINDOWS_LAUNCHERS_DIR = "launchers"
     # schtasks.exe rejects /TR values longer than 261 characters.
     WINDOWS_TR_MAX_LENGTH = 261
+    WINDOWS_STEP_CRON_ERROR =
+      "schtasks cannot represent '*/N' steps exactly because MINUTE/HOURLY tasks have no fixed start time (/ST); " \
+      "use an explicit numeric minute and hour schedule"
     WINDOWS_MISSING_FOLDER_ERROR = /cannot find (?:the )?(?:path|file) specified|task folder .* does not exist|folder .* (?:not found|does not exist)|no such (?:file|directory)/i
     WINDOWS_ACCESS_DENIED_ERROR = /access is denied|permission denied|insufficient privileges/i
     DAYS_OF_WEEK = %w[SUN MON TUE WED THU FRI SAT].freeze
@@ -113,8 +116,7 @@ module AuditManager
         # An hour step with a wildcard minute still needs an explicit reason:
         # the general shape check below rejects '*' minute.
         if cron[:hour].match?(%r{\A\*/\d+\z}) && cron[:minute] == "*"
-          return "schtasks cannot represent '*/N' steps exactly because MINUTE/HOURLY tasks have no fixed start time (/ST); " \
-                 "use an explicit numeric minute and hour schedule"
+          return WINDOWS_STEP_CRON_ERROR
         end
         unless cron[:minute].match?(%r{\A(?:\d+|\*/\d+)\z}) &&
                cron[:hour].match?(%r{\A(?:\d+|\*|\*/\d+)\z}) &&
@@ -147,8 +149,7 @@ module AuditManager
         # preserve the cron phase (and steps that do not divide 60 change the
         # daily frequency). Reject rather than anchor to install time.
         if cron[:minute].match?(%r{\A\*/\d+\z}) || cron[:hour].match?(%r{\A\*/\d+\z})
-          return "schtasks cannot represent '*/N' steps exactly because MINUTE/HOURLY tasks have no fixed start time (/ST); " \
-                 "use an explicit numeric minute and hour schedule"
+          return WINDOWS_STEP_CRON_ERROR
         end
 
         nil
@@ -429,18 +430,25 @@ module AuditManager
     # per-user, so the lock lives in the user's home rather than the data dir:
     # two processes with different KLIM_DATA_DIR values must serialize on the
     # same lock.
-    def linux_crontab_lock_path
+    def user_scheduler_lock_path(filename, action)
       home = Platform.resolve_home.to_s
-      raise ValidationError, "Cannot modify the user crontab because HOME is not set. To fix, set HOME (or USERPROFILE on Windows) to your user home directory." if home.empty?
+      raise ValidationError, "Cannot #{action} because HOME is not set. To fix, set HOME (or USERPROFILE on Windows) to your user home directory." if home.empty?
 
-      File.join(home, ".klim-linux-crontab.lock")
+      File.join(home, filename)
+    end
+
+    def linux_crontab_lock_path
+      user_scheduler_lock_path(".klim-linux-crontab.lock", "modify the user crontab")
     end
 
     # Serializes read-modify-write cycles on user LaunchAgents / Windows Task
     # Scheduler tasks so concurrent Klim processes cannot interleave and
-    # delete each other's freshly installed entries.
+    # delete each other's freshly installed entries. These schedules are
+    # per-user, so the lock lives in the user's home rather than the data dir:
+    # two processes with different KLIM_DATA_DIR values must serialize on the
+    # same lock.
     def scheduler_mutation_lock_path
-      File.join(@config.locks_dir, "_scheduler_#{@os}_mutation.lock")
+      user_scheduler_lock_path(".klim-#{@os}-scheduler.lock", "modify user scheduled tasks")
     end
 
     def install_linux!
@@ -952,8 +960,16 @@ module AuditManager
           end
           next unless valid_cron_expr?(item["cron_expr"])
 
+          begin
+            cmd = build_schtasks_create_args(item, kind, write_launcher: true)
+          rescue ValidationError => e
+            errors << LogSanitizer.sanitize_message(e.message)
+            # Leave the name out of desired_names so a stale task with an
+            # outdated command is removed by convergence.
+            next
+          end
+
           desired_names << "\\#{WINDOWS_FOLDER}\\#{slug}"
-          cmd = build_schtasks_create_args(item, kind, write_launcher: true)
           out, err, st = Open3.capture3(*cmd)
           if st.success?
             outputs << out.strip

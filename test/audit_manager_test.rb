@@ -6471,6 +6471,64 @@ class AuditManagerTest < Minitest::Test
     assert_equal File.join(AuditManager::Platform.resolve_home.to_s, ".klim-linux-crontab.lock"), path_a
   end
 
+  def test_scheduler_mutation_lock_is_stable_across_data_dirs
+    other_config = AuditManager::Config.new(data_dir: File.join(@tmp_dir, "other-data"))
+    %i[macos windows].each do |platform|
+      path_a = AuditManager::Scheduler.new(@config, os: platform).send(:scheduler_mutation_lock_path)
+      path_b = AuditManager::Scheduler.new(other_config, os: platform).send(:scheduler_mutation_lock_path)
+      assert_equal path_a, path_b
+      refute_includes path_a, @config.locks_dir
+      assert_equal File.join(AuditManager::Platform.resolve_home.to_s, ".klim-#{platform}-scheduler.lock"), path_a
+    end
+
+    AuditManager::Platform.stub(:resolve_home, "") do
+      err = assert_raises(AuditManager::ValidationError) do
+        AuditManager::Scheduler.new(@config, os: :windows).send(:scheduler_mutation_lock_path)
+      end
+      assert_includes err.message, "HOME is not set"
+    end
+  end
+
+  def test_windows_install_isolates_validation_error_and_continues_convergence
+    scheduler = AuditManager::Scheduler.new(@config, os: :windows)
+    bad_item = { "id" => "bad-job", "cron_expr" => "0 1 * * *" }
+    good_item = { "id" => "good-job", "cron_expr" => "0 2 * * *" }
+    status = Struct.new(:success?).new(true)
+    commands = []
+    capture = lambda do |*args, **_kwargs|
+      commands << args
+      out = if args[1] == "/Query"
+              "\"\\Klim\\klim-job-bad-job\",\"Audit\",\"Ready\"\n\"\\Klim\\klim-job-stale\",\"Audit\",\"Ready\"\n"
+            else
+              ""
+            end
+      [out, "", status]
+    end
+    original_builder = scheduler.method(:build_schtasks_create_args)
+    build_stub = lambda do |item, kind, **kwargs|
+      raise AuditManager::ValidationError, "Windows Task Scheduler /TR exceeds 261 characters for job 'bad-job'" if item["id"] == "bad-job"
+
+      original_builder.call(item, kind, **kwargs)
+    end
+
+    result = nil
+    Open3.stub(:capture3, capture) do
+      scheduler.stub(:scheduled_items, [[bad_item, :job], [good_item, :job]]) do
+        scheduler.stub(:build_schtasks_create_args, build_stub) do
+          result = scheduler.install!
+        end
+      end
+    end
+
+    refute result[:ok]
+    assert_includes result[:stderr], "exceeds 261 characters"
+    created = commands.select { |args| args[1] == "/Create" }.map { |args| args[args.index("/TN") + 1] }
+    deleted = commands.select { |args| args[1] == "/Delete" }.map { |args| args[args.index("/TN") + 1] }
+    assert_equal ["\\Klim\\klim-job-good-job"], created
+    assert_includes deleted, "\\Klim\\klim-job-bad-job"
+    assert_includes deleted, "\\Klim\\klim-job-stale"
+  end
+
   def test_cron_env_value_preserves_percent_and_rejects_control_chars
     scheduler = AuditManager::Scheduler.new(@config, os: :linux)
     pct_dir = File.join(@tmp_dir, "100%dir")
