@@ -335,12 +335,9 @@ module AuditManager
       job_id = args.first
       raise ValidationError, "Cannot update job because JOB_ID is missing. To fix, pass a job ID." if job_id.to_s.empty?
 
-      job = @job_store.find(job_id)
-      raise ValidationError, "Job '#{job_id}' not found." unless job
+      updated = @job_store.set_enabled!(job_id, enabled)
+      raise ValidationError, "Job '#{job_id}' not found." unless updated
 
-      updated = job.merge("enabled" => enabled)
-      inline = job["source_type"] == "inline" ? @job_store.read_inline_script(job_id) : nil
-      @job_store.save(updated, inline_script: inline, creating: false)
       if json_mode
         @stdout.puts JSON.pretty_generate(updated)
       else

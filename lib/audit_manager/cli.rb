@@ -19,14 +19,8 @@ module AuditManager
 
     # Options whose following token is a required value. The global --lang
     # extractor must skip those tokens so a value such as `--lang=tr` stays
-    # with the option that owns it. Includes both long and short forms from
-    # CLICommands and CLIChainCommands.
-    VALUE_TAKING_OPTIONS = %w[
-      --id --name --repo --agent --bin --model --args --source --workspace
-      --script --inline-file --prompt --context-report --prompt-id --cron
-      --timeout --report-dir --title --description --content --file --job
-      --status --limit --host --port --steps --handoff -l
-    ].freeze
+    # with the option that owns it. Shared with shell completion generators.
+    VALUE_TAKING_OPTIONS = Completions::VALUE_TAKING_OPTIONS
 
     # Entrypoint used by exe/klim and bin/klim: construction (which bootstraps
     # the data dir) happens outside #run, so rescue bootstrap failures here as

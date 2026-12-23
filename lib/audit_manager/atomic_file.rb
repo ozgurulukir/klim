@@ -66,5 +66,18 @@ module AuditManager
         file.flock(File::LOCK_UN)
       end
     end
+
+    # Non-blocking exclusive claim with a brief bounded retry. Shared status
+    # probes (LOCK_SH | LOCK_NB) conflict with LOCK_EX while held for a few
+    # microseconds; retrying lets a real run start without recording a false
+    # skipped_locked, while a genuine exclusive holder still blocks throughout.
+    def try_exclusive_lock(file, attempts: 8, retry_delay: 0.001)
+      attempts.times do |attempt|
+        return true if file.flock(File::LOCK_EX | File::LOCK_NB)
+
+        sleep(retry_delay) if attempt < attempts - 1
+      end
+      false
+    end
   end
 end

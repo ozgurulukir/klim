@@ -23,7 +23,7 @@ Klim, headless bir çekirdek (`lib/audit_manager/`) ve isteğe bağlı Sinatra +
 | Mod (`source_type`) | Saklanan betik | Ne zaman kullanılır? | Çapraz platform |
 |---|---|---|---|
 | `prompt` *(varsayılan, önerilen)* | Yok (`script_path: null`) | Standart agent görevleri. Klim Git bağlamını toplar ve seçili agent'ı doğrudan Ruby ile çağırır. | Linux, macOS, Windows (Bash gerekmez) |
-| `inline` | `<data_dir>/scripts/<job_id>.sh` (POSIX) / `.ps1` (Windows) | Yalnızca tek bir işe özgü ön/son işlem, koşullu kontrol veya özel sarmalayıcı akış gerektiğinde. | `Config.default_script_ext` uzantısı: POSIX'te `.sh`, Windows'ta `.ps1` |
+| `inline` | `<data_dir>/scripts/inline/<job_id>.sh` (POSIX) / `.ps1` (Windows) | Yalnızca tek bir işe özgü ön/son işlem, koşullu kontrol veya özel sarmalayıcı akış gerektiğinde. | `Config.default_script_ext` uzantısı: POSIX'te `.sh`, Windows'ta `.ps1` |
 | `file` | Mevcut herhangi bir betik yolu | Birden fazla işte paylaşılan veya bir repoda/kütüphanede tutulan betikler (`.sh`, `.ps1`, `.bat`, `.cmd`). | Linux/macOS (`.sh`), Windows (`.ps1` için `pwsh`, `.bat`/`.cmd` için `cmd.exe`, `.sh` için `bash`) |
 
 **Betik kontratı (`inline` ve `file`):**

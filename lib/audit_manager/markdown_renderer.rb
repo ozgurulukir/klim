@@ -24,6 +24,7 @@ module AuditManager
     }.freeze
     NAMED_URL_ENTITY_PATTERN = /&(colon|tab|newline|sol|bsol);/i
     COMMON_ATTRS = %w[id class title].freeze
+    URL_ATTRS = %w[href src cite].freeze
     ALLOWED_ATTRS = {
       a: %w[href].freeze,
       img: %w[src alt width height].freeze,
@@ -33,20 +34,32 @@ module AuditManager
       input: %w[type checked disabled].freeze,
       blockquote: %w[cite].freeze
     }.freeze
+    # Inline {::options} can override converter options (math_engine,
+    # footnote_prefix, footnote_link_text, ...) and unlock raw HTML fallbacks.
+    FORBIDDEN_INLINE_OPTIONS = Kramdown::Options.definitions.keys.freeze
+    # IAL :refs that only trigger safe structural features in Kramdown's HTML
+    # converter (TOC, footnote placement, standalone images, auto IDs).
+    SAFE_IAL_REF_PATTERN = /\A(?:toc|footnotes|standalone|auto_ids(?:-[\w-]+)?)\z/
+    # Kramdown's abbreviation converter emits el.value as raw HTML.
+    UNSAFE_ABBREV_VALUE = /[<>&"'\u0000-\u001F\u007F]/
 
     module_function
 
     def render(markdown_text)
+      source = markdown_text.to_s
       doc = Kramdown::Document.new(
-        markdown_text.to_s,
+        source,
         input: "GFM",
         hard_wrap: false,
         html_to_native: false,
-        auto_ids: true
+        auto_ids: true,
+        forbidden_inline_options: FORBIDDEN_INLINE_OPTIONS.dup
       )
 
       sanitize_tree!(doc.root, {}.compare_by_identity)
       doc.to_html
+    rescue Kramdown::Error
+      "<pre>#{CGI.escapeHTML(source.to_s)}</pre>\n"
     end
 
     def sanitize_tree!(element, seen = {}.compare_by_identity)
@@ -72,6 +85,16 @@ module AuditManager
             # are dropped and its text survives (e.g. <b>bold</b> -> bold).
             sanitize_tree!(child, seen)
             sanitized.concat(child.children || [])
+          end
+        when :abbreviation
+          # Only plain-text abbreviations can stay; unsafe values become
+          # inert text nodes that Kramdown's HTML converter escapes.
+          if child.value.to_s.match?(UNSAFE_ABBREV_VALUE)
+            sanitized << Kramdown::Element.new(:text, child.value.to_s)
+          else
+            sanitize_attrs!(child)
+            sanitize_tree!(child, seen)
+            sanitized << child
           end
         else
           sanitize_attrs!(child)
@@ -131,7 +154,7 @@ module AuditManager
       attrs = raw.is_a?(Hash) ? raw : raw.attr
       allowed = COMMON_ATTRS + ALLOWED_ATTRS.fetch(:abbreviation, [])
       attrs.keep_if { |attr_key, _| allowed.include?(attr_key.to_s) }
-      %w[href src].each do |attr_key|
+      URL_ATTRS.each do |attr_key|
         next unless attrs.key?(attr_key)
 
         attrs[attr_key] = safe_url?(attrs[attr_key]) ? attrs[attr_key].to_s : "#"
@@ -146,15 +169,36 @@ module AuditManager
     end
     private_class_method :allowed_attributes_for
 
+    def sanitize_ial!(element)
+      ial = element.options[:ial]
+      return unless ial.is_a?(Hash)
+
+      refs = ial[:refs]
+      safe_refs = refs.is_a?(Array) ? refs.select { |ref| ref.is_a?(String) && SAFE_IAL_REF_PATTERN.match?(ref) } : []
+      if safe_refs.empty?
+        element.options.delete(:ial)
+      else
+        element.options[:ial] = { refs: safe_refs }
+      end
+    end
+    private_class_method :sanitize_ial!
+
     def sanitize_attrs!(element)
       # IAL attributes ({: onclick=...}) are merged by the converter after
-      # parsing, so they have to be removed at the AST stage as well.
-      element.options.delete(:ial)
+      # parsing, so they have to be removed at the AST stage as well; only
+      # safe structural :refs (e.g. {:toc}) are preserved.
+      sanitize_ial!(element)
+      # MathJax's no-attribute path escapes the math value; any attribute
+      # switches Kramdown to a raw `$...$` span/div branch.
+      if element.type == :math
+        element.attr.clear
+        return
+      end
       # For raw HTML elements the tag name (value), not the kramdown node
       # type, decides which attributes are allowed (e.g. task checkboxes).
       allowed = allowed_attributes_for(element)
       element.attr.keep_if { |key, _| allowed.include?(key.to_s) }
-      %w[href src].each do |key|
+      URL_ATTRS.each do |key|
         next unless element.attr.key?(key)
 
         element.attr[key] = safe_url?(element.attr[key]) ? element.attr[key].to_s : "#"

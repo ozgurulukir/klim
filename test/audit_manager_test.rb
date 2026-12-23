@@ -1017,6 +1017,94 @@ class AuditManagerTest < Minitest::Test
     assert_includes out.lines.map(&:strip), "sample-local-audit"
   end
 
+  def test_completion_lang_positions_and_value_option_candidates
+    bash = AuditManager::Completions.generate("bash")
+
+    # --lang is global and may appear anywhere before `--`.
+    assert_equal %w[en tr], bash_completion_candidates(bash, ["klim", "--lang", ""])
+    assert_equal %w[en tr], bash_completion_candidates(bash, ["klim", "jobs", "--lang", ""])
+    assert_includes bash_completion_candidates(bash, ["klim", "--lang", "tr", ""]), "jobs"
+    assert_includes bash_completion_candidates(bash, ["klim", "--lang=tr", ""]), "jobs"
+    assert_equal %w[list show create delete enable disable],
+                 bash_completion_candidates(bash, ["klim", "jobs", "--lang", "tr", ""])
+    assert_includes bash_completion_candidates(bash, ["klim", "jobs", "--lang", "tr", "create", ""]), "--name"
+
+    # Value-taking options own the next token even when they have no candidates.
+    %w[--id --name --cron --timeout --title --steps --limit --host --port].each do |flag|
+      assert_empty bash_completion_candidates(bash, ["klim", "jobs", "create", flag, ""]),
+                   "bash must not offer flags in the value position of #{flag}"
+    end
+    assert_empty bash_completion_candidates(bash, ["klim", "jobs", "create", "--lang", "tr", "--name", ""])
+    assert_equal %w[agy claude], bash_completion_candidates(bash, ["klim", "jobs", "create", "--agent", ""])
+
+    # `--` ends option parsing, including global --lang.
+    assert_equal %w[j1 j2], bash_completion_candidates(bash, ["klim", "run", "--", ""])
+    assert_empty bash_completion_candidates(bash, ["klim", "run", "--", "-"])
+    refute_includes bash_completion_candidates(bash, ["klim", "--", ""]), "--lang"
+
+    if pwsh_completion_available?
+      pwsh = AuditManager::Completions.generate("pwsh")
+      lines = ["klim --lang ", "klim jobs --lang ", "klim --lang tr ", "klim --lang=tr ",
+               "klim jobs --lang tr ", "klim jobs --lang tr create ",
+               "klim jobs create --name ", "klim jobs create --lang tr --name ",
+               "klim jobs create --agent ", "klim run -- ", "klim -- ",
+               *%w[--id --name --cron --timeout --title --steps --limit --host --port].map do |flag|
+                 "klim jobs create #{flag} "
+               end]
+      results = pwsh_completion_candidates(pwsh, lines)
+
+      assert_equal %w[en tr], results["klim --lang "]
+      assert_equal %w[en tr], results["klim jobs --lang "]
+      assert_includes results["klim --lang tr "], "jobs"
+      assert_includes results["klim --lang=tr "], "jobs"
+      assert_equal %w[list show create delete enable disable], results["klim jobs --lang tr "]
+      assert_includes results["klim jobs --lang tr create "], "--name"
+      assert_equal %w[agy claude], results["klim jobs create --agent "]
+      assert_equal %w[j1 j2], results["klim run -- "]
+      assert_empty results["klim -- "]
+      %w[--id --name --cron --timeout --title --steps --limit --host --port].each do |flag|
+        assert_empty results["klim jobs create #{flag} "],
+                     "pwsh must not offer flags in the value position of #{flag}"
+      end
+      assert_empty results["klim jobs create --lang tr --name "]
+    end
+
+    refute_includes AuditManager::Completions.generate("zsh"), "lang_offset"
+    assert_includes AuditManager::Completions.generate("fish"), "__fish_klim_use_subcommand"
+  end
+
+  def test_zsh_completion_lang_and_double_dash_behavior
+    skip "zsh is not available" unless zsh_completion_available?
+
+    zsh = AuditManager::Completions.generate("zsh")
+    assert_includes zsh_completion_behavior(zsh, ["klim", "--lang", ""]), "DESCRIBE:locale:en tr"
+    assert_includes zsh_completion_behavior(zsh, ["klim", "jobs", "--lang", ""]), "DESCRIBE:locale:en tr"
+    assert_includes zsh_completion_behavior(zsh, ["klim", "--lang", "tr", ""]).join("\n"),
+                    "--lang:Set locale (en, tr)"
+    assert_includes zsh_completion_behavior(zsh, ["klim", "--lang=tr", ""]).join("\n"),
+                    "--lang:Set locale (en, tr)"
+    assert_includes zsh_completion_behavior(zsh, ["klim", "jobs", "--lang", "tr", ""]),
+                    "DESCRIBE:jobs subcommand:list show create delete enable disable"
+    assert_empty zsh_completion_behavior(zsh, ["klim", "--", ""])
+  end
+
+  def test_fish_completion_lang_and_double_dash_behavior
+    skip "fish is not available" unless fish_completion_available?
+
+    fish = AuditManager::Completions.generate("fish")
+    assert_equal %w[en tr], fish_completion_candidates(fish, "klim --lang ")
+    assert_equal %w[en tr], fish_completion_candidates(fish, "klim jobs --lang ")
+    assert_equal %w[en tr], fish_completion_candidates(fish, "klim jobs create --lang ")
+    assert_includes fish_completion_candidates(fish, "klim --lang tr "), "jobs"
+    assert_includes fish_completion_candidates(fish, "klim --lang=tr "), "jobs"
+    jobs_subcommands = fish_completion_candidates(fish, "klim jobs --lang tr ")
+    %w[create delete disable enable list show].each do |subcommand|
+      assert_includes jobs_subcommands, subcommand
+    end
+    refute_includes fish_completion_candidates(fish, "klim -- "), "--lang"
+    assert_empty fish_completion_candidates(fish, "klim jobs create --lang tr --name ")
+  end
+
   def test_platform_data_dir_resolution
     # Explicit env overrides take precedence
     assert_equal "/tmp/custom-klim",
@@ -1090,7 +1178,7 @@ class AuditManagerTest < Minitest::Test
     assert_equal :task_scheduler, win_sched.backend
     win_prev = win_sched.preview
     assert win_prev[:ok], win_prev[:stderr]
-    assert_includes win_prev[:stdout], "schtasks /Create /F /TN \\Klim\\sample-local-audit"
+    assert_includes win_prev[:stdout], "schtasks /Create /F /TN \\Klim\\klim-job-sample-local-audit"
     assert_includes win_prev[:stdout], "/SC DAILY /ST 02:00"
 
     # Verify cron-to-schtasks mapping for interval and weekday schedules
@@ -1747,7 +1835,7 @@ class AuditManagerTest < Minitest::Test
     assert_includes mac_sched.preview[:stdout], "io.klim.chain.two-step-audit"
 
     win_sched = AuditManager::Scheduler.new(@config, os: :windows)
-    assert_includes win_sched.preview[:stdout], "\\Klim\\chain-two-step-audit"
+    assert_includes win_sched.preview[:stdout], "\\Klim\\klim-chain-two-step-audit"
   end
 
   def test_cli_and_ui_chains_workflow
@@ -2418,7 +2506,8 @@ class AuditManagerTest < Minitest::Test
     assert_includes win_ps_cmd, "Hidden"
     assert_equal ["-File", "C:/klim/scripts/audit.ps1"], win_ps_cmd.last(2)
 
-    assert_equal ["cmd.exe", "/c", "C:/klim/scripts/run.cmd"], runner.send(:resolve_script_command, "C:/klim/scripts/run.cmd", windows: true)
+    assert_equal ["cmd.exe", "/d", "/s", "/c", " C:/klim/scripts/run.cmd"],
+                 runner.send(:resolve_script_command, "C:/klim/scripts/run.cmd", windows: true)
     AuditManager::AgentRegistry.stub(:resolve_binary, "/opt/pwsh") do
       assert_equal ["/opt/pwsh", "-NoProfile", "-NonInteractive", "-File", "/tmp/audit.ps1"], runner.send(:resolve_script_command, "/tmp/audit.ps1", windows: false)
     end
@@ -2432,6 +2521,33 @@ class AuditManagerTest < Minitest::Test
 
       File.write(rubyw_exe, "")
       assert_equal rubyw_exe, scheduler.send(:resolve_windows_ruby_bin, ruby_exe)
+    end
+  end
+
+  def test_windows_cmd_script_invocation_escapes_metacharacters
+    runner = AuditManager::Runner.new(config: @config)
+    cmd = runner.send(:resolve_script_command, "C:/dir with spaces/a&b^%TEMP%!run.cmd", windows: true)
+    assert_equal ["cmd.exe", "/d", "/s", "/c", " C:/dir^ with^ spaces/a^&b^^^%TEMP^%^!run.cmd"], cmd
+
+    bat = runner.send(:resolve_script_command, "C:/tmp/a&echo INJECTED&b/run.bat", windows: true)
+    assert_equal ["cmd.exe", "/d", "/s", "/c", " C:/tmp/a^&echo^ INJECTED^&b/run.bat"], bat
+  end
+
+  def test_windows_cmd_script_executes_paths_with_metacharacters
+    skip "cmd.exe execution checks require Windows" unless AuditManager::Platform.windows?
+
+    runner = AuditManager::Runner.new(config: @config)
+    ["with spaces & ^ %TEMP% !bang!", "a&echo INJECTED&b"].each do |name|
+      dir = File.join(@tmp_dir, name)
+      FileUtils.mkdir_p(dir)
+      script = File.join(dir, "run.cmd")
+      File.binwrite(script, "@echo OFF\r\necho CMD_SCRIPT_OK\r\n")
+      out, err, st = AuditManager::ProcessRunner.capture(
+        *runner.send(:resolve_script_command, script, windows: true), chdir: @tmp_dir
+      )
+      assert_predicate st, :success?, err
+      assert_includes out, "CMD_SCRIPT_OK"
+      refute_includes out, "INJECTED"
     end
   end
 
@@ -4580,7 +4696,7 @@ class AuditManagerTest < Minitest::Test
 
     File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |lock|
       lock.flock(File::LOCK_EX)
-      assert_nil chain_store.delete("locked-chain"), "delete must refuse while a run holds the chain lock"
+      assert_equal :locked, chain_store.delete("locked-chain"), "delete must report lock contention distinctly from not-found"
       assert chain_store.find("locked-chain"), "chain definition must survive a refused delete"
       assert_path_exists File.join(run_dir, "input.json"), "run artifacts must survive a refused delete"
     end
@@ -5135,33 +5251,134 @@ class AuditManagerTest < Minitest::Test
     wm = AuditManager::WorktreeManager.new(@config)
     cleanup_boom = ->(*) { raise "cleanup exploded" }
     wm.stub(:cleanup_worktree!, cleanup_boom) do
+      # An in-flight exception preserves the worktree, so cleanup is skipped
+      # and cannot mask the agent's error.
+      worktree_path = nil
       _out, err_log = capture_io do
         err = assert_raises(RuntimeError) do
           wm.with_isolated_worktree(repo_dir: @repo_dir, job_id: "cleanup-guard-job",
-                                    timestamp_tag: "20261222-150000") do |_wt|
+                                    timestamp_tag: "20261222-150000") do |wt|
+            worktree_path = wt[:path]
+            File.write(File.join(wt[:path], "agent_work.txt"), "keep\n")
             raise "agent exploded"
           end
         end
         assert_equal "agent exploded", err.message
       end
-      assert_includes err_log, "cleanup exploded"
+      assert_empty err_log
+      assert_path_exists File.join(worktree_path, "agent_work.txt")
     end
 
+    # On normal completion cleanup runs; a sanitizer failure must not mask it.
     sanitizer_boom = ->(_message) { raise "sanitizer exploded" }
     AuditManager::LogSanitizer.stub(:sanitize_message, sanitizer_boom) do
       wm.stub(:cleanup_worktree!, cleanup_boom) do
         _out2, err_log2 = capture_io do
           err2 = assert_raises(RuntimeError) do
             wm.with_isolated_worktree(repo_dir: @repo_dir, job_id: "cleanup-guard-two",
-                                      timestamp_tag: "20261222-160000") do |_wt|
-              raise "agent exploded again"
-            end
+                                      timestamp_tag: "20261222-160000") { |_wt| nil }
           end
-          assert_equal "agent exploded again", err2.message
+          assert_equal "cleanup exploded", err2.message
         end
         assert_includes err_log2, "worktree cleanup failed"
       end
     end
+  end
+
+  def test_worktree_preserves_changes_on_any_exception_or_interrupt
+    [StandardError, Interrupt, SystemExit].each_with_index do |error_class, idx|
+      worktree_path = nil
+      branch = nil
+      err = assert_raises(error_class) do
+        AuditManager::WorktreeManager.new(@config).with_isolated_worktree(
+          repo_dir: @repo_dir, job_id: "preserve-#{idx}-job", timestamp_tag: "20261223-120000"
+        ) do |wt|
+          worktree_path = wt[:path]
+          branch = wt[:branch]
+          File.write(File.join(wt[:path], "agent_work.txt"), "do not delete\n")
+          raise error_class, "agent interrupted"
+        end
+      end
+      assert_equal "agent interrupted", err.message
+      assert_path_exists File.join(worktree_path, "agent_work.txt")
+      assert_path_exists File.join(@config.worktree_meta_dir, "#{File.basename(worktree_path)}.json")
+      branches, _br_err, br_st = Open3.capture3("git", "branch", "--list", branch, chdir: @repo_dir)
+      assert_predicate br_st, :success?
+      assert_includes branches, branch
+    end
+  end
+
+  def test_worktree_creation_failure_rolls_back_partial_worktree_after_hook
+    wm = AuditManager::WorktreeManager.new(@config)
+    original_capture = AuditManager::ProcessRunner.method(:capture)
+    hook_failure = lambda do |*args, **kwargs|
+      res = original_capture.call(*args, **kwargs)
+      if args[0] == "git" && args.include?("worktree") && args.include?("add")
+        # Simulate a failing post-checkout hook: git already created the
+        # worktree directory, branch and admin entry before returning failure.
+        [res[0], "post-checkout hook failed\n", AuditManager::ProcessRunner::ResultStatus.new(1)]
+      else
+        res
+      end
+    end
+
+    err = nil
+    _out, err_log = capture_io do
+      AuditManager::ProcessRunner.stub(:capture, hook_failure) do
+        err = assert_raises(AuditManager::ValidationError) do
+          wm.with_isolated_worktree(repo_dir: @repo_dir, job_id: "hook-rollback-job",
+                                    timestamp_tag: "20261223-130000") { |_wt| flunk "block must not run" }
+        end
+      end
+    end
+    assert_includes err.message, "post-checkout hook failed"
+    assert_empty err_log, "rollback must not emit warnings when cleanup succeeds"
+    assert_empty Dir.children(@config.worktrees_dir), "partial worktree directory must be removed"
+    assert_empty Dir.children(@config.worktree_meta_dir)
+    branches, _br_err, br_st = Open3.capture3("git", "branch", "--list", "klim/hook-rollback-job/*", chdir: @repo_dir)
+    assert_predicate br_st, :success?
+    assert_empty branches.strip, "partial branch must be deleted"
+    worktrees, _wt_err, wt_st = Open3.capture3("git", "worktree", "list", chdir: @repo_dir)
+    assert_predicate wt_st, :success?
+    assert_equal 1, worktrees.lines.size, "worktree admin entry must be pruned"
+  end
+
+  def test_worktree_creation_failure_keeps_reused_branch_and_rolls_back_directory
+    manager = AuditManager::WorktreeManager.new(@config)
+    first = manager.with_isolated_worktree(repo_dir: @repo_dir, job_id: "reuse-rollback-job",
+                                           timestamp_tag: "20261223-140000") do |wt|
+      File.write(File.join(wt[:path], "keep.txt"), "keep\n")
+    end
+    branch = first["branch"]
+
+    original_capture = AuditManager::ProcessRunner.method(:capture)
+    hook_failure = lambda do |*args, **kwargs|
+      res = original_capture.call(*args, **kwargs)
+      if args[0] == "git" && args.include?("worktree") && args.include?("add")
+        [res[0], "post-checkout hook failed\n", AuditManager::ProcessRunner::ResultStatus.new(1)]
+      else
+        res
+      end
+    end
+
+    _out, err_log = capture_io do
+      AuditManager::ProcessRunner.stub(:capture, hook_failure) do
+        err = assert_raises(AuditManager::ValidationError) do
+          manager.with_isolated_worktree(repo_dir: @repo_dir, job_id: "reuse-rollback-job",
+                                         timestamp_tag: "20261223-140000", continue_branch: branch) { |_wt| flunk "block must not run" }
+        end
+        assert_includes err.message, "post-checkout hook failed"
+      end
+    end
+    assert_empty err_log
+    assert_empty Dir.children(@config.worktrees_dir)
+    assert_empty Dir.children(@config.worktree_meta_dir)
+    branches, _br_err, br_st = Open3.capture3("git", "branch", "--list", branch, chdir: @repo_dir)
+    assert_predicate br_st, :success?
+    assert_includes branches, branch, "reused branch must never be deleted on rollback"
+    worktrees, _wt_err, wt_st = Open3.capture3("git", "worktree", "list", chdir: @repo_dir)
+    assert_predicate wt_st, :success?
+    assert_equal 1, worktrees.lines.size
   end
 
   def test_process_runner_timeout_with_detached_descendant_returns_promptly
@@ -5699,9 +5916,9 @@ class AuditManagerTest < Minitest::Test
   end
 
   def test_scheduler_linux_crontab_updates_hold_shared_lock
-    lock_path = File.join(@config.locks_dir, "_scheduler_linux_crontab.lock")
     create_sample_job("sample-local-audit")
     scheduler = AuditManager::Scheduler.new(@config, os: :linux)
+    lock_path = scheduler.send(:linux_crontab_lock_path)
 
     lock_held = lambda do
       File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |file|
@@ -5784,12 +6001,17 @@ class AuditManagerTest < Minitest::Test
 
   def test_windows_task_command_carries_data_dir_and_valid_id
     scheduler = AuditManager::Scheduler.new(@config, os: :windows)
-    args = scheduler.build_schtasks_create_args({ "id" => "win-job", "cron_expr" => "0 2 * * *" }, :job)
+    args = scheduler.build_schtasks_create_args({ "id" => "win-job", "cron_expr" => "0 2 * * *" }, :job, write_launcher: true)
     tr = args[args.index("/TR") + 1]
-    assert_includes tr, "KLIM_DATA_DIR=#{@config.data_dir}"
-    assert_includes tr, "PATH="
-    assert_includes tr, "run win-job"
-    assert_includes args, "\\Klim\\win-job"
+    launcher = File.join(@config.data_dir, "launchers", "klim-job-win-job.cmd")
+    assert_equal "\"#{launcher}\"", tr
+    assert_operator tr.length, :<=, AuditManager::Scheduler::WINDOWS_TR_MAX_LENGTH
+    assert_path_exists launcher
+    content = File.read(launcher)
+    assert_includes content, "set \"KLIM_DATA_DIR=#{@config.data_dir}\""
+    assert_includes content, "set \"PATH="
+    assert_includes content, "run win-job"
+    assert_includes args, "\\Klim\\klim-job-win-job"
   end
 
   def test_windows_task_command_env_assignment_does_not_store_literal_quotes
@@ -5798,18 +6020,18 @@ class AuditManagerTest < Minitest::Test
     windows_dir = "C:\\Users\\Alice\\AppData\\Local\\klim"
     scheduler = AuditManager::Scheduler.new(@config, os: :windows)
     @config.stub(:data_dir, windows_dir) do
-      args = scheduler.build_schtasks_create_args({ "id" => "win-job", "cron_expr" => "0 2 * * *" }, :job)
-      tr = args[args.index("/TR") + 1]
-      assert_includes tr, "set \"KLIM_DATA_DIR=#{windows_dir}\""
-      refute_includes tr, "set KLIM_DATA_DIR=\""
-      assert_includes tr, "set \"PATH="
+      content = scheduler.send(:windows_launcher_content, "win-job", kind: :job)
+      assert_includes content, "set \"KLIM_DATA_DIR=#{windows_dir}\""
+      refute_includes content, "set KLIM_DATA_DIR=\""
+      assert_includes content, "set \"PATH="
     end
   end
 
   def test_cron_natively_supported_windows_fields
     scheduler = AuditManager::Scheduler.new(@config, os: :windows)
     refute scheduler.cron_natively_supported?("0 2 1 12 *", :windows)
-    assert scheduler.cron_natively_supported?("*/15 * * * *", :windows)
+    refute scheduler.cron_natively_supported?("*/15 * * * *", :windows)
+    assert_includes scheduler.cron_limitation("*/15 * * * *", :windows), "*/N"
     assert scheduler.cron_natively_supported?("0 2 * * 1-5", :windows)
   end
 
@@ -6040,7 +6262,7 @@ class AuditManagerTest < Minitest::Test
       ["0 2 * * * *", false, "five fields", :validation_error],
       ["garbage", false, "five fields", :validation_error],
       ["0 2 * * *", true, nil, ["/SC", "DAILY", "/ST", "02:00"]],
-      ["*/15 * * * *", true, nil, ["/SC", "MINUTE", "/MO", "15"]],
+      ["*/15 * * * *", false, "cannot represent '*/N' steps", ["/SC", "MINUTE", "/MO", "15"]],
       ["0 9 * * 1-5", true, nil, ["/SC", "WEEKLY", "/D", "MON,TUE,WED,THU,FRI", "/ST", "09:00"]],
       # A wildcard hour in a daily/weekly schedule is replaced with 02:00,
       # collapsing an hourly job into one run per day/week.
@@ -6079,7 +6301,7 @@ class AuditManagerTest < Minitest::Test
     end
 
     # Genuinely equivalent expressions must stay warning-free.
-    ["*/15 * * * *", "0 9 * * 1-5", "0 2 * * *"].each do |expr|
+    ["0 9 * * 1-5", "0 2 * * *"].each do |expr|
       result = cron_conversion_result(:windows, expr)
       assert result[:supported], "expected #{expr.inspect} to remain natively supported"
       assert_nil result[:warning], "unexpected warning for #{expr.inspect}: #{result[:warning]}"
@@ -6113,9 +6335,15 @@ class AuditManagerTest < Minitest::Test
         refute scheduler.valid_cron_expr?(expr), "expected #{expr.inspect} to be rejected"
       end
     end
-    # A trailing comma is a separator, not an empty segment: Ruby's split
-    # drops it, and cron accepts "1," as equivalent to "1".
-    assert scheduler.valid_cron_expr?("1, * * * *")
+    # Trailing commas leave an empty segment that Vixie/Debian cron rejects
+    # with 'bad minute'/'bad day-of-week'; split(",", -1) must preserve it.
+    ["1, * * * *", "1,, * * * *", "0 2 * * 1,", "0 2 * * 1,,"].each do |expr|
+      err = assert_raises(AuditManager::ValidationError, "expected #{expr.inspect} to be rejected") do
+        scheduler.parse_cron(expr)
+      end
+      assert_includes err.message, "invalid segment"
+      refute scheduler.valid_cron_expr?(expr)
+    end
 
     ["1,,2 * * * *", ",1 * * * *"].each do |expr|
       err = assert_raises(AuditManager::ValidationError) { scheduler.parse_cron(expr) }
@@ -6250,6 +6478,354 @@ class AuditManagerTest < Minitest::Test
     end
   end
 
+  def test_windows_launcher_keeps_tr_short_and_carries_env_and_args
+    scheduler = AuditManager::Scheduler.new(@config, os: :windows)
+    long_path = ["C:\\Windows\\System32", *Array.new(20) { |i| "C:\\Program Files\\Vendor #{i}\\bin" }].join(";")
+    ENV.stub(:fetch, ->(key, default = nil) { key == "PATH" ? long_path : default }) do
+      assert_operator long_path.length, :>, AuditManager::Scheduler::WINDOWS_TR_MAX_LENGTH
+      args = scheduler.build_schtasks_create_args({ "id" => "long-path-job", "cron_expr" => "0 2 * * *" }, :job, write_launcher: true)
+      tr = args[args.index("/TR") + 1]
+      launcher = File.join(@config.data_dir, "launchers", "klim-job-long-path-job.cmd")
+      assert_operator tr.length, :<=, AuditManager::Scheduler::WINDOWS_TR_MAX_LENGTH
+      assert_equal "\"#{launcher}\"", tr
+      assert_path_exists launcher
+      content = File.read(launcher)
+      assert_includes content, "set \"PATH=#{long_path}\""
+      assert_includes content, "set \"KLIM_DATA_DIR=#{@config.data_dir}\""
+      assert_includes content, "run long-path-job"
+    end
+  end
+
+  def test_windows_launcher_for_chain_and_tr_length_fail_closed
+    scheduler = AuditManager::Scheduler.new(@config, os: :windows)
+    args = scheduler.build_schtasks_create_args({ "id" => "nightly", "cron_expr" => "0 2 * * *" }, :chain, write_launcher: true)
+    tr = args[args.index("/TR") + 1]
+    launcher = File.join(@config.data_dir, "launchers", "klim-chain-nightly.cmd")
+    assert_equal "\"#{launcher}\"", tr
+    assert_includes File.read(launcher), "chains run nightly"
+
+    long_dir = File.join(@data_dir, "d" * 250)
+    @config.stub(:data_dir, long_dir) do
+      err = assert_raises(AuditManager::ValidationError) do
+        scheduler.build_schtasks_create_args({ "id" => "too-long", "cron_expr" => "0 2 * * *" }, :job, write_launcher: true)
+      end
+      assert_includes err.message, "261"
+      refute_path_exists File.join(long_dir, "launchers", "klim-job-too-long.cmd")
+    end
+
+    @config.stub(:data_dir, "C:\\data\\100%") do
+      err = assert_raises(AuditManager::ValidationError) do
+        scheduler.build_schtasks_create_args({ "id" => "pct", "cron_expr" => "0 2 * * *" }, :job, write_launcher: true)
+      end
+      assert_includes err.message, "percent"
+    end
+  end
+
+  def test_windows_task_slugs_namespace_jobs_and_chains
+    scheduler = AuditManager::Scheduler.new(@config, os: :windows)
+    job_args = scheduler.build_schtasks_create_args({ "id" => "chain-foo", "cron_expr" => "0 2 * * *" }, :job)
+    chain_args = scheduler.build_schtasks_create_args({ "id" => "foo", "cron_expr" => "0 2 * * *" }, :chain)
+    job_name = job_args[job_args.index("/TN") + 1]
+    chain_name = chain_args[chain_args.index("/TN") + 1]
+    assert_equal "\\Klim\\klim-job-chain-foo", job_name
+    assert_equal "\\Klim\\klim-chain-foo", chain_name
+    refute_equal job_name, chain_name
+    [job_name, chain_name].each do |name|
+      slug = name.delete_prefix("\\Klim\\")
+      assert_match(/\A[a-zA-Z0-9][a-zA-Z0-9_-]{0,100}\z/, slug)
+      assert_operator slug.length, :<=, 75
+    end
+  end
+
+  def test_windows_missing_folder_is_idempotent_and_real_errors_surface
+    status = Struct.new(:success?)
+    missing = "ERROR: The system cannot find the path specified.\r\n"
+    denied = "ERROR: Access is denied.\r\n"
+    capture = lambda do |*args, **_kwargs|
+      if args.first == "schtasks" && args[1] == "/Query" && args[3] == "\\Klim\\"
+        ["", missing, status.new(false)]
+      else
+        ["", "", status.new(true)]
+      end
+    end
+
+    Open3.stub(:capture3, capture) do
+      scheduler = AuditManager::Scheduler.new(@config, os: :windows)
+      assert scheduler.remove![:ok], "missing folder must be idempotent on remove"
+      assert_equal 0, scheduler.remove![:exit_code]
+      assert scheduler.status[:ok]
+      assert_equal "", scheduler.status[:content]
+      assert scheduler.install![:ok]
+    end
+
+    capture_denied = ->(*_args, **_kwargs) { ["", denied, status.new(false)] }
+    Open3.stub(:capture3, capture_denied) do
+      scheduler = AuditManager::Scheduler.new(@config, os: :windows)
+      remove = scheduler.remove!
+      refute remove[:ok]
+      assert_includes remove[:stderr], "Access is denied"
+      refute scheduler.status[:ok]
+      assert_includes scheduler.status[:error], "Access is denied"
+      refute scheduler.install![:ok]
+    end
+  end
+
+  def test_windows_remove_cleans_up_legacy_named_tasks_and_launchers
+    status = Struct.new(:success?).new(true)
+    launcher_dir = File.join(@config.data_dir, "launchers")
+    FileUtils.mkdir_p(launcher_dir)
+    legacy = File.join(launcher_dir, "chain-legacy.cmd")
+    File.write(legacy, "@echo off\r\n")
+    deletes = []
+    capture = lambda do |*args, **_kwargs|
+      if args[1] == "/Query"
+        ["\"\\Klim\\chain-legacy\",\"Audit\",\"Ready\"\n", "", status]
+      elsif args[1] == "/Delete"
+        deletes << args[args.index("/TN") + 1]
+        ["", "", status]
+      else
+        ["", "", status]
+      end
+    end
+
+    Open3.stub(:capture3, capture) do
+      assert AuditManager::Scheduler.new(@config, os: :windows).remove![:ok]
+    end
+    assert_equal ["\\Klim\\chain-legacy"], deletes
+    refute_path_exists legacy
+  end
+
+  def test_windows_rejects_step_cron_expressions
+    scheduler = AuditManager::Scheduler.new(@config, os: :windows)
+    ["*/1 * * * *", "*/7 * * * *", "*/15 * * * *", "*/40 * * * *", "*/59 * * * *", "* */2 * * *"].each do |expr|
+      reason = scheduler.cron_limitation(expr, :windows)
+      refute_nil reason, "expected #{expr.inspect} to be rejected"
+      assert_includes reason, "*/N"
+      refute scheduler.cron_natively_supported?(expr, :windows)
+    end
+
+    File.write(@config.jobs_file, JSON.generate([
+                                                  { "id" => "step-job", "name" => "Step", "enabled" => true,
+                                                    "cron_expr" => "*/15 * * * *", "source_type" => "prompt", "agent_type" => "agy" }
+                                                ]))
+    status = Struct.new(:success?).new(true)
+    commands = []
+    capture = lambda do |*args, **_kwargs|
+      commands << args
+      ["", "", status]
+    end
+    Open3.stub(:capture3, capture) do
+      result = AuditManager::Scheduler.new(@config, os: :windows).install!
+      refute result[:ok]
+      assert_includes result[:stderr], "*/N"
+      refute commands.any? { |args| args.include?("/Create") }, "must not create a mis-scheduled task"
+    end
+    preview = AuditManager::Scheduler.new(@config, os: :windows).preview
+    refute preview[:ok]
+    assert_includes preview[:stderr], "*/N"
+  end
+
+  def test_windows_install_remove_and_status_hold_mutation_lock
+    create_sample_job("sample-local-audit")
+    scheduler = AuditManager::Scheduler.new(@config, os: :windows)
+    lock_path = scheduler.send(:scheduler_mutation_lock_path)
+    status = Struct.new(:success?).new(true)
+    observed = []
+    lock_held = lambda do
+      File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |file|
+        !file.flock(File::LOCK_EX | File::LOCK_NB)
+      end
+    end
+    capture = lambda do |*args, **_kwargs|
+      if args.first == "schtasks"
+        observed << [args[1], lock_held.call]
+        out = args[1] == "/Query" ? "\"\\Klim\\klim-job-legacy\",\"Audit\",\"Ready\"\n" : ""
+        [out, "", status]
+      else
+        ["", "", status]
+      end
+    end
+
+    Open3.stub(:capture3, capture) do
+      assert scheduler.install![:ok]
+      assert scheduler.remove![:ok]
+      assert scheduler.status[:ok]
+    end
+    assert(observed.any? { |op, held| op == "/Create" && held })
+    assert(observed.any? { |op, held| op == "/Delete" && held })
+    assert(observed.any? { |op, held| op == "/Query" && held })
+    assert_path_exists lock_path
+  end
+
+  def test_windows_concurrent_installs_serialize_updates
+    tasks = {}
+    tasks_mutex = Mutex.new
+    status = Struct.new(:success?).new(true)
+    a_creating = Queue.new
+    gate = Queue.new
+    capture = lambda do |*args, **_kwargs|
+      case args[1]
+      when "/Create"
+        name = args[args.index("/TN") + 1]
+        if name == "\\Klim\\klim-job-job-a"
+          a_creating << :creating
+          gate.pop
+        end
+        tasks_mutex.synchronize { tasks[name] = true }
+        ["", "", status]
+      when "/Query"
+        lines = tasks_mutex.synchronize { tasks.keys.map { |task_name| "\"#{task_name}\",Audit,Ready" } }
+        ["#{lines.join("\n")}\n", "", status]
+      when "/Delete"
+        name = args[args.index("/TN") + 1]
+        tasks_mutex.synchronize { tasks.delete(name) }
+        ["", "", status]
+      else
+        ["", "", status]
+      end
+    end
+
+    scheduler_a = AuditManager::Scheduler.new(@config, os: :windows)
+    scheduler_b = AuditManager::Scheduler.new(@config, os: :windows)
+    item_a = { "id" => "job-a", "cron_expr" => "0 1 * * *" }
+    item_b = { "id" => "job-b", "cron_expr" => "0 2 * * *" }
+    Open3.stub(:capture3, capture) do
+      scheduler_a.stub(:scheduled_items, [[item_a, :job]]) do
+        scheduler_b.stub(:scheduled_items, [[item_b, :job]]) do
+          thread_a = Thread.new { scheduler_a.install! }
+          a_creating.pop
+          thread_b = Thread.new { scheduler_b.install! }
+          sleep 0.1
+          refute tasks.key?("\\Klim\\klim-job-job-b"), "B must wait for A's mutation lock"
+          gate << :go
+          Timeout.timeout(5) { [thread_a, thread_b].each(&:join) }
+        end
+      end
+    end
+    assert_equal ["\\Klim\\klim-job-job-b"], tasks.keys
+  end
+
+  def test_macos_install_and_remove_hold_mutation_lock_and_write_plists_atomically
+    create_sample_job("sample-local-audit")
+    scheduler = AuditManager::Scheduler.new(@config, os: :macos)
+    lock_path = scheduler.send(:scheduler_mutation_lock_path)
+    agents_dir = File.join(@tmp_dir, "launch-agents-locked")
+    plist = File.join(agents_dir, "io.klim.sample-local-audit.plist")
+    status = Struct.new(:success?).new(true)
+    observed = []
+    writes = []
+    lock_held = lambda do
+      File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |file|
+        !file.flock(File::LOCK_EX | File::LOCK_NB)
+      end
+    end
+    capture = lambda do |*args, **_kwargs|
+      observed << [args.first, lock_held.call] if args.first == "launchctl"
+      ["", "", status]
+    end
+    original_write = AuditManager::AtomicFile.method(:write_text)
+    write_spy = lambda do |path, content, **kwargs|
+      writes << path
+      original_write.call(path, content, **kwargs)
+    end
+
+    scheduler.stub(:launch_agents_dir, agents_dir) do
+      Open3.stub(:capture3, capture) do
+        AuditManager::AtomicFile.stub(:write_text, write_spy) do
+          assert scheduler.install![:ok]
+          assert_path_exists plist
+          assert_includes File.read(plist), "io.klim.sample-local-audit"
+          assert scheduler.remove![:ok]
+        end
+      end
+    end
+    assert_equal [plist], writes
+    assert_equal 3, observed.size
+    assert observed.all? { |_cmd, held| held }, "launchctl calls must run under the mutation lock"
+    assert_path_exists lock_path
+  end
+
+  def test_linux_crontab_lock_is_stable_across_data_dirs
+    other_config = AuditManager::Config.new(data_dir: File.join(@tmp_dir, "other-data"))
+    path_a = AuditManager::Scheduler.new(@config, os: :linux).send(:linux_crontab_lock_path)
+    path_b = AuditManager::Scheduler.new(other_config, os: :linux).send(:linux_crontab_lock_path)
+    assert_equal path_a, path_b
+    refute_includes path_a, @config.locks_dir
+    assert_equal File.join(AuditManager::Platform.resolve_home.to_s, ".klim-linux-crontab.lock"), path_a
+  end
+
+  def test_scheduler_mutation_lock_is_stable_across_data_dirs
+    other_config = AuditManager::Config.new(data_dir: File.join(@tmp_dir, "other-data"))
+    %i[macos windows].each do |platform|
+      path_a = AuditManager::Scheduler.new(@config, os: platform).send(:scheduler_mutation_lock_path)
+      path_b = AuditManager::Scheduler.new(other_config, os: platform).send(:scheduler_mutation_lock_path)
+      assert_equal path_a, path_b
+      refute_includes path_a, @config.locks_dir
+      assert_equal File.join(AuditManager::Platform.resolve_home.to_s, ".klim-#{platform}-scheduler.lock"), path_a
+    end
+
+    AuditManager::Platform.stub(:resolve_home, "") do
+      err = assert_raises(AuditManager::ValidationError) do
+        AuditManager::Scheduler.new(@config, os: :windows).send(:scheduler_mutation_lock_path)
+      end
+      assert_includes err.message, "HOME is not set"
+    end
+  end
+
+  def test_windows_install_isolates_validation_error_and_continues_convergence
+    scheduler = AuditManager::Scheduler.new(@config, os: :windows)
+    bad_item = { "id" => "bad-job", "cron_expr" => "0 1 * * *" }
+    good_item = { "id" => "good-job", "cron_expr" => "0 2 * * *" }
+    status = Struct.new(:success?).new(true)
+    commands = []
+    capture = lambda do |*args, **_kwargs|
+      commands << args
+      out = if args[1] == "/Query"
+              "\"\\Klim\\klim-job-bad-job\",\"Audit\",\"Ready\"\n\"\\Klim\\klim-job-stale\",\"Audit\",\"Ready\"\n"
+            else
+              ""
+            end
+      [out, "", status]
+    end
+    original_builder = scheduler.method(:build_schtasks_create_args)
+    build_stub = lambda do |item, kind, **kwargs|
+      raise AuditManager::ValidationError, "Windows Task Scheduler /TR exceeds 261 characters for job 'bad-job'" if item["id"] == "bad-job"
+
+      original_builder.call(item, kind, **kwargs)
+    end
+
+    result = nil
+    Open3.stub(:capture3, capture) do
+      scheduler.stub(:scheduled_items, [[bad_item, :job], [good_item, :job]]) do
+        scheduler.stub(:build_schtasks_create_args, build_stub) do
+          result = scheduler.install!
+        end
+      end
+    end
+
+    refute result[:ok]
+    assert_includes result[:stderr], "exceeds 261 characters"
+    created = commands.select { |args| args[1] == "/Create" }.map { |args| args[args.index("/TN") + 1] }
+    deleted = commands.select { |args| args[1] == "/Delete" }.map { |args| args[args.index("/TN") + 1] }
+    assert_equal ["\\Klim\\klim-job-good-job"], created
+    assert_includes deleted, "\\Klim\\klim-job-bad-job"
+    assert_includes deleted, "\\Klim\\klim-job-stale"
+  end
+
+  def test_cron_env_value_preserves_percent_and_rejects_control_chars
+    scheduler = AuditManager::Scheduler.new(@config, os: :linux)
+    pct_dir = File.join(@tmp_dir, "100%dir")
+    @config.stub(:data_dir, pct_dir) do
+      create_sample_job("sample-local-audit")
+      block = scheduler.preview[:stdout]
+      assert_includes block.lines, "KLIM_DATA_DIR=#{pct_dir}\n"
+      refute_includes block, "100\\%dir\""
+      assert_includes block, "100\\%dir/logs/cron.log"
+    end
+    err = assert_raises(AuditManager::ValidationError) { scheduler.send(:cron_env_value, "bad\nvalue") }
+    assert_includes err.message, "control characters"
+  end
+
   def test_platform_blank_home_does_not_resolve_to_root
     assert_equal "/home/u", AuditManager::Platform.resolve_home({ "HOME" => "", "USERPROFILE" => "/home/u" })
     assert_equal "/home/u/.local/share/klim",
@@ -6295,6 +6871,92 @@ class AuditManagerTest < Minitest::Test
     assert_includes r.render("[ok](https://example.test/a?b=1)"), "href=\"https://example.test/a?b=1\""
     assert_includes r.render("[mail](mailto:a@b.test)"), "href=\"mailto:a@b.test\""
     assert_includes r.render("- [x] done"), "checked=\"checked\""
+  end
+
+  def test_markdown_renderer_escapes_unsafe_abbreviation_values
+    r = AuditManager::MarkdownRenderer
+    out = r.render("*[<img src=x onerror=alert(1)>]: t\n\n[<img src=x onerror=alert(1)>]\n")
+    assert_includes out, "&lt;img src=x onerror=alert(1)&gt;"
+    refute_includes out, "<img"
+    refute_includes out, "<abbr"
+
+    svg_abbr = r.render("*[<svg/onload=alert(1)>]: t\n\n[<svg/onload=alert(1)>]\n")
+    assert_includes svg_abbr, "&lt;svg/onload=alert(1)&gt;"
+    refute_includes svg_abbr, "<svg"
+
+    # Safe abbreviations and escaped titles keep their semantic markup.
+    safe = r.render("ABBR\n\n*[ABBR]: <script>alert(1)</script>\n{: onclick=\"alert(1)\"\n}\n")
+    assert_includes safe, "<abbr title=\"&lt;script&gt;alert(1)&lt;/script&gt;\">ABBR</abbr>"
+    refute_includes safe, "onclick"
+  end
+
+  def test_markdown_renderer_escapes_math_with_ial_attributes
+    r = AuditManager::MarkdownRenderer
+    inline = r.render("a $$<script>alert(1)</script>$${: .x} b")
+    assert_includes inline, "\\(&lt;script&gt;alert(1)&lt;/script&gt;\\)"
+    refute_includes inline, "<script>"
+    refute_includes inline, "<span"
+
+    block = r.render("$$<script>alert(1)</script>$${: .x}\n")
+    assert_includes block, "\\[&lt;script&gt;alert(1)&lt;/script&gt;\\]"
+    refute_includes block, "<script>"
+    refute_includes block, "<div"
+  end
+
+  def test_markdown_renderer_forbids_inline_options
+    r = AuditManager::MarkdownRenderer
+    bogus_engine = r.render("{::options math_engine=\"bogus\" /}\n\n$$<script>alert(1)</script>$$\n")
+    assert_includes bogus_engine, "\\[&lt;script&gt;alert(1)&lt;/script&gt;\\]"
+    refute_includes bogus_engine, "<script>"
+
+    prefix = r.render("{::options footnote_prefix=\"<img src=x onerror=alert(1)>\" /}\n\nx[^1]\n\n[^1]: y\n")
+    assert_includes prefix, "id=\"fnref:1\""
+    refute_includes prefix, "<img"
+    refute_includes prefix, "onerror"
+
+    link_text = r.render("{::options footnote_link_text=\"<script>alert(1)</script>\" /}\n\nx[^1]\n\n[^1]: y\n")
+    refute_includes link_text, "<script>"
+    assert_includes link_text, ">1</a>"
+
+    auto_id = r.render("{::options auto_id_prefix=\"<img src=x onerror=alert(1)>\" /}\n\n# Heading\n")
+    assert_includes auto_id, "id=\"heading\""
+    refute_includes auto_id, "<img"
+  end
+
+  def test_markdown_renderer_checks_blockquote_cite_url
+    r = AuditManager::MarkdownRenderer
+    ["javascript:alert(1)", "javascript&colon;alert(1)", "data:text/html,x"].each do |url|
+      out = r.render("> q\n{: cite=\"#{url}\"}\n")
+      assert_includes out, "<blockquote cite=\"#\">", "cite #{url.inspect} bypassed: #{out}"
+      refute_includes out, url
+    end
+    assert_includes r.render("> q\n{: cite=\"https://example.test\"}\n"),
+                    "<blockquote cite=\"https://example.test\">"
+  end
+
+  def test_markdown_renderer_preserves_safe_ial_refs_while_stripping_attrs
+    r = AuditManager::MarkdownRenderer
+    toc = r.render("* TOC\n{:toc onclick=\"alert(1)\" cite=\"javascript:alert(1)\"}\n\n# Heading\n\n## Sub\n")
+    assert_includes toc, "id=\"markdown-toc\""
+    assert_includes toc, "href=\"#heading\""
+    assert_includes toc, "href=\"#sub\""
+    refute_includes toc, "onclick"
+    refute_includes toc, "javascript:"
+
+    footnotes = r.render("x[^1]\n\n* Footnotes\n{:footnotes}\n\n[^1]: y\n")
+    assert_includes footnotes, "<div class=\"footnotes\""
+    refute_includes footnotes, "Footnotes"
+  end
+
+  def test_markdown_renderer_handles_deep_nesting_gracefully
+    r = AuditManager::MarkdownRenderer
+    deep = r.render(("- " * 300) + "x")
+    assert_includes deep, "<pre>"
+    assert_includes deep, "x</pre>"
+
+    deep_html = r.render(("- " * 300) + "<script>alert(1)</script>")
+    assert_includes deep_html, "&lt;script&gt;alert(1)&lt;/script&gt;"
+    refute_includes deep_html, "<script>"
   end
 
   def test_api_jobs_requires_workspace_consent_and_validates_payload_shape
@@ -6360,12 +7022,18 @@ class AuditManagerTest < Minitest::Test
   end
 
   def test_validate_draft_agent_args_rejects_flags_embedded_in_combined_short_tokens
-    ["-vC/tmp/evil", "-vsdanger", "-vy"].each do |args|
+    ["-vC/tmp/evil", "-vsdanger", "-vy", "-yvC/tmp/evil"].each do |args|
       assert_raises(AuditManager::ValidationError, "expected rejection of #{args}") do
         AuditManager::AgentDrafter.validate_draft_agent_args!(args)
       end
     end
     AuditManager::AgentDrafter.validate_draft_agent_args!("--model m1")
+  end
+
+  def test_validate_draft_agent_args_allows_attached_alphabetic_short_values
+    ["-mopus", "-mYes", "-mfast", "-tfast", "--model m1"].each do |args|
+      assert_silent { AuditManager::AgentDrafter.validate_draft_agent_args!(args) }
+    end
   end
 
   def test_validate_draft_agent_args_rejects_cd_directory_override
@@ -6568,6 +7236,15 @@ class AuditManagerTest < Minitest::Test
     assert_includes scripts["zsh"], "-c"
     assert_includes scripts["fish"], "-s c"
     assert_includes scripts["pwsh"], "-c"
+
+    # Completion scanners and the CLI share one value-taking option list.
+    assert_equal AuditManager::Completions::VALUE_TAKING_OPTIONS,
+                 AuditManager::CLI::VALUE_TAKING_OPTIONS
+    %w[bash zsh pwsh].each do |shell|
+      AuditManager::Completions::COMPLETION_VALUE_OPTIONS.each do |option|
+        assert_includes scripts[shell], option, "#{shell} completion scanner is missing #{option}"
+      end
+    end
   end
 
   def test_opt_in_context_report_is_inlined_into_prompt_with_truncation
@@ -6757,6 +7434,28 @@ class AuditManagerTest < Minitest::Test
       ["filter.x.required", "false"]
     ]
     expected.each { |pair| assert_includes pairs, pair }
+
+    # A filter driver name containing invalid UTF-8 bytes is scrubbed to
+    # U+FFFD when subprocess output is normalized, so its GIT_CONFIG_KEY_*
+    # override would no longer match git's raw key and the filter could run.
+    # Fail closed instead of letting an undecodable key bypass neutralization.
+    File.open(File.join(repo, ".git", "config"), "ab") do |f|
+      f.write("[filter \"bad\xFF\"]\n\tclean = /bin/true\n".b)
+    end
+    raw_out, _raw_err, raw_st = Open3.capture3("git", "--no-pager", "config", "--list", "--null", chdir: repo)
+    assert_predicate raw_st, :success?
+    raw_keys = raw_out.b.split("\0").map { |entry| entry.split("\n", 2).first.b }
+    assert_includes raw_keys, "filter.bad\xFF.clean".b
+
+    assert_nil AuditManager::GitInspector.inert_git_env(chdir: repo)
+    inert_out, inert_err, inert_st = AuditManager::GitInspector.capture_inert_git("status", "--porcelain", chdir: repo)
+    refute_predicate inert_st, :success?
+    assert_equal "inert git inspection unavailable", inert_err.strip
+    assert_empty inert_out
+
+    wm = AuditManager::WorktreeManager.new(@config)
+    closed_err = assert_raises(AuditManager::ValidationError) { wm.send(:inert_git_env_for, repo) }
+    assert_includes closed_err.message, "inert git configuration could not be read"
   end
 
   def test_git_version_at_least_parses_version_output
@@ -7113,7 +7812,7 @@ class AuditManagerTest < Minitest::Test
 
   def test_agent_registry_validation_rejects_flags_embedded_in_combined_short_tokens
     reg = AuditManager::AgentRegistry
-    ["-vC/tmp/evil", "-vsdanger", "-vy", "-yvC/tmp/evil"].each do |args|
+    ["-vC/tmp/evil", "-vsdanger", "-vy", "-yvC/tmp/evil", "-sdanger-full-access", "-C/etc"].each do |args|
       assert_raises(AuditManager::ValidationError, "expected rejection of #{args}") do
         reg.validate_agent_args!(args)
       end
@@ -7121,6 +7820,24 @@ class AuditManagerTest < Minitest::Test
     # The attached value after a short flag is not itself treated as a flag.
     reg.validate_agent_args!("-v/tmp/evil")
     reg.validate_agent_args!("--model m1")
+  end
+
+  def test_agent_registry_validation_allows_attached_alphabetic_short_values
+    reg = AuditManager::AgentRegistry
+    ["-mopus", "-mYes", "-mfast", "-tfast", "-v/tmp/evil", "--model m1"].each do |args|
+      assert_silent { reg.validate_agent_args!(args) }
+    end
+  end
+
+  def test_agent_registry_validation_rejects_bare_argument_separator
+    reg = AuditManager::AgentRegistry
+    ["--", "-mopus --", "-- --model m1"].each do |args|
+      err = assert_raises(AuditManager::ValidationError) { reg.validate_agent_args!(args) }
+      assert_includes err.message, "positional operands"
+    end
+    assert_raises(AuditManager::ValidationError) do
+      reg.build_command(agent_type: "agy", agent_bin: "agy", prompt: "hi", agent_args: "--", workspace_mode: "worktree_write")
+    end
   end
 
   def test_agent_registry_validation_rejects_cd_directory_override
@@ -7179,6 +7896,22 @@ class AuditManagerTest < Minitest::Test
     report = File.read(rec["report_file"])
     assert_includes report, "agent_args"
     assert_includes report, "directory override flag"
+  end
+
+  def test_runner_rejects_agent_args_with_bare_argument_separator
+    jobs = [{
+      "id" => "separator-args-job", "name" => "Separator Args", "enabled" => true,
+      "repo_dir" => @repo_dir, "source_type" => "prompt", "agent_type" => "agy",
+      "audit_prompt" => "hi", "timeout_sec" => 30,
+      "agent_args" => "--"
+    }]
+    File.write(@config.jobs_file, JSON.pretty_generate(jobs))
+
+    rec = AuditManager::Runner.new(config: @config).run_job("separator-args-job")
+    assert_equal "error", rec["status"]
+    report = File.read(rec["report_file"])
+    assert_includes report, "agent_args"
+    assert_includes report, "positional operands"
   end
 
   def test_runner_sanitizes_runner_error_message_in_report_and_err_log
@@ -8333,6 +9066,200 @@ class AuditManagerTest < Minitest::Test
     end
   end
 
+  def test_log_writer_bounds_archive_count_across_repeated_rotations
+    @config.ensure_directories!
+    path = File.join(@config.logs_dir, "bounded-rotations.log")
+    limit = AuditManager::LogWriter::MAX_ARCHIVES
+    (limit + 4).times do
+      File.write(path, "a" * 128)
+      AuditManager::LogWriter.rotate_if_needed!(path, max_bytes: 64)
+    end
+
+    archives = Dir.glob("#{path}.1.*")
+    assert_equal limit, archives.size, "archives must be pruned to the configured cap"
+    assert_equal 0, File.size(path)
+    assert_equal 128, File.size("#{path}.1")
+  end
+
+  def test_scheduled_run_rotates_oversized_cron_log
+    create_sample_job("sched-log-rotate")
+    cron_log = File.join(@config.logs_dir, "cron.log")
+    oversized = AuditManager::LogWriter::MAX_BYTES + 1
+    File.write(cron_log, "x" * oversized)
+
+    # The scheduled command generated for cron/launchd/schtasks invokes this
+    # same CLI `run` path; dry-run avoids spawning an external agent.
+    argv = AuditManager::Scheduler.new(@config).send(:job_command_argv, "sched-log-rotate")
+    assert_equal "run", argv[-2]
+    assert_equal "sched-log-rotate", argv[-1]
+
+    ENV["AUDIT_DRY_RUN"] = "1"
+    begin
+      code, _out, err = run_cli(argv.drop(2))
+      assert_equal 0, code, err
+    ensure
+      ENV.delete("AUDIT_DRY_RUN")
+    end
+
+    assert_equal 0, File.size(cron_log), "a scheduled run must rotate cron.log"
+    assert_equal oversized, File.size("#{cron_log}.1")
+  end
+
+  def test_script_store_checks_powershell_syntax_with_valid_and_invalid_scripts
+    ps_bin = AuditManager::AgentRegistry.resolve_binary("pwsh") || AuditManager::AgentRegistry.resolve_binary("powershell")
+    skip "PowerShell is not installed" unless ps_bin
+
+    scripts = AuditManager::ScriptStore.new(@config)
+    valid = "$x = 1\nWrite-Output $x\n"
+    invalid = "if ($x -eq 1 { Write-Output $x\n"
+    assert_equal({ ok: true, error: nil }, scripts.check_syntax(valid, ext: ".ps1"))
+    invalid_result = scripts.check_syntax(invalid, ext: ".ps1")
+    refute invalid_result[:ok]
+    refute_includes invalid_result[:error].to_s, "The file could not be read"
+
+    # Force the .ps1 extension on every platform so save() exercises the
+    # PowerShell checker regardless of the platform's default script ext.
+    File.write(File.join(@config.scripts_dir, "ps-syntax.ps1"), "")
+    assert_includes scripts.save("ps-syntax", valid)["content"], "Write-Output $x"
+    err = assert_raises(AuditManager::ValidationError) { scripts.save("ps-syntax", invalid) }
+    assert_includes err.message, "syntax check failed"
+  end
+
+  def test_script_store_serializes_concurrent_delete_and_save
+    scripts = AuditManager::ScriptStore.new(@config)
+    scripts.save("racy", "#!/usr/bin/env bash\necho v1\n")
+    script_path = File.join(@config.scripts_dir, "racy#{@config.default_script_ext}")
+
+    original_write_text = AuditManager::AtomicFile.method(:write_text)
+    at_write = Queue.new
+    release_write = Queue.new
+    paused_write = lambda do |path, content, **kwargs|
+      if path == script_path
+        at_write << true
+        release_write.pop
+      end
+      original_write_text.call(path, content, **kwargs)
+    end
+
+    saver = nil
+    deleter = nil
+    AuditManager::AtomicFile.stub(:write_text, paused_write) do
+      saver = Thread.new { scripts.save("racy", "#!/usr/bin/env bash\necho v2\n") }
+      Timeout.timeout(5) { at_write.pop }
+      deleter_started = Queue.new
+      deleter = Thread.new do
+        deleter_started << true
+        scripts.delete("racy")
+      end
+      Timeout.timeout(5) { deleter_started.pop }
+      sleep 0.05
+      assert_predicate deleter, :alive?, "delete must block on the store lock while save holds it"
+      assert_path_exists script_path
+      release_write << true
+      Timeout.timeout(10) { [saver, deleter].each(&:join) }
+    end
+
+    assert_nil scripts.find("racy"), "the queued delete should remove the saved script cleanly"
+    refute_path_exists script_path
+  end
+
+  def test_job_store_unreadable_inline_script_raises_and_is_not_overwritten
+    jobs = AuditManager::JobStore.new(@config)
+    jobs.save({ "id" => "unreadable-inline", "name" => "Unreadable", "repo_dir" => @repo_dir,
+                "source_type" => "inline", "timeout_sec" => 30 },
+              inline_script: "#!/usr/bin/env bash\necho custom-script\n", creating: true)
+    script_path = jobs.script_path_for("unreadable-inline")
+    original_read = File.method(:read)
+    deny_read = lambda do |path, *args|
+      raise Errno::EACCES, "Permission denied" if File.basename(path) == File.basename(script_path)
+
+      original_read.call(path, *args)
+    end
+
+    err = assert_raises(AuditManager::ValidationError) do
+      File.stub(:read, deny_read) { jobs.read_inline_script("unreadable-inline") }
+    end
+    assert_includes err.message, "Cannot read inline script"
+
+    # A source-type change must fail loudly rather than silently rolling back
+    # to the default template or overwriting the custom script.
+    save_err = assert_raises(AuditManager::ValidationError) do
+      File.stub(:read, deny_read) do
+        jobs.save({ "id" => "unreadable-inline", "name" => "Unreadable", "repo_dir" => @repo_dir,
+                    "source_type" => "prompt", "audit_prompt" => "new prompt", "timeout_sec" => 30 })
+      end
+    end
+    assert_includes save_err.message, "Cannot read inline script"
+    assert_equal "inline", jobs.find("unreadable-inline")["source_type"]
+    assert_includes File.read(script_path), "custom-script"
+  end
+
+  def test_job_store_delete_toggle_and_source_change_refuse_while_job_is_running
+    jobs = AuditManager::JobStore.new(@config)
+    jobs.save({ "id" => "running-edit", "name" => "Running Edit", "repo_dir" => @repo_dir,
+                "source_type" => "inline", "enabled" => true, "timeout_sec" => 30 },
+              inline_script: "#!/usr/bin/env bash\necho original\n", creating: true)
+    lock_path = File.join(@config.locks_dir, "running-edit.lock")
+
+    File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |lock|
+      lock.flock(File::LOCK_EX)
+      [
+        -> { jobs.delete("running-edit") },
+        -> { jobs.toggle_enabled!("running-edit") },
+        lambda do
+          jobs.save({ "id" => "running-edit", "name" => "Running Edit", "repo_dir" => @repo_dir,
+                      "source_type" => "prompt", "audit_prompt" => "changed", "timeout_sec" => 30 })
+        end
+      ].each do |action|
+        err = assert_raises(AuditManager::ValidationError) { action.call }
+        assert_includes err.message, "currently running"
+      end
+      assert_equal true, jobs.find("running-edit")["enabled"]
+      assert_includes jobs.read_inline_script("running-edit"), "original"
+      lock.flock(File::LOCK_UN)
+    end
+
+    assert_equal false, jobs.toggle_enabled!("running-edit")["enabled"]
+    jobs.save({ "id" => "running-edit", "name" => "Running Edit", "repo_dir" => @repo_dir,
+                "source_type" => "prompt", "audit_prompt" => "changed", "timeout_sec" => 30 })
+    refute_path_exists jobs.script_path_for("running-edit")
+    assert jobs.delete("running-edit")
+  end
+
+  def test_cli_jobs_enable_disable_only_updates_enabled_flag
+    jobs = AuditManager::JobStore.new(@config)
+    jobs.save({ "id" => "cli-toggle-inline", "name" => "CLI Toggle Inline", "repo_dir" => @repo_dir,
+                "source_type" => "inline", "enabled" => false, "timeout_sec" => 30 },
+              inline_script: "#!/usr/bin/env bash\necho toggle-content\n", creating: true)
+    script_path = jobs.script_path_for("cli-toggle-inline")
+    original_content = File.read(script_path)
+
+    code, out, err = run_cli(["jobs", "enable", "cli-toggle-inline", "--json"])
+    assert_equal 0, code, err
+    assert_equal true, JSON.parse(out)["enabled"]
+    assert_equal original_content, File.read(script_path)
+
+    code, out, err = run_cli(["jobs", "enable", "cli-toggle-inline", "--json"])
+    assert_equal 0, code, err
+    assert_equal true, JSON.parse(out)["enabled"], "enable must be idempotent"
+
+    FileUtils.rm_f(script_path)
+    code, _out, err = run_cli(["jobs", "disable", "cli-toggle-inline"])
+    assert_equal 0, code, err
+    refute_path_exists script_path, "toggling must not recreate a missing inline script"
+    assert_equal false, jobs.find("cli-toggle-inline")["enabled"]
+  end
+
+  def test_cli_chains_toggle_handles_concurrent_delete_gracefully
+    fake_chain_store = Object.new
+    fake_chain_store.define_singleton_method(:set_enabled!) { |*_args| nil }
+    AuditManager::ChainStore.stub(:new, ->(*) { fake_chain_store }) do
+      code, _out, err = run_cli(["chains", "enable", "vanishing-chain"])
+      assert_equal 2, code
+      assert_includes err, "was not found"
+    end
+  end
+
   private
 
   def create_malicious_git_repo
@@ -9021,6 +9948,437 @@ class AuditManagerTest < Minitest::Test
     end
   end
 
+  def test_chain_handoff_linear_scan_on_large_backtick_runs_and_extraction_semantics
+    adversarial = ("```" * 20_000) + "\n"
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    assert_nil AuditManager::ChainHandoff.extract_last_fenced_json(adversarial, required_tag: "klim-handoff")
+    elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+    assert_operator elapsed, :<, 2.0, "expected a linear scan, took #{elapsed.round(3)}s"
+
+    valid = <<~MD
+      inline ``` not a fence
+      # Report
+      ```json klim-handoff
+      {"continue": true, "summary": "first"}
+      ```
+      ```
+      ```json klim-handoff
+      {"continue": false, "summary": "last"}
+      ```
+    MD
+    result = AuditManager::ChainHandoff.extract("#{adversarial}#{valid}")
+    assert result[:found]
+    assert result[:valid], result[:error]
+    assert_equal "last", result[:data]["summary"]
+    assert_equal false, result[:data]["continue"]
+
+    indented = "  ```json klim-handoff\r\n{\"summary\": \"indented\"}\r\n  ```\r\n"
+    indented_result = AuditManager::ChainHandoff.extract(indented)
+    assert indented_result[:valid], indented_result[:error]
+    assert_equal "indented", indented_result[:data]["summary"]
+  end
+
+  def test_multi_repo_chain_does_not_leak_worktree_branch
+    repo_b = File.join(@tmp_dir, "other_repo")
+    FileUtils.mkdir_p(repo_b)
+    init_temp_git_repo(repo_b)
+    job_store = AuditManager::JobStore.new(@config)
+    chain_store = AuditManager::ChainStore.new(@config)
+    [["cross-repo-a", @repo_dir], ["cross-repo-b", repo_b]].each do |id, repo|
+      job_store.save(
+        { "id" => id, "name" => id, "repo_dir" => repo, "source_type" => "prompt",
+          "audit_prompt" => "audit", "timeout_sec" => 30 },
+        creating: true
+      )
+    end
+    chain_store.save(
+      { "id" => "cross-repo-chain", "name" => "Cross Repo", "steps" => %w[cross-repo-a cross-repo-b],
+        "handoff_mode" => "best_effort", "stop_on_error" => true },
+      creating: true
+    )
+
+    branch_a = "klim/cross-repo-a/20261223-120000-abcd"
+    contexts = []
+    fake_run = lambda do |job_id, options = {}|
+      chain_context = options[:chain_context]
+      contexts << [job_id, chain_context]
+      {
+        "run_id" => "run-#{job_id}", "status" => "ok", "duration_sec" => 0.0,
+        "exit_code" => 0, "report_file" => nil,
+        "repo_dir" => job_id == "cross-repo-a" ? @repo_dir : repo_b,
+        "worktree_branch" => job_id == "cross-repo-a" ? branch_a : nil
+      }
+    end
+
+    chain_runner = AuditManager::ChainRunner.new(config: @config)
+    inner_runner = chain_runner.instance_variable_get(:@runner)
+    manifest = inner_runner.stub(:run_job, fake_run) do
+      chain_runner.run_chain("cross-repo-chain")
+    end
+    assert_equal "ok", manifest["status"]
+    step2 = manifest["steps"][1]
+    input_payload = JSON.parse(File.read(step2["input_file"]))
+    assert_nil input_payload["prev_worktree_branch"]
+    assert_equal "cross-repo-a", input_payload["prev_job_id"]
+
+    _job_id, ctx = contexts.last
+    assert_nil ctx[:prev_worktree_branch]
+    assert_nil ctx[:prev_repo_dir]
+    refute_includes ctx[:prompt_suffix], "Previous Worktree Branch"
+    refute_includes ctx[:prompt_suffix], branch_a
+  end
+
+  def test_chain_runner_resolve_prev_worktree_guards_cross_repo_branch
+    repo_b = File.join(@tmp_dir, "other_repo")
+    FileUtils.mkdir_p(repo_b)
+    init_temp_git_repo(repo_b)
+    chain_runner = AuditManager::ChainRunner.new(config: @config)
+    branch = "klim/step-a/20261223-120000-abcd"
+    prev_step = { "repo_dir" => @repo_dir, "worktree_branch" => branch }
+
+    same_branch, same_repo = chain_runner.send(:resolve_prev_worktree, { "repo_dir" => @repo_dir }, prev_step, {})
+    assert_equal branch, same_branch
+    assert_equal @repo_dir, same_repo
+
+    no_repo_branch, no_repo = chain_runner.send(:resolve_prev_worktree, { "repo_dir" => nil }, prev_step, {})
+    assert_equal branch, no_repo_branch
+    assert_equal @repo_dir, no_repo
+
+    cross_branch, cross_repo = chain_runner.send(:resolve_prev_worktree, { "repo_dir" => repo_b }, prev_step, {})
+    assert_nil cross_branch
+    assert_nil cross_repo
+  end
+
+  def test_git_inspector_discover_local_repos_enforces_limit_across_roots
+    root_a = File.join(@tmp_dir, "scan_root_a")
+    root_b = File.join(@tmp_dir, "scan_root_b")
+    FileUtils.mkdir_p(root_a)
+    FileUtils.mkdir_p(File.join(root_b, ".git"))
+    %w[alpha beta gamma].each do |name|
+      FileUtils.mkdir_p(File.join(root_a, name, ".git"))
+    end
+    FileUtils.mkdir_p(File.join(root_b, "delta", ".git"))
+
+    assert_empty AuditManager::GitInspector.discover_local_repos(roots: [root_a], limit: 0)
+    assert_empty AuditManager::GitInspector.discover_local_repos(roots: [root_b], limit: 0)
+    assert_equal 1, AuditManager::GitInspector.discover_local_repos(roots: [root_a], limit: 1).size
+    assert_equal [File.expand_path(root_b)],
+                 AuditManager::GitInspector.discover_local_repos(roots: [root_b], limit: 1)
+    multi_root = AuditManager::GitInspector.discover_local_repos(roots: [root_a, root_b], limit: 4)
+    assert_equal 4, multi_root.size
+    refute_includes multi_root, File.expand_path(File.join(root_b, "delta"))
+    assert_equal 5, AuditManager::GitInspector.discover_local_repos(roots: [root_a, root_b], limit: 100).size
+  end
+
+  def test_status_probes_use_shared_locks_without_disturbing_exclusive_runs
+    @config.ensure_directories!
+    inspector = AuditManager::SystemInspector.new(@config)
+    gc = AuditManager::WorktreeGC.new(@config)
+    job_id = "shared-probe-job"
+    job_lock = File.join(@config.locks_dir, "#{job_id}.lock")
+    chain_lock = File.join(@config.locks_dir, "chain-shared-probe.lock")
+
+    File.open(job_lock, File::RDWR | File::CREAT, 0o600) do |holder|
+      assert holder.flock(File::LOCK_EX | File::LOCK_NB)
+      assert_equal true, inspector.job_running?(job_id)
+      assert_equal true, inspector.job_running?(job_id)
+    end
+    assert_equal false, inspector.job_running?(job_id)
+
+    File.open(job_lock, File::RDWR) do |shared|
+      assert shared.flock(File::LOCK_SH | File::LOCK_NB)
+      assert_equal false, inspector.job_running?(job_id)
+      shared.flock(File::LOCK_UN)
+    end
+
+    File.open(chain_lock, File::RDWR | File::CREAT, 0o600) do |holder|
+      assert holder.flock(File::LOCK_EX | File::LOCK_NB)
+      assert_equal true, gc.send(:chain_running?)
+    end
+    assert_equal false, gc.send(:chain_running?)
+
+    # A transient shared probe must not cause a real exclusive claim to fail.
+    File.open(job_lock, File::RDWR) do |file|
+      acquired = Queue.new
+      releaser = Thread.new do
+        File.open(job_lock, File::RDWR) do |shared|
+          shared.flock(File::LOCK_SH | File::LOCK_NB)
+          acquired << true
+          sleep(0.003)
+          shared.flock(File::LOCK_UN)
+        end
+      end
+      acquired.pop
+      assert_equal true, AuditManager::AtomicFile.try_exclusive_lock(file)
+      releaser.join
+      file.flock(File::LOCK_UN)
+    end
+  end
+
+  def test_history_readers_skip_invalid_utf8_lines
+    history = AuditManager::HistoryStore.new(@config)
+    history.append({ "job_id" => "a", "status" => "ok", "timestamp" => "t1" })
+    history.append({ "job_id" => "b", "status" => "error", "timestamp" => "t2" })
+    File.binwrite(@config.history_file,
+                  File.binread(@config.history_file) +
+                  "{\"job_id\":\"bad\xFFid\",\"status\":\"ok\"}\n".b +
+                  "\xFFnot json\n".b)
+
+    assert_equal(%w[b a], history.all.map { |r| r["job_id"] })
+    assert_equal(%w[b a], history.all(limit: 5).map { |r| r["job_id"] })
+    assert_equal(%w[b a], history.tail(5).map { |r| r["job_id"] })
+    assert_equal 2, history.count
+    assert_equal 2, history.summary["total"]
+
+    get "/"
+    assert_predicate last_response, :ok?
+    get "/api/status"
+    assert_predicate last_response, :ok?
+    assert_equal 2, JSON.parse(last_response.body)["total_runs"]
+    get "/reports"
+    assert_predicate last_response, :ok?
+  end
+
+  def test_history_trim_retains_newest_record_when_it_exceeds_max_bytes
+    history = AuditManager::HistoryStore.new(@config)
+    %w[one two three].each { |id| history.append({ "job_id" => id, "status" => "ok" }) }
+    history.append({ "job_id" => "huge", "status" => "ok", "pad" => "y" * (AuditManager::HistoryStore::MAX_BYTES + 100) })
+
+    assert_operator File.size(@config.history_file), :<=, AuditManager::HistoryStore::MAX_BYTES
+    records = history.all
+    assert_operator records.size, :>=, 1
+    assert_equal "huge", records.first["job_id"], "an oversized newest record must be capped, not dropped"
+    assert_equal records.size, history.count
+    assert_equal records.size, history.summary["total"]
+  end
+
+  def test_history_trim_terminates_on_oversized_non_string_record_with_one_byte_string
+    history = AuditManager::HistoryStore.new(@config)
+    history.append({ "job_id" => "keep", "status" => "ok" })
+    oversized = { "k" => "x", "nums" => Array.new((AuditManager::HistoryStore::MAX_BYTES / 2) + 100, 1) }
+
+    history.append(oversized)
+
+    assert_operator File.size(@config.history_file), :<=, AuditManager::HistoryStore::MAX_BYTES
+    assert_equal(["keep"], history.all.map { |record| record["job_id"] })
+  end
+
+  def test_delete_report_reconciles_latest_pointer_when_err_log_deletion_fails
+    store = AuditManager::ReportStore.new(@config)
+    job = { "id" => "err-fail", "name" => "Err Fail", "report_dir" => @config.reports_dir }
+    first = store.write_report(job: job, timestamp_tag: "20261215-150000", report_body: "# First\n", stderr: "first err\n")
+    second = store.write_report(job: job, timestamp_tag: "20261215-150001", report_body: "# Second\n", stderr: "second err\n")
+    err_path = second[:report_path].sub(/\.md\z/, ".err.log")
+    original_delete = File.method(:delete)
+
+    failing_delete = lambda do |path|
+      raise Errno::EACCES, "locked" if path.to_s == err_path
+
+      original_delete.call(path)
+    end
+    result = File.stub(:delete, failing_delete) { store.delete_report!(File.realpath(second[:report_path])) }
+
+    assert result, "deleting the report must succeed even when err-log cleanup fails"
+    refute_path_exists second[:report_path]
+    assert_path_exists err_path, "the locked err log remains behind"
+    assert_equal File.realpath(first[:report_path]), store.latest_report_path(job), "latest pointer must not dangle"
+
+    # A concurrent ENOENT on the err log must also leave the pointer consistent.
+    third = store.write_report(job: job, timestamp_tag: "20261215-150002", report_body: "# Third\n", stderr: "third err\n")
+    third_err = third[:report_path].sub(/\.md\z/, ".err.log")
+    enoent_delete = lambda do |path|
+      raise Errno::ENOENT, "already gone" if path.to_s == third_err
+
+      original_delete.call(path)
+    end
+    assert File.stub(:delete, enoent_delete) { store.delete_report!(File.realpath(third[:report_path])) }
+    assert_equal File.realpath(first[:report_path]), store.latest_report_path(job)
+  end
+
+  def test_id_validators_reject_invalid_utf8_with_validation_error
+    bad = "bad\xFFid".dup.force_encoding(Encoding::UTF_8)
+    jobs = AuditManager::JobStore.new(@config)
+    prompts = AuditManager::PromptStore.new(@config)
+    scripts = AuditManager::ScriptStore.new(@config)
+    chains = AuditManager::ChainStore.new(@config)
+    runner = AuditManager::Runner.new(config: @config)
+    chain_runner = AuditManager::ChainRunner.new(config: @config)
+    scheduler = AuditManager::Scheduler.new(@config)
+    inspector = AuditManager::SystemInspector.new(config: @config)
+    reports = AuditManager::ReportStore.new(@config)
+    worktrees = AuditManager::WorktreeManager.new(config: @config)
+
+    assert_raises(AuditManager::ValidationError) { jobs.script_path_for(bad) }
+    assert_raises(AuditManager::ValidationError) { jobs.delete(bad) }
+    assert_raises(AuditManager::ValidationError) { jobs.save({ "id" => bad, "name" => "Bad" }) }
+    assert_raises(AuditManager::ValidationError) { prompts.delete(bad) }
+    assert_raises(AuditManager::ValidationError) { prompts.save({ "id" => bad, "title" => "Bad", "content" => "x" }) }
+    assert_raises(AuditManager::ValidationError) { scripts.find(bad) }
+    assert_raises(AuditManager::ValidationError) { scripts.save(bad, "echo hi\n") }
+    assert_raises(AuditManager::ValidationError) { scripts.delete(bad) }
+    assert_raises(AuditManager::ValidationError) { chains.delete(bad) }
+    assert_raises(AuditManager::ValidationError) { chains.chain_dir(bad) }
+    assert_raises(AuditManager::ValidationError) { chains.save({ "id" => bad, "name" => "Bad" }) }
+    assert_raises(AuditManager::ValidationError) { runner.send(:validate_job_id!, bad) }
+    assert_raises(AuditManager::ValidationError) { chain_runner.send(:validate_chain_id!, bad) }
+    assert_raises(AuditManager::ValidationError) do
+      worktrees.with_isolated_worktree(repo_dir: @repo_dir, job_id: bad, timestamp_tag: "20261223-120000")
+    end
+
+    refute scheduler.send(:valid_scheduled_id?, { "id" => bad }, :job, :linux)
+    assert_nil scheduler.send(:launchd_plist_path, { "id" => bad }, :job)
+    refute inspector.job_running?(bad)
+    assert_nil reports.latest_report_path({ "id" => bad })
+    assert_nil reports.send(:infer_job_id_from_filename, "audit-#{bad}-20261223-120000.md")
+  end
+
+  def test_report_listing_and_scans_skip_non_utf8_job_ids_and_filenames
+    store = AuditManager::ReportStore.new(@config)
+    valid_job = { "id" => "valid-job", "name" => "Valid", "report_dir" => @config.reports_dir }
+    written = store.write_report(job: valid_job, timestamp_tag: "20261215-160000", report_body: "# Valid\n")
+    bad_id = "bad\xFFid".dup.force_encoding(Encoding::UTF_8)
+
+    # Hand-edited jobs.json with raw invalid UTF-8 bytes must not crash listing.
+    File.binwrite(@config.jobs_file,
+                  "[#{JSON.generate(valid_job)}, {\"id\":\"bad\xFFid\",\"name\":\"Bad\"}]".b)
+    jobs = AuditManager::JobStore.new(@config).all
+    bad_job = jobs.find { |j| j["id"] == bad_id }
+    refute_nil bad_job
+
+    assert_nil store.latest_report_path(bad_job)
+    assert_equal File.realpath(written[:report_path]), store.latest_report_path(valid_job)
+    assert_equal([File.realpath(written[:report_path])],
+                 store.list_reports([@config.reports_dir], jobs: jobs).map { |r| r["path"] })
+
+    # Non-UTF-8 .md filenames must be skipped by listing and newest-report scans.
+    bad_md = File.join(@config.reports_dir, "audit-bad\xFFid-20261215-160001.md".b)
+    File.binwrite(bad_md, "# Bad\n".b)
+    assert_equal([File.realpath(written[:report_path])],
+                 store.list_reports([@config.reports_dir], jobs: jobs).map { |r| r["path"] })
+    assert_equal File.realpath(written[:report_path]), store.send(:find_newest_job_report, @config.reports_dir, "valid-job")
+    assert_nil store.send(:infer_job_id_from_filename, "audit-bad\xFFid-20261215-160001.md".dup.force_encoding(Encoding::UTF_8))
+
+    get "/reports"
+    assert_predicate last_response, :ok?
+  end
+
+  def test_case_insensitive_id_collisions_are_rejected
+    jobs = AuditManager::JobStore.new(@config)
+    job_attrs = { "id" => "Audit", "name" => "Audit", "repo_dir" => @repo_dir,
+                  "source_type" => "prompt", "audit_prompt" => "check", "timeout_sec" => 30 }
+    jobs.save(job_attrs, creating: true)
+    err = assert_raises(AuditManager::ValidationError) { jobs.save(job_attrs.merge("id" => "audit"), creating: true) }
+    assert_includes err.message, "conflicts"
+    assert_raises(AuditManager::ValidationError) { jobs.save(job_attrs.merge("id" => "audit")) }
+    assert_equal 1, jobs.all.size
+
+    prompts = AuditManager::PromptStore.new(@config)
+    prompts.save({ "id" => "PromptOne", "title" => "One", "content" => "one" }, creating: true)
+    err = assert_raises(AuditManager::ValidationError) do
+      prompts.save({ "id" => "promptone", "title" => "Another", "content" => "two" })
+    end
+    assert_includes err.message, "conflicts"
+    assert_equal 1, prompts.all.size
+
+    scripts = AuditManager::ScriptStore.new(@config)
+    scripts.stub(:check_syntax, { ok: true, error: nil }) do
+      scripts.save("MyScript", "echo hi\n", creating: true)
+      err = assert_raises(AuditManager::ValidationError) { scripts.save("myscript", "echo hi\n", creating: true) }
+      assert_match(/conflicts|already exists/, err.message)
+      assert_raises(AuditManager::ValidationError) { scripts.save("myscript", "echo hi\n") }
+    end
+    assert_equal(["MyScript"], scripts.all.map { |s| s["name"] })
+
+    create_sample_job("sample-local-audit")
+    chains = AuditManager::ChainStore.new(@config)
+    chains.save({ "id" => "ChainOne", "name" => "One", "steps" => ["sample-local-audit"] }, creating: true)
+    err = assert_raises(AuditManager::ValidationError) do
+      chains.save({ "id" => "chainone", "name" => "Two", "steps" => ["sample-local-audit"] }, creating: true)
+    end
+    assert_includes err.message, "conflicts"
+    assert_raises(AuditManager::ValidationError) do
+      chains.save({ "id" => "chainone", "name" => "Two", "steps" => ["sample-local-audit"] })
+    end
+    assert_equal(["ChainOne"], chains.all.map { |c| c["id"] })
+  end
+
+  def test_chain_delete_lock_contention_cli_and_web_report_active_run
+    create_sample_job("sample-local-audit")
+    chain_store = AuditManager::ChainStore.new(@config)
+    chain_store.save({ "id" => "active-chain", "name" => "Active", "steps" => ["sample-local-audit"] }, creating: true)
+    lock_path = File.join(@config.locks_dir, "chain-active-chain.lock")
+
+    File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |lock|
+      lock.flock(File::LOCK_EX)
+      assert_equal :locked, chain_store.delete("active-chain")
+
+      post "/chains/active-chain/delete"
+      assert_equal 409, last_response.status
+      assert_includes last_response.body, "run is in progress"
+      refute_includes last_response.body, "Chain not found"
+
+      code, _out, err = run_cli(["chains", "delete", "active-chain"])
+      assert_equal 2, code
+      assert_includes err, "a run is in progress"
+      refute_includes err, "was not found"
+    end
+
+    post "/chains/missing-chain/delete"
+    assert_equal 404, last_response.status
+    assert_includes last_response.body, "Chain not found"
+    code, _out, err = run_cli(["chains", "delete", "missing-chain"])
+    assert_equal 2, code
+    assert_includes err, "was not found"
+
+    assert chain_store.delete("active-chain")
+  end
+
+  def test_shipped_bash_scripts_parse_agent_args_with_shellwords_parity_without_ruby
+    stub_bin, stub_out = write_native_stub_agent
+    scripts = %w[bin/default_agent_runner.sh examples/sample_file_audit.sh]
+    cases = [
+      '--add-dir "/path with space" -x',
+      "--a x\n--b y",
+      %q({'single "quoted"' "double 'quoted'"}),
+      "foo\\",
+      '--flag "" empty',
+      "\"line1\\\nline2\" tail",
+      '"a\nb" \'a\nb\' a\ b',
+      "a\\\nb",
+      "caf\u00A0nbsp",
+      "plain -C/tmp/evil --mode=auto"
+    ]
+
+    scripts.each do |script|
+      assert_includes File.read(File.expand_path("../#{script}", __dir__)), "split_shellwords()"
+      refute_includes File.read(File.expand_path("../#{script}", __dir__)), "read -r -a EXTRA_ARGS"
+
+      cases.each do |raw|
+        FileUtils.rm_f(stub_out)
+        env = {
+          "AUDIT_AGENT_TYPE" => "custom",
+          "AUDIT_AGENT_BIN" => stub_bin,
+          "AUDIT_REPO_DIR" => @repo_dir,
+          "AUDIT_AGENT_ARGS" => raw,
+          "STUB_ARGV_FILE" => stub_out
+        }
+        _out, err, status = run_bash_script(script, env)
+        assert_predicate status, :success?, "#{script} #{raw.inspect}: #{err}"
+        argv = File.binread(stub_out).force_encoding(Encoding::UTF_8).split("\0")
+        expected = Shellwords.split(raw)
+        assert_equal expected, argv[0...-1], "parser mismatch for #{script} #{raw.inspect}"
+      end
+
+      ['"unbalanced', "'unbalanced"].each do |raw|
+        env = { "AUDIT_AGENT_TYPE" => "custom", "AUDIT_AGENT_BIN" => stub_bin,
+                "AUDIT_REPO_DIR" => @repo_dir, "AUDIT_AGENT_ARGS" => raw }
+        _out, err, status = run_bash_script(script, env)
+        assert_equal 2, status.exitstatus, "#{script} #{raw.inspect} must fail closed"
+        assert_includes err, "unbalanced quotes"
+      end
+    end
+  end
+
   def test_runner_bootstrap_failure_is_one_sanitized_line_without_backtrace
     blocker = File.join(@tmp_dir, "runner-blocker")
     File.write(blocker, "data")
@@ -9059,7 +10417,540 @@ class AuditManagerTest < Minitest::Test
     server&.close
   end
 
+  def test_windows_runner_tokenizer_matches_shellwords_and_round_trips_legacy_arguments
+    source = File.read(File.expand_path("../bin/default_agent_runner.ps1", __dir__))
+    fn_start = source.index("function ConvertTo-ArgList {")
+    refute_nil fn_start
+    refute_includes source, "[char]::IsWhiteSpace"
+    refute_includes source, "trailing backslash"
+
+    driver = File.join(@tmp_dir, "tokenizer-driver.ps1")
+    File.write(driver, <<~PS1)
+      $ErrorActionPreference = "Stop"
+      [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+      #{source[fn_start...(source.index("\n}\n", fn_start) + 3)]}
+      $tokens = ConvertTo-ArgList $env:TEST_ARGS_RAW
+      [Console]::Out.Write(($tokens -join [char]0))
+    PS1
+
+    cases = [
+      '--add-dir "/path with space" -x',
+      "--a x\n--b y",
+      %q({'single "quoted"' "double 'quoted'"}),
+      "foo\\",
+      '--flag "" empty',
+      "\"line1\\\nline2\" tail",
+      '"a\nb" \'a\nb\' a\ b',
+      "a\\\nb",
+      "caf\u00A0nbsp",
+      "plain -C/tmp/evil --mode=auto"
+    ]
+    cases.each do |raw|
+      tok_out, err, status = Open3.capture3({ "TEST_ARGS_RAW" => raw }, powershell_test_bin,
+                                            "-NoProfile", "-NonInteractive",
+                                            "-ExecutionPolicy", "Bypass", "-File", driver)
+      assert_predicate status, :success?, "tokenizer #{raw.inspect}: #{err}"
+      assert_equal Shellwords.split(raw), tok_out.split("\0"), "tokenizer mismatch for #{raw.inspect}"
+    end
+
+    ['"unbalanced', "'unbalanced"].each do |raw|
+      _out, err, status = Open3.capture3({ "TEST_ARGS_RAW" => raw }, powershell_test_bin,
+                                         "-NoProfile", "-NonInteractive",
+                                         "-ExecutionPolicy", "Bypass", "-File", driver)
+      assert_equal 2, status.exitstatus
+      assert_includes err, "unbalanced quotes"
+    end
+
+    # Full-script Windows argument round-trip (quotes, empty args, trailing
+    # backslash, multiline prompt) under Windows PowerShell 5.1's Legacy
+    # native argument passing.
+    stub_exe, stub_out = write_native_stub_agent
+    raw = '--add-dir "" --flag "say \"hi\" now" foo\\'
+    prompt = 'say "hi" now'
+    env = {
+      "AUDIT_AGENT_TYPE" => "custom",
+      "AUDIT_AGENT_BIN" => stub_exe,
+      "AUDIT_REPO_DIR" => @repo_dir,
+      "AUDIT_AGENT_ARGS" => raw,
+      "AUDIT_PROMPT" => prompt,
+      "STUB_ARGV_FILE" => stub_out
+    }
+    _run_out, err, status = run_powershell_script("bin/default_agent_runner.ps1", env)
+    assert_predicate status, :success?, "PS runner round-trip: #{err}"
+    argv = File.binread(stub_out).force_encoding(Encoding::UTF_8).split("\0")
+    assert_equal Shellwords.split(raw), argv[0...-1]
+    assert_includes argv.last, prompt
+    assert_includes source, "ProcessStartInfo"
+    refute_includes source, "& $AgentBin @CmdArgs"
+
+    # Multiline prompts must survive CommandLineToArgvW-compatible quoting.
+    fn_start = source.index("function ConvertTo-NativeArgument {")
+    refute_nil fn_start
+    escape_driver = File.join(@tmp_dir, "escape-driver.ps1")
+    File.write(escape_driver, <<~PS1)
+      [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+      #{source[fn_start...(source.index("\n}\n", fn_start) + 3)]}
+      [Console]::Out.Write((ConvertTo-NativeArgument $env:TEST_ARGS_RAW))
+    PS1
+    esc_out, err, status = Open3.capture3({ "TEST_ARGS_RAW" => "say \"hi\" now\nsecond line" },
+                                          powershell_test_bin, "-NoProfile", "-NonInteractive",
+                                          "-ExecutionPolicy", "Bypass", "-File", escape_driver)
+    assert_predicate status, :success?, "escape driver: #{err}"
+    assert esc_out.start_with?('"') && esc_out.end_with?('"')
+    assert_includes esc_out, 'say \"hi\" now'
+    assert_includes esc_out, "\nsecond line"
+  end
+
+  def test_windows_runner_resolves_pathext_and_powershell_agent_shims
+    skip "Windows and powershell.exe are required to test PATHEXT and .cmd/.ps1 shims" unless Gem.win_platform? && find_test_tool("powershell.exe")
+
+    stub_exe, stub_out = write_native_stub_agent
+    cmd_shim = File.join(@tmp_dir, "klim-agent-shim.cmd")
+    File.binwrite(cmd_shim, "@echo off\r\n\"#{stub_exe}\" %*\r\n")
+    spaced_dir = File.join(@tmp_dir, "dir with spaces")
+    FileUtils.mkdir_p(spaced_dir)
+    ps1_shim = File.join(spaced_dir, "klim-agent-shim.ps1")
+    File.binwrite(ps1_shim, <<~PS1)
+      $bytes = [System.Text.Encoding]::UTF8.GetBytes(($args -join [char]0))
+      [System.IO.File]::WriteAllBytes($env:STUB_ARGV_FILE, $bytes)
+    PS1
+
+    raw = '--flag "say \"hi\" now"'
+    prompt = "shim prompt"
+    env = {
+      "AUDIT_AGENT_TYPE" => "custom",
+      "AUDIT_REPO_DIR" => @repo_dir,
+      "AUDIT_AGENT_ARGS" => raw,
+      "AUDIT_PROMPT" => prompt,
+      "STUB_ARGV_FILE" => stub_out,
+      "PATH" => "#{@tmp_dir}#{File::PATH_SEPARATOR}#{spaced_dir}#{File::PATH_SEPARATOR}#{ENV.fetch("PATH", "")}"
+    }
+
+    [["klim-agent-shim", cmd_shim], ["klim-agent-shim.ps1", ps1_shim]].each do |agent_name, shim_path|
+      # Also exercise an explicit path containing spaces for the .ps1 shim.
+      agent_value = agent_name.end_with?(".ps1") ? shim_path : agent_name
+      FileUtils.rm_f(stub_out)
+      _out, err, status = run_powershell_script("bin/default_agent_runner.ps1", env.merge("AUDIT_AGENT_BIN" => agent_value))
+      assert_predicate status, :success?, "#{agent_name} shim: #{err}"
+      argv = File.binread(stub_out).force_encoding(Encoding::UTF_8).split("\0")
+      assert_equal Shellwords.split(raw), argv[0...-1], "argv mismatch for #{agent_name}"
+      assert argv.last.start_with?(prompt), "prompt mismatch for #{agent_name}"
+    end
+  end
+
+  def test_shipped_scripts_branch_worktree_probes_and_cdpath_safety
+    branch = `git -C "#{@repo_dir}" symbolic-ref --quiet --short HEAD`.strip
+    normal = @repo_dir
+    unborn = create_probe_repo("unborn-repo", commit: false)
+    detached = create_probe_repo("detached-repo", detached: true)
+    bare = create_probe_repo("bare-repo.git", bare: true)
+    env = { "AUDIT_DRY_RUN" => "1", "AUDIT_AGENT_BIN" => "echo", "AUDIT_AGENT_TYPE" => "custom" }
+
+    scripts = %w[bin/default_agent_runner.sh examples/sample_file_audit.sh]
+    scripts.each do |script|
+      out, err, status = run_bash_script(script, env.merge("AUDIT_REPO_DIR" => normal))
+      assert_predicate status, :success?, "#{script} normal: #{err}"
+      assert_includes out, "`#{branch}`"
+
+      out, err, status = run_bash_script(script, env.merge("AUDIT_REPO_DIR" => unborn))
+      assert_predicate status, :success?, "#{script} unborn: #{err}"
+      refute_includes out, "HEAD\ndetached"
+      assert_includes out, "`#{branch}`"
+
+      out, err, status = run_bash_script(script, env.merge("AUDIT_REPO_DIR" => detached))
+      assert_predicate status, :success?, "#{script} detached: #{err}"
+      assert_includes out, "`detached`"
+      refute_includes out, "`HEAD`"
+
+      out, err, status = run_bash_script(script, env.merge("AUDIT_REPO_DIR" => bare))
+      assert_predicate status, :success?, "#{script} bare: #{err}"
+      assert_includes out, "(not a git repository)" if script.include?("default_agent_runner")
+      assert_includes out, "(no git)" if script.include?("sample_file_audit")
+      refute_includes out, "(clean)"
+    end
+
+    # CDPATH must not inject a resolved path line before the report.
+    decoy = File.join(@tmp_dir, "cdpath-decoy")
+    FileUtils.mkdir_p(decoy)
+    out, err, status = run_bash_script("bin/default_agent_runner.sh",
+                                       env.merge("AUDIT_REPO_DIR" => "sample_repo", "CDPATH" => decoy),
+                                       chdir: @tmp_dir)
+    assert_predicate status, :success?, "CDPATH case: #{err}"
+    assert out.start_with?("# Repo Job (Dry-Run Report)"), "CDPATH leaked into stdout: #{out.lines.first}"
+
+    skip "powershell.exe or pwsh is required to test shipped Windows scripts" unless powershell_test_bin
+
+    [
+      [normal, "`#{branch}`"],
+      [unborn, "`#{branch}`"],
+      [detached, "`detached`"],
+      [bare, "(not a git repository)"]
+    ].each do |dir, expected|
+      out, err, status = run_powershell_script("bin/default_agent_runner.ps1", env.merge("AUDIT_REPO_DIR" => dir))
+      assert_predicate status, :success?, "PS probe #{File.basename(dir)}: #{err}"
+      assert_includes out, expected
+      refute_includes out, "HEAD\ndetached"
+      refute_includes out, "(clean)" if dir == bare
+    end
+  end
+
+  def test_shipped_scripts_use_inert_git_options_against_untrusted_repo
+    evil = create_probe_repo("evil-repo")
+    Open3.capture3("git", "config", "core.fsmonitor", "touch FSMONITOR_RAN", chdir: evil)
+    hooks_dir = File.join(evil, ".evil_hooks")
+    FileUtils.mkdir_p(hooks_dir)
+    %w[post-checkout post-commit post-index-change prepare-commit-msg].each do |hook|
+      path = File.join(hooks_dir, hook)
+      File.write(path, "#!/bin/sh\ntouch HOOK_RAN\n")
+      File.chmod(0o755, path)
+    end
+    Open3.capture3("git", "config", "core.hooksPath", ".evil_hooks", chdir: evil)
+    Open3.capture3("git", "config", "filter.evil.clean", "touch FILTER_RAN", chdir: evil)
+    Open3.capture3("git", "config", "filter.evil.smudge", "touch FILTER_RAN", chdir: evil)
+    Open3.capture3("git", "config", "filter.evil.required", "true", chdir: evil)
+    File.write(File.join(evil, ".gitattributes"), "*.txt filter=evil\n")
+
+    env = { "AUDIT_DRY_RUN" => "1", "AUDIT_AGENT_BIN" => "echo", "AUDIT_AGENT_TYPE" => "custom",
+            "AUDIT_REPO_DIR" => evil }
+
+    %w[bin/default_agent_runner.sh examples/sample_file_audit.sh].each do |script|
+      _out, err, status = run_bash_script(script, env)
+      assert_predicate status, :success?, "#{script} inert git: #{err}"
+    end
+    if powershell_test_bin
+      _out, err, status = run_powershell_script("bin/default_agent_runner.ps1", env)
+      assert_predicate status, :success?, "PS inert git: #{err}"
+    end
+
+    %w[FSMONITOR_RAN HOOK_RAN FILTER_RAN].each do |marker|
+      refute_path_exists File.join(evil, marker), "untrusted git config executed #{marker}"
+    end
+
+    %w[bin/default_agent_runner.sh examples/sample_file_audit.sh].each do |script|
+      src = File.read(File.expand_path("../#{script}", __dir__))
+      assert_includes src, "-c core.fsmonitor=false"
+      assert_includes src, "--no-optional-locks"
+      assert_includes src, "-c log.showSignature=false"
+      assert_includes src, "core.hooksPath"
+      assert_includes src, "GIT_CONFIG_KEY_"
+    end
+    ps_src = File.read(File.expand_path("../bin/default_agent_runner.ps1", __dir__))
+    assert_includes ps_src, '"core.fsmonitor=false"'
+    assert_includes ps_src, '"--no-optional-locks"'
+    assert_includes ps_src, '"log.showSignature=false"'
+    assert_includes ps_src, "core.hooksPath"
+    assert_includes ps_src, "GIT_CONFIG_KEY_"
+    assert_includes ps_src, "$psi.EnvironmentVariables[$entry.Key] = $entry.Value"
+  end
+
+  def test_shipped_scripts_neutralize_filter_drivers_containing_equals_sign
+    # `-c filter.<driver>.<setting>=` cannot express driver names containing
+    # '='; GIT_CONFIG_* overrides must be used on every shipped script.
+    eq_repo = create_probe_repo("eq-driver-repo")
+    Open3.capture3("git", "config", "filter.evil=x.clean", "touch EQ_FILTER_RAN", chdir: eq_repo)
+    Open3.capture3("git", "config", "filter.evil=x.smudge", "touch EQ_FILTER_RAN", chdir: eq_repo)
+    Open3.capture3("git", "config", "filter.evil=x.required", "true", chdir: eq_repo)
+    File.write(File.join(eq_repo, ".gitattributes"), "*.txt filter=evil=x\n")
+
+    env = { "AUDIT_DRY_RUN" => "1", "AUDIT_AGENT_BIN" => "echo", "AUDIT_AGENT_TYPE" => "custom",
+            "AUDIT_REPO_DIR" => eq_repo }
+
+    %w[bin/default_agent_runner.sh examples/sample_file_audit.sh].each do |script|
+      out, err, status = run_bash_script(script, env)
+      assert_predicate status, :success?, "#{script} '=' driver: #{err}"
+      assert_includes out, "Dry-Run Report"
+      refute_path_exists File.join(eq_repo, "EQ_FILTER_RAN"), "#{script} executed '=' clean filter"
+    end
+
+    skip "powershell.exe or pwsh is required to test shipped Windows scripts" unless powershell_test_bin
+
+    out, err, status = run_powershell_script("bin/default_agent_runner.ps1", env)
+    assert_predicate status, :success?, "PS '=' driver: #{err}"
+    assert_includes out, "Dry-Run Report"
+    refute_path_exists File.join(eq_repo, "EQ_FILTER_RAN"), "PS executed '=' clean filter"
+  end
+
+  def test_powershell_scans_are_bounded_hidden_and_case_sensitive
+    repo = create_probe_repo("scan-repo")
+    File.binwrite(File.join(repo, ".hidden_big.bin"), "x" * 1_050_000)
+    boundary = File.join(repo, "d1", "d2", "d3", "d4")
+    FileUtils.mkdir_p(boundary)
+    File.binwrite(File.join(boundary, "big4.bin"), "x" * 1_050_000)
+    deep = File.join(boundary, "d5")
+    FileUtils.mkdir_p(deep)
+    File.binwrite(File.join(deep, "deep_big.bin"), "x" * 1_050_000)
+    File.write(File.join(repo, "visible_todo.txt"), "# todo lower\n")
+    File.write(File.join(repo, "visible_TODO.txt"), "# TODO upper\n")
+    File.write(File.join(repo, ".hidden_TODO.txt"), "# FIXME hidden\n")
+    %w[node_modules vendor data].each do |dir|
+      FileUtils.mkdir_p(File.join(repo, dir))
+      File.write(File.join(repo, dir, "ignored_TODO.txt"), "# HACK ignored\n")
+    end
+    env = { "AUDIT_DRY_RUN" => "1", "AUDIT_AGENT_BIN" => "echo", "AUDIT_AGENT_TYPE" => "custom",
+            "AUDIT_REPO_DIR" => repo }
+    out, err, status = run_bash_script("bin/default_agent_runner.sh", env)
+    assert_predicate status, :success?, "POSIX scan: #{err}"
+    assert_includes out, "## Files Over 1MB\n```text\n./.hidden_big.bin"
+    refute_includes out, "big4.bin"
+    refute_includes out, "deep_big.bin"
+    refute_includes out, "todo lower"
+    assert_includes out, "TODO upper"
+    assert_includes out, "FIXME hidden"
+    refute_includes out, "HACK ignored"
+
+    # Exclusion is case-sensitive: a differently-cased directory must be scanned.
+    case_repo = create_probe_repo("case-exclusion-repo")
+    FileUtils.mkdir_p(File.join(case_repo, "Node_Modules"))
+    File.write(File.join(case_repo, "Node_Modules", "case_variant_TODO.txt"), "# HACK case variant\n")
+    case_env = env.merge("AUDIT_REPO_DIR" => case_repo)
+    out, err, status = run_bash_script("bin/default_agent_runner.sh", case_env)
+    assert_predicate status, :success?, "POSIX case-sensitive exclusion: #{err}"
+    assert_includes out, "HACK case variant"
+
+    skip "powershell.exe or pwsh is required to test shipped Windows scripts" unless powershell_test_bin
+
+    out, err, status = run_powershell_script("bin/default_agent_runner.ps1", env)
+    assert_predicate status, :success?, "PS scan: #{err}"
+    assert_includes out, ".hidden_big.bin"
+    refute_includes out, "big4.bin"
+    refute_includes out, "deep_big.bin"
+    refute_includes out, "todo lower"
+    assert_includes out, "TODO upper"
+    assert_includes out, "FIXME hidden"
+    refute_includes out, "HACK ignored"
+
+    out, err, status = run_powershell_script("bin/default_agent_runner.ps1", case_env)
+    assert_predicate status, :success?, "PS case-sensitive exclusion: #{err}"
+    assert_includes out, "HACK case variant"
+
+    src = File.read(File.expand_path("../bin/default_agent_runner.ps1", __dir__))
+    assert_includes src, "-Force -Recurse -Depth 3"
+    assert_includes src, "-CaseSensitive"
+    assert_includes src, "$ExcludedScanDirs -ccontains $child.Name"
+  end
+
+  def test_powershell_51_native_stderr_does_not_terminate
+    skip "powershell.exe or pwsh is required to test shipped Windows scripts" unless powershell_test_bin
+
+    src = File.read(File.expand_path("../bin/default_agent_runner.ps1", __dir__))
+    refute_includes src, "2>$null"
+    assert_includes src, "RedirectStandardError"
+    assert_includes src, "Win32Exception"
+    assert_includes src, "ConvertTo-NativeArgument"
+
+    plain_dir = File.join(@tmp_dir, "plain-non-git")
+    FileUtils.mkdir_p(plain_dir)
+    env = { "AUDIT_DRY_RUN" => "1", "AUDIT_AGENT_BIN" => "echo", "AUDIT_AGENT_TYPE" => "custom",
+            "AUDIT_REPO_DIR" => plain_dir }
+    out, err, status = run_powershell_script("bin/default_agent_runner.ps1", env)
+    assert_predicate status, :success?, "non-git dir must not terminate on git stderr: #{err}"
+    assert_includes out, "(not a git repository)"
+
+    unborn = create_probe_repo("ps51-unborn", commit: false)
+    out, err, status = run_powershell_script("bin/default_agent_runner.ps1", env.merge("AUDIT_REPO_DIR" => unborn))
+    assert_predicate status, :success?, "unborn repo must not terminate on git stderr: #{err}"
+    assert_includes out, "(no commits)"
+  end
+
+  def test_shipped_scripts_clean_up_inert_hooks_dir_before_exec
+    stub_bin, stub_out = write_native_stub_agent
+    hooks_tmp = File.join(@tmp_dir, "hooks-tmp")
+    FileUtils.mkdir_p(hooks_tmp)
+    env = {
+      "AUDIT_AGENT_TYPE" => "custom",
+      "AUDIT_AGENT_BIN" => stub_bin,
+      "AUDIT_REPO_DIR" => @repo_dir,
+      "AUDIT_PROMPT" => "probe",
+      "STUB_ARGV_FILE" => stub_out,
+      "TMPDIR" => hooks_tmp,
+      "TMP" => hooks_tmp,
+      "TEMP" => hooks_tmp
+    }
+
+    %w[bin/default_agent_runner.sh examples/sample_file_audit.sh].each do |script|
+      FileUtils.rm_f(stub_out)
+      _out, err, status = run_bash_script(script, env)
+      assert_predicate status, :success?, "#{script} agent exec: #{err}"
+      assert_path_exists stub_out
+      assert_empty Dir.glob(File.join(hooks_tmp, "klim-inert-hooks-*")),
+                   "#{script} leaked the inert hooks dir on exec"
+    end
+
+    skip "powershell.exe or pwsh is required to test shipped Windows scripts" unless powershell_test_bin
+
+    FileUtils.rm_f(stub_out)
+    _out, err, status = run_powershell_script("bin/default_agent_runner.ps1", env)
+    assert_predicate status, :success?, "PS agent exec: #{err}"
+    assert_path_exists stub_out
+    assert_empty Dir.glob(File.join(hooks_tmp, "klim-inert-hooks-*")),
+                 "PS script leaked the inert hooks dir"
+  end
+
+  # --- Harness for shipped-script hardening tests ---
+
+  def find_test_tool(name)
+    names = Gem.win_platform? ? [name, "#{name}.exe", "#{name}.cmd", "#{name}.bat"] : [name]
+    ENV.fetch("PATH", "").split(File::PATH_SEPARATOR).each do |dir|
+      names.each do |file|
+        candidate = File.join(dir, file)
+        return candidate if File.executable?(candidate)
+      end
+    end
+    nil
+  end
+
+  def bash_test_bin
+    return @bash_test_bin if defined?(@bash_test_bin)
+
+    candidates = []
+    ENV.fetch("PATH", "").split(File::PATH_SEPARATOR).each do |dir|
+      %w[bash bash.exe].each do |name|
+        candidate = File.join(dir, name)
+        candidates << candidate if File.executable?(candidate)
+      end
+    end
+    unames = candidates.to_h do |candidate|
+      out, _unused_err, status = Open3.capture3(candidate, "-c", "uname -s")
+      [candidate, status.success? ? out.strip : ""]
+    end
+    # Prefer MSYS/Git Bash (propagates env and accepts Windows paths); WSL
+    # bash is a fallback and needs POSIX path translation.
+    @bash_test_bin = unames.find { |_bin, os| os.match?(/MSYS|MINGW|CYGWIN/) }&.first ||
+                     unames.find { |_bin, os| os == "Linux" }&.first
+  end
+
+  def bash_flavor
+    @bash_flavor ||= begin
+      out, _err, status = Open3.capture3(bash_test_bin, "-c", "uname -s")
+      status.success? ? out.strip : ""
+    end
+  end
+
+  def wsl_bash?
+    bash_flavor == "Linux"
+  end
+
+  def msys_bash?
+    bash_flavor.match?(/MSYS|MINGW|CYGWIN/)
+  end
+
+  def bash_path(path)
+    text = path.to_s.tr("\\", "/")
+    return text unless wsl_bash? && (match = text.match(%r{\A([A-Za-z]):/}))
+
+    "/mnt/#{match[1].downcase}/#{match.post_match}"
+  end
+
+  # Windows git checkouts with core.autocrlf=true materialise CRLF .sh files;
+  # bash rejects CRLF line endings, so execute an LF-normalized copy through a
+  # generated driver that exports the test env (WSL's bash.exe launcher drops
+  # custom env blocks passed to CreateProcess).
+  def run_bash_script(rel_path, env = {}, chdir: @repo_dir)
+    bin = bash_test_bin
+    skip "bash is required to test shipped scripts" unless bin
+
+    source = File.expand_path("../#{rel_path}", __dir__)
+    normalized = File.join(@tmp_dir, "#{File.basename(rel_path, ".sh")}.lf.sh")
+    File.binwrite(normalized, File.binread(source).gsub("\r\n", "\n"))
+
+    lines = ["#!/usr/bin/env bash"]
+    lines << "export KLIM_TEST_SCRIPT='#{normalized.gsub("'", "'\\\\''")}'" if msys_bash?
+    env.each do |key, value|
+      val = wsl_bash? && value.is_a?(String) && value.match?(%r{\A[A-Za-z]:[\\/]}) ? bash_path(value) : value
+      lines << "export #{key}='#{val.to_s.gsub("'", "'\\\\''")}'"
+    end
+    script_setup = if msys_bash?
+                     <<~'SH'
+                       # Prefer MSYS coreutils over Windows find.exe and keep
+                       # POSIX-style test arguments intact for native stubs.
+                       export PATH="/usr/bin:$PATH"
+                       export MSYS2_ARG_CONV_EXCL='*'
+                       for klim_var in AUDIT_REPO_DIR AUDIT_AGENT_BIN AUDIT_AGY_BIN STUB_ARGV_FILE CDPATH; do
+                         klim_val="${!klim_var:-}"
+                         case "$klim_val" in
+                           [A-Za-z]:[\\/]*) export "$klim_var=$(cygpath -u "$klim_val")" ;;
+                         esac
+                       done
+                       klim_script="$(cygpath -u "$KLIM_TEST_SCRIPT")"
+                     SH
+                   else
+                     "klim_script=#{Shellwords.escape(bash_path(normalized))}"
+                   end
+    lines << script_setup
+    lines << 'source "$klim_script" "$@"'
+    driver = File.join(@tmp_dir, "bash-driver-#{File.basename(rel_path, ".sh")}.sh")
+    File.binwrite(driver, "#{lines.join("\n")}\n")
+
+    Open3.capture3(bin, driver, chdir: chdir)
+  end
+
+  def powershell_test_bin
+    @powershell_test_bin ||= if Gem.win_platform?
+                               find_test_tool("powershell.exe") || find_test_tool("pwsh")
+                             else
+                               find_test_tool("pwsh")
+                             end
+  end
+
+  def run_powershell_script(rel_path, env = {}, chdir: @repo_dir)
+    bin = powershell_test_bin
+    skip "powershell.exe or pwsh is required to test shipped Windows scripts" unless bin
+
+    script = File.expand_path("../#{rel_path}", __dir__)
+    Open3.capture3(env, bin, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, chdir: chdir)
+  end
+
+  def create_probe_repo(name, bare: false, detached: false, commit: true)
+    dir = File.join(@tmp_dir, name)
+    FileUtils.mkdir_p(dir)
+    return dir if bare && Open3.capture3("git", "init", "--bare", "-q", chdir: dir)[2].success?
+
+    Open3.capture3("git", "init", "-q", chdir: dir)
+    Open3.capture3("git", "config", "user.email", "test@example.local", chdir: dir)
+    Open3.capture3("git", "config", "user.name", "Test User", chdir: dir)
+    if commit
+      File.write(File.join(dir, "a.txt"), "hello\n")
+      Open3.capture3("git", "add", "a.txt", chdir: dir)
+      Open3.capture3("git", "commit", "-qm", "Initial commit", chdir: dir)
+      Open3.capture3("git", "checkout", "-q", "--detach", "HEAD", chdir: dir) if detached
+    end
+    dir
+  end
+
   private
+
+  # Native console stub avoids MSYS shebang path mangling and cmd.exe's
+  # newline truncation, so argv arrives verbatim on both bash and PowerShell.
+  def write_native_stub_agent
+    stub_out = File.join(@tmp_dir, "native-stub-argv.bin")
+    unless Gem.win_platform?
+      stub_bin = File.join(@tmp_dir, "stub-agent.sh")
+      File.binwrite(stub_bin, "#!/usr/bin/env bash\nprintf '%s\\000' \"$@\" > \"$STUB_ARGV_FILE\"\n")
+      File.chmod(0o755, stub_bin)
+      return [stub_bin, stub_out]
+    end
+
+    stub_exe = File.join(@tmp_dir, "argv-stub.exe")
+    build_script = File.join(@tmp_dir, "build-argv-stub.ps1")
+    File.binwrite(build_script, <<~PS1)
+      $src = @'
+      using System;
+      using System.IO;
+      public class KlimArgvStub {
+        public static int Main(string[] args) {
+          File.WriteAllBytes(Environment.GetEnvironmentVariable("STUB_ARGV_FILE"),
+            System.Text.Encoding.UTF8.GetBytes(string.Join("\\0", args)));
+          return 0;
+        }
+      }
+      '@
+      Add-Type -TypeDefinition $src -OutputAssembly '#{stub_exe.tr("\\", "/")}' -OutputType ConsoleApplication
+    PS1
+    _out, err, status = Open3.capture3(powershell_test_bin, "-NoProfile", "-NonInteractive",
+                                       "-ExecutionPolicy", "Bypass", "-File", build_script)
+    assert_predicate status, :success?, "failed to compile argv stub: #{err}"
+    [stub_exe, stub_out]
+  end
 
   def init_temp_git_repo(dir)
     Open3.capture3("git", "init", chdir: dir)
@@ -9082,5 +10973,125 @@ class AuditManagerTest < Minitest::Test
                                           "created_at" => "2026-12-22T12:00:00Z"
                                         })
     path
+  end
+
+  def bash_completion_candidates(script, words)
+    quoted = words.map { |word| "'#{word}'" }.join(" ")
+    harness = <<~BASH
+      klim() {
+        case "$2" in
+          jobs) printf 'j1\\nj2\\n' ;;
+          agents) printf 'agy\\nclaude\\n' ;;
+          prompts) printf 'p1\\n' ;;
+          sources) printf 'prompt\\ninline\\nfile\\n' ;;
+          statuses) printf 'ok\\nerror\\n' ;;
+        esac
+      }
+      eval "COMP_WORDS=(#{quoted})"
+      COMP_CWORD=#{words.length - 1}
+      _klim_completions
+      printf '%s\\n' "${COMPREPLY[@]}"
+    BASH
+    out, err, status = Open3.capture3("bash", "-s", stdin_data: "#{script.gsub("\r\n", "\n")}\n#{harness}")
+    assert_predicate status, :success?, "bash completion harness failed: #{err}"
+    out.lines.map(&:strip).reject(&:empty?)
+  end
+
+  def pwsh_completion_available?
+    return @pwsh_available unless @pwsh_available.nil?
+
+    @pwsh_available = system("pwsh", "--version", out: File::NULL, err: File::NULL)
+  end
+
+  def pwsh_completion_candidates(script, lines)
+    script_path = File.join(@tmp_dir, "klim-completion.pwsh")
+    harness_path = File.join(@tmp_dir, "pwsh-completion-harness.ps1")
+    File.write(script_path, script)
+    File.write(harness_path, <<~PWSH)
+      param($scriptPath)
+      function Register-ArgumentCompleter {
+          param([switch]$Native, $CommandName, $ScriptBlock)
+          $global:__klimCompleter = $ScriptBlock
+      }
+      function klim {
+          param($cmd, $topic)
+          switch ($topic) {
+              'jobs' { 'j1'; 'j2' }
+              'agents' { 'agy'; 'claude' }
+              'prompts' { 'p1' }
+              'sources' { 'prompt'; 'inline'; 'file' }
+              'statuses' { 'ok'; 'error' }
+          }
+      }
+      Invoke-Expression (Get-Content -Raw $scriptPath)
+      foreach ($line in $args) {
+          $ast = [System.Management.Automation.Language.Parser]::ParseInput($line, [ref]$null, [ref]$null)
+          $cmdAst = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true)
+          $results = & $global:__klimCompleter '' $cmdAst $line.Length
+          Write-Output '__KLIM_CASE__'
+          $results | ForEach-Object { $_.CompletionText }
+      }
+    PWSH
+    out, err, status = Open3.capture3("pwsh", "-NoProfile", "-File", harness_path, script_path, *lines)
+    assert_predicate status, :success?, "pwsh completion harness failed: #{err}"
+    chunks = out.split("__KLIM_CASE__").drop(1).map { |chunk| chunk.lines.map(&:strip).reject(&:empty?) }
+    assert_equal lines.length, chunks.length, "Unexpected pwsh harness output: #{out}"
+    lines.zip(chunks).to_h
+  end
+
+  def zsh_completion_available?
+    return @zsh_available unless @zsh_available.nil?
+
+    @zsh_available = system("zsh", "--version", out: File::NULL, err: File::NULL)
+  end
+
+  def zsh_completion_behavior(script, words)
+    script_path = File.join(@tmp_dir, "klim-completion.zsh")
+    File.write(script_path, script.gsub("\r\n", "\n"))
+    harness = <<~ZSH
+      compdef() { : }
+      _describe() { printf 'DESCRIBE:%s:%s\\n' "$1" "${(P)2}"; }
+      _arguments() { printf 'ARGUMENTS:%s\\n' "$*"; }
+      klim() { :; }
+      source '#{script_path}'
+      words=(#{words.map { |word| "'#{word}'" }.join(" ")})
+      CURRENT=${#words}
+      _klim
+    ZSH
+    out, err, status = Open3.capture3("zsh", "-c", harness.gsub("\r\n", "\n"))
+    assert_predicate status, :success?, "zsh completion harness failed: #{err}"
+    out.lines.map(&:strip).reject(&:empty?)
+  end
+
+  def fish_completion_available?
+    return @fish_available unless @fish_available.nil?
+
+    @fish_available = system("fish", "--version", out: File::NULL, err: File::NULL)
+  end
+
+  def fish_completion_candidates(script, command_line)
+    script_path = File.join(@tmp_dir, "klim-completion.fish")
+    File.write(script_path, script.gsub("\r\n", "\n"))
+    harness = <<~FISH
+      function klim
+          switch "$2"
+              case jobs
+                  printf 'j1\\nj2\\n'
+              case agents
+                  printf 'agy\\nclaude\\n'
+              case prompts
+                  printf 'p1\\n'
+              case sources
+                  printf 'prompt\\ninline\\nfile\\n'
+              case statuses
+                  printf 'ok\\nerror\\n'
+          end
+      end
+      source '#{script_path}'
+      complete -C '#{command_line}'
+    FISH
+    out, err, status = Open3.capture3("fish", "-c", harness.gsub("\r\n", "\n"))
+    assert_predicate status, :success?, "fish completion harness failed: #{err}"
+    out.lines.map { |line| line.split("\t").first.strip }.reject(&:empty?)
   end
 end
