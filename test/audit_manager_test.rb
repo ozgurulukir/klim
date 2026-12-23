@@ -1089,7 +1089,7 @@ class AuditManagerTest < Minitest::Test
     assert_equal :task_scheduler, win_sched.backend
     win_prev = win_sched.preview
     assert win_prev[:ok], win_prev[:stderr]
-    assert_includes win_prev[:stdout], "schtasks /Create /F /TN \\Klim\\sample-local-audit"
+    assert_includes win_prev[:stdout], "schtasks /Create /F /TN \\Klim\\klim-job-sample-local-audit"
     assert_includes win_prev[:stdout], "/SC DAILY /ST 02:00"
 
     # Verify cron-to-schtasks mapping for interval and weekday schedules
@@ -1737,7 +1737,7 @@ class AuditManagerTest < Minitest::Test
     assert_includes mac_sched.preview[:stdout], "io.klim.chain.two-step-audit"
 
     win_sched = AuditManager::Scheduler.new(@config, os: :windows)
-    assert_includes win_sched.preview[:stdout], "\\Klim\\chain-two-step-audit"
+    assert_includes win_sched.preview[:stdout], "\\Klim\\klim-chain-two-step-audit"
   end
 
   def test_cli_and_ui_chains_workflow
@@ -5762,9 +5762,9 @@ class AuditManagerTest < Minitest::Test
   end
 
   def test_scheduler_linux_crontab_updates_hold_shared_lock
-    lock_path = File.join(@config.locks_dir, "_scheduler_linux_crontab.lock")
     create_sample_job("sample-local-audit")
     scheduler = AuditManager::Scheduler.new(@config, os: :linux)
+    lock_path = scheduler.send(:linux_crontab_lock_path)
 
     lock_held = lambda do
       File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |file|
@@ -5847,12 +5847,17 @@ class AuditManagerTest < Minitest::Test
 
   def test_windows_task_command_carries_data_dir_and_valid_id
     scheduler = AuditManager::Scheduler.new(@config, os: :windows)
-    args = scheduler.build_schtasks_create_args({ "id" => "win-job", "cron_expr" => "0 2 * * *" }, :job)
+    args = scheduler.build_schtasks_create_args({ "id" => "win-job", "cron_expr" => "0 2 * * *" }, :job, write_launcher: true)
     tr = args[args.index("/TR") + 1]
-    assert_includes tr, "KLIM_DATA_DIR=#{@config.data_dir}"
-    assert_includes tr, "PATH="
-    assert_includes tr, "run win-job"
-    assert_includes args, "\\Klim\\win-job"
+    launcher = File.join(@config.data_dir, "launchers", "klim-job-win-job.cmd")
+    assert_equal "\"#{launcher}\"", tr
+    assert_operator tr.length, :<=, AuditManager::Scheduler::WINDOWS_TR_MAX_LENGTH
+    assert_path_exists launcher
+    content = File.read(launcher)
+    assert_includes content, "set \"KLIM_DATA_DIR=#{@config.data_dir}\""
+    assert_includes content, "set \"PATH="
+    assert_includes content, "run win-job"
+    assert_includes args, "\\Klim\\klim-job-win-job"
   end
 
   def test_windows_task_command_env_assignment_does_not_store_literal_quotes
@@ -5861,18 +5866,18 @@ class AuditManagerTest < Minitest::Test
     windows_dir = "C:\\Users\\Alice\\AppData\\Local\\klim"
     scheduler = AuditManager::Scheduler.new(@config, os: :windows)
     @config.stub(:data_dir, windows_dir) do
-      args = scheduler.build_schtasks_create_args({ "id" => "win-job", "cron_expr" => "0 2 * * *" }, :job)
-      tr = args[args.index("/TR") + 1]
-      assert_includes tr, "set \"KLIM_DATA_DIR=#{windows_dir}\""
-      refute_includes tr, "set KLIM_DATA_DIR=\""
-      assert_includes tr, "set \"PATH="
+      content = scheduler.send(:windows_launcher_content, "win-job", kind: :job)
+      assert_includes content, "set \"KLIM_DATA_DIR=#{windows_dir}\""
+      refute_includes content, "set KLIM_DATA_DIR=\""
+      assert_includes content, "set \"PATH="
     end
   end
 
   def test_cron_natively_supported_windows_fields
     scheduler = AuditManager::Scheduler.new(@config, os: :windows)
     refute scheduler.cron_natively_supported?("0 2 1 12 *", :windows)
-    assert scheduler.cron_natively_supported?("*/15 * * * *", :windows)
+    refute scheduler.cron_natively_supported?("*/15 * * * *", :windows)
+    assert_includes scheduler.cron_limitation("*/15 * * * *", :windows), "*/N"
     assert scheduler.cron_natively_supported?("0 2 * * 1-5", :windows)
   end
 
@@ -6103,7 +6108,7 @@ class AuditManagerTest < Minitest::Test
       ["0 2 * * * *", false, "five fields", :validation_error],
       ["garbage", false, "five fields", :validation_error],
       ["0 2 * * *", true, nil, ["/SC", "DAILY", "/ST", "02:00"]],
-      ["*/15 * * * *", true, nil, ["/SC", "MINUTE", "/MO", "15"]],
+      ["*/15 * * * *", false, "cannot represent '*/N' steps", ["/SC", "MINUTE", "/MO", "15"]],
       ["0 9 * * 1-5", true, nil, ["/SC", "WEEKLY", "/D", "MON,TUE,WED,THU,FRI", "/ST", "09:00"]],
       # A wildcard hour in a daily/weekly schedule is replaced with 02:00,
       # collapsing an hourly job into one run per day/week.
@@ -6142,7 +6147,7 @@ class AuditManagerTest < Minitest::Test
     end
 
     # Genuinely equivalent expressions must stay warning-free.
-    ["*/15 * * * *", "0 9 * * 1-5", "0 2 * * *"].each do |expr|
+    ["0 9 * * 1-5", "0 2 * * *"].each do |expr|
       result = cron_conversion_result(:windows, expr)
       assert result[:supported], "expected #{expr.inspect} to remain natively supported"
       assert_nil result[:warning], "unexpected warning for #{expr.inspect}: #{result[:warning]}"
@@ -6176,9 +6181,15 @@ class AuditManagerTest < Minitest::Test
         refute scheduler.valid_cron_expr?(expr), "expected #{expr.inspect} to be rejected"
       end
     end
-    # A trailing comma is a separator, not an empty segment: Ruby's split
-    # drops it, and cron accepts "1," as equivalent to "1".
-    assert scheduler.valid_cron_expr?("1, * * * *")
+    # Trailing commas leave an empty segment that Vixie/Debian cron rejects
+    # with 'bad minute'/'bad day-of-week'; split(",", -1) must preserve it.
+    ["1, * * * *", "1,, * * * *", "0 2 * * 1,", "0 2 * * 1,,"].each do |expr|
+      err = assert_raises(AuditManager::ValidationError, "expected #{expr.inspect} to be rejected") do
+        scheduler.parse_cron(expr)
+      end
+      assert_includes err.message, "invalid segment"
+      refute scheduler.valid_cron_expr?(expr)
+    end
 
     ["1,,2 * * * *", ",1 * * * *"].each do |expr|
       err = assert_raises(AuditManager::ValidationError) { scheduler.parse_cron(expr) }
@@ -6311,6 +6322,354 @@ class AuditManagerTest < Minitest::Test
         refute_includes result[:stdout], "/D \"\"" if platform == :windows
       end
     end
+  end
+
+  def test_windows_launcher_keeps_tr_short_and_carries_env_and_args
+    scheduler = AuditManager::Scheduler.new(@config, os: :windows)
+    long_path = ["C:\\Windows\\System32", *Array.new(20) { |i| "C:\\Program Files\\Vendor #{i}\\bin" }].join(";")
+    ENV.stub(:fetch, ->(key, default = nil) { key == "PATH" ? long_path : default }) do
+      assert_operator long_path.length, :>, AuditManager::Scheduler::WINDOWS_TR_MAX_LENGTH
+      args = scheduler.build_schtasks_create_args({ "id" => "long-path-job", "cron_expr" => "0 2 * * *" }, :job, write_launcher: true)
+      tr = args[args.index("/TR") + 1]
+      launcher = File.join(@config.data_dir, "launchers", "klim-job-long-path-job.cmd")
+      assert_operator tr.length, :<=, AuditManager::Scheduler::WINDOWS_TR_MAX_LENGTH
+      assert_equal "\"#{launcher}\"", tr
+      assert_path_exists launcher
+      content = File.read(launcher)
+      assert_includes content, "set \"PATH=#{long_path}\""
+      assert_includes content, "set \"KLIM_DATA_DIR=#{@config.data_dir}\""
+      assert_includes content, "run long-path-job"
+    end
+  end
+
+  def test_windows_launcher_for_chain_and_tr_length_fail_closed
+    scheduler = AuditManager::Scheduler.new(@config, os: :windows)
+    args = scheduler.build_schtasks_create_args({ "id" => "nightly", "cron_expr" => "0 2 * * *" }, :chain, write_launcher: true)
+    tr = args[args.index("/TR") + 1]
+    launcher = File.join(@config.data_dir, "launchers", "klim-chain-nightly.cmd")
+    assert_equal "\"#{launcher}\"", tr
+    assert_includes File.read(launcher), "chains run nightly"
+
+    long_dir = File.join(@data_dir, "d" * 250)
+    @config.stub(:data_dir, long_dir) do
+      err = assert_raises(AuditManager::ValidationError) do
+        scheduler.build_schtasks_create_args({ "id" => "too-long", "cron_expr" => "0 2 * * *" }, :job, write_launcher: true)
+      end
+      assert_includes err.message, "261"
+      refute_path_exists File.join(long_dir, "launchers", "klim-job-too-long.cmd")
+    end
+
+    @config.stub(:data_dir, "C:\\data\\100%") do
+      err = assert_raises(AuditManager::ValidationError) do
+        scheduler.build_schtasks_create_args({ "id" => "pct", "cron_expr" => "0 2 * * *" }, :job, write_launcher: true)
+      end
+      assert_includes err.message, "percent"
+    end
+  end
+
+  def test_windows_task_slugs_namespace_jobs_and_chains
+    scheduler = AuditManager::Scheduler.new(@config, os: :windows)
+    job_args = scheduler.build_schtasks_create_args({ "id" => "chain-foo", "cron_expr" => "0 2 * * *" }, :job)
+    chain_args = scheduler.build_schtasks_create_args({ "id" => "foo", "cron_expr" => "0 2 * * *" }, :chain)
+    job_name = job_args[job_args.index("/TN") + 1]
+    chain_name = chain_args[chain_args.index("/TN") + 1]
+    assert_equal "\\Klim\\klim-job-chain-foo", job_name
+    assert_equal "\\Klim\\klim-chain-foo", chain_name
+    refute_equal job_name, chain_name
+    [job_name, chain_name].each do |name|
+      slug = name.delete_prefix("\\Klim\\")
+      assert_match(/\A[a-zA-Z0-9][a-zA-Z0-9_-]{0,100}\z/, slug)
+      assert_operator slug.length, :<=, 75
+    end
+  end
+
+  def test_windows_missing_folder_is_idempotent_and_real_errors_surface
+    status = Struct.new(:success?)
+    missing = "ERROR: The system cannot find the path specified.\r\n"
+    denied = "ERROR: Access is denied.\r\n"
+    capture = lambda do |*args, **_kwargs|
+      if args.first == "schtasks" && args[1] == "/Query" && args[3] == "\\Klim\\"
+        ["", missing, status.new(false)]
+      else
+        ["", "", status.new(true)]
+      end
+    end
+
+    Open3.stub(:capture3, capture) do
+      scheduler = AuditManager::Scheduler.new(@config, os: :windows)
+      assert scheduler.remove![:ok], "missing folder must be idempotent on remove"
+      assert_equal 0, scheduler.remove![:exit_code]
+      assert scheduler.status[:ok]
+      assert_equal "", scheduler.status[:content]
+      assert scheduler.install![:ok]
+    end
+
+    capture_denied = ->(*_args, **_kwargs) { ["", denied, status.new(false)] }
+    Open3.stub(:capture3, capture_denied) do
+      scheduler = AuditManager::Scheduler.new(@config, os: :windows)
+      remove = scheduler.remove!
+      refute remove[:ok]
+      assert_includes remove[:stderr], "Access is denied"
+      refute scheduler.status[:ok]
+      assert_includes scheduler.status[:error], "Access is denied"
+      refute scheduler.install![:ok]
+    end
+  end
+
+  def test_windows_remove_cleans_up_legacy_named_tasks_and_launchers
+    status = Struct.new(:success?).new(true)
+    launcher_dir = File.join(@config.data_dir, "launchers")
+    FileUtils.mkdir_p(launcher_dir)
+    legacy = File.join(launcher_dir, "chain-legacy.cmd")
+    File.write(legacy, "@echo off\r\n")
+    deletes = []
+    capture = lambda do |*args, **_kwargs|
+      if args[1] == "/Query"
+        ["\"\\Klim\\chain-legacy\",\"Audit\",\"Ready\"\n", "", status]
+      elsif args[1] == "/Delete"
+        deletes << args[args.index("/TN") + 1]
+        ["", "", status]
+      else
+        ["", "", status]
+      end
+    end
+
+    Open3.stub(:capture3, capture) do
+      assert AuditManager::Scheduler.new(@config, os: :windows).remove![:ok]
+    end
+    assert_equal ["\\Klim\\chain-legacy"], deletes
+    refute_path_exists legacy
+  end
+
+  def test_windows_rejects_step_cron_expressions
+    scheduler = AuditManager::Scheduler.new(@config, os: :windows)
+    ["*/1 * * * *", "*/7 * * * *", "*/15 * * * *", "*/40 * * * *", "*/59 * * * *", "* */2 * * *"].each do |expr|
+      reason = scheduler.cron_limitation(expr, :windows)
+      refute_nil reason, "expected #{expr.inspect} to be rejected"
+      assert_includes reason, "*/N"
+      refute scheduler.cron_natively_supported?(expr, :windows)
+    end
+
+    File.write(@config.jobs_file, JSON.generate([
+                                                  { "id" => "step-job", "name" => "Step", "enabled" => true,
+                                                    "cron_expr" => "*/15 * * * *", "source_type" => "prompt", "agent_type" => "agy" }
+                                                ]))
+    status = Struct.new(:success?).new(true)
+    commands = []
+    capture = lambda do |*args, **_kwargs|
+      commands << args
+      ["", "", status]
+    end
+    Open3.stub(:capture3, capture) do
+      result = AuditManager::Scheduler.new(@config, os: :windows).install!
+      refute result[:ok]
+      assert_includes result[:stderr], "*/N"
+      refute commands.any? { |args| args.include?("/Create") }, "must not create a mis-scheduled task"
+    end
+    preview = AuditManager::Scheduler.new(@config, os: :windows).preview
+    refute preview[:ok]
+    assert_includes preview[:stderr], "*/N"
+  end
+
+  def test_windows_install_remove_and_status_hold_mutation_lock
+    create_sample_job("sample-local-audit")
+    scheduler = AuditManager::Scheduler.new(@config, os: :windows)
+    lock_path = scheduler.send(:scheduler_mutation_lock_path)
+    status = Struct.new(:success?).new(true)
+    observed = []
+    lock_held = lambda do
+      File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |file|
+        !file.flock(File::LOCK_EX | File::LOCK_NB)
+      end
+    end
+    capture = lambda do |*args, **_kwargs|
+      if args.first == "schtasks"
+        observed << [args[1], lock_held.call]
+        out = args[1] == "/Query" ? "\"\\Klim\\klim-job-legacy\",\"Audit\",\"Ready\"\n" : ""
+        [out, "", status]
+      else
+        ["", "", status]
+      end
+    end
+
+    Open3.stub(:capture3, capture) do
+      assert scheduler.install![:ok]
+      assert scheduler.remove![:ok]
+      assert scheduler.status[:ok]
+    end
+    assert(observed.any? { |op, held| op == "/Create" && held })
+    assert(observed.any? { |op, held| op == "/Delete" && held })
+    assert(observed.any? { |op, held| op == "/Query" && held })
+    assert_path_exists lock_path
+  end
+
+  def test_windows_concurrent_installs_serialize_updates
+    tasks = {}
+    tasks_mutex = Mutex.new
+    status = Struct.new(:success?).new(true)
+    a_creating = Queue.new
+    gate = Queue.new
+    capture = lambda do |*args, **_kwargs|
+      case args[1]
+      when "/Create"
+        name = args[args.index("/TN") + 1]
+        if name == "\\Klim\\klim-job-job-a"
+          a_creating << :creating
+          gate.pop
+        end
+        tasks_mutex.synchronize { tasks[name] = true }
+        ["", "", status]
+      when "/Query"
+        lines = tasks_mutex.synchronize { tasks.keys.map { |task_name| "\"#{task_name}\",Audit,Ready" } }
+        ["#{lines.join("\n")}\n", "", status]
+      when "/Delete"
+        name = args[args.index("/TN") + 1]
+        tasks_mutex.synchronize { tasks.delete(name) }
+        ["", "", status]
+      else
+        ["", "", status]
+      end
+    end
+
+    scheduler_a = AuditManager::Scheduler.new(@config, os: :windows)
+    scheduler_b = AuditManager::Scheduler.new(@config, os: :windows)
+    item_a = { "id" => "job-a", "cron_expr" => "0 1 * * *" }
+    item_b = { "id" => "job-b", "cron_expr" => "0 2 * * *" }
+    Open3.stub(:capture3, capture) do
+      scheduler_a.stub(:scheduled_items, [[item_a, :job]]) do
+        scheduler_b.stub(:scheduled_items, [[item_b, :job]]) do
+          thread_a = Thread.new { scheduler_a.install! }
+          a_creating.pop
+          thread_b = Thread.new { scheduler_b.install! }
+          sleep 0.1
+          refute tasks.key?("\\Klim\\klim-job-job-b"), "B must wait for A's mutation lock"
+          gate << :go
+          Timeout.timeout(5) { [thread_a, thread_b].each(&:join) }
+        end
+      end
+    end
+    assert_equal ["\\Klim\\klim-job-job-b"], tasks.keys
+  end
+
+  def test_macos_install_and_remove_hold_mutation_lock_and_write_plists_atomically
+    create_sample_job("sample-local-audit")
+    scheduler = AuditManager::Scheduler.new(@config, os: :macos)
+    lock_path = scheduler.send(:scheduler_mutation_lock_path)
+    agents_dir = File.join(@tmp_dir, "launch-agents-locked")
+    plist = File.join(agents_dir, "io.klim.sample-local-audit.plist")
+    status = Struct.new(:success?).new(true)
+    observed = []
+    writes = []
+    lock_held = lambda do
+      File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |file|
+        !file.flock(File::LOCK_EX | File::LOCK_NB)
+      end
+    end
+    capture = lambda do |*args, **_kwargs|
+      observed << [args.first, lock_held.call] if args.first == "launchctl"
+      ["", "", status]
+    end
+    original_write = AuditManager::AtomicFile.method(:write_text)
+    write_spy = lambda do |path, content, **kwargs|
+      writes << path
+      original_write.call(path, content, **kwargs)
+    end
+
+    scheduler.stub(:launch_agents_dir, agents_dir) do
+      Open3.stub(:capture3, capture) do
+        AuditManager::AtomicFile.stub(:write_text, write_spy) do
+          assert scheduler.install![:ok]
+          assert_path_exists plist
+          assert_includes File.read(plist), "io.klim.sample-local-audit"
+          assert scheduler.remove![:ok]
+        end
+      end
+    end
+    assert_equal [plist], writes
+    assert_equal 3, observed.size
+    assert observed.all? { |_cmd, held| held }, "launchctl calls must run under the mutation lock"
+    assert_path_exists lock_path
+  end
+
+  def test_linux_crontab_lock_is_stable_across_data_dirs
+    other_config = AuditManager::Config.new(data_dir: File.join(@tmp_dir, "other-data"))
+    path_a = AuditManager::Scheduler.new(@config, os: :linux).send(:linux_crontab_lock_path)
+    path_b = AuditManager::Scheduler.new(other_config, os: :linux).send(:linux_crontab_lock_path)
+    assert_equal path_a, path_b
+    refute_includes path_a, @config.locks_dir
+    assert_equal File.join(AuditManager::Platform.resolve_home.to_s, ".klim-linux-crontab.lock"), path_a
+  end
+
+  def test_scheduler_mutation_lock_is_stable_across_data_dirs
+    other_config = AuditManager::Config.new(data_dir: File.join(@tmp_dir, "other-data"))
+    %i[macos windows].each do |platform|
+      path_a = AuditManager::Scheduler.new(@config, os: platform).send(:scheduler_mutation_lock_path)
+      path_b = AuditManager::Scheduler.new(other_config, os: platform).send(:scheduler_mutation_lock_path)
+      assert_equal path_a, path_b
+      refute_includes path_a, @config.locks_dir
+      assert_equal File.join(AuditManager::Platform.resolve_home.to_s, ".klim-#{platform}-scheduler.lock"), path_a
+    end
+
+    AuditManager::Platform.stub(:resolve_home, "") do
+      err = assert_raises(AuditManager::ValidationError) do
+        AuditManager::Scheduler.new(@config, os: :windows).send(:scheduler_mutation_lock_path)
+      end
+      assert_includes err.message, "HOME is not set"
+    end
+  end
+
+  def test_windows_install_isolates_validation_error_and_continues_convergence
+    scheduler = AuditManager::Scheduler.new(@config, os: :windows)
+    bad_item = { "id" => "bad-job", "cron_expr" => "0 1 * * *" }
+    good_item = { "id" => "good-job", "cron_expr" => "0 2 * * *" }
+    status = Struct.new(:success?).new(true)
+    commands = []
+    capture = lambda do |*args, **_kwargs|
+      commands << args
+      out = if args[1] == "/Query"
+              "\"\\Klim\\klim-job-bad-job\",\"Audit\",\"Ready\"\n\"\\Klim\\klim-job-stale\",\"Audit\",\"Ready\"\n"
+            else
+              ""
+            end
+      [out, "", status]
+    end
+    original_builder = scheduler.method(:build_schtasks_create_args)
+    build_stub = lambda do |item, kind, **kwargs|
+      raise AuditManager::ValidationError, "Windows Task Scheduler /TR exceeds 261 characters for job 'bad-job'" if item["id"] == "bad-job"
+
+      original_builder.call(item, kind, **kwargs)
+    end
+
+    result = nil
+    Open3.stub(:capture3, capture) do
+      scheduler.stub(:scheduled_items, [[bad_item, :job], [good_item, :job]]) do
+        scheduler.stub(:build_schtasks_create_args, build_stub) do
+          result = scheduler.install!
+        end
+      end
+    end
+
+    refute result[:ok]
+    assert_includes result[:stderr], "exceeds 261 characters"
+    created = commands.select { |args| args[1] == "/Create" }.map { |args| args[args.index("/TN") + 1] }
+    deleted = commands.select { |args| args[1] == "/Delete" }.map { |args| args[args.index("/TN") + 1] }
+    assert_equal ["\\Klim\\klim-job-good-job"], created
+    assert_includes deleted, "\\Klim\\klim-job-bad-job"
+    assert_includes deleted, "\\Klim\\klim-job-stale"
+  end
+
+  def test_cron_env_value_preserves_percent_and_rejects_control_chars
+    scheduler = AuditManager::Scheduler.new(@config, os: :linux)
+    pct_dir = File.join(@tmp_dir, "100%dir")
+    @config.stub(:data_dir, pct_dir) do
+      create_sample_job("sample-local-audit")
+      block = scheduler.preview[:stdout]
+      assert_includes block.lines, "KLIM_DATA_DIR=#{pct_dir}\n"
+      refute_includes block, "100\\%dir\""
+      assert_includes block, "100\\%dir/logs/cron.log"
+    end
+    err = assert_raises(AuditManager::ValidationError) { scheduler.send(:cron_env_value, "bad\nvalue") }
+    assert_includes err.message, "control characters"
   end
 
   def test_platform_blank_home_does_not_resolve_to_root
