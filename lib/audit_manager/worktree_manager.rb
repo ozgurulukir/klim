@@ -30,6 +30,16 @@ module AuditManager
       branch.to_s.match?(KLIM_BRANCH_REGEX)
     end
 
+    # An empty directory is the only portable way to point hooksPath at "no
+    # hooks"; a missing path makes git fall back to the default hooks dir.
+    # Dir.mktmpdir creates a private (0700) unpredictable directory, so
+    # another local user/agent cannot plant hooks or a symlink there the
+    # way they could in a fixed shared /tmp path. Memoized per process;
+    # klim never writes hooks into it.
+    def self.no_hooks_dir
+      @no_hooks_dir ||= Dir.mktmpdir("klim-no-hooks-")
+    end
+
     def initialize(config)
       @config = config
     end
@@ -107,8 +117,13 @@ module AuditManager
           rescue StandardError => e
             # CleanupError is expected, but a non-standard failure (system call
             # error, encoding error, ...) must not mask the in-flight exception
-            # or silently skip the cleanup report.
-            warn("Klim: #{LogSanitizer.sanitize_message(e.message)}")
+            # or silently skip the cleanup report. The warning is best-effort:
+            # a sanitizer failure must not mask the pending error either.
+            begin
+              warn("Klim: #{LogSanitizer.sanitize_message(e.message)}")
+            rescue StandardError
+              warn("Klim: worktree cleanup failed (#{e.class})")
+            end
             raise e unless pending_error
           end
         end
@@ -179,16 +194,22 @@ module AuditManager
                                                      detail: add_err, raw_output: combined_output(add_out, add_err))
         end
 
-        commit_out, commit_err, commit_st = ProcessRunner.capture(
-          "git",
-          "-c", "user.name=Klim Bot",
-          "-c", "user.email=klim@localhost",
-          # Autonomous commits must never depend on the user's signing setup or
-          # target-repo hooks: the branch is isolated and CI/review re-run checks.
-          "-c", "commit.gpgsign=false",
+        # Route the commit through the same inert git_capture path as
+        # `git add`: --no-verify alone still lets fsmonitor, filters and
+        # non-verify hooks (prepare-commit-msg, post-commit,
+        # reference-transaction, post-index-change) execute repo-local code.
+        # Identity and gpgsign overrides travel as pre-subcommand -c options.
+        commit_out, commit_err, commit_st = git_capture(
           "commit", "--no-verify",
           "-m", "klim(#{job_id}): automated changes from run #{timestamp_tag}",
-          chdir: worktree_path
+          chdir: worktree_path,
+          git_options: [
+            "-c", "user.name=Klim Bot",
+            "-c", "user.email=klim@localhost",
+            # Autonomous commits must never depend on the user's signing setup:
+            # the branch is isolated and CI/review re-run checks.
+            "-c", "commit.gpgsign=false"
+          ]
         )
         unless commit_st.success?
           preserve_and_raise!(result, worktree_path, branch: result["branch"], action: "git commit",
@@ -259,16 +280,40 @@ module AuditManager
     # GitInspector neutralizes fsmonitor and clean/smudge/process filters, and
     # core.hooksPath disables prepare-commit-msg, post-commit,
     # reference-transaction and friends (the commit also passes --no-verify).
-    def git_capture(*, chdir:)
-      env = (@inert_git_env ||= {})[chdir] ||= GitInspector.inert_git_env(chdir: chdir) || {}
-      ProcessRunner.capture("git", *GitInspector::INERT_GIT_OPTIONS, "-c", "core.hooksPath=#{no_hooks_dir}",
+    def git_capture(*, chdir:, git_options: [])
+      env = inert_git_env_for(chdir)
+      ProcessRunner.capture("git", *GitInspector::INERT_GIT_OPTIONS, *git_options,
+                            "-c", "core.hooksPath=#{self.class.no_hooks_dir}",
                             *, chdir: chdir, env: env)
     end
 
-    # An empty directory is the only portable way to point hooksPath at "no
-    # hooks"; a missing path makes git fall back to the default hooks dir.
-    def no_hooks_dir
-      @no_hooks_dir ||= File.join(Dir.tmpdir, "klim-no-hooks").tap { |dir| FileUtils.mkdir_p(dir) }
+    # Fail closed, mirroring GitInspector.capture_inert_git: the
+    # GIT_CONFIG_* filter overrides are ignored by git < 2.31 and a nil env
+    # means the repo config could not be read inertly, so neither may fall
+    # back to running git unprotected. Only successful envs are cached
+    # (keyed by expanded path); a nil result is never cached as {}.
+    def inert_git_env_for(chdir)
+      key = File.expand_path(chdir)
+      cache = (@inert_git_env ||= {})
+      return cache[key] if cache.key?(key)
+
+      unless GitInspector.git_supports_env_config?
+        # git_supports_env_config? swallows spawn errors; re-probe so a
+        # missing/unexecutable git surfaces its real error (ENOENT/EACCES)
+        # instead of a misleading version error.
+        ProcessRunner.capture("git", "version", chdir: chdir)
+        raise ValidationError,
+              "Cannot run git in '#{chdir}' because inert git configuration requires git >= 2.31. To fix, upgrade git."
+      end
+
+      env = GitInspector.inert_git_env(chdir: chdir)
+      if env.nil?
+        ProcessRunner.capture("git", "version", chdir: chdir)
+        raise ValidationError,
+              "Cannot run git in '#{chdir}' because inert git configuration could not be read. To fix, check the repository git configuration."
+      end
+
+      cache[key] = env
     end
 
     def ensure_within_worktrees_dir!(path)

@@ -81,13 +81,18 @@ module AuditManager
 
       argv = cmd.flat_map { |part| part.is_a?(Array) ? part : [part] }
       raise ArgumentError, "cmd must contain at least one argument" if argv.empty?
+      unless argv.all?(String)
+        raise ArgumentError, "cmd arguments must all be Strings (got #{argv.inspect})"
+      end
 
       # Always hand Open3 an argv array. A single-element command list would be
       # treated as a command line and run through the platform shell, which
       # lets an executable script path (or its arguments) be reinterpreted as
-      # shell syntax.
+      # shell syntax. Spawn interprets a bare array as [cmdname, argv0, *args],
+      # so pass the [cmdname, argv0] pair explicitly: a singleton stays a
+      # literal path and arguments are never dropped or shifted into argv0.
       child_env = build_child_env(chdir, env)
-      popen_args = [child_env, argv]
+      popen_args = [child_env, [argv.first, argv.first], *argv[1..]]
       Open3.popen3(*popen_args, **spawn_opts) do |stdin, stdout, stderr, wait_thr|
         stdin.close
         out_reader = Thread.new { read_quietly(stdout) }
