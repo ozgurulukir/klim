@@ -29,7 +29,7 @@ bundle exec exe/klim status
 bundle exec exe/klim ui
 ```
 
-Dashboard `http://127.0.0.1:4567` adresinde açılır (varsayılan dil İngilizce `en`; topbar'daki `EN / TR` seçicisi veya `KLIM_LANG=tr` ile Türkçe açılır). İlk çalıştırmada `bootstrap!` boş `jobs.json` ve `prompts.json` dosyalarını oluşturur; `chains.json` ise ilk zincir kaydedildiğinde oluşturulur; böylece yalnızca açıkça tanımladığınız promptlar ve işler çalışır.
+Dashboard `http://127.0.0.1:4567` adresinde açılır (varsayılan dil İngilizce `en`; topbar'daki `EN / TR` seçicisi veya `KLIM_LANG=tr` ile Türkçe açılır). İlk çalıştırmada `Config#bootstrap!` boş `jobs.json`, `PromptStore#bootstrap!` boş `prompts.json` dosyalarını kullanıcı veri dizininde oluşturur; `chains.json` ise ilk zincir kaydedildiğinde oluşturulur; böylece yalnızca açıkça tanımladığınız promptlar ve işler çalışır.
 
 ## Temel özellikler
 
