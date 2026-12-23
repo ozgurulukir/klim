@@ -12,34 +12,46 @@ module AuditManager
     module_function
 
     # Linear-time (O(n)) scanner for the last fenced ```json [tag] ... ``` block.
-    # Avoids polynomial regex backtracking on malformed or adversarial inputs.
+    # Tracks line-start state and the next newline monotonically so backtick-heavy
+    # lines never trigger repeated forward/backward scans.
     def extract_last_fenced_json(content, required_tag: nil)
       str = AuditManager::TextNormalizer.to_utf8(content.to_s)
       tag_down = required_tag.to_s.strip.downcase
       pos = 0
+      scanned_up_to = 0
+      blank_prefix = true
+      nl_idx = str.index("\n", 0)
       last_block = nil
 
       while (open_idx = str.index("```", pos))
-        nl_idx = str.index("\n", open_idx + 3)
+        # Each character belongs to exactly one segment, so updating the
+        # line-start state here is O(n) across the entire scan.
+        segment = str[scanned_up_to...open_idx]
+        if (nl = segment.rindex("\n"))
+          blank_prefix = true
+          segment = segment[(nl + 1)..] || ""
+        end
+        blank_prefix &&= segment.match?(/\A[ \t]*\z/)
+        scanned_up_to = open_idx
+
+        nl_idx = str.index("\n", open_idx + 3) if nl_idx.nil? || nl_idx < open_idx + 3
         break unless nl_idx
 
-        unless fence_at_line_start?(str, open_idx)
-          pos = open_idx + 3
-          next
+        if blank_prefix
+          header = str[(open_idx + 3)...nl_idx].chomp("\r").strip
+          tokens = header.split
+
+          if tokens[0]&.downcase == "json" && (tag_down.empty? || tokens[1]&.downcase == tag_down)
+            close_idx = str.index("```", nl_idx + 1)
+            break unless close_idx
+
+            last_block = str[(nl_idx + 1)...close_idx].strip
+            pos = close_idx + 3
+            next
+          end
         end
 
-        header = str[(open_idx + 3)...nl_idx].chomp("\r").strip
-        tokens = header.split
-
-        if tokens[0]&.downcase == "json" && (tag_down.empty? || tokens[1]&.downcase == tag_down)
-          close_idx = str.index("```", nl_idx + 1)
-          break unless close_idx
-
-          last_block = str[(nl_idx + 1)...close_idx].strip
-          pos = close_idx + 3
-        else
-          pos = open_idx + 3
-        end
+        pos = open_idx + 3
       end
 
       last_block

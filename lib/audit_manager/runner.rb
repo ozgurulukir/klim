@@ -34,7 +34,7 @@ module AuditManager
       @config.ensure_directories!
       lock_path = File.join(@config.locks_dir, "#{job["id"]}.lock")
       File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |lock_file|
-        unless lock_file.flock(File::LOCK_EX | File::LOCK_NB)
+        unless AtomicFile.try_exclusive_lock(lock_file)
           return record_skipped_locked(job, chain_context: chain_context)
         end
 

@@ -225,9 +225,7 @@ module AuditManager
       @config.ensure_directories!
       path = File.join(@config.locks_dir, "chain-#{chain_id}.lock")
       File.open(path, File::RDWR | File::CREAT, 0o600) do |file|
-        flags = File::LOCK_EX
-        flags |= File::LOCK_NB if nonblocking
-        return nil unless file.flock(flags)
+        return nil unless nonblocking ? AtomicFile.try_exclusive_lock(file) : file.flock(File::LOCK_EX)
 
         begin
           yield

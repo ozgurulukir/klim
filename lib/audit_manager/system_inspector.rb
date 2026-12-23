@@ -22,7 +22,9 @@ module AuditManager
       return false unless File.exist?(lock_path)
 
       File.open(lock_path, File::RDWR) do |f|
-        if f.flock(File::LOCK_EX | File::LOCK_NB)
+        # Shared probe: detects an active exclusive holder without claiming the
+        # lock exclusively or reporting other read-only probes as a running job.
+        if f.flock(File::LOCK_SH | File::LOCK_NB)
           f.flock(File::LOCK_UN)
           false
         else

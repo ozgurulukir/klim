@@ -8659,6 +8659,173 @@ class AuditManagerTest < Minitest::Test
     assert_equal @config.default_agent_bin_for("opencode"), suggested["agent_bin"]
   end
 
+  def test_chain_handoff_linear_scan_on_large_backtick_runs_and_extraction_semantics
+    adversarial = ("```" * 20_000) + "\n"
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    assert_nil AuditManager::ChainHandoff.extract_last_fenced_json(adversarial, required_tag: "klim-handoff")
+    elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+    assert_operator elapsed, :<, 2.0, "expected a linear scan, took #{elapsed.round(3)}s"
+
+    valid = <<~MD
+      inline ``` not a fence
+      # Report
+      ```json klim-handoff
+      {"continue": true, "summary": "first"}
+      ```
+      ```
+      ```json klim-handoff
+      {"continue": false, "summary": "last"}
+      ```
+    MD
+    result = AuditManager::ChainHandoff.extract("#{adversarial}#{valid}")
+    assert result[:found]
+    assert result[:valid], result[:error]
+    assert_equal "last", result[:data]["summary"]
+    assert_equal false, result[:data]["continue"]
+
+    indented = "  ```json klim-handoff\r\n{\"summary\": \"indented\"}\r\n  ```\r\n"
+    indented_result = AuditManager::ChainHandoff.extract(indented)
+    assert indented_result[:valid], indented_result[:error]
+    assert_equal "indented", indented_result[:data]["summary"]
+  end
+
+  def test_multi_repo_chain_does_not_leak_worktree_branch
+    repo_b = File.join(@tmp_dir, "other_repo")
+    FileUtils.mkdir_p(repo_b)
+    init_temp_git_repo(repo_b)
+    job_store = AuditManager::JobStore.new(@config)
+    chain_store = AuditManager::ChainStore.new(@config)
+    [["cross-repo-a", @repo_dir], ["cross-repo-b", repo_b]].each do |id, repo|
+      job_store.save(
+        { "id" => id, "name" => id, "repo_dir" => repo, "source_type" => "prompt",
+          "audit_prompt" => "audit", "timeout_sec" => 30 },
+        creating: true
+      )
+    end
+    chain_store.save(
+      { "id" => "cross-repo-chain", "name" => "Cross Repo", "steps" => %w[cross-repo-a cross-repo-b],
+        "handoff_mode" => "best_effort", "stop_on_error" => true },
+      creating: true
+    )
+
+    branch_a = "klim/cross-repo-a/20261223-120000-abcd"
+    contexts = []
+    fake_run = lambda do |job_id, options = {}|
+      chain_context = options[:chain_context]
+      contexts << [job_id, chain_context]
+      {
+        "run_id" => "run-#{job_id}", "status" => "ok", "duration_sec" => 0.0,
+        "exit_code" => 0, "report_file" => nil,
+        "repo_dir" => job_id == "cross-repo-a" ? @repo_dir : repo_b,
+        "worktree_branch" => job_id == "cross-repo-a" ? branch_a : nil
+      }
+    end
+
+    chain_runner = AuditManager::ChainRunner.new(config: @config)
+    inner_runner = chain_runner.instance_variable_get(:@runner)
+    manifest = inner_runner.stub(:run_job, fake_run) do
+      chain_runner.run_chain("cross-repo-chain")
+    end
+    assert_equal "ok", manifest["status"]
+    step2 = manifest["steps"][1]
+    input_payload = JSON.parse(File.read(step2["input_file"]))
+    assert_nil input_payload["prev_worktree_branch"]
+    assert_equal "cross-repo-a", input_payload["prev_job_id"]
+
+    _job_id, ctx = contexts.last
+    assert_nil ctx[:prev_worktree_branch]
+    assert_nil ctx[:prev_repo_dir]
+    refute_includes ctx[:prompt_suffix], "Previous Worktree Branch"
+    refute_includes ctx[:prompt_suffix], branch_a
+  end
+
+  def test_chain_runner_resolve_prev_worktree_guards_cross_repo_branch
+    repo_b = File.join(@tmp_dir, "other_repo")
+    FileUtils.mkdir_p(repo_b)
+    init_temp_git_repo(repo_b)
+    chain_runner = AuditManager::ChainRunner.new(config: @config)
+    branch = "klim/step-a/20261223-120000-abcd"
+    prev_step = { "repo_dir" => @repo_dir, "worktree_branch" => branch }
+
+    same_branch, same_repo = chain_runner.send(:resolve_prev_worktree, { "repo_dir" => @repo_dir }, prev_step, {})
+    assert_equal branch, same_branch
+    assert_equal @repo_dir, same_repo
+
+    no_repo_branch, no_repo = chain_runner.send(:resolve_prev_worktree, { "repo_dir" => nil }, prev_step, {})
+    assert_equal branch, no_repo_branch
+    assert_equal @repo_dir, no_repo
+
+    cross_branch, cross_repo = chain_runner.send(:resolve_prev_worktree, { "repo_dir" => repo_b }, prev_step, {})
+    assert_nil cross_branch
+    assert_nil cross_repo
+  end
+
+  def test_git_inspector_discover_local_repos_enforces_limit_across_roots
+    root_a = File.join(@tmp_dir, "scan_root_a")
+    root_b = File.join(@tmp_dir, "scan_root_b")
+    FileUtils.mkdir_p(root_a)
+    FileUtils.mkdir_p(File.join(root_b, ".git"))
+    %w[alpha beta gamma].each do |name|
+      FileUtils.mkdir_p(File.join(root_a, name, ".git"))
+    end
+    FileUtils.mkdir_p(File.join(root_b, "delta", ".git"))
+
+    assert_empty AuditManager::GitInspector.discover_local_repos(roots: [root_a], limit: 0)
+    assert_empty AuditManager::GitInspector.discover_local_repos(roots: [root_b], limit: 0)
+    assert_equal 1, AuditManager::GitInspector.discover_local_repos(roots: [root_a], limit: 1).size
+    assert_equal [File.expand_path(root_b)],
+                 AuditManager::GitInspector.discover_local_repos(roots: [root_b], limit: 1)
+    multi_root = AuditManager::GitInspector.discover_local_repos(roots: [root_a, root_b], limit: 4)
+    assert_equal 4, multi_root.size
+    refute_includes multi_root, File.expand_path(File.join(root_b, "delta"))
+    assert_equal 5, AuditManager::GitInspector.discover_local_repos(roots: [root_a, root_b], limit: 100).size
+  end
+
+  def test_status_probes_use_shared_locks_without_disturbing_exclusive_runs
+    @config.ensure_directories!
+    inspector = AuditManager::SystemInspector.new(@config)
+    gc = AuditManager::WorktreeGC.new(@config)
+    job_id = "shared-probe-job"
+    job_lock = File.join(@config.locks_dir, "#{job_id}.lock")
+    chain_lock = File.join(@config.locks_dir, "chain-shared-probe.lock")
+
+    File.open(job_lock, File::RDWR | File::CREAT, 0o600) do |holder|
+      assert holder.flock(File::LOCK_EX | File::LOCK_NB)
+      assert_equal true, inspector.job_running?(job_id)
+      assert_equal true, inspector.job_running?(job_id)
+    end
+    assert_equal false, inspector.job_running?(job_id)
+
+    File.open(job_lock, File::RDWR) do |shared|
+      assert shared.flock(File::LOCK_SH | File::LOCK_NB)
+      assert_equal false, inspector.job_running?(job_id)
+      shared.flock(File::LOCK_UN)
+    end
+
+    File.open(chain_lock, File::RDWR | File::CREAT, 0o600) do |holder|
+      assert holder.flock(File::LOCK_EX | File::LOCK_NB)
+      assert_equal true, gc.send(:chain_running?)
+    end
+    assert_equal false, gc.send(:chain_running?)
+
+    # A transient shared probe must not cause a real exclusive claim to fail.
+    File.open(job_lock, File::RDWR) do |file|
+      acquired = Queue.new
+      releaser = Thread.new do
+        File.open(job_lock, File::RDWR) do |shared|
+          shared.flock(File::LOCK_SH | File::LOCK_NB)
+          acquired << true
+          sleep(0.003)
+          shared.flock(File::LOCK_UN)
+        end
+      end
+      acquired.pop
+      assert_equal true, AuditManager::AtomicFile.try_exclusive_lock(file)
+      releaser.join
+      file.flock(File::LOCK_UN)
+    end
+  end
+
   private
 
   def init_temp_git_repo(dir)
