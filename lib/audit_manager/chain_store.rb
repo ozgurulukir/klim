@@ -126,14 +126,15 @@ module AuditManager
 
     def read_run(chain_id, chain_run_id)
       validate_chain_id!(chain_id)
-      return nil unless chain_run_id.to_s.match?(CHAIN_ID_REGEX)
+      run_id = chain_run_id.to_s
+      return nil unless run_id.valid_encoding? && run_id.match?(CHAIN_ID_REGEX)
 
-      manifest_path = File.join(runs_dir(chain_id), chain_run_id.to_s, "manifest.json")
+      manifest_path = File.join(runs_dir(chain_id), run_id, "manifest.json")
       return nil unless File.file?(manifest_path)
 
       manifest = JSON.parse(File.read(manifest_path))
       manifest.is_a?(Hash) ? manifest : nil
-    rescue JSON::ParserError, SystemCallError
+    rescue JSON::ParserError, SystemCallError, ArgumentError, EncodingError
       nil
     end
 
@@ -196,7 +197,7 @@ module AuditManager
     end
 
     def validate_chain_id!(chain_id)
-      return if chain_id.is_a?(String) && chain_id.match?(CHAIN_ID_REGEX)
+      return if chain_id.is_a?(String) && chain_id.valid_encoding? && chain_id.match?(CHAIN_ID_REGEX)
 
       raise ValidationError, "Cannot use chain_id '#{chain_id}'. To fix, use 1-64 characters matching [a-zA-Z0-9_-]."
     end

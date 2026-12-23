@@ -165,9 +165,12 @@ module AuditManager
             halt 404, t("ui.errors.chain_not_found") unless @chain
 
             @runs = chain_store.list_runs(@chain["id"], limit: 30)
+            run_id = params["run_id"].to_s
+            halt 400, "Invalid run_id encoding." unless run_id.valid_encoding?
+
             @selected_run =
-              if params["run_id"] && !params["run_id"].to_s.strip.empty?
-                chain_store.read_run(@chain["id"], params["run_id"])
+              if params["run_id"] && !run_id.strip.empty?
+                chain_store.read_run(@chain["id"], run_id)
               else
                 @runs.first
               end
