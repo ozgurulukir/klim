@@ -168,7 +168,7 @@ module AuditManager
         agent = @config.default_agent_type unless AgentRegistry.valid?(agent)
         repo = item["repo_dir"].to_s.strip
         repo = default_repo if repo.empty?
-        timeout = item["timeout_sec"].to_i
+        timeout = AgentDrafter.timeout_sec_value(item["timeout_sec"])
         timeout = Config::DEFAULT_TIMEOUT_SEC unless timeout.between?(Config::MIN_TIMEOUT_SEC, Config::MAX_TIMEOUT_SEC)
         prompt = item["audit_prompt"].to_s.strip
         next if prompt.empty?
@@ -215,8 +215,9 @@ module AuditManager
             "id" => new_id,
             "name" => "Second Opinion Review",
             "repo_dir" => default_repo,
+            "workspace_mode" => Config::DEFAULT_WORKSPACE_MODE,
             "agent_type" => "opencode",
-            "agent_bin" => "opencode",
+            "agent_bin" => @config.default_agent_bin_for("opencode"),
             "agent_model" => "",
             "agent_args" => "--pure",
             "source_type" => Config::DEFAULT_SOURCE_TYPE,

@@ -135,7 +135,7 @@ module AuditManager
       slug = "ai-draft-job" if slug.empty?
       target_agent = p["agent_type"].to_s.strip
       target_agent = chosen unless AgentRegistry.valid?(target_agent)
-      timeout = p["timeout_sec"].to_i
+      timeout = AgentDrafter.timeout_sec_value(p["timeout_sec"])
       timeout = Config::DEFAULT_TIMEOUT_SEC unless timeout.between?(Config::MIN_TIMEOUT_SEC, Config::MAX_TIMEOUT_SEC)
       repo = p["repo_dir"].to_s.strip
       repo = default_repo if repo.empty?
@@ -209,14 +209,17 @@ module AuditManager
 
     def build_script_prompt(clean)
       ext = @config.default_script_ext
-      is_ps1 = ext == ".ps1"
+      is_ps1 = ext.to_s.downcase == ".ps1"
       shell_rule =
         if is_ps1
           "Must be valid PowerShell compatible with Windows PowerShell 5.1 and PowerShell 7+ (`$ErrorActionPreference = \"Stop\"`)."
         else
           "Must start with `#!/usr/bin/env bash` and `set -euo pipefail`."
         end
-      example_content = is_ps1 ? "$ErrorActionPreference = \"Stop\"\\n..." : "#!/usr/bin/env bash\\nset -euo pipefail\\n..."
+      example_content = is_ps1 ? "$ErrorActionPreference = \"Stop\"\n..." : "#!/usr/bin/env bash\nset -euo pipefail\n..."
+      # The example is interpolated into a JSON block below: quote it as JSON so
+      # inner quotes/newlines cannot produce an unparseable prompt example.
+      example_content_json = JSON.generate(example_content)
 
       <<~PROMPT
         You are helping author a safe, READ-ONLY #{is_ps1 ? "PowerShell" : "Bash"} wrapper script for Klim's Script Library.
@@ -240,7 +243,7 @@ module AuditManager
         ```json klim-script-draft
         {
           "name": "example-wrapper",
-          "content": "#{example_content}",
+          "content": #{example_content_json},
           "notes": ""
         }
         ```
@@ -251,6 +254,7 @@ module AuditManager
       slug = @agent_drafter.slugify(p["name"].to_s.sub(/\.(sh|ps1)\z/i, ""))
       slug = "ai-draft-script" if slug.empty?
       content = p["content"].to_s
+      ext = @config.default_script_ext
 
       {
         "ok" => true,
@@ -259,7 +263,7 @@ module AuditManager
           "name" => slug,
           "content" => content
         },
-        "syntax" => @script_store.check_syntax(content),
+        "syntax" => @script_store.check_syntax(content, ext: ext),
         "notes" => p["notes"].to_s.strip
       }
     end
@@ -325,9 +329,8 @@ module AuditManager
       }
     end
 
-    def dry_run_script(intent, chosen)
-      slug = @agent_drafter.prefixed_slug("script", intent, max_len: 24)
-      content = <<~SH
+    def dry_run_bash_script(intent)
+      <<~SH
         #!/usr/bin/env bash
         set -euo pipefail
 
@@ -336,6 +339,31 @@ module AuditManager
         echo "- Branch: $(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo N/A)"
         echo "- Intent: #{Shellwords.escape(intent)}"
       SH
+    end
+
+    def dry_run_powershell_script(intent)
+      # Collapse CR/LF first so the intent cannot break out of its line, then
+      # build a true single-quoted literal (only ' needs doubling, no
+      # interpolation of $(...), $var, backtick, or "). Assign it to a
+      # variable on its own line and interpolate only the variable, mirroring
+      # the $RepoDir/$JobName assignment style in ScriptStore templates.
+      flat_intent = intent.to_s.gsub(/[\r\n]+/, " ")
+      quoted_intent = "'#{flat_intent.gsub("'", "''")}'"
+      <<~PS1
+        $ErrorActionPreference = "Stop"
+        $Intent = #{quoted_intent}
+
+        Write-Output "# Wrapper Report ($($env:AUDIT_JOB_ID -as [string] | ForEach-Object { if ($_) { $_ } else { 'local' } }))"
+        Write-Output "- Repo: $(if ($env:AUDIT_REPO_DIR) { $env:AUDIT_REPO_DIR } else { (Get-Location).Path })"
+        Write-Output "- Branch: $(git rev-parse --abbrev-ref HEAD 2>$null; if ($LASTEXITCODE -ne 0) { 'N/A' })"
+        Write-Output "- Intent: $Intent"
+      PS1
+    end
+
+    def dry_run_script(intent, chosen)
+      slug = @agent_drafter.prefixed_slug("script", intent, max_len: 24)
+      ext = @config.default_script_ext
+      content = ext.to_s.downcase == ".ps1" ? dry_run_powershell_script(intent) : dry_run_bash_script(intent)
       {
         "ok" => true,
         "agent_type" => chosen,
@@ -343,7 +371,7 @@ module AuditManager
           "name" => slug,
           "content" => content
         },
-        "syntax" => @script_store.check_syntax(content),
+        "syntax" => @script_store.check_syntax(content, ext: ext),
         "notes" => "Dry-run script draft generated without calling external agent."
       }
     end
