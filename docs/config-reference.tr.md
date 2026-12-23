@@ -22,14 +22,16 @@ $env:KLIM_DATA_DIR = "$env:LOCALAPPDATA\klim"
 
 | Değişken | Varsayılan | Kaynak | Kullanım |
 |---|---|---|---|
-| `KLIM_DATA_DIR` | Linux: `$XDG_DATA_HOME/klim` (`~/.local/share/klim`), macOS: `~/Library/Application Support/klim`, Windows: `%LOCALAPPDATA%\klim` | `lib/audit_manager/platform.rb`, `lib/audit_manager/config.rb` | Tüm çalışma verisinin (`jobs.json`, `prompts.json`, `worktrees/`, `worktree_meta/`, `scripts/`, `reports/`, `locks/`, `logs/`, `history.jsonl`) saklandığı kullanıcı veri dizini. |
-| `KLIM_LANG` | `en` | `lib/audit_manager/i18n.rb` | Varsayılan dil (UI ve seed dili; `en` veya `tr`). |
+| `KLIM_DATA_DIR` | Linux: `$XDG_DATA_HOME/klim` (`~/.local/share/klim`), macOS: `~/Library/Application Support/klim`, Windows: `%LOCALAPPDATA%\klim` | `lib/audit_manager/platform.rb`, `lib/audit_manager/config.rb` | Tüm çalışma verisinin (`jobs.json`, `prompts.json`, `worktrees/`, `worktree_meta/`, `scripts/` ve `scripts/inline/`, `reports/`, `locks/`, `logs/`, `history.jsonl`) saklandığı kullanıcı veri dizini. |
+| `AUDIT_DATA_DIR` | `KLIM_DATA_DIR` ile aynı | `lib/audit_manager/platform.rb`, `lib/audit_manager/cli.rb` | `KLIM_DATA_DIR` için eski ad; yalnızca `KLIM_DATA_DIR` ayarlı değilken veya boşsa kullanılır. |
+| `KLIM_LANG` | `en` | `lib/audit_manager/i18n.rb` | Varsayılan dil (CLI mesajları ve UI yedeği; `en` veya `tr`). |
 | `KLIM_UI_HOST` (alias: `AUDIT_UI_HOST`) | `127.0.0.1` | `lib/audit_manager/platform.rb` | Dashboard Puma sunucusunun dinleyeceği arayüz adresi. Boş veya yalnızca boşluk içeren değerler ayarlanmamış sayılır: çözümleme `KLIM_UI_HOST` → `AUDIT_UI_HOST` → varsayılan sırasını izler ve boş `--host ""` değeri de ortamdan çözümlenen değere düşer. |
 | `KLIM_UI_PORT` (alias: `AUDIT_UI_PORT`) | `4567` | `lib/audit_manager/platform.rb` | Dashboard Puma sunucusunun dinleyeceği port (tam sayı). Boş veya yalnızca boşluk içeren değerler ayarlanmamış sayılır: çözümleme `KLIM_UI_PORT` → `AUDIT_UI_PORT` → varsayılan sırasını izler ve boş `--port ""` değeri de ortamdan çözümlenen değere düşer. |
 | `AUDIT_DEFAULT_AGENT_TYPE` | `agy` | `lib/audit_manager/config.rb` | Yeni işlerde varsayılan headless agent sağlayıcısı (`agy`, `claude`, `codex`, `opencode`, `gemini`, `custom`). Desteklenmeyen değerler reddedilir. |
 | `AUDIT_DEFAULT_AGENT_BIN` (eski adı: `AUDIT_DEFAULT_AGY_BIN`) | sağlayıcı varsayılanı | `lib/audit_manager/config.rb` | Boş `agent_bin` alanında kullanılan varsayılan agent CLI yolu. **Yalnızca güvenilir girdi:** kasıtlı olarak ayarlanmalı, güvenilmeyen/üretilmiş veriden gelmemelidir. Kabul edilen değerler tek bir çalıştırılabilir ad (`codex`) veya güvenilir bir kök altındaki tek bir mutlak yoldur (`PATH` dizini, Klim veri dizini veya Klim kurulum dizini). Boşluk, gömülü argüman veya bu köklerin dışındaki yollar reddedilir. Kayıtlı olmayan bir ikili kullanıldığında stderr'e uyarı yazılır; geçersiz kılma varsayılan agent türüne uygulanır, diğer sağlayıcılar kayıttaki ikilisini kullanır. Birincil değişken ayarlı değilse ya da boşsa eski ad kullanılır. |
 | `AUDIT_DRY_RUN` | `0` | `lib/audit_manager/runner.rb`, `examples/sample_file_audit.sh` | `1` olduğunda harici agent CLI çağırmadan etkisiz bir özet raporu üretir. Prompt işlerinde (`worktree_write`/`worktree_autonomous` dahil) garantiler: harici agent çağrılmaz, worktree oluşturulmaz ve depo incelemesi yapılmaz; rapor iş yapılandırmasının önizlemesidir ve depo durumu/commit'in okunmadığını açıkça belirtir. Gerçek depo tanımlayıcıları veya git alt süreç çıktısı yer almaz. `inline`/`file` özel betikleri dry-run sırasında çalıştırılmaz ve prompt işleriyle aynı sentetik raporu/handoff'u alır; yan etkili betikler asla tetiklenmez. Dry-run sırasında bunları çalıştırmak için runner'da bir opt-in seçeneği yoktur. |
 | `KLIM_NO_UPDATE_CHECK` | tanımlı değil | `lib/audit_manager/update_checker.rb` | `1` (`true`/`yes`/`on`) olduğunda RubyGems güncelleme kontrollerini ve CLI/UI bildirimlerini devre dışı bırakır. |
+| `KLIM_INLINE_REPORT_MAX_BYTES` | `16384` | `lib/audit_manager/config.rb` | Agent prompt'una eklenen `context_report_path` rapor gövdesini sınırlar; `Config` tarafından okunur ve özel betikler tarafından devralınır. Geçersiz veya pozitif olmayan değerler varsayılan sınıra döner. |
 
 ## Runner tarafından betiklere aktarılan değişkenler
 
@@ -42,6 +44,7 @@ $env:KLIM_DATA_DIR = "$env:LOCALAPPDATA\klim"
 | `AUDIT_REPO_DIR` | `job["repo_dir"]` | Hedef yerel depo dizininin mutlak yolu. |
 | `AUDIT_AGENT_TYPE` | `job["agent_type"]` | Kullanılacak headless agent sağlayıcısı. |
 | `AUDIT_AGENT_BIN` | `job["agent_bin"]` veya sağlayıcı varsayılanı | Kullanılacak headless agent CLI yolu veya adı. |
+| `AUDIT_AGY_BIN` | `agent_bin` | `AUDIT_AGENT_BIN` ile aynı çözümlenen agent ikilisini taşıyan eski ad. |
 | `AUDIT_AGENT_MODEL` | `job["agent_model"]` | Opsiyonel model tanımlayıcısı. |
 | `AUDIT_AGENT_ARGS` | `job["agent_args"]` | Opsiyonel ek CLI bayrakları. |
 | `AUDIT_PROMPT` | `job["audit_prompt"]` | İş için tanımlı denetim prompt metni. |
@@ -49,7 +52,6 @@ $env:KLIM_DATA_DIR = "$env:LOCALAPPDATA\klim"
 | `KLIM_CHAIN_INPUT_FILE`, `KLIM_PREV_JOB_ID`, `KLIM_PREV_STATUS`, `KLIM_PREV_REPORT_FILE`, `KLIM_PREV_HANDOFF_FILE`, `KLIM_PREV_WORKTREE_BRANCH` | `ChainRunner` | Önceki zincir adımının girdi/çıktı yapılarının yolları ve meta verileri (`worktree_write` modunda önceki adım değişiklikleri commit ettiğinde `prev_worktree_branch` dahil). |
 | `AUDIT_WORKSPACE_MODE`, `AUDIT_WORKTREE_DIR`, `AUDIT_WORKTREE_BRANCH`, `AUDIT_SOURCE_REPO_DIR` | `Runner` | Çalıştırma sırasında ayarlanır; worktree değişkenleri hem `worktree_write` hem de `worktree_autonomous` modunda doldurulur. |
 | `KLIM_CHAIN_PROMPT_SUFFIX` | `ChainRunner` | Önceki adım bağlamı + betik işlerinin prompt'una eklenen `klim-handoff` sözleşmesi. |
-| `KLIM_INLINE_REPORT_MAX_BYTES` | Ortam (varsayılan `16384`) | `context_report_path` tarafından satır içine alınan rapor gövdesini sınırlar. Geçersiz veya pozitif olmayan değerler varsayılan sınıra döner. |
 
 ## Sabit varsayılanlar
 
@@ -82,7 +84,8 @@ Tüm dosya yolları `AuditManager::Platform.default_data_dir` ve `AuditManager::
 | `<data_dir>/chains/<id>/runs/<run_id>/step-NN-<job_id>/{input.json,handoff.json}` | JSON | Adım başına girdi bağlamı ve ayrıştırılmış `klim-handoff` JSON'u. |
 | `<data_dir>/worktrees/` | Geçici Git worktree'leri | `worktree_write` / `worktree_autonomous` işleri için kısa sabit uzunluklu dizin adlı izole çalışma alanları (her koşumdan sonra otomatik temizlenir). |
 | `<data_dir>/worktree_meta/<kısa-dizin>.json` | JSON | Worktree manifesti (`worktree_dir`, `job_id`, `branch`, `repo_dir`, `timestamp_tag`, `created_at`); arama ve bayat worktree temizliği için kullanılır. |
-| `<data_dir>/scripts/<job_id>.sh` (POSIX) / `.ps1` (Windows) | Çalıştırılabilir betik (`0755`) | `source_type: "inline"` işlerin saklanan betikleri (uzantı `Config.default_script_ext`'ten gelir). |
+| `<data_dir>/scripts/*.sh` (POSIX) / `*.ps1` (Windows) | Çalıştırılabilir betik (`0755`) | Kütüphane betikleri (`ScriptStore`) ve `inline` işlerin eski konumu (geçiş sırasında taşınır). |
+| `<data_dir>/scripts/inline/<job_id>.sh` (POSIX) / `.ps1` (Windows) | Çalıştırılabilir betik (`0755`) | `source_type: "inline"` işlerin saklanan betikleri (uzantı `Config.default_script_ext`'ten gelir). |
 | `<data_dir>/reports/audit-<job_id>-YYYYMMDD-HHMMSS.md` | Markdown | Tarihli rapor çıktısı. |
 | `<data_dir>/reports/audit-<job_id>-YYYYMMDD-HHMMSS.err.log` | Düz metin | `stderr` çıktısı (yalnızca boş değilse oluşturulur). |
 | `<data_dir>/reports/latest-<job_id>.md` | Symlink (Windows'ta kopya) | İlgili işin en son üretilen `.md` raporuna işaret eder. |

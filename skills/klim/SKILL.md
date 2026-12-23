@@ -43,7 +43,7 @@ Choose `--source` explicitly only when a custom script is needed:
 | `--source` | Stored script | When to use |
 |---|---|---|
 | `prompt` *(default, recommended)* | None | Standard agent tasks. Runs directly in Ruby across Linux, macOS, and Windows (no Bash required). |
-| `inline` | `<data_dir>/scripts/<job_id>.sh` (POSIX) / `.ps1` (Windows) | One-off wrapper script for custom pre/post steps or conditional logic (pass `--inline-file <path>`). |
+| `inline` | `<data_dir>/scripts/inline/<job_id>.sh` (POSIX) / `.ps1` (Windows) | One-off wrapper script for custom pre/post steps or conditional logic (pass `--inline-file <path>`). |
 | `file` | Existing script path | Shared script reused across jobs (`.sh`, `.ps1`, `.bat`, `.cmd`; pass `--script <path>`). |
 
 ```bash
@@ -158,6 +158,6 @@ klim completion pwsh | Out-String | Invoke-Expression
 - **Dry-run first (`--dry-run`)** after creating or modifying a job before invoking paid/slow AI CLIs.
 - **Check exit codes:** `0` = success (or `skipped_locked`), `1` = job `error` or `timeout`, `2` = invalid usage or `ValidationError`.
 - **Never touch system directories:** Klim operates strictly in the user data directory (`$XDG_DATA_HOME/klim`, `~/Library/Application Support/klim`, `%LOCALAPPDATA%\klim`, or `KLIM_DATA_DIR`).
-- **Keep CLI commands canonical English:** Use `--lang tr` or `KLIM_LANG=tr` only if localized seeds/UI are requested; CLI subcommands and flags are always English.
+- **Keep CLI commands canonical English:** Use `--lang tr` or `KLIM_LANG=tr` only if localized CLI messages/UI are requested; CLI subcommands and flags are always English.
 
 For full option flags, environment variables, and JSON schemas, read [references/cli-reference.md](references/cli-reference.md).
