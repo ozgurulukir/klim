@@ -53,9 +53,10 @@ module AuditManager
     private
 
     def validate_job_id!(job_id)
-      return if job_id.to_s.match?(JobStore::JOB_ID_REGEX)
+      text = job_id.to_s
+      return if text.valid_encoding? && text.match?(JobStore::JOB_ID_REGEX)
 
-      raise ValidationError, "Cannot run job '#{job_id}' because its ID is invalid. To fix, use letters, numbers, hyphens (-), or underscores (_) in #{@config.jobs_file}."
+      raise ValidationError, "Cannot run job '#{LogSanitizer.sanitize_message(job_id)}' because its ID is invalid. To fix, use letters, numbers, hyphens (-), or underscores (_) in #{@config.jobs_file}."
     end
 
     def record_skipped_locked(job, chain_context: nil)

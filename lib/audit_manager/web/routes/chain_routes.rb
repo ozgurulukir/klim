@@ -155,6 +155,7 @@ module AuditManager
             rescue AuditManager::ValidationError
               false
             end
+            halt 409, t("ui.errors.chain_delete_locked") if deleted == :locked
             halt 404, t("ui.errors.chain_not_found") unless deleted
 
             redirect "/chains?notice=#{URI.encode_www_form_component(t("ui.chains.notice_deleted", id: params["id"]))}"

@@ -535,6 +535,7 @@ ui:
   errors:
     job_not_found: "Job not found."
     chain_not_found: "Chain not found."
+    chain_delete_locked: "Cannot delete chain because a run is in progress. To fix, wait for the run to finish and try again."
     prompt_not_found: "Prompt not found."
     script_not_found: "Script not found."
     log_not_found: "Log file not found."

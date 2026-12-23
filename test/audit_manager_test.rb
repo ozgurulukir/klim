@@ -4542,7 +4542,7 @@ class AuditManagerTest < Minitest::Test
 
     File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |lock|
       lock.flock(File::LOCK_EX)
-      assert_nil chain_store.delete("locked-chain"), "delete must refuse while a run holds the chain lock"
+      assert_equal :locked, chain_store.delete("locked-chain"), "delete must report lock contention distinctly from not-found"
       assert chain_store.find("locked-chain"), "chain definition must survive a refused delete"
       assert_path_exists File.join(run_dir, "input.json"), "run artifacts must survive a refused delete"
     end
@@ -9128,6 +9128,224 @@ class AuditManagerTest < Minitest::Test
     refute_nil suggested
     assert_equal AuditManager::Config::DEFAULT_WORKSPACE_MODE, suggested["workspace_mode"]
     assert_equal @config.default_agent_bin_for("opencode"), suggested["agent_bin"]
+  end
+
+  def test_history_readers_skip_invalid_utf8_lines
+    history = AuditManager::HistoryStore.new(@config)
+    history.append({ "job_id" => "a", "status" => "ok", "timestamp" => "t1" })
+    history.append({ "job_id" => "b", "status" => "error", "timestamp" => "t2" })
+    File.binwrite(@config.history_file,
+                  File.binread(@config.history_file) +
+                  "{\"job_id\":\"bad\xFFid\",\"status\":\"ok\"}\n".b +
+                  "\xFFnot json\n".b)
+
+    assert_equal(%w[b a], history.all.map { |r| r["job_id"] })
+    assert_equal(%w[b a], history.all(limit: 5).map { |r| r["job_id"] })
+    assert_equal(%w[b a], history.tail(5).map { |r| r["job_id"] })
+    assert_equal 2, history.count
+    assert_equal 2, history.summary["total"]
+
+    get "/"
+    assert_predicate last_response, :ok?
+    get "/api/status"
+    assert_predicate last_response, :ok?
+    assert_equal 2, JSON.parse(last_response.body)["total_runs"]
+    get "/reports"
+    assert_predicate last_response, :ok?
+  end
+
+  def test_history_trim_retains_newest_record_when_it_exceeds_max_bytes
+    history = AuditManager::HistoryStore.new(@config)
+    %w[one two three].each { |id| history.append({ "job_id" => id, "status" => "ok" }) }
+    history.append({ "job_id" => "huge", "status" => "ok", "pad" => "y" * (AuditManager::HistoryStore::MAX_BYTES + 100) })
+
+    assert_operator File.size(@config.history_file), :<=, AuditManager::HistoryStore::MAX_BYTES
+    records = history.all
+    assert_operator records.size, :>=, 1
+    assert_equal "huge", records.first["job_id"], "an oversized newest record must be capped, not dropped"
+    assert_equal records.size, history.count
+    assert_equal records.size, history.summary["total"]
+  end
+
+  def test_history_trim_terminates_on_oversized_non_string_record_with_one_byte_string
+    history = AuditManager::HistoryStore.new(@config)
+    history.append({ "job_id" => "keep", "status" => "ok" })
+    oversized = { "k" => "x", "nums" => Array.new((AuditManager::HistoryStore::MAX_BYTES / 2) + 100, 1) }
+
+    history.append(oversized)
+
+    assert_operator File.size(@config.history_file), :<=, AuditManager::HistoryStore::MAX_BYTES
+    assert_equal(["keep"], history.all.map { |record| record["job_id"] })
+  end
+
+  def test_delete_report_reconciles_latest_pointer_when_err_log_deletion_fails
+    store = AuditManager::ReportStore.new(@config)
+    job = { "id" => "err-fail", "name" => "Err Fail", "report_dir" => @config.reports_dir }
+    first = store.write_report(job: job, timestamp_tag: "20261215-150000", report_body: "# First\n", stderr: "first err\n")
+    second = store.write_report(job: job, timestamp_tag: "20261215-150001", report_body: "# Second\n", stderr: "second err\n")
+    err_path = second[:report_path].sub(/\.md\z/, ".err.log")
+    original_delete = File.method(:delete)
+
+    failing_delete = lambda do |path|
+      raise Errno::EACCES, "locked" if path.to_s == err_path
+
+      original_delete.call(path)
+    end
+    result = File.stub(:delete, failing_delete) { store.delete_report!(File.realpath(second[:report_path])) }
+
+    assert result, "deleting the report must succeed even when err-log cleanup fails"
+    refute_path_exists second[:report_path]
+    assert_path_exists err_path, "the locked err log remains behind"
+    assert_equal File.realpath(first[:report_path]), store.latest_report_path(job), "latest pointer must not dangle"
+
+    # A concurrent ENOENT on the err log must also leave the pointer consistent.
+    third = store.write_report(job: job, timestamp_tag: "20261215-150002", report_body: "# Third\n", stderr: "third err\n")
+    third_err = third[:report_path].sub(/\.md\z/, ".err.log")
+    enoent_delete = lambda do |path|
+      raise Errno::ENOENT, "already gone" if path.to_s == third_err
+
+      original_delete.call(path)
+    end
+    assert File.stub(:delete, enoent_delete) { store.delete_report!(File.realpath(third[:report_path])) }
+    assert_equal File.realpath(first[:report_path]), store.latest_report_path(job)
+  end
+
+  def test_id_validators_reject_invalid_utf8_with_validation_error
+    bad = "bad\xFFid".dup.force_encoding(Encoding::UTF_8)
+    jobs = AuditManager::JobStore.new(@config)
+    prompts = AuditManager::PromptStore.new(@config)
+    scripts = AuditManager::ScriptStore.new(@config)
+    chains = AuditManager::ChainStore.new(@config)
+    runner = AuditManager::Runner.new(config: @config)
+    chain_runner = AuditManager::ChainRunner.new(config: @config)
+    scheduler = AuditManager::Scheduler.new(@config)
+    inspector = AuditManager::SystemInspector.new(config: @config)
+    reports = AuditManager::ReportStore.new(@config)
+    worktrees = AuditManager::WorktreeManager.new(config: @config)
+
+    assert_raises(AuditManager::ValidationError) { jobs.script_path_for(bad) }
+    assert_raises(AuditManager::ValidationError) { jobs.delete(bad) }
+    assert_raises(AuditManager::ValidationError) { jobs.save({ "id" => bad, "name" => "Bad" }) }
+    assert_raises(AuditManager::ValidationError) { prompts.delete(bad) }
+    assert_raises(AuditManager::ValidationError) { prompts.save({ "id" => bad, "title" => "Bad", "content" => "x" }) }
+    assert_raises(AuditManager::ValidationError) { scripts.find(bad) }
+    assert_raises(AuditManager::ValidationError) { scripts.save(bad, "echo hi\n") }
+    assert_raises(AuditManager::ValidationError) { scripts.delete(bad) }
+    assert_raises(AuditManager::ValidationError) { chains.delete(bad) }
+    assert_raises(AuditManager::ValidationError) { chains.chain_dir(bad) }
+    assert_raises(AuditManager::ValidationError) { chains.save({ "id" => bad, "name" => "Bad" }) }
+    assert_raises(AuditManager::ValidationError) { runner.send(:validate_job_id!, bad) }
+    assert_raises(AuditManager::ValidationError) { chain_runner.send(:validate_chain_id!, bad) }
+    assert_raises(AuditManager::ValidationError) do
+      worktrees.with_isolated_worktree(repo_dir: @repo_dir, job_id: bad, timestamp_tag: "20261223-120000")
+    end
+
+    refute scheduler.send(:valid_scheduled_id?, { "id" => bad }, :job, :linux)
+    assert_nil scheduler.send(:launchd_plist_path, { "id" => bad }, :job)
+    refute inspector.job_running?(bad)
+    assert_nil reports.latest_report_path({ "id" => bad })
+    assert_nil reports.send(:infer_job_id_from_filename, "audit-#{bad}-20261223-120000.md")
+  end
+
+  def test_report_listing_and_scans_skip_non_utf8_job_ids_and_filenames
+    store = AuditManager::ReportStore.new(@config)
+    valid_job = { "id" => "valid-job", "name" => "Valid", "report_dir" => @config.reports_dir }
+    written = store.write_report(job: valid_job, timestamp_tag: "20261215-160000", report_body: "# Valid\n")
+    bad_id = "bad\xFFid".dup.force_encoding(Encoding::UTF_8)
+
+    # Hand-edited jobs.json with raw invalid UTF-8 bytes must not crash listing.
+    File.binwrite(@config.jobs_file,
+                  "[#{JSON.generate(valid_job)}, {\"id\":\"bad\xFFid\",\"name\":\"Bad\"}]".b)
+    jobs = AuditManager::JobStore.new(@config).all
+    bad_job = jobs.find { |j| j["id"] == bad_id }
+    refute_nil bad_job
+
+    assert_nil store.latest_report_path(bad_job)
+    assert_equal File.realpath(written[:report_path]), store.latest_report_path(valid_job)
+    assert_equal([File.realpath(written[:report_path])],
+                 store.list_reports([@config.reports_dir], jobs: jobs).map { |r| r["path"] })
+
+    # Non-UTF-8 .md filenames must be skipped by listing and newest-report scans.
+    bad_md = File.join(@config.reports_dir, "audit-bad\xFFid-20261215-160001.md".b)
+    File.binwrite(bad_md, "# Bad\n".b)
+    assert_equal([File.realpath(written[:report_path])],
+                 store.list_reports([@config.reports_dir], jobs: jobs).map { |r| r["path"] })
+    assert_equal File.realpath(written[:report_path]), store.send(:find_newest_job_report, @config.reports_dir, "valid-job")
+    assert_nil store.send(:infer_job_id_from_filename, "audit-bad\xFFid-20261215-160001.md".dup.force_encoding(Encoding::UTF_8))
+
+    get "/reports"
+    assert_predicate last_response, :ok?
+  end
+
+  def test_case_insensitive_id_collisions_are_rejected
+    jobs = AuditManager::JobStore.new(@config)
+    job_attrs = { "id" => "Audit", "name" => "Audit", "repo_dir" => @repo_dir,
+                  "source_type" => "prompt", "audit_prompt" => "check", "timeout_sec" => 30 }
+    jobs.save(job_attrs, creating: true)
+    err = assert_raises(AuditManager::ValidationError) { jobs.save(job_attrs.merge("id" => "audit"), creating: true) }
+    assert_includes err.message, "conflicts"
+    assert_raises(AuditManager::ValidationError) { jobs.save(job_attrs.merge("id" => "audit")) }
+    assert_equal 1, jobs.all.size
+
+    prompts = AuditManager::PromptStore.new(@config)
+    prompts.save({ "id" => "PromptOne", "title" => "One", "content" => "one" }, creating: true)
+    err = assert_raises(AuditManager::ValidationError) do
+      prompts.save({ "id" => "promptone", "title" => "Another", "content" => "two" })
+    end
+    assert_includes err.message, "conflicts"
+    assert_equal 1, prompts.all.size
+
+    scripts = AuditManager::ScriptStore.new(@config)
+    scripts.stub(:check_syntax, { ok: true, error: nil }) do
+      scripts.save("MyScript", "echo hi\n", creating: true)
+      err = assert_raises(AuditManager::ValidationError) { scripts.save("myscript", "echo hi\n", creating: true) }
+      assert_match(/conflicts|already exists/, err.message)
+      assert_raises(AuditManager::ValidationError) { scripts.save("myscript", "echo hi\n") }
+    end
+    assert_equal(["MyScript"], scripts.all.map { |s| s["name"] })
+
+    create_sample_job("sample-local-audit")
+    chains = AuditManager::ChainStore.new(@config)
+    chains.save({ "id" => "ChainOne", "name" => "One", "steps" => ["sample-local-audit"] }, creating: true)
+    err = assert_raises(AuditManager::ValidationError) do
+      chains.save({ "id" => "chainone", "name" => "Two", "steps" => ["sample-local-audit"] }, creating: true)
+    end
+    assert_includes err.message, "conflicts"
+    assert_raises(AuditManager::ValidationError) do
+      chains.save({ "id" => "chainone", "name" => "Two", "steps" => ["sample-local-audit"] })
+    end
+    assert_equal(["ChainOne"], chains.all.map { |c| c["id"] })
+  end
+
+  def test_chain_delete_lock_contention_cli_and_web_report_active_run
+    create_sample_job("sample-local-audit")
+    chain_store = AuditManager::ChainStore.new(@config)
+    chain_store.save({ "id" => "active-chain", "name" => "Active", "steps" => ["sample-local-audit"] }, creating: true)
+    lock_path = File.join(@config.locks_dir, "chain-active-chain.lock")
+
+    File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |lock|
+      lock.flock(File::LOCK_EX)
+      assert_equal :locked, chain_store.delete("active-chain")
+
+      post "/chains/active-chain/delete"
+      assert_equal 409, last_response.status
+      assert_includes last_response.body, "run is in progress"
+      refute_includes last_response.body, "Chain not found"
+
+      code, _out, err = run_cli(["chains", "delete", "active-chain"])
+      assert_equal 2, code
+      assert_includes err, "a run is in progress"
+      refute_includes err, "was not found"
+    end
+
+    post "/chains/missing-chain/delete"
+    assert_equal 404, last_response.status
+    assert_includes last_response.body, "Chain not found"
+    code, _out, err = run_cli(["chains", "delete", "missing-chain"])
+    assert_equal 2, code
+    assert_includes err, "was not found"
+
+    assert chain_store.delete("active-chain")
   end
 
   def test_shipped_bash_scripts_parse_agent_args_with_shellwords_parity_without_ruby
