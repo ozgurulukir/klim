@@ -8790,7 +8790,7 @@ class AuditManagerTest < Minitest::Test
   end
 
   def test_windows_runner_resolves_pathext_and_powershell_agent_shims
-    skip "powershell.exe or pwsh is required to test shipped Windows scripts" unless powershell_test_bin
+    skip "Windows and powershell.exe are required to test PATHEXT and .cmd/.ps1 shims" unless Gem.win_platform? && find_test_tool("powershell.exe")
 
     stub_exe, stub_out = write_native_stub_agent
     cmd_shim = File.join(@tmp_dir, "klim-agent-shim.cmd")
@@ -8960,13 +8960,13 @@ class AuditManagerTest < Minitest::Test
 
   def test_powershell_scans_are_bounded_hidden_and_case_sensitive
     repo = create_probe_repo("scan-repo")
-    File.binwrite(File.join(repo, ".hidden_big.bin"), "x" * (1_050_000))
+    File.binwrite(File.join(repo, ".hidden_big.bin"), "x" * 1_050_000)
     boundary = File.join(repo, "d1", "d2", "d3", "d4")
     FileUtils.mkdir_p(boundary)
-    File.binwrite(File.join(boundary, "big4.bin"), "x" * (1_050_000))
+    File.binwrite(File.join(boundary, "big4.bin"), "x" * 1_050_000)
     deep = File.join(boundary, "d5")
     FileUtils.mkdir_p(deep)
-    File.binwrite(File.join(deep, "deep_big.bin"), "x" * (1_050_000))
+    File.binwrite(File.join(deep, "deep_big.bin"), "x" * 1_050_000)
     File.write(File.join(repo, "visible_todo.txt"), "# todo lower\n")
     File.write(File.join(repo, "visible_TODO.txt"), "# TODO upper\n")
     File.write(File.join(repo, ".hidden_TODO.txt"), "# FIXME hidden\n")
