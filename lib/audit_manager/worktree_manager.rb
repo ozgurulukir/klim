@@ -50,11 +50,11 @@ module AuditManager
     # changes locally on that isolated branch, removes the worktree directory (and
     # deletes newly created branches if no changes were made), and returns a summary hash.
     def with_isolated_worktree(repo_dir:, job_id:, timestamp_tag:, base_ref: "HEAD", continue_branch: nil)
-      unless job_id.to_s.match?(JobStore::JOB_ID_REGEX)
-        raise ValidationError, "Cannot create worktree because job_id '#{job_id}' is invalid."
+      unless job_id.to_s.valid_encoding? && job_id.to_s.match?(JobStore::JOB_ID_REGEX)
+        raise ValidationError, "Cannot create worktree because job_id '#{LogSanitizer.sanitize_message(job_id)}' is invalid."
       end
-      unless timestamp_tag.to_s.match?(SAFE_TAG_REGEX)
-        raise ValidationError, "Cannot create worktree because timestamp_tag '#{timestamp_tag}' is invalid."
+      unless timestamp_tag.to_s.valid_encoding? && timestamp_tag.to_s.match?(SAFE_TAG_REGEX)
+        raise ValidationError, "Cannot create worktree because timestamp_tag '#{LogSanitizer.sanitize_message(timestamp_tag)}' is invalid."
       end
       unless Dir.exist?(repo_dir)
         raise ValidationError, "Cannot create worktree because repo_dir does not exist: #{repo_dir}"

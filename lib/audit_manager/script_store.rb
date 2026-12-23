@@ -61,6 +61,11 @@ module AuditManager
           raise ValidationError, "Cannot create script '#{name}' because it already exists. To fix, choose another name or edit it."
         end
 
+        clash = case_insensitive_script_entry(name)
+        if clash && File.basename(clash, File.extname(clash)) != name
+          raise ValidationError, "Cannot save script '#{name}' because it conflicts with existing script '#{File.basename(clash, File.extname(clash))}' on case-insensitive filesystems. To fix, choose a different script name."
+        end
+
         syntax = check_syntax(body, ext: File.extname(path))
         unless syntax[:ok]
           raise ValidationError, "Cannot save script because syntax check failed: #{syntax[:error]}"
@@ -187,9 +192,20 @@ module AuditManager
     end
 
     def validate_name!(name)
-      return if name.is_a?(String) && name.match?(SCRIPT_NAME_REGEX)
+      return if name.is_a?(String) && name.valid_encoding? && name.match?(SCRIPT_NAME_REGEX)
 
-      raise ValidationError, "Cannot use script name '#{name}' because it contains invalid characters. To fix, use only letters, digits, '-' or '_'."
+      raise ValidationError, "Cannot use script name '#{LogSanitizer.sanitize_message(name)}' because it contains invalid characters. To fix, use only letters, digits, '-' or '_'."
+    end
+
+    def case_insensitive_script_entry(name)
+      return nil unless Dir.exist?(@config.scripts_dir)
+
+      Dir.children(@config.scripts_dir).find do |entry|
+        next unless entry.valid_encoding?
+        next unless [".sh", ".ps1"].include?(File.extname(entry).downcase)
+
+        File.basename(entry, File.extname(entry)).casecmp?(name)
+      end
     end
 
     def safe_path_for(name, ext: @config.default_script_ext)

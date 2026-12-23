@@ -136,12 +136,15 @@ module AuditManager
     end
 
     def parse_record_line(line)
-      stripped = line.strip
+      text = line.dup.force_encoding(Encoding::UTF_8)
+      return nil unless text.valid_encoding?
+
+      stripped = text.strip
       return nil if stripped.empty?
 
       parsed = JSON.parse(stripped)
       parsed if parsed.is_a?(Hash)
-    rescue JSON::ParserError
+    rescue JSON::ParserError, EncodingError, ArgumentError
       nil
     end
 
@@ -154,14 +157,14 @@ module AuditManager
         path = @config.history_file
         next unless File.exist?(path) && File.size(path) > MAX_BYTES
 
-        lines = File.readlines(path)
+        lines = File.binread(path).lines
         kept = retained_lines(lines)
-        next if kept.length == lines.length
+        next if kept == lines
 
         tmp = "#{path}.tmp.#{Process.pid}.#{Thread.current.object_id}"
         begin
-          File.open(tmp, File::WRONLY | File::CREAT | File::EXCL, 0o600) do |f|
-            f.write(kept.join)
+          File.open(tmp, File::WRONLY | File::CREAT | File::EXCL | File::BINARY, 0o600) do |f|
+            kept.each { |line| f.write(line.b) }
             f.flush
           end
           File.rename(tmp, path)
@@ -171,14 +174,46 @@ module AuditManager
       end
     end
 
-    # Keep the newest KEEP_RECORDS lines, then drop the oldest until the
-    # cumulative payload fits MAX_BYTES. A single oversized record cannot
-    # defeat the byte budget; it is dropped along with older lines.
+    # Keep the newest KEEP_RECORDS lines, walking newest-to-oldest so a single
+    # oversized line cannot wipe out the whole history. An oversized newest line
+    # is capped into a valid JSON record; other oversized lines are skipped.
     def retained_lines(lines)
-      kept = lines.last(KEEP_RECORDS)
-      bytes = kept.sum(&:bytesize)
-      bytes -= kept.shift.bytesize while kept.any? && bytes > MAX_BYTES
-      kept
+      kept = []
+      bytes = 0
+      lines.last(KEEP_RECORDS).reverse_each.with_index do |line, index|
+        candidate = index.zero? ? cap_oversized_line(line) : line
+        next unless candidate && candidate.bytesize <= MAX_BYTES
+        next if bytes + candidate.bytesize > MAX_BYTES
+
+        kept << candidate
+        bytes += candidate.bytesize
+      end
+      kept.reverse
+    end
+
+    def cap_oversized_line(line)
+      return line if line.bytesize <= MAX_BYTES
+
+      text = line.dup.force_encoding(Encoding::UTF_8)
+      return nil unless text.valid_encoding?
+
+      record = JSON.parse(text.strip)
+      return nil unless record.is_a?(Hash)
+
+      loop do
+        excess = JSON.generate(record).bytesize + 1 - MAX_BYTES
+        break if excess <= 0
+
+        key, value = record.select { |_, v| v.is_a?(String) && !v.empty? }.max_by { |_, v| v.bytesize }
+        return nil unless key
+
+        # Shrink the longest string field with margin for JSON escaping.
+        keep = [value.bytesize - excess - 16, 1].max
+        record[key] = value.byteslice(0, keep).scrub("")
+      end
+      JSON.generate(record) + "\n"
+    rescue JSON::ParserError, EncodingError, ArgumentError
+      nil
     end
   end
 end
