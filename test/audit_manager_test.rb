@@ -2408,7 +2408,8 @@ class AuditManagerTest < Minitest::Test
     assert_includes win_ps_cmd, "Hidden"
     assert_equal ["-File", "C:/klim/scripts/audit.ps1"], win_ps_cmd.last(2)
 
-    assert_equal ["cmd.exe", "/c", "C:/klim/scripts/run.cmd"], runner.send(:resolve_script_command, "C:/klim/scripts/run.cmd", windows: true)
+    assert_equal ["cmd.exe", "/d", "/s", "/c", " C:/klim/scripts/run.cmd"],
+                 runner.send(:resolve_script_command, "C:/klim/scripts/run.cmd", windows: true)
     AuditManager::AgentRegistry.stub(:resolve_binary, "/opt/pwsh") do
       assert_equal ["/opt/pwsh", "-NoProfile", "-NonInteractive", "-File", "/tmp/audit.ps1"], runner.send(:resolve_script_command, "/tmp/audit.ps1", windows: false)
     end
@@ -2422,6 +2423,33 @@ class AuditManagerTest < Minitest::Test
 
       File.write(rubyw_exe, "")
       assert_equal rubyw_exe, scheduler.send(:resolve_windows_ruby_bin, ruby_exe)
+    end
+  end
+
+  def test_windows_cmd_script_invocation_escapes_metacharacters
+    runner = AuditManager::Runner.new(config: @config)
+    cmd = runner.send(:resolve_script_command, "C:/dir with spaces/a&b^%TEMP%!run.cmd", windows: true)
+    assert_equal ["cmd.exe", "/d", "/s", "/c", " C:/dir^ with^ spaces/a^&b^^^%TEMP^%^!run.cmd"], cmd
+
+    bat = runner.send(:resolve_script_command, "C:/tmp/a&echo INJECTED&b/run.bat", windows: true)
+    assert_equal ["cmd.exe", "/d", "/s", "/c", " C:/tmp/a^&echo^ INJECTED^&b/run.bat"], bat
+  end
+
+  def test_windows_cmd_script_executes_paths_with_metacharacters
+    skip "cmd.exe execution checks require Windows" unless AuditManager::Platform.windows?
+
+    runner = AuditManager::Runner.new(config: @config)
+    ["with spaces & ^ %TEMP% !bang!", "a&echo INJECTED&b"].each do |name|
+      dir = File.join(@tmp_dir, name)
+      FileUtils.mkdir_p(dir)
+      script = File.join(dir, "run.cmd")
+      File.binwrite(script, "@echo OFF\r\necho CMD_SCRIPT_OK\r\n")
+      out, err, st = AuditManager::ProcessRunner.capture(
+        *runner.send(:resolve_script_command, script, windows: true), chdir: @tmp_dir
+      )
+      assert_predicate st, :success?, err
+      assert_includes out, "CMD_SCRIPT_OK"
+      refute_includes out, "INJECTED"
     end
   end
 
@@ -5069,33 +5097,134 @@ class AuditManagerTest < Minitest::Test
     wm = AuditManager::WorktreeManager.new(@config)
     cleanup_boom = ->(*) { raise "cleanup exploded" }
     wm.stub(:cleanup_worktree!, cleanup_boom) do
+      # An in-flight exception preserves the worktree, so cleanup is skipped
+      # and cannot mask the agent's error.
+      worktree_path = nil
       _out, err_log = capture_io do
         err = assert_raises(RuntimeError) do
           wm.with_isolated_worktree(repo_dir: @repo_dir, job_id: "cleanup-guard-job",
-                                    timestamp_tag: "20261222-150000") do |_wt|
+                                    timestamp_tag: "20261222-150000") do |wt|
+            worktree_path = wt[:path]
+            File.write(File.join(wt[:path], "agent_work.txt"), "keep\n")
             raise "agent exploded"
           end
         end
         assert_equal "agent exploded", err.message
       end
-      assert_includes err_log, "cleanup exploded"
+      assert_empty err_log
+      assert_path_exists File.join(worktree_path, "agent_work.txt")
     end
 
+    # On normal completion cleanup runs; a sanitizer failure must not mask it.
     sanitizer_boom = ->(_message) { raise "sanitizer exploded" }
     AuditManager::LogSanitizer.stub(:sanitize_message, sanitizer_boom) do
       wm.stub(:cleanup_worktree!, cleanup_boom) do
         _out2, err_log2 = capture_io do
           err2 = assert_raises(RuntimeError) do
             wm.with_isolated_worktree(repo_dir: @repo_dir, job_id: "cleanup-guard-two",
-                                      timestamp_tag: "20261222-160000") do |_wt|
-              raise "agent exploded again"
-            end
+                                      timestamp_tag: "20261222-160000") { |_wt| nil }
           end
-          assert_equal "agent exploded again", err2.message
+          assert_equal "cleanup exploded", err2.message
         end
         assert_includes err_log2, "worktree cleanup failed"
       end
     end
+  end
+
+  def test_worktree_preserves_changes_on_any_exception_or_interrupt
+    [StandardError, Interrupt, SystemExit].each_with_index do |error_class, idx|
+      worktree_path = nil
+      branch = nil
+      err = assert_raises(error_class) do
+        AuditManager::WorktreeManager.new(@config).with_isolated_worktree(
+          repo_dir: @repo_dir, job_id: "preserve-#{idx}-job", timestamp_tag: "20261223-120000"
+        ) do |wt|
+          worktree_path = wt[:path]
+          branch = wt[:branch]
+          File.write(File.join(wt[:path], "agent_work.txt"), "do not delete\n")
+          raise error_class, "agent interrupted"
+        end
+      end
+      assert_equal "agent interrupted", err.message
+      assert_path_exists File.join(worktree_path, "agent_work.txt")
+      assert_path_exists File.join(@config.worktree_meta_dir, "#{File.basename(worktree_path)}.json")
+      branches, _br_err, br_st = Open3.capture3("git", "branch", "--list", branch, chdir: @repo_dir)
+      assert_predicate br_st, :success?
+      assert_includes branches, branch
+    end
+  end
+
+  def test_worktree_creation_failure_rolls_back_partial_worktree_after_hook
+    wm = AuditManager::WorktreeManager.new(@config)
+    original_capture = AuditManager::ProcessRunner.method(:capture)
+    hook_failure = lambda do |*args, **kwargs|
+      res = original_capture.call(*args, **kwargs)
+      if args[0] == "git" && args.include?("worktree") && args.include?("add")
+        # Simulate a failing post-checkout hook: git already created the
+        # worktree directory, branch and admin entry before returning failure.
+        [res[0], "post-checkout hook failed\n", AuditManager::ProcessRunner::ResultStatus.new(1)]
+      else
+        res
+      end
+    end
+
+    err = nil
+    _out, err_log = capture_io do
+      AuditManager::ProcessRunner.stub(:capture, hook_failure) do
+        err = assert_raises(AuditManager::ValidationError) do
+          wm.with_isolated_worktree(repo_dir: @repo_dir, job_id: "hook-rollback-job",
+                                    timestamp_tag: "20261223-130000") { |_wt| flunk "block must not run" }
+        end
+      end
+    end
+    assert_includes err.message, "post-checkout hook failed"
+    assert_empty err_log, "rollback must not emit warnings when cleanup succeeds"
+    assert_empty Dir.children(@config.worktrees_dir), "partial worktree directory must be removed"
+    assert_empty Dir.children(@config.worktree_meta_dir)
+    branches, _br_err, br_st = Open3.capture3("git", "branch", "--list", "klim/hook-rollback-job/*", chdir: @repo_dir)
+    assert_predicate br_st, :success?
+    assert_empty branches.strip, "partial branch must be deleted"
+    worktrees, _wt_err, wt_st = Open3.capture3("git", "worktree", "list", chdir: @repo_dir)
+    assert_predicate wt_st, :success?
+    assert_equal 1, worktrees.lines.size, "worktree admin entry must be pruned"
+  end
+
+  def test_worktree_creation_failure_keeps_reused_branch_and_rolls_back_directory
+    manager = AuditManager::WorktreeManager.new(@config)
+    first = manager.with_isolated_worktree(repo_dir: @repo_dir, job_id: "reuse-rollback-job",
+                                           timestamp_tag: "20261223-140000") do |wt|
+      File.write(File.join(wt[:path], "keep.txt"), "keep\n")
+    end
+    branch = first["branch"]
+
+    original_capture = AuditManager::ProcessRunner.method(:capture)
+    hook_failure = lambda do |*args, **kwargs|
+      res = original_capture.call(*args, **kwargs)
+      if args[0] == "git" && args.include?("worktree") && args.include?("add")
+        [res[0], "post-checkout hook failed\n", AuditManager::ProcessRunner::ResultStatus.new(1)]
+      else
+        res
+      end
+    end
+
+    _out, err_log = capture_io do
+      AuditManager::ProcessRunner.stub(:capture, hook_failure) do
+        err = assert_raises(AuditManager::ValidationError) do
+          manager.with_isolated_worktree(repo_dir: @repo_dir, job_id: "reuse-rollback-job",
+                                         timestamp_tag: "20261223-140000", continue_branch: branch) { |_wt| flunk "block must not run" }
+        end
+        assert_includes err.message, "post-checkout hook failed"
+      end
+    end
+    assert_empty err_log
+    assert_empty Dir.children(@config.worktrees_dir)
+    assert_empty Dir.children(@config.worktree_meta_dir)
+    branches, _br_err, br_st = Open3.capture3("git", "branch", "--list", branch, chdir: @repo_dir)
+    assert_predicate br_st, :success?
+    assert_includes branches, branch, "reused branch must never be deleted on rollback"
+    worktrees, _wt_err, wt_st = Open3.capture3("git", "worktree", "list", chdir: @repo_dir)
+    assert_predicate wt_st, :success?
+    assert_equal 1, worktrees.lines.size
   end
 
   def test_process_runner_timeout_with_detached_descendant_returns_promptly
@@ -6691,6 +6820,28 @@ class AuditManagerTest < Minitest::Test
       ["filter.x.required", "false"]
     ]
     expected.each { |pair| assert_includes pairs, pair }
+
+    # A filter driver name containing invalid UTF-8 bytes is scrubbed to
+    # U+FFFD when subprocess output is normalized, so its GIT_CONFIG_KEY_*
+    # override would no longer match git's raw key and the filter could run.
+    # Fail closed instead of letting an undecodable key bypass neutralization.
+    File.open(File.join(repo, ".git", "config"), "ab") do |f|
+      f.write("[filter \"bad\xFF\"]\n\tclean = /bin/true\n".b)
+    end
+    raw_out, _raw_err, raw_st = Open3.capture3("git", "--no-pager", "config", "--list", "--null", chdir: repo)
+    assert_predicate raw_st, :success?
+    raw_keys = raw_out.b.split("\0").map { |entry| entry.split("\n", 2).first.b }
+    assert_includes raw_keys, "filter.bad\xFF.clean".b
+
+    assert_nil AuditManager::GitInspector.inert_git_env(chdir: repo)
+    inert_out, inert_err, inert_st = AuditManager::GitInspector.capture_inert_git("status", "--porcelain", chdir: repo)
+    refute_predicate inert_st, :success?
+    assert_equal "inert git inspection unavailable", inert_err.strip
+    assert_empty inert_out
+
+    wm = AuditManager::WorktreeManager.new(@config)
+    closed_err = assert_raises(AuditManager::ValidationError) { wm.send(:inert_git_env_for, repo) }
+    assert_includes closed_err.message, "inert git configuration could not be read"
   end
 
   def test_git_version_at_least_parses_version_output

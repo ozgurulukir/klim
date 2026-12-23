@@ -86,12 +86,22 @@ module AuditManager
       ensure_within_worktrees_dir!(worktree_path)
 
       reused_branch = !continue_branch.to_s.strip.empty?
-      if reused_branch
-        branch = continue_branch.to_s.strip
-        base_commit = attach_existing_branch!(repo_dir, worktree_path, branch)
-      else
-        branch = "klim/#{job_id}/#{timestamp_tag}-#{suffix}"
-        base_commit = create_new_branch!(repo_dir, worktree_path, branch, base_ref)
+      branch = nil
+      creation_succeeded = false
+      begin
+        if reused_branch
+          branch = continue_branch.to_s.strip
+          base_commit = attach_existing_branch!(repo_dir, worktree_path, branch)
+        else
+          branch = "klim/#{job_id}/#{timestamp_tag}-#{suffix}"
+          base_commit = create_new_branch!(repo_dir, worktree_path, branch, base_ref)
+        end
+        creation_succeeded = true
+      ensure
+        # `git worktree add` can fail after creating the directory, branch or
+        # admin entry (e.g. via a failing post-checkout hook). Roll back any
+        # partial creation so nothing leaks to WorktreeGC as skipped_unknown.
+        rollback_worktree_creation!(repo_dir, worktree_path, branch, keep_branch: reused_branch) unless creation_succeeded
       end
       result = {
         "branch" => branch,
@@ -108,23 +118,27 @@ module AuditManager
         yield({ path: worktree_path, branch: branch, base_commit: base_commit, reused_branch: reused_branch })
         finalize_changes!(worktree_path, base_commit, job_id, timestamp_tag, result)
       ensure
-        pending_error = $ERROR_INFO
-        # On finalize failure the worktree is preserved for inspection
-        # instead of being force-removed with the agent's changes in it.
+        # Any exception or interrupt (including non-StandardError such as
+        # Interrupt) skips finalize_changes!, so the worktree may still hold
+        # uncommitted agent changes. Preserve both worktree and branch instead
+        # of force-removing them; on finalize failure this is already set.
+        if $ERROR_INFO
+          result["kept_branch"] = true
+          result["preserve_worktree"] = true
+        end
         unless result["preserve_worktree"]
           begin
             cleanup_worktree!(repo_dir, worktree_path, branch, keep_branch: result["kept_branch"])
           rescue StandardError => e
-            # CleanupError is expected, but a non-standard failure (system call
-            # error, encoding error, ...) must not mask the in-flight exception
-            # or silently skip the cleanup report. The warning is best-effort:
-            # a sanitizer failure must not mask the pending error either.
+            # CleanupError is expected, but a system call or encoding error
+            # must not silently skip the cleanup report. The warning is
+            # best-effort: a sanitizer failure must not mask the cleanup error.
             begin
               warn("Klim: #{LogSanitizer.sanitize_message(e.message)}")
             rescue StandardError
               warn("Klim: worktree cleanup failed (#{e.class})")
             end
-            raise e unless pending_error
+            raise e
           end
         end
       end
@@ -133,6 +147,33 @@ module AuditManager
     end
 
     private
+
+    # Best-effort rollback of partial creation; each step is independent so a
+    # missing admin entry or branch does not prevent removing the directory,
+    # and warnings never mask the original creation error.
+    def rollback_worktree_creation!(repo_dir, worktree_path, branch, keep_branch:)
+      rollback_step!("git worktree remove --force") do
+        git_capture("worktree", "remove", "--force", worktree_path, chdir: repo_dir)
+      end
+      rollback_step!("worktree directory removal") do
+        remove_worktree_dir!(worktree_path) if File.exist?(worktree_path) || File.symlink?(worktree_path)
+      end
+      rollback_step!("worktree manifest removal") { FileUtils.rm_f(worktree_meta_path(worktree_path)) }
+      rollback_step!("git worktree prune") { git_capture("worktree", "prune", chdir: repo_dir) }
+      rollback_step!("git branch -D") do
+        git_capture("branch", "-D", branch, chdir: repo_dir) unless keep_branch || branch.to_s.empty?
+      end
+    end
+
+    def rollback_step!(action)
+      yield
+    rescue StandardError => e
+      begin
+        warn("Klim: worktree creation rollback failed at #{action}: #{LogSanitizer.sanitize_message(e.message)}")
+      rescue StandardError
+        warn("Klim: worktree creation rollback failed at #{action} (#{e.class})")
+      end
+    end
 
     def attach_existing_branch!(repo_dir, worktree_path, branch)
       unless self.class.klim_branch?(branch)

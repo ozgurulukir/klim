@@ -428,7 +428,7 @@ module AuditManager
           ps_bin = AgentRegistry.resolve_binary("pwsh") || AgentRegistry.resolve_binary("powershell") || "powershell.exe"
           return [ps_bin, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", script_path]
         end
-        return ["cmd.exe", "/c", script_path] if %w[.bat .cmd].include?(ext)
+        return cmd_script_command(script_path) if %w[.bat .cmd].include?(ext)
 
         bash_bin = AgentRegistry.resolve_binary("bash")
         raise MissingInterpreterError, interpreter_missing_message("bash") unless bash_bin
@@ -445,6 +445,17 @@ module AuditManager
       return [script_path] if File.executable?(script_path)
 
       ["/bin/bash", script_path]
+    end
+
+    # cmd.exe re-parses everything after /c as a command line, and Ruby's
+    # Windows argv quoting escapes embedded quotes as \" (which cmd.exe treats
+    # literally), so passing script_path alone misparses or injects paths with
+    # spaces, &, ^, % or !. Caret-escape cmd metacharacters and prefix a space
+    # so Ruby wraps the argument in quotes that /s strips, leaving one literal
+    # command. /d disables AutoRun registry commands.
+    def cmd_script_command(script_path)
+      escaped = script_path.gsub(/[&|<>^()%!";=,\s@]/) { |ch| "^#{ch}" }
+      ["cmd.exe", "/d", "/s", "/c", " #{escaped}"]
     end
 
     def interpreter_missing_message(bin)
