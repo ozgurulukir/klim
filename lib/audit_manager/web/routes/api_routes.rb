@@ -81,7 +81,7 @@ module AuditManager
               },
               status: errors.empty? ? 201 : 422
             )
-          rescue JSON::ParserError
+          rescue JSON::ParserError, EncodingError, ArgumentError
             json_response({ "ok" => false, "error" => "Invalid JSON request body." }, status: 400)
           end
 
@@ -132,10 +132,16 @@ module AuditManager
           # POST (not GET) so verify_same_origin! applies: a cross-site page
           # must not be able to trigger inspection of an attacker-placed repo.
           app.post "/api/repo-inspect" do
-            requested = params["path"].to_s.strip
+            requested = begin
+              params["path"].to_s.strip
+            rescue ArgumentError
+              nil
+            end
+            return json_response({ "ok" => false, "error" => "Invalid path." }, status: 400) if requested.nil?
+
             allowed = ([config.root_dir] + job_store.all.map { |j| j["repo_dir"].to_s }).uniq.filter_map do |dir|
               File.realpath(dir)
-            rescue SystemCallError
+            rescue SystemCallError, ArgumentError
               nil
             end
             if requested.empty?

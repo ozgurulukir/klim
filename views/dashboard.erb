@@ -162,9 +162,9 @@
                 <% else %>
                   <span class="muted"><%= h(t("ui.dashboard.no_runs_yet")) %></span>
                 <% end %>
-                <% if latest_report %>
+                <% if (latest_report_url = report_url(latest_report)) %>
                   <div class="report-links">
-                    <a href="<%= h(report_url(latest_report)) %>"><%= h(t("ui.dashboard.latest_report")) %></a>
+                    <a href="<%= h(latest_report_url) %>"><%= h(t("ui.dashboard.latest_report")) %></a>
                   </div>
                 <% end %>
               </td>
@@ -286,14 +286,14 @@
                 <% end %>
               </td>
               <td class="nowrap">
-                <% if run["report_file"] %>
+                <% if run["report_file"] && (report_link_url = report_url(run["report_file"])) %>
                   <div class="report-links">
-                    <a href="<%= h(report_url(run["report_file"])) %>">HTML</a>
+                    <a href="<%= h(report_link_url) %>">HTML</a>
                     <span class="link-sep" aria-hidden="true">·</span>
                     <a href="<%= h(report_url(run["report_file"], raw: true)) %>"><%= h(t("ui.dashboard.raw")) %></a>
-                    <% if err_log %>
+                    <% if err_log && (err_link_url = report_url(err_log, raw: true)) %>
                       <span class="link-sep" aria-hidden="true">·</span>
-                      <a href="<%= h(report_url(err_log, raw: true)) %>" class="text-err">stderr</a>
+                      <a href="<%= h(err_link_url) %>" class="text-err">stderr</a>
                     <% end %>
                   </div>
                 <% else %>

@@ -72,8 +72,8 @@
                 <span class="subtle-sm num"><%= h("#{step["duration_sec"]}s") %></span>
               </div>
               <div class="actions actions-nowrap">
-                <% if step["report_file"] %>
-                  <a class="btn btn-primary btn-sm" href="<%= h(report_url(step["report_file"])) %>">HTML</a>
+                <% if step["report_file"] && (report_link_url = report_url(step["report_file"])) %>
+                  <a class="btn btn-primary btn-sm" href="<%= h(report_link_url) %>">HTML</a>
                   <a class="btn btn-secondary btn-sm" href="<%= h(report_url(step["report_file"], raw: true)) %>"><%= h(t("ui.dashboard.raw")) %></a>
                 <% end %>
               </div>

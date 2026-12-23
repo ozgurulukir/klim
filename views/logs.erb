@@ -154,8 +154,8 @@
                   <span class="badge badge-error num"><%= h(t("ui.logs.exit_code", code: entry[:exit_code])) %></span>
                 <% end %>
               </span>
-              <% if entry[:report_file] %>
-                <a class="btn btn-secondary btn-xs log-entry-report" href="<%= h(report_url(entry[:report_file])) %>" data-stop-summary><%= h(t("ui.logs.open_report")) %></a>
+              <% if entry[:report_file] && (report_link_url = report_url(entry[:report_file])) %>
+                <a class="btn btn-secondary btn-xs log-entry-report" href="<%= h(report_link_url) %>" data-stop-summary><%= h(t("ui.logs.open_report")) %></a>
               <% end %>
             </summary>
             <div class="log-entry-detail">

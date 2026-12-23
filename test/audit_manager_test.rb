@@ -8160,11 +8160,16 @@ class AuditManagerTest < Minitest::Test
   # --- #188: web request robustness -------------------------------------------
 
   def test_api_jobs_returns_400_for_invalid_json_bodies
-    ["{not json", "\u0000\u0000\u0000", "\xff\xfe".dup.force_encoding("UTF-8")].each do |body|
+    ["{not json", "\u0000\u0000\u0000", "\xff\xfe".dup.force_encoding("UTF-8"),
+     "{\"id\":\"\xFF\",\"name\":\"x\"}".b].each do |body|
       post "/api/jobs", body, { "CONTENT_TYPE" => "application/json" }
       assert_equal 400, last_response.status, "body=#{body.inspect}"
       assert_equal false, JSON.parse(last_response.body)["ok"]
     end
+
+    post "/api/jobs/draft", "{not json", { "CONTENT_TYPE" => "application/json" }
+    assert_equal 400, last_response.status
+    assert_equal false, JSON.parse(last_response.body)["ok"]
   end
 
   def test_repo_inspect_rejects_nul_byte_path_without_500
@@ -8174,10 +8179,19 @@ class AuditManagerTest < Minitest::Test
     assert_equal false, JSON.parse(last_response.body)["ok"]
   end
 
+  def test_repo_inspect_rejects_invalid_utf8_path_without_500
+    post "/api/repo-inspect", "path=%FF", { "CONTENT_TYPE" => "application/x-www-form-urlencoded" }
+
+    assert_equal 400, last_response.status
+    assert_equal false, JSON.parse(last_response.body)["ok"]
+  end
+
   def test_job_toggle_and_delete_with_malformed_ids_render_404_not_500
     post "/jobs/invalid%00id/toggle"
     assert_equal 404, last_response.status
     post "/jobs/invalid%00id/delete"
+    assert_equal 404, last_response.status
+    post "/chains/invalid%00id/toggle"
     assert_equal 404, last_response.status
   end
 
@@ -8196,6 +8210,9 @@ class AuditManagerTest < Minitest::Test
 
     assert_equal 200, last_response.status
     assert_includes last_response.body, "weird2"
+
+    get "/logs?report_file=%00evil"
+    assert_equal 200, last_response.status
   end
 
   def test_library_forms_render_agents_on_validation_error
@@ -8203,11 +8220,13 @@ class AuditManagerTest < Minitest::Test
     # and would previously render with agents: nil.
     post "/prompts", { "title" => "", "content" => "" }
     assert_equal 422, last_response.status
-    assert_includes last_response.body, 'id="ai_draft_agent"'
+    assert_includes last_response.body, "<option"
+    assert_includes last_response.body, 'value="agy"'
 
     post "/scripts", { "name" => "broken-form", "content" => "#!/usr/bin/env bash\nif true; then\n" }
     assert_equal 422, last_response.status
-    assert_includes last_response.body, 'id="ai_draft_agent"'
+    assert_includes last_response.body, "<option"
+    assert_includes last_response.body, 'value="agy"'
   end
 
   # --- #189: report links ----------------------------------------------------
