@@ -60,10 +60,12 @@ module AuditManager
         hard_wrap: false,
         html_to_native: false,
         auto_ids: true,
+        auto_id_prefix: USER_ID_PREFIX,
         forbidden_inline_options: FORBIDDEN_INLINE_OPTIONS.dup
       )
 
       sanitize_tree!(doc.root, {}.compare_by_identity)
+      rewrite_fragment_hrefs!(doc.root)
       doc.to_html
     rescue Kramdown::Error
       "<pre>#{CGI.escapeHTML(source.to_s)}</pre>\n"
@@ -154,12 +156,11 @@ module AuditManager
 
       allowed = COMMON_ATTRS + ALLOWED_ATTRS.fetch(:abbreviation, [])
       if raw.is_a?(Kramdown::Element)
-        raw_ial = raw.options[:ial]
         sanitize_ial!(raw)
-        sanitize_attr_map!(raw.attr, allowed: allowed, prefix_id: !auto_generated_header_id?(raw, raw_ial))
+        sanitize_attr_map!(raw.attr, allowed: allowed)
         sanitize_tree!(raw, seen)
       else
-        sanitize_attr_map!(raw, allowed: allowed, prefix_id: true)
+        sanitize_attr_map!(raw, allowed: allowed)
       end
       true
     end
@@ -189,7 +190,6 @@ module AuditManager
       # IAL attributes ({: onclick=...}) are merged by the converter after
       # parsing, so they have to be removed at the AST stage as well; only
       # safe structural :refs (e.g. {:toc}) are preserved.
-      raw_ial = element.options[:ial]
       sanitize_ial!(element)
       # MathJax's no-attribute path escapes the math value; any attribute
       # switches Kramdown to a raw `$...$` span/div branch.
@@ -200,15 +200,11 @@ module AuditManager
       # For raw HTML elements the tag name (value), not the kramdown node
       # type, decides which attributes are allowed (e.g. task checkboxes).
       allowed = allowed_attributes_for(element)
-      sanitize_attr_map!(
-        element.attr,
-        allowed: allowed,
-        prefix_id: !auto_generated_header_id?(element, raw_ial)
-      )
+      sanitize_attr_map!(element.attr, allowed: allowed)
     end
     private_class_method :sanitize_attrs!
 
-    def sanitize_attr_map!(attrs, allowed:, prefix_id: true)
+    def sanitize_attr_map!(attrs, allowed:)
       attrs.keys.each do |attr_key|
         str_key = attr_key.to_s
         val = attrs.delete(attr_key)
@@ -224,7 +220,7 @@ module AuditManager
       end
 
       sanitize_class_attr!(attrs)
-      sanitize_id_attr!(attrs) if prefix_id
+      sanitize_id_attr!(attrs)
     end
     private_class_method :sanitize_attr_map!
 
@@ -256,22 +252,47 @@ module AuditManager
     end
     private_class_method :sanitize_id_attr!
 
-    # Preserve Kramdown GFM auto-generated header IDs so TOC anchors work,
-    # while prefixing explicit IAL/inline {#...} IDs that could clobber app IDs.
-    def auto_generated_header_id?(element, raw_ial)
-      return false unless element.type == :header
-      return false if raw_ial.is_a?(Hash) && raw_ial.keys.any? { |k| k.to_s == "id" }
+    # Manual fragment links (`[jump](#slug)`) still target the prefixed IDs
+    # assigned by sanitize_id_attr!. Rewrite them only when the matching
+    # prefixed element exists; unknown fragments and full URLs stay as-is.
+    def rewrite_fragment_hrefs!(root)
+      nodes = []
+      each_tree_element(root, {}.compare_by_identity) { |node| nodes << node }
+      ids = nodes.each_with_object({}) do |node, found|
+        id = node.attr["id"].to_s
+        found[id] = true unless id.empty?
+      end
 
-      raw_text = element.options[:raw_text].to_s
-      return false if raw_text.empty?
+      nodes.each do |node|
+        href = node.attr["href"]
+        next unless href.is_a?(String)
 
-      expected = raw_text.downcase.gsub(Kramdown::Parser::GFM::NON_WORD_RE, "").tr(" \t", "-")
-      return false if expected.empty?
+        slug = href[/\A#(.+)\z/, 1]
+        next if slug.nil? || slug.start_with?(USER_ID_PREFIX)
 
-      id = element.attr["id"].to_s
-      id == expected || id.match?(/\A#{Regexp.escape(expected)}-\d+\z/)
+        prefixed = "#{USER_ID_PREFIX}#{slug}"
+        node.attr["href"] = "##{prefixed}" if ids.key?(prefixed)
+      end
     end
-    private_class_method :auto_generated_header_id?
+    private_class_method :rewrite_fragment_hrefs!
+
+    def each_tree_element(node, seen, &block)
+      case node
+      when Kramdown::Element
+        return if seen[node]
+
+        seen[node] = true
+        yield node
+        (node.children || []).each { |child| each_tree_element(child, seen, &block) }
+        each_tree_element(node.value, seen, &block)
+        node.options.each_value { |value| each_tree_element(value, seen, &block) }
+      when Array
+        node.each { |entry| each_tree_element(entry, seen, &block) }
+      when Hash
+        node.each_value { |entry| each_tree_element(entry, seen, &block) }
+      end
+    end
+    private_class_method :each_tree_element
 
     # Entity-encoded, whitespace-split and control-character-obfuscated
     # schemes must be decoded before the scheme check.

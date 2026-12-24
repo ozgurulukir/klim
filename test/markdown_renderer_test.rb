@@ -122,7 +122,7 @@ class MarkdownRendererTest < AuditManagerTestCase
     assert_includes link_text, ">1</a>"
 
     auto_id = r.render("{::options auto_id_prefix=\"<img src=x onerror=alert(1)>\" /}\n\n# Heading\n")
-    assert_includes auto_id, "id=\"heading\""
+    assert_includes auto_id, "id=\"user-content-heading\""
     refute_includes auto_id, "<img"
   end
 
@@ -141,8 +141,8 @@ class MarkdownRendererTest < AuditManagerTestCase
     r = AuditManager::MarkdownRenderer
     toc = r.render("* TOC\n{:toc onclick=\"alert(1)\" cite=\"javascript:alert(1)\"}\n\n# Heading\n\n## Sub\n")
     assert_includes toc, "id=\"markdown-toc\""
-    assert_includes toc, "href=\"#heading\""
-    assert_includes toc, "href=\"#sub\""
+    assert_includes toc, "href=\"#user-content-heading\""
+    assert_includes toc, "href=\"#user-content-sub\""
     refute_includes toc, "onclick"
     refute_includes toc, "javascript:"
 
@@ -192,8 +192,8 @@ class MarkdownRendererTest < AuditManagerTestCase
 
     ial_heading = r.render("* TOC\n{:toc}\n\n# Auto Heading\n\n# Custom\n{: #live-poll-toggle .alert-success}\n")
     assert_includes ial_heading, "id=\"markdown-toc\""
-    assert_includes ial_heading, "id=\"auto-heading\""
-    assert_includes ial_heading, "href=\"#auto-heading\""
+    assert_includes ial_heading, "id=\"user-content-auto-heading\""
+    assert_includes ial_heading, "href=\"#user-content-auto-heading\""
     refute_includes ial_heading, "id=\"live-poll-toggle\""
     assert_includes ial_heading, "id=\"user-content-live-poll-toggle\""
     assert_includes ial_heading, "href=\"#user-content-live-poll-toggle\""
@@ -211,27 +211,59 @@ class MarkdownRendererTest < AuditManagerTestCase
     refute_includes abbrev_spoof, "onclick"
   end
 
-  # Accepted caveat (documented behavior, not a bug to fix here): an explicit
-  # inline {#...} heading ID that equals the GFM auto-generated slug is
-  # indistinguishable from the auto-generated ID, so it stays unprefixed.
-  # IAL {: #...} on a heading is distinguishable and IS prefixed.
-  def test_markdown_renderer_heading_id_caveat_is_documented_accepted_behavior
+  def test_markdown_renderer_prefixes_all_heading_ids_single_time
     r = AuditManager::MarkdownRenderer
 
-    # (a) Literal heading keeps its GFM auto-id.
-    literal = r.render("# dashboard-runs\n")
-    assert_includes literal, "id=\"dashboard-runs\""
-    refute_includes literal, "id=\"user-content-dashboard-runs\""
+    %w[dashboard-runs live-poll-toggle dashboard-poll-state].each do |slug|
+      literal = r.render("# #{slug}\n")
+      assert_includes literal, "id=\"user-content-#{slug}\""
+      refute_includes literal, "id=\"#{slug}\""
+      refute_includes literal, "user-content-user-content-"
+    end
 
-    # (b) Accepted caveat: inline {#id} equal to the slug keeps unprefixed id.
     inline = r.render("# dashboard-runs {#dashboard-runs}\n")
-    assert_includes inline, "id=\"dashboard-runs\""
-    refute_includes inline, "id=\"user-content-dashboard-runs\""
+    assert_includes inline, "id=\"user-content-dashboard-runs\""
+    refute_includes inline, "id=\"dashboard-runs\""
+    refute_includes inline, "user-content-user-content-"
 
-    # (c) IAL {: #id} on a heading is prefixed, even when equal to the slug.
     ial = r.render("# dashboard-runs\n{: #dashboard-runs}\n")
     assert_includes ial, "id=\"user-content-dashboard-runs\""
     refute_includes ial, "id=\"dashboard-runs\""
+    refute_includes ial, "user-content-user-content-"
+
+    toc = r.render("* TOC\n{:toc}\n\n# dashboard-runs\n\n# dashboard-runs {#dashboard-runs}\n")
+    assert_includes toc, "href=\"#user-content-dashboard-runs\""
+    refute_includes toc, "href=\"#dashboard-runs\""
+  end
+
+  def test_markdown_renderer_rewrites_manual_fragment_links_and_keeps_footnotes_consistent
+    r = AuditManager::MarkdownRenderer
+    out = r.render(<<~MD)
+      * TOC
+      {:toc}
+
+      [jump](#auto-heading) [literal](#dashboard-runs) [missing](#does-not-exist)
+      [external](https://example.test/#dashboard-runs)
+
+      # Auto Heading
+
+      # dashboard-runs
+
+      note[^1]
+
+      [^1]: see [back](#auto-heading)
+    MD
+
+    assert_includes out, "href=\"#user-content-auto-heading\""
+    assert_includes out, "href=\"#user-content-dashboard-runs\""
+    assert_includes out, "href=\"#does-not-exist\""
+    assert_includes out, "href=\"https://example.test/#dashboard-runs\""
+    refute_includes out, "href=\"#auto-heading\""
+    refute_includes out, "href=\"#dashboard-runs\""
+    assert_includes out, "id=\"fnref:1\""
+    assert_includes out, "href=\"#fn:1\""
+    assert_includes out, "id=\"fn:1\""
+    assert_includes out, "href=\"#fnref:1\""
   end
 
   def test_markdown_renderer_sanitizes_embedded_abbrev_elements_and_deletes_safely
