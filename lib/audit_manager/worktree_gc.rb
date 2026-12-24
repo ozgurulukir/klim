@@ -3,6 +3,7 @@
 require "fileutils"
 require "json"
 require_relative "git_inspector"
+require_relative "worktree_manager"
 
 module AuditManager
   # Removes stale ephemeral worktrees left behind by interrupted or failed runs.
@@ -11,10 +12,10 @@ module AuditManager
   class WorktreeGC
     LEGACY_DIR_REGEX = /\A([a-zA-Z0-9][a-zA-Z0-9_-]{0,63})-\d{8}-\d{6}-[0-9a-f]{4}\z/
     # WorktreeManager.no_hooks_dir names its private hooks dirs with this prefix.
-    NO_HOOKS_DIR_PREFIX = "klim-no-hooks-"
-    # A no-hooks dir with no owner lock (a pre-lock legacy dir, or the tiny
-    # window between mkdir and lock creation) is only reaped once it is this
-    # old, so a live but not-yet-locked dir is never deleted.
+    NO_HOOKS_DIR_PREFIX = WorktreeManager::NO_HOOKS_DIR_PREFIX
+    # A lockless no-hooks dir (a pre-lock legacy dir, or one whose owner could
+    # not claim a lock) is only reaped once it is this old, so a live but
+    # unprotected dir is never deleted prematurely.
     NO_HOOKS_ORPHAN_GRACE_SECONDS = 300
 
     def initialize(config)
@@ -41,6 +42,7 @@ module AuditManager
         "skipped_active_no_hooks" => [],
         "skipped_unknown" => [],
         "skipped_unsafe" => [],
+        "skipped_unsafe_no_hooks" => [],
         "pruned_repos" => [],
         "failed" => [],
         "failed_no_hooks" => []
@@ -154,14 +156,14 @@ module AuditManager
       dir = File.join(@config.data_dir, name)
       # Never follow a symlink, and only consider direct-child directories.
       if File.symlink?(dir) || !File.directory?(dir)
-        summary["skipped_unsafe"] << name
+        summary["skipped_unsafe_no_hooks"] << name
         return
       end
 
       lock_path = "#{dir}.lock"
       # A symlinked owner lock is untrustworthy: never delete the dir on it.
       if File.symlink?(lock_path)
-        summary["skipped_unsafe"] << name
+        summary["skipped_unsafe_no_hooks"] << name
         return
       end
 
@@ -174,14 +176,14 @@ module AuditManager
       nil
     rescue SystemCallError
       # Could not prove anything about this entry: keep it and never delete.
-      summary["skipped_unsafe"] << name
+      summary["skipped_unsafe_no_hooks"] << name
     end
 
     def reap_locked_no_hooks_dir(dir, name, lock_path, summary, dry_run:)
       case no_hooks_owner_gone?(lock_path)
       when nil
         # Could not open the lock to probe it: fail safe, delete nothing.
-        summary["skipped_unsafe"] << name
+        summary["skipped_unsafe_no_hooks"] << name
       when false
         summary["skipped_active_no_hooks"] << name
       else
@@ -194,7 +196,7 @@ module AuditManager
     end
 
     def reap_unlocked_no_hooks_dir(dir, name, summary, dry_run:)
-      # A pre-lock dir, or the tiny window between mkdir and lock creation:
+      # A legacy pre-lock dir (or one whose owner could not claim a lock):
       # only reap once it is comfortably older than any live creation could be.
       if Time.now - File.mtime(dir) < NO_HOOKS_ORPHAN_GRACE_SECONDS
         summary["skipped_active_no_hooks"] << name
@@ -266,7 +268,7 @@ module AuditManager
     rescue Errno::ENOENT
       nil
     rescue SystemCallError
-      summary["skipped_unsafe"] << name
+      summary["skipped_unsafe_no_hooks"] << name
     end
 
     def safe_worktree_path?(path)

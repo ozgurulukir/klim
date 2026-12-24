@@ -34,7 +34,7 @@ Global option: `--lang <en|tr>` (or `KLIM_LANG=en|tr`). Default is canonical Eng
 ### Exit codes
 
 - `0`: Command succeeded, or all executed jobs finished with `ok` / `skipped_locked`.
-- `1`: One or more jobs finished with `error` or `timeout`, a chain run ended with `error` or `timeout`, a scheduler command failed, `klim doctor` found the data directory unwritable, `klim gc` failed to remove a stale worktree, or `klim chains runs <CHAIN_ID>` found an existing chain with no recorded runs (emits `[]` with `--json`).
+- `1`: One or more jobs finished with `error` or `timeout`, a chain run ended with `error` or `timeout`, a scheduler command failed, `klim doctor` found the data directory unwritable, `klim gc` failed to remove a stale worktree or orphan hooks dir, or `klim chains runs <CHAIN_ID>` found an existing chain with no recorded runs (emits `[]` with `--json`).
 - `2`: Unknown command, invalid flags, unsupported shell, or `ValidationError`.
 
 ### CLI argument validation

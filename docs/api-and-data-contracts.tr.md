@@ -34,7 +34,7 @@ Global seçenek: `--lang <en|tr>` (veya `KLIM_LANG=en|tr`). Varsayılan dil kano
 ### Çıkış Kodları
 
 - `0`: Komut başarılı veya çalıştırılan tüm işler `ok` / `skipped_locked` durumunda bitti.
-- `1`: Bir veya daha fazla iş `error` ya da `timeout` ile bitti, bir zincir koşumu `error` veya `timeout` ile sonuçlandı, zamanlayıcı komutu başarısız oldu, `klim doctor` veri dizininin yazılabilir olmadığını saptadı, `klim gc` bayat bir worktree'yi kaldıramadı veya `klim chains runs <CHAIN_ID>` mevcut bir zincirde kayıtlı koşum bulamadı (`--json` ile `[]` üretir).
+- `1`: Bir veya daha fazla iş `error` ya da `timeout` ile bitti, bir zincir koşumu `error` veya `timeout` ile sonuçlandı, zamanlayıcı komutu başarısız oldu, `klim doctor` veri dizininin yazılabilir olmadığını saptadı, `klim gc` bayat bir worktree'yi veya yetim bir hooks dizinini kaldıramadı ya da `klim chains runs <CHAIN_ID>` mevcut bir zincirde kayıtlı koşum bulamadı (`--json` ile `[]` üretir).
 - `2`: Bilinmeyen komut, geçersiz bayrak, desteklenmeyen kabuk veya `ValidationError`.
 
 ### CLI Argüman Doğrulaması

@@ -21,7 +21,7 @@
 | `klim history` | `--job`, `--status`, `--limit`, `--json` | Filtered `history.jsonl` entries |
 | `klim reports [JOB_ID]` | `--path` | Latest Markdown report body or resolved file path |
 | `klim schedule <preview\|install\|remove\|status>` | — | OS-native user scheduler (`crontab`, `launchd`, `schtasks`) |
-| `klim gc` | `--dry-run`, `--json` | GC summary (`removed`, `removed_no_hooks`, `removed_manifests`, `skipped_active`, `skipped_active_no_hooks`, `skipped_unknown`, `skipped_unsafe`, `pruned_repos`, `failed`, `failed_no_hooks`) |
+| `klim gc` | `--dry-run`, `--json` | GC summary (`removed`, `removed_no_hooks`, `removed_manifests`, `skipped_active`, `skipped_active_no_hooks`, `skipped_unknown`, `skipped_unsafe`, `skipped_unsafe_no_hooks`, `pruned_repos`, `failed`, `failed_no_hooks`) |
 | `klim ui` | `--host`, `--port` | Starts local Web UI (default `127.0.0.1:4567`) |
 | `klim completion <bash\|zsh\|fish\|pwsh>` | — | Shell completion script |
 | `klim version` | `--check`, `--json` | Version string; with `--check`, RubyGems update-check result |
@@ -45,5 +45,5 @@ Scripts are only needed for custom pre/post processing, conditional logic, or no
 ## Exit Codes
 
 - `0`: Success (`ok` or `skipped_locked`).
-- `1`: One or more jobs ended in `error` or `timeout`, a chain run ended in `error` or `timeout`, scheduler command failed, `klim doctor` found the data dir unwritable, `klim gc` failed to remove a stale worktree, or `klim chains runs <id>` found no recorded runs for an existing chain.
+- `1`: One or more jobs ended in `error` or `timeout`, a chain run ended in `error` or `timeout`, scheduler command failed, `klim doctor` found the data dir unwritable, `klim gc` failed to remove a stale worktree or orphan hooks dir, or `klim chains runs <id>` found no recorded runs for an existing chain.
 - `2`: Invalid CLI syntax, unknown command, unsupported shell, or `ValidationError`.

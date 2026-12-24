@@ -604,13 +604,15 @@ module AuditManager
         summary["skipped_active"].each do |item|
           @stdout.puts "Skipped active worktree #{LogSanitizer.sanitize_message(item["name"])} (job #{LogSanitizer.sanitize_message(item["job_id"].to_s)})"
         end
-        summary["skipped_active_no_hooks"].each { |name| @stdout.puts "Skipped active hooks dir #{LogSanitizer.sanitize_message(name)}" }
+        summary["skipped_active_no_hooks"].each { |name| @stdout.puts "Skipped active or recent hooks dir #{LogSanitizer.sanitize_message(name)}" }
         summary["skipped_unknown"].each { |name| @stdout.puts "Skipped worktree with no metadata #{LogSanitizer.sanitize_message(name)}" }
         summary["skipped_unsafe"].each { |name| @stdout.puts "Skipped unsafe worktree path #{LogSanitizer.sanitize_message(name)}" }
+        summary["skipped_unsafe_no_hooks"].each { |name| @stdout.puts "Skipped unsafe hooks path #{LogSanitizer.sanitize_message(name)}" }
         @stdout.puts format(
-          "GC complete: removed=%d skipped_active=%d skipped_unknown=%d skipped_unsafe=%d failed=%d failed_no_hooks=%d%s",
+          "GC complete: removed=%d skipped_active=%d skipped_unknown=%d skipped_unsafe=%d skipped_unsafe_no_hooks=%d failed=%d failed_no_hooks=%d%s",
           summary["removed"].size, summary["skipped_active"].size,
           summary["skipped_unknown"].size, summary["skipped_unsafe"].size,
+          summary["skipped_unsafe_no_hooks"].size,
           summary["failed"].size, summary["failed_no_hooks"].size,
           opts[:dry_run] ? " (dry-run)" : ""
         )
