@@ -330,26 +330,229 @@ class WorktreeTest < AuditManagerTestCase
     _out, _err, check_st = Open3.capture3("git", "rev-parse", "--verify", "--quiet", "refs/heads/#{colliding_branch}", chdir: @repo_dir)
     assert_predicate check_st, :success?, "pre-existing colliding branch must remain intact"
 
+    # Simulate losing a race at CAS creation: another process creates the
+    # candidate branch right before our update-ref. The next candidate wins
+    # and the raced branch stays untouched.
     original_capture = AuditManager::ProcessRunner.method(:capture)
-    raced_add = lambda do |*args, **kwargs|
-      if args[0] == "git" && args.include?("worktree") && args.include?("add")
-        ["", "fatal: a branch named '#{colliding_branch}' already exists\n", AuditManager::ProcessRunner::ResultStatus.new(128)]
+    raced_branch = "klim/collision-job/#{tag}-cccccccc"
+    raced_cas = lambda do |*args, **kwargs|
+      candidate_arg = args.find { |a| a.to_s.start_with?("refs/heads/klim/collision-job/#{tag}-") }
+      if args.include?("update-ref") && candidate_arg == "refs/heads/#{raced_branch}"
+        original_capture.call("git", "branch", raced_branch, chdir: @repo_dir)
+        ["", "fatal: reference already exists\n", AuditManager::ProcessRunner::ResultStatus.new(128)]
       else
         original_capture.call(*args, **kwargs)
       end
     end
-    # Simulate a branch created by another process between rev-parse and worktree add.
-    manager.stub(:branch_exists?, false) do
-      AuditManager::ProcessRunner.stub(:capture, raced_add) do
-        SecureRandom.stub(:hex, ->(n) { n == 4 ? "aaaaaaaa" : "654321" * 2 }) do
-          assert_raises(AuditManager::ValidationError) do
-            manager.with_isolated_worktree(repo_dir: @repo_dir, job_id: "collision-job", timestamp_tag: tag) { |_wt| flunk "block must not run" }
+    race_hex = ["cccccccc", "dddddddd"]
+    raced_result = SecureRandom.stub(:hex, ->(n) { n == 4 ? race_hex.shift : "654321" * 2 }) do
+      AuditManager::ProcessRunner.stub(:capture, raced_cas) do
+        manager.with_isolated_worktree(repo_dir: @repo_dir, job_id: "collision-job", timestamp_tag: tag) do |_wt|
+          nil
+        end
+      end
+    end
+    assert_equal "klim/collision-job/#{tag}-dddddddd", raced_result["branch"]
+    _out, _err, race_st = Open3.capture3("git", "rev-parse", "--verify", "--quiet", "refs/heads/#{raced_branch}", chdir: @repo_dir)
+    assert_predicate race_st, :success?, "branch created by a racing process must not be deleted"
+  end
+
+  def test_worktree_df_ref_collision_retries_next_candidate_without_deleting_refs
+    manager = AuditManager::WorktreeManager.new(@config)
+    tag = "20261224-124000"
+    df_candidate = "klim/df-job/#{tag}-aaaaaaaa"
+    df_ref = "refs/heads/#{df_candidate}/sub"
+    _out, err, st = Open3.capture3("git", "update-ref", df_ref, "HEAD", chdir: @repo_dir)
+    assert_predicate st, :success?, err
+
+    hex_values = %w[aaaaaaaa bbbbbbbb]
+    result = nil
+    _out, err_log = capture_io do
+      result = SecureRandom.stub(:hex, ->(n) { n == 4 ? hex_values.shift : "123456" * 2 }) do
+        manager.with_isolated_worktree(repo_dir: @repo_dir, job_id: "df-job", timestamp_tag: tag) { |_wt| nil }
+      end
+    end
+    assert_empty err_log
+    assert_equal "klim/df-job/#{tag}-bbbbbbbb", result["branch"]
+    _out, _err, check_st = Open3.capture3("git", "show-ref", "--verify", "--quiet", df_ref, chdir: @repo_dir)
+    assert_predicate check_st, :success?, "D/F-conflicting ref must remain intact"
+  end
+
+  def test_worktree_update_ref_genuine_error_fails_fast
+    manager = AuditManager::WorktreeManager.new(@config)
+    original_capture = AuditManager::ProcessRunner.method(:capture)
+    genuine_failure = lambda do |*args, **kwargs|
+      if args.include?("update-ref")
+        ["", "fatal: update_ref failed: invalid object\n", AuditManager::ProcessRunner::ResultStatus.new(128)]
+      else
+        original_capture.call(*args, **kwargs)
+      end
+    end
+
+    err = AuditManager::ProcessRunner.stub(:capture, genuine_failure) do
+      assert_raises(AuditManager::ValidationError) do
+        manager.with_isolated_worktree(repo_dir: @repo_dir, job_id: "genuine-ref-job",
+                                       timestamp_tag: "20261224-124100") { |_wt| flunk "block must not run" }
+      end
+    end
+    assert_includes err.message, "invalid object"
+  end
+
+  def test_worktree_zero_oid_for_propagates_validation_error
+    wm = AuditManager::WorktreeManager.new(@config)
+    original_capture = wm.method(:git_capture)
+    inert_boom = AuditManager::ValidationError.new("inert git configuration could not be read")
+    failing_capture = lambda do |*args, **kwargs|
+      raise inert_boom if args.include?("--show-object-format")
+
+      original_capture.call(*args, **kwargs)
+    end
+
+    err = wm.stub(:git_capture, failing_capture) do
+      assert_raises(AuditManager::ValidationError) do
+        wm.with_isolated_worktree(repo_dir: @repo_dir, job_id: "zero-oid-job",
+                                  timestamp_tag: "20261224-124200") { |_wt| flunk "block must not run" }
+      end
+    end
+    assert_equal "inert git configuration could not be read", err.message
+    assert_empty Dir.children(@config.worktrees_dir)
+    branches, _out, st = Open3.capture3("git", "branch", "--list", "klim/zero-oid-job/*", chdir: @repo_dir)
+    assert_predicate st, :success?
+    assert_empty branches.strip
+  end
+
+  def test_worktree_cas_branch_creation_in_sha256_repo
+    sha256_repo = File.join(@tmp_dir, "sha256_repo")
+    FileUtils.mkdir_p(sha256_repo)
+    _out, err, st = Open3.capture3("git", "init", "--object-format=sha256", sha256_repo)
+    skip "local git lacks sha256 support: #{err.strip}" unless st.success?
+
+    git_env = {
+      "GIT_CONFIG_NOSYSTEM" => "1",
+      "GIT_CONFIG_GLOBAL" => File.join(sha256_repo, ".empty-gitconfig"),
+      "GIT_AUTHOR_NAME" => "Test User",
+      "GIT_AUTHOR_EMAIL" => "test@example.local",
+      "GIT_COMMITTER_NAME" => "Test User",
+      "GIT_COMMITTER_EMAIL" => "test@example.local"
+    }
+    git = lambda do |*args|
+      out, e, s = Open3.capture3(git_env, "git", *args, chdir: sha256_repo)
+      raise "sha256 fixture git #{args.join(" ")} failed: #{e.strip}" unless s.success?
+
+      out
+    end
+    File.write(File.join(sha256_repo, "README.md"), "# SHA-256 Repo\n")
+    git.call("add", "README.md")
+    git.call("commit", "-m", "Initial commit")
+
+    tag = "20261224-124300"
+    colliding = "klim/sha256-job/#{tag}-aaaaaaaa"
+    git.call("branch", colliding)
+
+    wm = AuditManager::WorktreeManager.new(@config)
+    assert_equal "0" * 64, wm.send(:zero_oid_for, sha256_repo)
+
+    hex_values = %w[aaaaaaaa bbbbbbbb]
+    result = SecureRandom.stub(:hex, ->(n) { n == 4 ? hex_values.shift : "123456" * 2 }) do
+      wm.with_isolated_worktree(repo_dir: sha256_repo, job_id: "sha256-job", timestamp_tag: tag) do |wt|
+        File.write(File.join(wt[:path], "sha256.txt"), "sha256\n")
+      end
+    end
+    assert_equal "klim/sha256-job/#{tag}-bbbbbbbb", result["branch"]
+    assert_equal ["sha256.txt"], result["changed_files"]
+    assert_empty Dir.children(@config.worktrees_dir)
+    _out, _err, check_st = Open3.capture3("git", "show-ref", "--verify", "--quiet", "refs/heads/#{colliding}", chdir: sha256_repo)
+    assert_predicate check_st, :success?, "pre-existing candidate branch must remain intact"
+  end
+
+  def test_worktree_localized_update_ref_failure_preserves_preexisting_branch_and_retries
+    manager = AuditManager::WorktreeManager.new(@config)
+    tag = "20261224-121000"
+    preexisting = "klim/localized-job/#{tag}-aaaaaaaa"
+    _out, err, st = Open3.capture3("git", "branch", preexisting, chdir: @repo_dir)
+    assert_predicate st, :success?, err
+
+    original_capture = AuditManager::ProcessRunner.method(:capture)
+    localized = lambda do |*args, **kwargs|
+      if args.include?("update-ref") && args.any? { |a| a.to_s.include?("aaaaaaaa") }
+        ["", "fatal: 参照 'refs/heads/x' は既に存在します\n", AuditManager::ProcessRunner::ResultStatus.new(128)]
+      else
+        original_capture.call(*args, **kwargs)
+      end
+    end
+    hex_values = ["aaaaaaaa", "bbbbbbbb"]
+    result = nil
+    _out, err_log = capture_io do
+      AuditManager::ProcessRunner.stub(:capture, localized) do
+        SecureRandom.stub(:hex, ->(n) { n == 4 ? hex_values.shift : "abcdef" * 2 }) do
+          result = manager.with_isolated_worktree(repo_dir: @repo_dir, job_id: "localized-job", timestamp_tag: tag) do |_wt|
+            nil
           end
         end
       end
     end
-    _out, _err, race_st = Open3.capture3("git", "rev-parse", "--verify", "--quiet", "refs/heads/#{colliding_branch}", chdir: @repo_dir)
-    assert_predicate race_st, :success?, "branch already existing during raced worktree add must not be deleted by rollback"
+    assert_empty err_log
+    assert_equal "klim/localized-job/#{tag}-bbbbbbbb", result["branch"]
+    _out, _err, check_st = Open3.capture3("git", "rev-parse", "--verify", "--quiet", "refs/heads/#{preexisting}", chdir: @repo_dir)
+    assert_predicate check_st, :success?, "pre-existing branch must be preserved despite localized update-ref failure"
+  end
+
+  def test_worktree_invalid_base_ref_preserves_existing_candidate_branch
+    manager = AuditManager::WorktreeManager.new(@config)
+    tag = "20261224-122000"
+    candidate = "klim/bad-base-job/#{tag}-aaaaaaaa"
+    _out, err, st = Open3.capture3("git", "branch", candidate, chdir: @repo_dir)
+    assert_predicate st, :success?, err
+
+    hex_values = ["aaaaaaaa"]
+    err = SecureRandom.stub(:hex, ->(n) { n == 4 ? hex_values.shift : "123456" * 2 }) do
+      assert_raises(AuditManager::ValidationError) do
+        manager.with_isolated_worktree(repo_dir: @repo_dir, job_id: "bad-base-job", timestamp_tag: tag,
+                                       base_ref: "does-not-exist-ref") { |_wt| flunk "block must not run" }
+      end
+    end
+    assert_includes err.message, "does-not-exist-ref"
+    _out, _err, check_st = Open3.capture3("git", "rev-parse", "--verify", "--quiet", "refs/heads/#{candidate}", chdir: @repo_dir)
+    assert_predicate check_st, :success?, "candidate branch must never be deleted when base_ref resolution fails"
+  end
+
+  def test_worktree_all_branch_candidates_colliding_raises_validation_error
+    manager = AuditManager::WorktreeManager.new(@config)
+    tag = "20261224-123000"
+    candidates = %w[aaaaaaaa bbbbbbbb cccccccc dddddddd eeeeeeee]
+    candidates.each do |suffix|
+      _out, err, st = Open3.capture3("git", "branch", "klim/all-collide-job/#{tag}-#{suffix}", chdir: @repo_dir)
+      assert_predicate st, :success?, err
+    end
+
+    values = candidates.dup
+    err = SecureRandom.stub(:hex, ->(n) { n == 4 ? values.shift : "123456" * 2 }) do
+      assert_raises(AuditManager::ValidationError) do
+        manager.with_isolated_worktree(repo_dir: @repo_dir, job_id: "all-collide-job", timestamp_tag: tag) { |_wt| flunk "block must not run" }
+      end
+    end
+    assert_includes err.message, "after 5 attempts"
+    candidates.each do |suffix|
+      _out, _err, st = Open3.capture3("git", "rev-parse", "--verify", "--quiet", "refs/heads/klim/all-collide-job/#{tag}-#{suffix}", chdir: @repo_dir)
+      assert_predicate st, :success?, "pre-existing candidate #{suffix} must remain intact"
+    end
+  end
+
+  def test_worktree_no_hooks_dir_uses_given_data_dir_and_memoization_is_bounded
+    data_dir = @config.data_dir
+    dir = AuditManager::WorktreeManager.no_hooks_dir(data_dir)
+    assert Dir.exist?(dir)
+    assert_equal File.expand_path(data_dir), File.dirname(dir)
+    assert_empty Dir.children(dir)
+    assert_equal 0o700, File.stat(dir).mode & 0o777 unless AuditManager::Platform.windows?
+    assert_equal dir, AuditManager::WorktreeManager.no_hooks_dir(data_dir)
+
+    registry = AuditManager::WorktreeManager.instance_variable_get(:@no_hooks_dirs)
+    size = registry.size
+    FileUtils.rm_rf(dir)
+    recreated = AuditManager::WorktreeManager.no_hooks_dir(data_dir)
+    refute_equal dir, recreated
+    assert_equal size, registry.size
   end
 
   def test_worktree_git_capture_fails_closed_when_inert_env_unavailable

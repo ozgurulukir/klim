@@ -249,7 +249,7 @@ module AuditManager
     # code during GC of a possibly untrusted repo. capture_inert_git fails
     # closed (failure status) instead of running git unprotected.
     def git_capture(*, chdir:)
-      GitInspector.capture_inert_git("-c", "core.hooksPath=#{WorktreeManager.no_hooks_dir}", *, chdir: chdir)
+      GitInspector.capture_inert_git("-c", "core.hooksPath=#{WorktreeManager.no_hooks_dir(@config.data_dir)}", *, chdir: chdir)
     end
 
     def prune_stale_worktree!(entry, repo_dir)
