@@ -67,7 +67,7 @@ module AuditManager
                   raise AuditManager::ValidationError,
                         "Cannot create job '#{id}' in workspace_mode '#{attrs["workspace_mode"]}' without confirm_workspace_mode=1."
                 end
-                AuditManager::AgentDrafter.validate_draft_agent_args!(attrs["agent_args"])
+                AuditManager::AgentDrafter.validate_draft_agent_args!(attrs["agent_args"], agent_type: attrs["agent_type"])
                 saved = job_store.save(attrs, inline_script: raw["inline_script"], creating: true)
                 existing_ids.add(saved["id"])
                 created << saved

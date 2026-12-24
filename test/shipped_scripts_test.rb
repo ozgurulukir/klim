@@ -526,7 +526,7 @@ class ShippedScriptsTest < AuditManagerTestCase
     ps1_shim = File.join(spaced_dir, "klim-agent-shim.ps1")
     File.binwrite(ps1_shim, ps1_stub_body)
 
-    raw = '--flag "say \"hi\" now"'
+    raw = "--flag value"
     prompt = "shim prompt"
     # Use claude (places '--' before the prompt) so PS 5.1 shim dispatch runs
     # safely under Windows PowerShell 5.1.
@@ -545,6 +545,7 @@ class ShippedScriptsTest < AuditManagerTestCase
     [
       ["klim-agent-shim", "klim-agent-shim", "sibling-ps1"],
       ["explicit .cmd shim", cmd_shim, "sibling-ps1"],
+      ["trailing-dot .cmd shim", "#{cmd_shim}.", "sibling-ps1"],
       ["klim-agent-shim.ps1", ps1_shim, nil]
     ].each do |label, agent_value, expected_marker|
       FileUtils.rm_f(stub_out)
@@ -552,7 +553,8 @@ class ShippedScriptsTest < AuditManagerTestCase
       _out, err, status = run_powershell_script("bin/default_agent_runner.ps1", env.merge("AUDIT_AGENT_BIN" => agent_value))
       assert_predicate status, :success?, "#{label}: #{err}"
       argv = File.binread(stub_out).force_encoding(Encoding::UTF_8).split("\0")
-      assert_equal Shellwords.split(raw), argv[0...-3], "argv mismatch for #{label}"
+      # claude read_only appends the locked-down permission mode.
+      assert_equal Shellwords.split(raw) + ["--permission-mode", "dontAsk"], argv[0...-3], "argv mismatch for #{label}"
       assert_equal ["-p", "--"], argv[-3...-1], "expected claude separator for #{label}"
       assert argv.last.start_with?(prompt), "prompt mismatch for #{label}"
       if expected_marker
@@ -568,9 +570,11 @@ class ShippedScriptsTest < AuditManagerTestCase
     ps_source = File.read(File.expand_path("../bin/default_agent_runner.ps1", __dir__))
     assert_includes ps_source, '\.(cmd|bat)[\s.]*$'
     assert_includes ps_source, "-replace '[\\s.]+$', ''"
-    assert_includes ps_source, '$isPs1Shim -and $AgentType -in @("agy", "gemini", "custom")'
-    assert_includes ps_source, "PSNativeCommandArgumentPassing"
+    assert_includes ps_source, "FileVersionInfo"
+    assert_includes ps_source, "ProductMajorPart"
+    assert_includes ps_source, '[\s"]'
     assert_includes ps_source, "Cannot safely invoke .ps1 agent shim"
+    refute_includes ps_source, "PSNativeCommandArgumentPassing"
 
     skip "Windows and powershell.exe are required to test PS 5.1 shim guards" unless Gem.win_platform? && find_test_tool("powershell.exe")
 
@@ -593,6 +597,25 @@ class ShippedScriptsTest < AuditManagerTestCase
       }
       _out, err, status = run_powershell_script("bin/default_agent_runner.ps1", env)
       assert_equal 2, status.exitstatus, "expected fail-closed for #{agent_type} .ps1 shim: #{err}"
+      assert_includes err, "Cannot safely invoke .ps1 agent shim"
+      refute_path_exists stub_out
+    end
+
+    # Agents that do place '--' before the prompt still fail closed when an
+    # ExtraArgs token contains whitespace/quotes that Legacy forwarding would
+    # re-split before the separator.
+    %w[claude codex opencode].each do |agent_type|
+      FileUtils.rm_f(stub_out)
+      env = {
+        "AUDIT_AGENT_TYPE" => agent_type,
+        "AUDIT_AGENT_BIN" => ps1_shim,
+        "AUDIT_AGENT_ARGS" => %q(--model 'a" --yolo'),
+        "AUDIT_REPO_DIR" => @repo_dir,
+        "AUDIT_PROMPT" => "hello",
+        "STUB_ARGV_FILE" => stub_out
+      }
+      _out, err, status = run_powershell_script("bin/default_agent_runner.ps1", env)
+      assert_equal 2, status.exitstatus, "expected fail-closed for risky ExtraArgs on #{agent_type}: #{err}"
       assert_includes err, "Cannot safely invoke .ps1 agent shim"
       refute_path_exists stub_out
     end

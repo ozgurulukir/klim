@@ -417,6 +417,9 @@ switch ($AgentType) {
     if ($IsWorktreeWrite -and -not (Test-ExtraFlag @("--mode", "--dangerously-skip-permissions"))) {
       $CmdArgs += @("--mode", "accept-edits")
     }
+    if (-not $IsWorktreeWrite) {
+      $CmdArgs += @("--settings", '{"permissions":{"deny":["write_file(*)"]}}')
+    }
     $CmdArgs += "-p=$FullPrompt"
   }
   "claude" {
@@ -424,6 +427,9 @@ switch ($AgentType) {
     if ($ExtraArgs.Count -gt 0) { $CmdArgs += $ExtraArgs }
     if ($IsWorktreeWrite -and -not (Test-ExtraFlag @("--permission-mode", "--dangerously-skip-permissions"))) {
       $CmdArgs += @("--permission-mode", "acceptEdits")
+    }
+    if (-not $IsWorktreeWrite) {
+      $CmdArgs += @("--permission-mode", "dontAsk")
     }
     $CmdArgs += @("-p", "--", $FullPrompt)
   }
@@ -454,6 +460,9 @@ switch ($AgentType) {
     if ($ExtraArgs.Count -gt 0) { $CmdArgs += $ExtraArgs }
     if ($IsWorktreeWrite -and -not (Test-ExtraFlag @("--approval-mode", "--yolo", "-y"))) {
       $CmdArgs += @("--approval-mode", "auto_edit")
+    }
+    if (-not $IsWorktreeWrite) {
+      $CmdArgs += @("--approval-mode", "default")
     }
     $CmdArgs += @("-p", $FullPrompt)
   }
@@ -489,33 +498,69 @@ if (-not [string]::IsNullOrWhiteSpace($AgentBin)) {
     } elseif ($agentLookup.Source) {
       $agentFileName = $agentLookup.Source
     }
-    # npm/pnpm install a sibling .ps1 next to every .cmd shim. Prefer it:
-    # dispatching through the PowerShell host avoids cmd.exe re-parsing
-    # (quote breakout, %VAR% expansion, newline truncation) entirely. A
-    # bare .cmd/.bat without a sibling falls through to
-    # ConvertTo-CmdArgument, which fails closed for the multi-line prompt.
-    # Match trailing dots/spaces because Win32 strips them when resolving paths.
-    if ($agentFileName -imatch '\.(cmd|bat)[\s.]*$') {
-      $normalizedAgentPath = $agentFileName -replace '[\s.]+$', ''
-      $siblingPs1 = [System.IO.Path]::ChangeExtension([System.IO.Path]::GetFullPath($normalizedAgentPath), "ps1")
-      if (Test-Path -LiteralPath $siblingPs1 -PathType Leaf) {
-        $agentFileName = Resolve-PowerShellHost
-        $agentPrefixArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $siblingPs1)
-        $isPs1Shim = $true
-      }
-    }
   } catch { }
+
+  # npm/pnpm install a sibling .ps1 next to every .cmd shim. Prefer it:
+  # dispatching through the PowerShell host avoids cmd.exe re-parsing
+  # (quote breakout, %VAR% expansion, newline truncation) entirely. A
+  # bare .cmd/.bat without a sibling falls through to
+  # ConvertTo-CmdArgument, which fails closed for the multi-line prompt.
+  # Match trailing dots/spaces because Win32 strips them when resolving paths.
+  # Runs outside the lookup try/catch so a trailing-dot path whose
+  # Get-Command threw still finds its sibling .ps1.
+  if (-not $isPs1Shim -and $agentFileName -imatch '\.(cmd|bat)[\s.]*$') {
+    $normalizedAgentPath = $agentFileName -replace '[\s.]+$', ''
+    $siblingPs1 = [System.IO.Path]::ChangeExtension([System.IO.Path]::GetFullPath($normalizedAgentPath), "ps1")
+    if (Test-Path -LiteralPath $siblingPs1 -PathType Leaf) {
+      $agentFileName = Resolve-PowerShellHost
+      $agentPrefixArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $siblingPs1)
+      $isPs1Shim = $true
+    }
+  }
 }
 
-# Under Windows PowerShell 5.1 (or Legacy native argument passing), forwarding
-# $args from a .ps1 shim to a native executable re-parses double quotes inside
-# the prompt. Fail closed for agents that do not place '--' before the prompt.
-if ($isPs1Shim -and $AgentType -in @("agy", "gemini", "custom")) {
-  $hostExeName = [System.IO.Path]::GetFileName($agentFileName)
-  $usesLegacyNativeArgs = ($PSVersionTable.PSVersion.Major -lt 6) -or ($null -eq $PSNativeCommandArgumentPassing) -or ($PSNativeCommandArgumentPassing -eq "Legacy") -or ($hostExeName -imatch '^powershell(\.exe)?$')
+# Shims launch under -NoProfile, so the parent session's native
+# argument-passing setting says nothing about the shim host. Infer Legacy
+# native argument passing from the resolved host executable itself:
+# powershell.exe (5.1) is always Legacy; pwsh >= 7.3 defaults to Standard.
+function Test-LegacyNativeArgumentPassing {
+  param([string]$HostExe)
+  if ([string]::IsNullOrWhiteSpace($HostExe)) { return $true }
+  $hostExeName = [System.IO.Path]::GetFileName($HostExe)
+  if ($hostExeName -imatch '^powershell(\.exe)?$') { return $true }
+  try {
+    $version = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($HostExe)
+    $major = [int]$version.ProductMajorPart
+    $minor = [int]$version.ProductMinorPart
+    if ($major -gt 7 -or ($major -eq 7 -and $minor -ge 3)) { return $false }
+  } catch { }
+  return $true
+}
+
+# Under Legacy native argument passing, forwarding $args from a .ps1 shim to
+# a native executable re-parses double quotes/spaces. Fail closed when the
+# prompt is not placed after '--' (agy/gemini/custom) or any ExtraArgs token
+# or the model could be re-split before the separator.
+if ($isPs1Shim) {
+  $usesLegacyNativeArgs = Test-LegacyNativeArgumentPassing $agentFileName
   if ($usesLegacyNativeArgs) {
-    [Console]::Error.WriteLine("Cannot safely invoke .ps1 agent shim for '$AgentType' under Windows PowerShell 5.1 / Legacy native argument passing because '$AgentType' does not place '--' before the prompt. To fix, run under PowerShell 7.3+ (pwsh) or point AUDIT_AGENT_BIN at a native executable.")
-    exit 2
+    $riskyReason = $null
+    if ($AgentType -in @("agy", "gemini", "custom")) {
+      $riskyReason = "'$AgentType' does not place '--' before the prompt"
+    } elseif ($AgentModel -match '[\s"]') {
+      $riskyReason = "the model argument contains whitespace or quotes"
+    } else {
+      foreach ($extraArg in $ExtraArgs) {
+        if ($extraArg -match '[\s"]') {
+          $riskyReason = "an AUDIT_AGENT_ARGS token contains whitespace or quotes"
+          break
+        }
+      }
+    }
+    if ($riskyReason) {
+      [Console]::Error.WriteLine("Cannot safely invoke .ps1 agent shim for '$AgentType' under Windows PowerShell 5.1 / Legacy native argument passing because $riskyReason. To fix, run under PowerShell 7.3+ (pwsh) or point AUDIT_AGENT_BIN at a native executable.")
+      exit 2
+    }
   }
 }
 

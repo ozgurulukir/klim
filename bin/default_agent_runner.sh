@@ -316,6 +316,9 @@ case "$AGENT_TYPE" in
     if is_worktree_write_mode && ! has_extra_flag --mode --dangerously-skip-permissions; then
       CMD+=("--mode" "accept-edits")
     fi
+    if ! is_worktree_write_mode; then
+      CMD+=("--settings" '{"permissions":{"deny":["write_file(*)"]}}')
+    fi
     CMD+=("-p=${FULL_PROMPT}")
     run_agent_cmd
     ;;
@@ -325,6 +328,9 @@ case "$AGENT_TYPE" in
     [ "${#EXTRA_ARGS[@]}" -gt 0 ] && CMD+=("${EXTRA_ARGS[@]}")
     if is_worktree_write_mode && ! has_extra_flag --permission-mode --dangerously-skip-permissions; then
       CMD+=("--permission-mode" "acceptEdits")
+    fi
+    if ! is_worktree_write_mode; then
+      CMD+=("--permission-mode" "dontAsk")
     fi
     CMD+=("-p" "--" "$FULL_PROMPT")
     run_agent_cmd
@@ -360,6 +366,9 @@ case "$AGENT_TYPE" in
     [ "${#EXTRA_ARGS[@]}" -gt 0 ] && CMD+=("${EXTRA_ARGS[@]}")
     if is_worktree_write_mode && ! has_extra_flag --approval-mode --yolo -y; then
       CMD+=("--approval-mode" "auto_edit")
+    fi
+    if ! is_worktree_write_mode; then
+      CMD+=("--approval-mode" "default")
     fi
     CMD+=("-p" "$FULL_PROMPT")
     run_agent_cmd

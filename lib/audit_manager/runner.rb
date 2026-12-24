@@ -243,14 +243,14 @@ module AuditManager
       repo_dir = worktree ? worktree[:path] : job["repo_dir"]
       workspace_mode = job["workspace_mode"].to_s.empty? ? Config::DEFAULT_WORKSPACE_MODE : job["workspace_mode"].to_s
       timeout_sec = sanitize_timeout_sec(job["timeout_sec"])
-      AgentRegistry.validate_agent_args!(job["agent_args"])
+      agent_type = job["agent_type"].to_s.strip
+      agent_type = @config.default_agent_type if agent_type.empty?
+      AgentRegistry.validate_agent_args!(job["agent_args"], agent_type: agent_type)
 
       unless Dir.exist?(repo_dir)
         return ["", "Cannot run audit because repo_dir does not exist: #{repo_dir}\n", 127, "error"]
       end
 
-      agent_type = job["agent_type"].to_s.strip
-      agent_type = @config.default_agent_type if agent_type.empty?
       agent_bin = job["agent_bin"].to_s.strip
       agent_bin = job["agy_bin"].to_s.strip if agent_bin.empty?
       agent_bin = @config.default_agent_bin_for(agent_type) if agent_bin.empty?

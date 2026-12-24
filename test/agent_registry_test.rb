@@ -239,4 +239,74 @@ class AgentRegistryTest < AuditManagerTestCase
       assert_silent { reg.validate_agent_args!(args) }
     end
   end
+
+  def test_agent_registry_validation_normalizes_long_flag_spellings
+    reg = AuditManager::AgentRegistry
+    dangerous = [
+      "--FULL-AUTO", "--full_auto", "--permission_mode plan", "--allowed_tools Bash",
+      "--approval_mode default", "--allowedTools=x", "--allowedtools=x",
+      "--conf /tmp/x.toml", "--c foo", "-full-auto", "---full-auto",
+      "--bypass-approvals-and-sandbox", "--trust-all", "--skip-trust",
+      "--dangerously-bypass-hook-trust"
+    ]
+    dangerous.each do |args|
+      err = assert_raises(AuditManager::ValidationError, "expected rejection of #{args}") do
+        reg.validate_agent_args!(args)
+      end
+      assert_includes err.message, "sandbox/approval override flag", "unexpected error for #{args}: #{err.message}"
+    end
+    ["--model m1", "--max-turns 5", "--verbose", "--include-directories /tmp/reports"].each do |args|
+      assert_silent { reg.validate_agent_args!(args) }
+    end
+  end
+
+  def test_agent_registry_validation_per_agent_short_flags
+    reg = AuditManager::AgentRegistry
+    %w[claude agy opencode].each { |type| assert_silent { reg.validate_agent_args!("-c", agent_type: type) } }
+    %w[codex gemini custom].each do |type|
+      assert_raises(AuditManager::ValidationError) { reg.validate_agent_args!("-c", agent_type: type) }
+    end
+    assert_raises(AuditManager::ValidationError) { reg.validate_agent_args!("-c") }
+
+    %w[claude agy opencode gemini].each { |type| assert_silent { reg.validate_agent_args!("-a", agent_type: type) } }
+    %w[codex custom].each do |type|
+      assert_raises(AuditManager::ValidationError) { reg.validate_agent_args!("-a", agent_type: type) }
+    end
+
+    %w[gemini opencode].each { |type| assert_silent { reg.validate_agent_args!("-s", agent_type: type) } }
+    %w[codex claude agy custom].each do |type|
+      assert_raises(AuditManager::ValidationError) { reg.validate_agent_args!("-s", agent_type: type) }
+    end
+    assert_raises(AuditManager::ValidationError) { reg.validate_agent_args!("-sy", agent_type: "gemini") }
+    assert_raises(AuditManager::ValidationError) { reg.validate_agent_args!("-y", agent_type: "gemini") }
+
+    assert_raises(AuditManager::ValidationError) { reg.validate_agent_args!("-p profile", agent_type: "codex") }
+    assert_raises(AuditManager::ValidationError) { reg.validate_agent_args!("--profile prod", agent_type: "codex") }
+    assert_silent { reg.validate_agent_args!("-p", agent_type: "claude") }
+
+    %w[agy claude codex opencode gemini custom].each do |type|
+      assert_raises(AuditManager::ValidationError) { reg.validate_agent_args!("-C", agent_type: type) }
+    end
+  end
+
+  def test_agent_registry_build_command_read_only_isolation_flags
+    reg = AuditManager::AgentRegistry
+    assert_equal(
+      ["agy", "--disable-slash-commands", "--settings", '{"permissions":{"deny":["write_file(*)"]}}', "-p=hi"],
+      reg.build_command(agent_type: "agy", agent_bin: "agy", prompt: "hi", workspace_mode: "read_only")
+    )
+    assert_equal(
+      ["claude", "--permission-mode", "dontAsk", "-p", "--", "hi"],
+      reg.build_command(agent_type: "claude", agent_bin: "claude", prompt: "hi", workspace_mode: "read_only")
+    )
+    assert_equal(
+      ["gemini", "--approval-mode", "default", "-p", "hi"],
+      reg.build_command(agent_type: "gemini", agent_bin: "gemini", prompt: "hi", workspace_mode: "read_only")
+    )
+    assert_equal(
+      ["claude", "--model", "m", "--verbose", "--permission-mode", "dontAsk", "-p", "--", "hi"],
+      reg.build_command(agent_type: "claude", agent_bin: "claude", prompt: "hi", agent_model: "m",
+                        agent_args: "--verbose", workspace_mode: "read_only")
+    )
+  end
 end

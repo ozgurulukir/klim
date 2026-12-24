@@ -59,14 +59,17 @@ module AuditManager
     FORBIDDEN_ARG_FLAGS = %w[--dir -C --cd --cwd --workdir --add-dir --project-dir].freeze
     DANGEROUS_ARG_FLAGS = %w[
       --dangerously-bypass-approvals-and-sandbox
+      --bypass-approvals-and-sandbox
+      --dangerously-bypass-hook-trust
       --dangerously-skip-permissions
       --allow-dangerously-skip-permissions
       --permission-mode --approval-mode --mode
       --permission-prompt-tool
-      --allowedTools --allowed-tools
+      --allowedTools --allowed-tools --allowedtools
       --settings --config -c
       --sandbox -s --no-sandbox --bypass-sandbox
       --yolo -y --full-auto --skip-permissions --auto-approve --trust
+      --trust-all --skip-trust
       -a --ask-for-approval --approval-policy
     ].freeze
 
@@ -74,8 +77,16 @@ module AuditManager
     # `-tfast`, `-C/tmp/evil`, `-sdanger`, `-cfoo=bar`, `-anever`). Letters
     # after one of these belong to its value, not to further combined short
     # flags; the value-taking flag itself is still checked against the
-    # forbidden/dangerous lists.
+    # forbidden/dangerous lists. Per-agent lists are more accurate: e.g.
+    # gemini's `-s`/`-y` are booleans, so `-sy` must expose both.
     SHORT_VALUE_FLAGS = %w[-m -t -p -C -s -c -a].freeze
+    AGENT_SHORT_VALUE_FLAGS = {
+      "claude" => %w[-d],
+      "codex" => %w[-c -m -p -s -C -i -o -a],
+      "agy" => %w[-i -r],
+      "gemini" => %w[-m -p -i -w -o],
+      "opencode" => %w[-m -s -p -u -f]
+    }.freeze
 
     module_function
 
@@ -127,18 +138,26 @@ module AuditManager
         cmd += ["--model", model] unless model.empty?
         cmd += extra
         cmd += ["--mode", "accept-edits"] if write_mode && !flag_present?(extra, "--mode", "--dangerously-skip-permissions")
+        # agy has no read-only switch and headless 1.5.7+ defaults to auto
+        # mode; deny file-write tools unconditionally in every mode.
+        cmd += ["--settings", '{"permissions":{"deny":["write_file(*)"]}}'] unless write_mode
         cmd + ["-p=#{prompt}"]
       when "claude"
         cmd = [bin]
         cmd += ["--model", model] unless model.empty?
         cmd += extra
         cmd += ["--permission-mode", "acceptEdits"] if write_mode && !flag_present?(extra, "--permission-mode", "--dangerously-skip-permissions")
+        # Locked-down read-only CI mode: reads allowed, prompt-needing tools denied.
+        cmd += ["--permission-mode", "dontAsk"] unless write_mode
         cmd + ["-p", "--", prompt]
       when "gemini"
         cmd = [bin]
         cmd += ["--model", model] unless model.empty?
         cmd += extra
         cmd += ["--approval-mode", "auto_edit"] if write_mode && !flag_present?(extra, "--approval-mode", "--yolo", "-y")
+        # Headless default denies/omits prompt-needing shell/edit tools and
+        # overriding the user-settings defaultApprovalMode.
+        cmd += ["--approval-mode", "default"] unless write_mode
         cmd + ["-p", prompt]
       when "codex"
         sandbox = write_mode ? "workspace-write" : "read-only"
@@ -186,16 +205,21 @@ module AuditManager
     # leading-flag semantics: treating attached values as flags there would
     # suppress the isolation flags build_command appends as a last line of
     # defence.
-    def expand_short_flags(token)
+    def short_value_flags_for(agent_type)
+      AGENT_SHORT_VALUE_FLAGS.fetch(agent_type.to_s, SHORT_VALUE_FLAGS)
+    end
+
+    def expand_short_flags(token, agent_type: nil)
       head = token.to_s.split("=", 2).first.to_s
       return [] unless head.match?(/\A-[A-Za-z]/)
 
+      value_flags = short_value_flags_for(agent_type)
       flags = []
       index = 1
       while index < head.length && head[index].match?(/[A-Za-z]/)
         flag = "-#{head[index]}"
         flags << flag
-        break if SHORT_VALUE_FLAGS.include?(flag)
+        break if value_flags.include?(flag)
 
         index += 1
       end
@@ -208,17 +232,78 @@ module AuditManager
       raise ValidationError, "Cannot use '--' in agent_args: it turns Klim's isolation flags into positional operands. To fix, remove '--' from the job's agent_args."
     end
 
-    def validate_agent_args!(raw_args)
+    # Long-style flags are `--foo`, any run of leading dashes (`---foo`), and
+    # single-dash long tokens containing a hyphen after position 1 (`-full-auto`).
+    def long_style_flag?(flag)
+      text = flag.to_s
+      return true if text.start_with?("--")
+
+      text.start_with?("-") && text.length > 2 && text[1..].include?("-")
+    end
+
+    # Canonical comparison form for a long-style flag: strip leading dashes,
+    # lowercase, and treat underscores as hyphens so `--FULL_AUTO`,
+    # `--allowedTools`, and `--permission_mode` all match the denylist.
+    def normalize_long_flag(flag)
+      flag.to_s.sub(/\A-+/, "").downcase.tr("_", "-")
+    end
+
+    FORBIDDEN_LONG_NORMS = FORBIDDEN_ARG_FLAGS.select { |f| f.start_with?("-") && f.length > 2 }.map { |f| normalize_long_flag(f) }.freeze
+    DANGEROUS_LONG_NORMS = DANGEROUS_ARG_FLAGS.select { |f| f.start_with?("-") && f.length > 2 }.map { |f| normalize_long_flag(f) }.freeze
+    FORBIDDEN_SHORT_FLAGS = FORBIDDEN_ARG_FLAGS.reject { |f| f.start_with?("--") }.freeze
+
+    def forbidden_flag?(flag)
+      if long_style_flag?(flag)
+        FORBIDDEN_LONG_NORMS.include?(normalize_long_flag(flag))
+      else
+        FORBIDDEN_SHORT_FLAGS.include?(flag)
+      end
+    end
+
+    def dangerous_long_flag?(flag)
+      name = normalize_long_flag(flag)
+      return false if name.empty?
+
+      name.start_with?("dangerously-") ||
+        DANGEROUS_LONG_NORMS.any? { |denied| denied.start_with?(name) }
+    end
+
+    # Per-agent short-flag meanings: only meaningful when agent_type is a
+    # known profile; nil/custom keep the prior conservative behavior.
+    def dangerous_short_flag?(flag, agent_type)
+      type = agent_type.to_s
+      case flag
+      when "-y" then true
+      when "-c" then !%w[claude agy opencode].include?(type)
+      when "-a" then !%w[claude agy opencode gemini].include?(type)
+      when "-s" then !%w[gemini opencode].include?(type)
+      when "-p" then type == "codex"
+      else false
+      end
+    end
+
+    def dangerous_flag?(flag, agent_type)
+      if long_style_flag?(flag)
+        name = normalize_long_flag(flag)
+        dangerous_long_flag?(flag) ||
+          (name == "profile" && agent_type.to_s == "codex")
+      else
+        dangerous_short_flag?(flag, agent_type) ||
+          (DANGEROUS_ARG_FLAGS.include?(flag) && !%w[-c -a -s -y].include?(flag))
+      end
+    end
+
+    def validate_agent_args!(raw_args, agent_type: nil)
       tokens = raw_args.to_s.strip.empty? ? [] : Shellwords.split(raw_args.to_s)
       ensure_no_argument_separator!(tokens)
       tokens.each do |token|
         normalized = normalize_arg_flags(token)
         flag = normalized.first
-        flags = (normalized + expand_short_flags(token)).uniq
-        if flags.any? { |f| FORBIDDEN_ARG_FLAGS.include?(f) }
+        flags = (normalized + expand_short_flags(token, agent_type: agent_type)).uniq
+        if flags.any? { |f| forbidden_flag?(f) }
           raise ValidationError, "Cannot use directory override flag '#{LogSanitizer.sanitize_message(flag)}' in agent_args. To fix, remove it from the job's agent_args."
         end
-        if flag.to_s.start_with?("--dangerously-") || flags.any? { |f| DANGEROUS_ARG_FLAGS.include?(f) }
+        if flags.any? { |f| dangerous_flag?(f, agent_type) }
           raise ValidationError, "Cannot use sandbox/approval override flag '#{LogSanitizer.sanitize_message(flag)}' in agent_args. To fix, remove it from the job's agent_args."
         end
       end
