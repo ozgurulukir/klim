@@ -14,12 +14,15 @@ module AuditManager
   class Scheduler
     CRON_BEGIN = "# BEGIN KLIM MANAGED BLOCK"
     CRON_END = "# END KLIM MANAGED BLOCK"
+    LEGACY_CRON_BEGIN = "# BEGIN AGY-AUDIT-MANAGER"
+    LEGACY_CRON_END = "# END AGY-AUDIT-MANAGER"
     LAUNCHD_PREFIX = "io.klim"
     WINDOWS_FOLDER = "Klim"
     WINDOWS_LAUNCHERS_DIR = "launchers"
     # schtasks.exe rejects /TR values longer than 261 characters.
     WINDOWS_TR_MAX_LENGTH = 261
     DIFF_MAX_CELLS = 250_000
+    DIFF_MAX_LINES = 200
     WINDOWS_STEP_CRON_ERROR =
       "schtasks cannot represent '*/N' steps exactly because MINUTE/HOURLY tasks have no fixed start time (/ST); " \
       "use an explicit numeric minute and hour schedule"
@@ -88,18 +91,20 @@ module AuditManager
       end
     end
 
-    # Extracts the managed block (markers included) from crontab text. Both the
-    # current and legacy AGY-AUDIT-MANAGER markers are recognized so an older
-    # install is not reported as "not installed".
+    # Extracts the managed block(s) (markers included) from crontab text. Both
+    # the current and legacy AGY-AUDIT-MANAGER markers are recognized so an
+    # older install is not reported as "not installed". Unbalanced,
+    # out-of-order or mismatched markers return nil so callers treat the
+    # crontab as not installed (and install! raises the actionable marker
+    # error) instead of crashing or showing a misleading diff.
     def managed_block(text)
       lines = self.class.send(:normalize_diff_lines, text)
-      start_idx = lines.index { |line| managed_begin?(line.strip) }
-      return nil unless start_idx
+      ranges = managed_block_ranges(lines)
+      return nil if ranges.nil? || ranges.empty?
 
-      end_idx = ((start_idx + 1)..).find { |i| managed_end?(lines[i].strip) }
-      return nil unless end_idx
-
-      lines[start_idx..end_idx].join("\n")
+      ranges.map { |range| lines[range].join("\n") }.join("\n")
+    rescue ValidationError
+      nil
     end
 
     # Compares the generated preview with the current scheduler status and
@@ -214,7 +219,9 @@ module AuditManager
         lines << "@@ -#{old_before[from] + 1},#{old_count} +#{new_before[from] + 1},#{new_count} @@"
         ops[from..to].each { |entry| lines << "#{prefixes[entry[0]]}#{entry[1]}" }
       end
-      lines
+      return lines if lines.size <= DIFF_MAX_LINES
+
+      lines.first(DIFF_MAX_LINES - 1) + ["... diff truncated (showing #{DIFF_MAX_LINES - 1} of #{lines.size} lines) ..."]
     end
     private_class_method :build_unified_hunks
 
@@ -670,35 +677,20 @@ module AuditManager
     end
 
     # An unmatched or out-of-order marker must not swallow unrelated lines:
-    # walk the markers with a stack and refuse to touch the crontab unless
-    # every END closes an earlier BEGIN before any line is dropped.
+    # validate the full marker sequence first and refuse to touch the crontab
+    # unless every END closes a matching earlier BEGIN.
     def strip_managed_block(text)
       lines = text.each_line.to_a
-      open_blocks = 0
-      lines.each do |line|
-        if managed_begin?(line)
-          open_blocks += 1
-        elsif managed_end?(line)
-          if open_blocks.zero?
-            raise ValidationError, "Cannot modify crontab because KLIM managed block markers are out of order " \
-                                   "(an END appears before its BEGIN). To fix, edit the crontab manually and remove or reorder the stray marker."
-          end
-          open_blocks -= 1
-        end
-      end
-      unless open_blocks.zero?
-        raise ValidationError, "Cannot modify crontab because KLIM managed block markers are unbalanced " \
-                               "(#{open_blocks} unclosed BEGIN). To fix, edit the crontab manually and remove the stray marker."
-      end
+      managed_block_ranges(lines)
 
       depth = 0
       kept = []
       lines.each do |line|
-        if managed_begin?(line)
+        if managed_begin_family(line)
           depth += 1
           next
         end
-        if managed_end?(line)
+        if managed_end_family(line)
           depth -= 1
           next
         end
@@ -707,12 +699,50 @@ module AuditManager
       kept.join
     end
 
-    def managed_begin?(line)
-      [CRON_BEGIN, "# BEGIN AGY-AUDIT-MANAGER"].include?(line.strip)
+    # Returns top-level managed block line ranges (start_idx..end_idx), or
+    # raises ValidationError when markers are unbalanced, out of order, or pair
+    # a BEGIN with an END from a different marker family. Nested blocks fall
+    # inside their outermost range.
+    def managed_block_ranges(lines)
+      stack = []
+      ranges = []
+      lines.each_with_index do |line, idx|
+        begin_family = managed_begin_family(line)
+        end_family = managed_end_family(line)
+        if begin_family
+          stack << [begin_family, idx]
+        elsif end_family
+          if stack.empty?
+            raise ValidationError, "Cannot modify crontab because KLIM managed block markers are out of order " \
+                                   "(an END appears before its BEGIN). To fix, edit the crontab manually and remove or reorder the stray marker."
+          end
+          open_family, start_idx = stack.pop
+          if open_family != end_family
+            raise ValidationError, "Cannot modify crontab because KLIM managed block markers are mismatched " \
+                                   "(a BEGIN is closed by an END from a different marker family). To fix, edit the crontab manually and align the markers."
+          end
+          ranges << (start_idx..idx) if stack.empty?
+        end
+      end
+      unless stack.empty?
+        raise ValidationError, "Cannot modify crontab because KLIM managed block markers are unbalanced " \
+                               "(#{stack.size} unclosed BEGIN). To fix, edit the crontab manually and remove the stray marker."
+      end
+      ranges
     end
 
-    def managed_end?(line)
-      [CRON_END, "# END AGY-AUDIT-MANAGER"].include?(line.strip)
+    def managed_begin_family(line)
+      case line.strip
+      when CRON_BEGIN then :klim
+      when LEGACY_CRON_BEGIN then :legacy
+      end
+    end
+
+    def managed_end_family(line)
+      case line.strip
+      when CRON_END then :klim
+      when LEGACY_CRON_END then :legacy
+      end
     end
 
     # --- macOS (user LaunchAgents) ---

@@ -94,7 +94,7 @@
                 </div>
                 <div class="chip-list chain-policy-chips">
                   <span class="badge badge-neutral chain-meta-label"><%= h(t("ui.chains.policy_label")) %></span>
-                  <span class="badge badge-neutral" translate="no" title="<%= h(t("ui.chains.handoff_chip_title")) %>"><%= h(chain["handoff_mode"]) %></span>
+                  <span class="badge badge-neutral" translate="no" role="note" tabindex="0" title="<%= h(t("ui.chains.handoff_chip_title")) %>" aria-label="<%= h(t("ui.chains.handoff_chip_title")) %>"><%= h(chain["handoff_mode"]) %></span>
                   <% if chain["stop_on_error"] %>
                     <span class="badge badge-neutral"><%= h(t("ui.chains.stop_on_error_short")) %></span>
                   <% end %>

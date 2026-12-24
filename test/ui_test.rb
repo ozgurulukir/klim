@@ -1756,6 +1756,46 @@ class UiTest < AuditManagerTestCase
     end
   end
 
+  def test_cron_unbalanced_markers_and_preview_failure_render_safely
+    ok_status = Struct.new(:success?).new(true)
+    unclosed = "# BEGIN KLIM MANAGED BLOCK\n0 2 * * * /usr/bin/true\n"
+    mismatched = "# BEGIN KLIM MANAGED BLOCK\n0 2 * * * /usr/bin/true\n# END AGY-AUDIT-MANAGER\n"
+
+    [unclosed, mismatched].each do |content|
+      Open3.stub(:capture3, ->(*_args, **_kwargs) { [content, "", ok_status] }) do
+        get "/cron"
+        assert_equal 200, last_response.status
+        body = last_response.body
+        assert_includes body, 'badge badge-neutral">Not Installed'
+        assert_includes body, "No managed block installed yet."
+        refute_includes body, "cron-diff-block"
+        refute_includes body, "/cron/remove"
+      end
+    end
+
+    # A preview failure (invalid hand-edited job id) must not be reported as a
+    # scheduler status failure.
+    AuditManager::AtomicFile.write_text(
+      @config.jobs_file,
+      JSON.generate([{ "id" => "bad\nid", "name" => "Broken", "enabled" => true, "cron_expr" => "0 2 * * *" }])
+    )
+    Open3.stub(:capture3, ->(*_args, **_kwargs) { ["", "", ok_status] }) do
+      get "/cron"
+      assert_equal 200, last_response.status
+      body = last_response.body
+      assert_includes body, 'badge badge-error">Preview Unavailable'
+      assert_includes body, "Diff unavailable while the generated schedule preview cannot be read."
+      assert_includes body, "Skipped job with invalid id"
+      refute_includes body, 'badge badge-error">Status Unavailable'
+      refute_includes body, "Diff unavailable while the scheduler status cannot be read."
+
+      get "/cron?lang=tr"
+      assert_equal 200, last_response.status
+      assert_includes last_response.body, 'badge badge-error">Önizleme Okunamadı'
+      assert_includes last_response.body, "Önerilen zamanlama önizlemesi okunamadığı için fark hesaplanamıyor."
+    end
+  end
+
   def test_scheduler_install_state_handles_non_crontab_backends_and_unified_diff
     mac = AuditManager::Scheduler.new(@config, os: :macos)
     assert_equal :not_installed, mac.install_state(preview: mac.preview, current: { ok: true, content: "" })[:state]
@@ -1790,7 +1830,9 @@ class UiTest < AuditManagerTestCase
     body = last_response.body
     assert_includes body, 'chain-meta-label">Schedule</span>'
     assert_includes body, 'chain-meta-label">Policy</span>'
-    assert_includes body, 'title="Handoff mode: controls how step output is passed to the next step."'
+    assert_includes body, 'role="note" tabindex="0" ' \
+                          'title="Handoff mode: controls how step output is passed to the next step." ' \
+                          'aria-label="Handoff mode: controls how step output is passed to the next step."'
     assert_includes body, 'title="Simulate steps without invoking the external agent (AUDIT_DRY_RUN=1)."'
     assert_includes body, 'title="Inspect recorded runs and step handoffs."'
 

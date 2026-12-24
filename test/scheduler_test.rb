@@ -233,6 +233,39 @@ class SchedulerTest < AuditManagerTestCase
     assert_equal "MAILTO=me\nKEEP=1\n", scheduler.send(:strip_managed_block, balanced)
   end
 
+  def test_managed_block_validates_marker_pairing_and_unified_diff_caps_output
+    scheduler = AuditManager::Scheduler.new(@config, os: :linux)
+    preview = { ok: true, stdout: "#{AuditManager::Scheduler::CRON_BEGIN}\n#{AuditManager::Scheduler::CRON_END}\n" }
+
+    unclosed = "# BEGIN KLIM MANAGED BLOCK\n0 2 * * * /usr/bin/true\n"
+    assert_nil scheduler.managed_block(unclosed)
+    assert_equal :not_installed, scheduler.install_state(preview: preview, current: { ok: true, content: unclosed })[:state]
+
+    out_of_order = "# END KLIM MANAGED BLOCK\nMAILTO=me\n"
+    assert_nil scheduler.managed_block(out_of_order)
+
+    mismatched = "# BEGIN KLIM MANAGED BLOCK\n0 2 * * * /usr/bin/true\n# END AGY-AUDIT-MANAGER\n"
+    assert_nil scheduler.managed_block(mismatched)
+    err = assert_raises(AuditManager::ValidationError) { scheduler.send(:strip_managed_block, mismatched) }
+    assert_includes err.message, "mismatched"
+
+    two_blocks = "# BEGIN KLIM MANAGED BLOCK\n0 2 * * * first\n# END KLIM MANAGED BLOCK\n" \
+                 "MAILTO=me\n" \
+                 "# BEGIN AGY-AUDIT-MANAGER\n0 3 * * * second\n# END AGY-AUDIT-MANAGER\n"
+    assert_equal "# BEGIN KLIM MANAGED BLOCK\n0 2 * * * first\n# END KLIM MANAGED BLOCK\n" \
+                 "# BEGIN AGY-AUDIT-MANAGER\n0 3 * * * second\n# END AGY-AUDIT-MANAGER",
+                 scheduler.managed_block(two_blocks)
+
+    # Both the LCS path and the DIFF_MAX_CELLS fallback must cap rendered lines.
+    [(1..300), (1..600)].each do |range|
+      old_text = range.map { |i| "old-#{i}" }.join("\n")
+      new_text = range.map { |i| "new-#{i}" }.join("\n")
+      diff = AuditManager::Scheduler.unified_diff(old_text, new_text)
+      assert_operator diff.size, :<=, AuditManager::Scheduler::DIFF_MAX_LINES
+      assert_includes diff.last, "diff truncated"
+    end
+  end
+
   def test_strip_managed_block_with_nested_markers_drops_all_managed_lines
     scheduler = AuditManager::Scheduler.new(@config, os: :linux)
     text = "KEEP=1\n" \

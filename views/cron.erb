@@ -5,13 +5,15 @@
   </div>
   <div class="actions">
     <%
+      badge_state = @preview[:ok] ? @cron_state : :preview_error
       state_badge = {
         up_to_date: ["badge-ok", "ui.cron.state_up_to_date"],
         differs: ["badge-warn", "ui.cron.state_differs"],
         installed_other: ["badge-ok", "ui.cron.installed_badge"],
         not_installed: ["badge-neutral", "ui.cron.not_installed_badge"],
-        error: ["badge-error", "ui.cron.state_error"]
-      }.fetch(@cron_state, ["badge-neutral", "ui.cron.not_installed_badge"])
+        error: ["badge-error", "ui.cron.state_error"],
+        preview_error: ["badge-error", "ui.cron.state_preview_error"]
+      }.fetch(badge_state, ["badge-neutral", "ui.cron.not_installed_badge"])
     %>
     <span class="badge <%= state_badge[0] %>"><%= h(t(state_badge[1])) %></span>
     <form action="/cron/install" method="post" class="inline-form" data-confirm="<%= h(t("ui.cron.confirm_install")) %>">
@@ -96,6 +98,8 @@
 
   <% if cron_manager.backend != :crontab %>
     <p class="muted cron-diff-note"><%= h(t("ui.cron.diff_backend_only")) %></p>
+  <% elsif !@preview[:ok] %>
+    <p class="muted cron-diff-note"><%= h(t("ui.cron.diff_preview_unavailable")) %></p>
   <% elsif @cron_state == :up_to_date %>
     <p class="muted cron-diff-note"><%= h(t("ui.cron.diff_no_changes")) %></p>
   <% elsif @cron_state == :not_installed %>
