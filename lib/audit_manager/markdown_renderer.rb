@@ -45,8 +45,9 @@ module AuditManager
     # footnote_prefix, footnote_link_text, ...) and unlock raw HTML fallbacks.
     FORBIDDEN_INLINE_OPTIONS = Kramdown::Options.definitions.keys.freeze
     # IAL :refs that only trigger safe structural features in Kramdown's HTML
-    # converter (TOC, footnote placement, standalone images, auto IDs).
-    SAFE_IAL_REF_PATTERN = /\A(?:toc|footnotes|standalone|auto_ids(?:-[\w-]+)?)\z/
+    # converter (TOC, footnote placement, standalone images). `auto_ids-*`
+    # refs are excluded because convert_dt emits them as unprefixed IDs.
+    SAFE_IAL_REF_PATTERN = /\A(?:toc|footnotes|standalone)\z/
     # Kramdown's abbreviation converter emits el.value as raw HTML.
     UNSAFE_ABBREV_VALUE = /[<>&"'\u0000-\u001F\u007F]/
 
@@ -259,8 +260,22 @@ module AuditManager
       nodes = []
       each_tree_element(root, {}.compare_by_identity) { |node| nodes << node }
       ids = nodes.each_with_object({}) do |node, found|
+        # Kramdown's converter ignores :footnote/:footnote_def attributes.
+        next if %i[footnote footnote_def].include?(node.type)
+
         id = node.attr["id"].to_s
         found[id] = true unless id.empty?
+      end
+      # Abbreviation IALs can store plain attribute hashes in root options;
+      # those IDs are rendered by the converter without appearing in a node.
+      abbrev_attrs = root.options[:abbrev_attr]
+      if abbrev_attrs.is_a?(Hash)
+        abbrev_attrs.each_value do |attrs|
+          next unless attrs.is_a?(Hash)
+
+          id = attrs["id"].to_s
+          ids[id] = true unless id.empty?
+        end
       end
 
       nodes.each do |node|

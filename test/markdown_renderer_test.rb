@@ -185,7 +185,7 @@ class MarkdownRendererTest < AuditManagerTestCase
     assert_includes task, "class=\"task-list-item-checkbox\""
 
     # Explicit inline {#...} and IAL {: #...} IDs on headings are prefixed,
-    # while auto-generated heading IDs and TOC/footnote IDs remain intact.
+    # as are auto-generated heading IDs; TOC/footnote IDs remain intact.
     inline_id = r.render("# Title {#dashboard-runs}\n")
     refute_includes inline_id, "id=\"dashboard-runs\""
     assert_includes inline_id, "id=\"user-content-dashboard-runs\""
@@ -264,6 +264,38 @@ class MarkdownRendererTest < AuditManagerTestCase
     assert_includes out, "href=\"#fn:1\""
     assert_includes out, "id=\"fn:1\""
     assert_includes out, "href=\"#fnref:1\""
+  end
+
+  def test_markdown_renderer_rejects_auto_ids_ial_refs
+    r = AuditManager::MarkdownRenderer
+    out = r.render("1\n: def\n{: auto_ids-main-content}\n")
+    assert_includes out, "<dt>1</dt>"
+    refute_includes out, "id=\"main-content\""
+    refute_includes out, "id=\"user-content-main-content\""
+
+    toc = r.render("* TOC\n{:toc}\n\n# Heading\n")
+    assert_includes toc, "id=\"markdown-toc\""
+    assert_includes toc, "href=\"#user-content-heading\""
+
+    footnotes = r.render("x[^1]\n\n* Footnotes\n{:footnotes}\n\n[^1]: y\n")
+    assert_includes footnotes, "<div class=\"footnotes\""
+
+    standalone = r.render("![a](https://example.test/a.png){: standalone}\n")
+    assert_includes standalone, "<figure>"
+    assert_includes standalone, "<figcaption>a</figcaption>"
+  end
+
+  def test_markdown_renderer_rewrites_fragment_links_for_abbreviation_ids_only
+    r = AuditManager::MarkdownRenderer
+
+    abbrev = r.render("ABBR\n\n*[ABBR]: desc\n{: #foo}\n\n[jump](#foo)\n")
+    assert_includes abbrev, "<abbr id=\"user-content-foo\" title=\"desc\">ABBR</abbr>"
+    assert_includes abbrev, "href=\"#user-content-foo\""
+    refute_includes abbrev, "href=\"#foo\""
+
+    footnote = r.render("x[^1]\n\n[^1]: y\n{: #foo}\n\n[jump](#foo)\n")
+    assert_includes footnote, "href=\"#foo\""
+    refute_includes footnote, "href=\"#user-content-foo\""
   end
 
   def test_markdown_renderer_sanitizes_embedded_abbrev_elements_and_deletes_safely
