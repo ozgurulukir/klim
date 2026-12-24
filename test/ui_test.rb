@@ -1184,4 +1184,77 @@ class UiTest < AuditManagerTestCase
   ensure
     server&.close
   end
+
+  def test_scripts_page_surfaces_system_call_error_instead_of_500
+    Dir.stub(:children, ->(*) { raise Errno::EACCES, "Permission denied" }) do
+      get "/scripts"
+      assert_equal 200, last_response.status
+      assert_includes last_response.body, "Permission denied"
+    end
+  end
+
+  def test_job_new_page_surfaces_script_store_system_call_error_instead_of_500
+    Dir.stub(:children, ->(*) { raise Errno::EACCES, "Permission denied" }) do
+      get "/jobs/new"
+      assert_equal 200, last_response.status
+      assert_includes last_response.body, "Permission denied"
+    end
+  end
+
+  def test_dashboard_app_bootstraps_once_per_data_dir
+    bootstrap_calls = 0
+    orig_bootstrap = AuditManager::Config.instance_method(:bootstrap!)
+    AuditManager::Config.define_method(:bootstrap!) do |*args, **kwargs|
+      bootstrap_calls += 1
+      orig_bootstrap.bind_call(self, *args, **kwargs)
+    end
+
+    original_bootstrapped_data_dir = AuditManager::DashboardApp.instance_variable_get(:@bootstrapped_data_dir)
+    AuditManager::DashboardApp.instance_variable_set(:@bootstrapped_data_dir, nil)
+    get "/health"
+    assert_equal 200, last_response.status
+    get "/api/status"
+    assert_equal 200, last_response.status
+    get "/api/agents"
+    assert_equal 200, last_response.status
+    assert_equal 1, bootstrap_calls
+
+    other_data = File.join(@tmp_dir, "other-ui-data")
+    ENV["KLIM_DATA_DIR"] = other_data
+    ENV["AUDIT_DATA_DIR"] = other_data
+    get "/health"
+    assert_equal 200, last_response.status
+    assert_equal 2, bootstrap_calls
+  ensure
+    AuditManager::DashboardApp.instance_variable_set(:@bootstrapped_data_dir, original_bootstrapped_data_dir)
+    AuditManager::Config.define_method(:bootstrap!, orig_bootstrap) if orig_bootstrap
+  end
+
+  def test_api_jobs_batch_preloads_existing_ids_and_skips_intra_batch_duplicates
+    create_sample_job("existing-batch-job")
+    find_calls = 0
+    orig_find = AuditManager::JobStore.instance_method(:find)
+    AuditManager::JobStore.define_method(:find) do |*args, **kwargs|
+      find_calls += 1
+      orig_find.bind_call(self, *args, **kwargs)
+    end
+
+    payload = {
+      "jobs" => [
+        { "id" => "existing-batch-job", "name" => "Existing", "repo_dir" => @repo_dir, "audit_prompt" => "hi" },
+        { "id" => "new-batch-job", "name" => "New 1", "repo_dir" => @repo_dir, "audit_prompt" => "hi" },
+        { "id" => "new-batch-job", "name" => "New 2", "repo_dir" => @repo_dir, "audit_prompt" => "hi" }
+      ]
+    }
+    post "/api/jobs", JSON.generate(payload), { "CONTENT_TYPE" => "application/json" }
+
+    assert_equal 201, last_response.status
+    body = JSON.parse(last_response.body)
+    assert_equal true, body["ok"]
+    assert_equal(["new-batch-job"], body["created"].map { |j| j["id"] })
+    assert_equal ["existing-batch-job", "new-batch-job"], body["skipped_existing"]
+    assert_equal 0, find_calls
+  ensure
+    AuditManager::JobStore.define_method(:find, orig_find) if orig_find
+  end
 end

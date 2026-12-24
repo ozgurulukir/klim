@@ -49,6 +49,27 @@ class GitInspectorTest < AuditManagerTestCase
     assert_includes AuditManager::GitInspector.discover_local_repos(roots: [@tmp_dir]), File.expand_path(@repo_dir)
   end
 
+  def test_git_inspector_inspect_detailed_avoids_redundant_probes
+    # Warm the git version cache so we count only per-inspection subprocesses.
+    assert_predicate AuditManager::GitInspector, :git_supports_env_config?
+
+    calls = []
+    orig_capture = AuditManager::ProcessRunner.method(:capture)
+    spy = lambda do |*args, **kwargs|
+      calls << args
+      orig_capture.call(*args, **kwargs)
+    end
+
+    info = AuditManager::ProcessRunner.stub(:capture, spy) do
+      AuditManager::GitInspector.inspect_detailed(@repo_dir)
+    end
+
+    assert_equal true, info["is_git_repo"]
+    assert_equal(1, calls.count { |a| a.include?("config") && a.include?("--list") })
+    assert_equal(1, calls.count { |a| a.include?("--is-inside-work-tree") })
+    assert_operator calls.size, :<=, 6, "unexpected subprocess count: #{calls.inspect}"
+  end
+
   def test_git_inspector_ignores_parent_git_dir_env_leak
     repo_a = File.join(@tmp_dir, "repo-a")
     repo_b = File.join(@tmp_dir, "repo-b")

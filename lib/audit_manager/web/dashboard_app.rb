@@ -140,6 +140,21 @@ module AuditManager
       end
     end
 
+    @bootstrap_mutex = Mutex.new
+    @bootstrapped_data_dir = nil
+
+    def self.ensure_bootstrapped!(config)
+      target = config.data_dir
+      return if @bootstrapped_data_dir == target && Dir.exist?(target)
+
+      @bootstrap_mutex.synchronize do
+        return if @bootstrapped_data_dir == target && Dir.exist?(target)
+
+        config.bootstrap!
+        @bootstrapped_data_dir = target
+      end
+    end
+
     helpers Web::Helpers
 
     before do
@@ -156,7 +171,7 @@ module AuditManager
                  AuditManager::I18n.detect_from_accept_language(request.env["HTTP_ACCEPT_LANGUAGE"]) ||
                  AuditManager::I18n::DEFAULT_LOCALE
       AuditManager::I18n.locale = resolved
-      config.bootstrap!
+      DashboardApp.ensure_bootstrapped!(config)
     end
 
     after do

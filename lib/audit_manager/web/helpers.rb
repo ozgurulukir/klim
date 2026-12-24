@@ -261,7 +261,12 @@ module AuditManager
 
       def load_job_form_helpers
         @sample_file_script = File.join(settings.root, "examples", "sample_file_audit.sh")
-        @saved_scripts = script_store.all
+        @saved_scripts = begin
+          script_store.all
+        rescue SystemCallError => e
+          @error ||= LogSanitizer.sanitize_message(e.message)
+          []
+        end
         @saved_prompts = prompt_store.all
         @local_repos = GitInspector.discover_local_repos
         @agents = AgentRegistry.all_with_status

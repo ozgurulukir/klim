@@ -20,7 +20,6 @@ module AuditManager
 
     def initialize(config)
       @config = config
-      @config.bootstrap!
     end
 
     def all
@@ -238,6 +237,7 @@ module AuditManager
 
       cron_expr = attrs["cron_expr"].to_s.strip
       cron_expr = Config::DEFAULT_CRON_EXPR if cron_expr.empty?
+      Scheduler.parse_cron(cron_expr)
 
       {
         "id" => id,

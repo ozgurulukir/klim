@@ -12,7 +12,6 @@ module AuditManager
 
     def initialize(config)
       @config = config
-      @config.bootstrap!
       @job_store = JobStore.new(@config)
     end
 
@@ -180,7 +179,8 @@ module AuditManager
         raise ValidationError, "Cannot save chain because steps are empty. To fix, select at least one existing job."
       end
 
-      missing = steps.reject { |job_id| @job_store.find(job_id) }.uniq
+      existing_ids = @job_store.all.to_set { |j| j["id"] }
+      missing = steps.reject { |job_id| existing_ids.include?(job_id) }.uniq
       unless missing.empty?
         raise ValidationError, "Cannot save chain because job(s) do not exist: #{missing.join(", ")}. To fix, create those jobs first."
       end
@@ -191,13 +191,16 @@ module AuditManager
         raise ValidationError, "Cannot save chain because handoff_mode '#{handoff_mode}' is invalid. To fix, choose 'best_effort' or 'strict'."
       end
 
+      cron_expr = attrs["cron_expr"].to_s.strip
+      Scheduler.parse_cron(cron_expr) unless cron_expr.empty?
+
       {
         "id" => id,
         "name" => name,
         "description" => attrs["description"].to_s.strip,
         "enabled" => truthy?(attrs.key?("enabled") ? attrs["enabled"] : Config::DEFAULT_CHAIN_ENABLED),
         "steps" => steps,
-        "cron_expr" => attrs["cron_expr"].to_s.strip,
+        "cron_expr" => cron_expr,
         "stop_on_error" => truthy?(attrs.key?("stop_on_error") ? attrs["stop_on_error"] : Config::DEFAULT_CHAIN_STOP_ON_ERROR),
         "handoff_mode" => handoff_mode
       }

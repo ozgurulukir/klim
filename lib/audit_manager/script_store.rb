@@ -24,6 +24,7 @@ module AuditManager
       # mirroring case_insensitive_script_entry below (Windows glob was
       # case-insensitive too).
       Dir.children(@config.scripts_dir).filter_map do |entry|
+        next unless entry.valid_encoding?
         next if entry.start_with?(".")
 
         ext = File.extname(entry)
@@ -48,9 +49,10 @@ module AuditManager
       rescue SystemCallError
         nil
       end
-    rescue SystemCallError
-      # The directory vanished (or became unreadable) between the exist?
-      # check and enumeration; like glob, list nothing instead of raising.
+    rescue Errno::ENOENT
+      # The directory vanished between the exist? check and enumeration;
+      # like glob, list nothing instead of raising. Permission and I/O errors
+      # propagate so callers can surface them instead of masking an outage.
       []
     end
 

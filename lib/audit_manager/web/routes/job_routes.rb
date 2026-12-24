@@ -25,6 +25,7 @@ module AuditManager
             @initial_workspace_mode = Config::DEFAULT_WORKSPACE_MODE
             @confirm_workspace_mode = false
             @prefill_intent = params["intent"].to_s.strip
+            @error = nil
             load_job_form_helpers
 
             clone_source = params["clone_from"].to_s.strip.empty? ? nil : job_store.find(params["clone_from"].to_s.strip)
@@ -65,7 +66,6 @@ module AuditManager
               }
               @inline_script = config.default_inline_script
             end
-            @error = nil
             erb :job_form
           end
 
@@ -111,6 +111,7 @@ module AuditManager
             @creating = false
             @initial_workspace_mode = @job["workspace_mode"].to_s.empty? ? Config::DEFAULT_WORKSPACE_MODE : @job["workspace_mode"].to_s
             @confirm_workspace_mode = @initial_workspace_mode != Config::DEFAULT_WORKSPACE_MODE
+            @error = nil
             load_job_form_helpers
             @inline_script =
               if @job["source_type"] == "inline"
@@ -118,7 +119,6 @@ module AuditManager
               else
                 config.default_inline_script
               end
-            @error = nil
             erb :job_form
           end
 

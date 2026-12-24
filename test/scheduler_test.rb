@@ -91,6 +91,14 @@ class SchedulerTest < AuditManagerTestCase
       win.send(:windows_env_assignment, "DIR", 'C:\data\100%')
     end
     assert_includes err.message, "percent"
+    err = assert_raises(AuditManager::ValidationError) do
+      win.send(:windows_quote_arg, "boom!VAR!")
+    end
+    assert_includes err.message, "exclamation"
+    err = assert_raises(AuditManager::ValidationError) do
+      win.send(:windows_env_assignment, "DIR", 'C:\data\boom!VAR!')
+    end
+    assert_includes err.message, "exclamation"
     refute_includes win.send(:windows_quote_arg, 'say "hi"'), '\\"'
   end
 
@@ -340,6 +348,9 @@ class SchedulerTest < AuditManagerTestCase
     assert_operator tr.length, :<=, AuditManager::Scheduler::WINDOWS_TR_MAX_LENGTH
     assert_path_exists launcher
     content = File.read(launcher)
+    lines = content.split("\r\n")
+    assert_equal "@echo off", lines[0]
+    assert_equal "setlocal DisableDelayedExpansion", lines[1]
     assert_includes content, "set \"KLIM_DATA_DIR=#{@config.data_dir}\""
     assert_includes content, "set \"PATH="
     assert_includes content, "run win-job"
@@ -1393,6 +1404,97 @@ class SchedulerTest < AuditManagerTestCase
       end
     end
     refute_path_exists plist
+  end
+
+  def test_scheduler_matching_child_paths_propagates_non_enoent_and_backends_rescue_it
+    scheduler = AuditManager::Scheduler.new(@config, os: :macos)
+    Dir.stub(:exist?, true) do
+      Dir.stub(:children, ->(*) { raise Errno::ENOENT }) do
+        assert_equal [], scheduler.send(:matching_child_paths, @tmp_dir, prefix: "io.klim.", suffix: ".plist")
+      end
+      Dir.stub(:children, ->(*) { raise Errno::EACCES, "Permission denied" }) do
+        assert_raises(Errno::EACCES) do
+          scheduler.send(:matching_child_paths, @tmp_dir, prefix: "io.klim.", suffix: ".plist")
+        end
+      end
+    end
+
+    agents_dir = File.join(@tmp_dir, "eacces-agents")
+    FileUtils.mkdir_p(agents_dir)
+    scheduler.stub(:launch_agents_dir, agents_dir) do
+      scheduler.stub(:matching_child_paths, ->(*) { raise Errno::EACCES, "Permission denied" }) do
+        install_res = scheduler.install!
+        refute install_res[:ok]
+        assert_equal 1, install_res[:exit_code]
+        assert_includes install_res[:stderr], "Permission denied"
+        assert_equal :launchd, install_res[:backend]
+        assert_equal :macos, install_res[:platform]
+
+        remove_res = scheduler.remove!
+        refute remove_res[:ok]
+        assert_equal 1, remove_res[:exit_code]
+        assert_includes remove_res[:stderr], "Permission denied"
+        assert_equal :launchd, remove_res[:backend]
+        assert_equal :macos, remove_res[:platform]
+      end
+    end
+
+    win = AuditManager::Scheduler.new(@config, os: :windows)
+    ok_status = Struct.new(:success?).new(true)
+    capture = ->(*_args, **_kwargs) { ["", "", ok_status] }
+    Open3.stub(:capture3, capture) do
+      win.stub(:cleanup_windows_launchers, ->(*) { raise Errno::EACCES, "Permission denied" }) do
+        install_res = win.install!
+        refute install_res[:ok]
+        assert_equal 1, install_res[:exit_code]
+        assert_includes install_res[:stderr], "Permission denied"
+        assert_equal :task_scheduler, install_res[:backend]
+        assert_equal :windows, install_res[:platform]
+
+        remove_res = win.remove!
+        refute remove_res[:ok]
+        assert_equal 1, remove_res[:exit_code]
+        assert_includes remove_res[:stderr], "Permission denied"
+        assert_equal :task_scheduler, remove_res[:backend]
+        assert_equal :windows, remove_res[:platform]
+      end
+    end
+  end
+
+  def test_scheduler_cleanup_windows_launchers_matches_cmd_case_insensitively
+    dir = File.join(@config.data_dir, AuditManager::Scheduler::WINDOWS_LAUNCHERS_DIR)
+    FileUtils.mkdir_p(dir)
+    stale_upper = File.join(dir, "klim-job-stale.CMD")
+    active_mixed = File.join(dir, "klim-job-active.Cmd")
+    File.write(stale_upper, "@echo off\r\n")
+    File.write(active_mixed, "@echo off\r\n")
+
+    win = AuditManager::Scheduler.new(@config, os: :windows)
+    win.send(:cleanup_windows_launchers, ["klim-job-active"])
+
+    refute_path_exists stale_upper
+    assert_path_exists active_mixed
+  end
+
+  def test_scheduler_preview_linux_rescues_validation_error_from_env_value
+    scheduler = AuditManager::Scheduler.new(@config, os: :linux)
+    @config.stub(:data_dir, "/tmp/bad\ndata") do
+      result = scheduler.preview
+      refute result[:ok]
+      assert_equal 1, result[:exit_code]
+      assert_equal "", result[:stdout]
+      assert_includes result[:stderr], "control characters"
+      assert_equal :crontab, result[:backend]
+      assert_equal :linux, result[:platform]
+    end
+  end
+
+  def test_scheduler_class_level_parse_cron
+    parsed = AuditManager::Scheduler.parse_cron("15 3 * * 1-5")
+    assert_equal({ minute: "15", hour: "3", day: "*", month: "*", weekday: "1-5" }, parsed)
+    assert AuditManager::Scheduler.valid_cron_expr?("0 2 * * *")
+    refute AuditManager::Scheduler.valid_cron_expr?("99 2 * * *")
+    assert_raises(AuditManager::ValidationError) { AuditManager::Scheduler.parse_cron("bad") }
   end
 
   private
