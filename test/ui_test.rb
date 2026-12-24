@@ -801,6 +801,29 @@ class UiTest < AuditManagerTestCase
     status = JSON.parse(last_response.body)
     assert_equal 2, status["total_runs"]
     assert_equal "t2", status["last_run_at"]
+
+    # Repeated poll hits the stat-keyed snapshot cache without re-parsing history lines.
+    original_parse = JSON.method(:parse)
+    guarded_parse = lambda do |text, *args, **kwargs|
+      raise "unexpected JSON.parse on unchanged history" if text.to_s.include?("\"job_id\"")
+
+      original_parse.call(text, *args, **kwargs)
+    end
+    JSON.stub(:parse, guarded_parse) do
+      get "/api/status"
+    end
+    assert_predicate last_response, :ok?
+    cached_status = JSON.parse(last_response.body)
+    assert_equal 2, cached_status["total_runs"]
+    assert_equal "t2", cached_status["last_run_at"]
+
+    # Appending invalidates the snapshot immediately.
+    history.append({ "job_id" => "c", "status" => "ok", "timestamp" => "t3" })
+    get "/api/status"
+    assert_predicate last_response, :ok?
+    updated_status = JSON.parse(last_response.body)
+    assert_equal 3, updated_status["total_runs"]
+    assert_equal "t3", updated_status["last_run_at"]
   end
 
   def test_api_jobs_requires_workspace_consent_and_validates_payload_shape

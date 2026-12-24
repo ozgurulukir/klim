@@ -7,6 +7,31 @@ module AuditManager
   class HistoryStore
     MAX_BYTES = 5 * 1024 * 1024
     KEEP_RECORDS = 5_000
+    TAIL_CHUNK_BYTES = 64 * 1024
+    SNAPSHOT_CACHE_MUTEX = Mutex.new
+    SNAPSHOT_CACHE_MAX_ENTRIES = 64
+    @snapshot_cache = {}
+
+    class << self
+      def cached_snapshot(path, stamp)
+        SNAPSHOT_CACHE_MUTEX.synchronize do
+          entry = @snapshot_cache[path]
+          entry && entry[:stamp] == stamp ? entry[:snapshot] : nil
+        end
+      end
+
+      def store_snapshot(path, stamp, snapshot)
+        SNAPSHOT_CACHE_MUTEX.synchronize do
+          @snapshot_cache.shift while @snapshot_cache.size >= SNAPSHOT_CACHE_MAX_ENTRIES && !@snapshot_cache.key?(path)
+          @snapshot_cache[path] = { stamp: stamp, snapshot: snapshot.freeze }
+        end
+      end
+
+      def invalidate_cache(path)
+        expanded = File.expand_path(path)
+        SNAPSHOT_CACHE_MUTEX.synchronize { @snapshot_cache.delete(expanded) }
+      end
+    end
 
     def initialize(config)
       @config = config
@@ -20,14 +45,15 @@ module AuditManager
           f.write(line)
           f.flush
         end
-      end
-      begin
-        trim_if_oversized
-      rescue SystemCallError => e
-        # The record is already durable. Signal retention separately so a
-        # caller can keep the run result instead of mistaking this for a
-        # failed persistence and writing a duplicate error record.
-        raise RetentionError, "History retention failed after the record was persisted: #{e.message}"
+        self.class.invalidate_cache(@config.history_file)
+        begin
+          trim_if_oversized_locked
+        rescue SystemCallError => e
+          # The record is already durable. Signal retention separately so a
+          # caller can keep the run result instead of mistaking this for a
+          # failed persistence and writing a duplicate error record.
+          raise RetentionError, "History retention failed after the record was persisted: #{e.message}"
+        end
       end
       record
     end
@@ -52,30 +78,101 @@ module AuditManager
       entries
     end
 
-    # Newest-first records without parsing the whole file: scans lines from
-    # the end and stops once `limit` valid records are collected.
+    # Newest-first records without reading the whole file: seeks backwards
+    # from EOF in bounded chunks and stops once `limit` valid records exist.
     def tail(limit)
+      return [] if limit <= 0
+      return [] unless File.exist?(@config.history_file)
+
       entries = []
       with_shared_lock do
-        File.open(@config.history_file, File::RDONLY) do |file|
-          file.readlines.reverse_each do |line|
-            parsed = parse_record_line(line)
-            next unless parsed
+        return [] unless File.exist?(@config.history_file)
 
-            entries << parsed
-            break if entries.size >= limit
+        File.open(@config.history_file, File::RDONLY | File::BINARY) do |file|
+          position = file.stat.size
+          remainder_chunks = []
+
+          while position.positive? && entries.size < limit
+            length = [TAIL_CHUNK_BYTES, position].min
+            position -= length
+            file.seek(position, IO::SEEK_SET)
+            chunk = file.read(length).to_s.b
+            break if chunk.empty?
+
+            last_nl = chunk.rindex("\n")
+            if last_nl.nil?
+              remainder_chunks << chunk
+              next
+            end
+
+            tail_piece = chunk.byteslice((last_nl + 1)..)
+            pending = assemble_line(remainder_chunks, tail_piece)
+            unless pending.empty?
+              parsed = parse_record_line(pending)
+              entries << parsed if parsed
+              break if entries.size >= limit
+            end
+
+            first_nl = chunk.index("\n")
+            if first_nl < last_nl
+              middle = chunk.byteslice((first_nl + 1)...last_nl)
+              middle.split("\n").reverse_each do |line|
+                parsed = parse_record_line(line)
+                next unless parsed
+
+                entries << parsed
+                break if entries.size >= limit
+              end
+              break if entries.size >= limit
+            end
+
+            head_piece = chunk.byteslice(0, first_nl)
+            if position.positive?
+              remainder_chunks << head_piece unless head_piece.empty?
+            elsif !head_piece.empty?
+              parsed = parse_record_line(head_piece)
+              entries << parsed if parsed && entries.size < limit
+            end
+          end
+
+          if entries.size < limit && !remainder_chunks.empty?
+            parsed = parse_record_line(remainder_chunks.reverse.join)
+            entries << parsed if parsed
           end
         end
       end
       entries
+    rescue Errno::ENOENT
+      []
+    end
+
+    # Single-pass valid-record count and latest timestamp, cached by file
+    # identity so polling `/api/status` avoids re-parsing unchanged history.
+    def status_snapshot
+      return { total: 0, last_run_at: nil } unless File.exist?(@config.history_file)
+
+      path = File.expand_path(@config.history_file)
+      with_shared_lock do
+        return { total: 0, last_run_at: nil } unless File.exist?(path)
+
+        File.open(path, File::RDONLY | File::BINARY) do |file|
+          stamp = file_stamp(file.stat)
+          cached = self.class.cached_snapshot(path, stamp)
+          return cached.dup if cached
+
+          snapshot = scan_status_snapshot(file)
+          self.class.store_snapshot(path, stamp, snapshot)
+          snapshot.dup
+        end
+      end
+    rescue SystemCallError
+      { total: 0, last_run_at: nil }
     end
 
     # Count only valid parsed records, matching `all` and `summary` so
     # `/api/status` total_runs never disagrees with the visible history.
     def count
-      all.size
-    rescue SystemCallError
-      0
+      status_snapshot[:total]
     end
 
     def summary(records = nil)
@@ -135,6 +232,32 @@ module AuditManager
       end
     end
 
+    def assemble_line(remainder_chunks, tail_piece)
+      return tail_piece if remainder_chunks.empty?
+
+      remainder_chunks << tail_piece unless tail_piece.empty?
+      assembled = remainder_chunks.reverse.join
+      remainder_chunks.clear
+      assembled
+    end
+
+    def file_stamp(stat)
+      [stat.ino, stat.size, stat.mtime.to_r, stat.ctime.to_r]
+    end
+
+    def scan_status_snapshot(file)
+      total = 0
+      last_run_at = nil
+      file.each_line do |line|
+        parsed = parse_record_line(line)
+        next unless parsed
+
+        total += 1
+        last_run_at = parsed["timestamp"]
+      end
+      { total: total, last_run_at: last_run_at }
+    end
+
     def parse_record_line(line)
       text = line.dup.force_encoding(Encoding::UTF_8)
       return nil unless text.valid_encoding?
@@ -149,28 +272,27 @@ module AuditManager
     end
 
     # Retention: once the file grows past MAX_BYTES, build the retained lines
-    # in a temp file and atomically rename it over the history file. The live
-    # file is never truncated first, so a failed write leaves the original
-    # history fully readable and the error surfaces to the caller.
-    def trim_if_oversized
-      with_exclusive_lock do
-        path = @config.history_file
-        next unless File.exist?(path) && File.size(path) > MAX_BYTES
+    # in a temp file and atomically rename it over the history file. Caller
+    # must already hold `with_exclusive_lock` so append and trim execute as
+    # one atomic critical section (AtomicFile.with_lock is not reentrant).
+    def trim_if_oversized_locked
+      path = @config.history_file
+      return unless File.exist?(path) && File.size(path) > MAX_BYTES
 
-        lines = File.binread(path).lines
-        kept = retained_lines(lines)
-        next if kept == lines
+      lines = File.binread(path).lines
+      kept = retained_lines(lines)
+      return if kept == lines
 
-        tmp = "#{path}.tmp.#{Process.pid}.#{Thread.current.object_id}"
-        begin
-          File.open(tmp, File::WRONLY | File::CREAT | File::EXCL | File::BINARY, 0o600) do |f|
-            kept.each { |line| f.write(line.b) }
-            f.flush
-          end
-          File.rename(tmp, path)
-        ensure
-          FileUtils.rm_f(tmp)
+      tmp = "#{path}.tmp.#{Process.pid}.#{Thread.current.object_id}"
+      begin
+        File.open(tmp, File::WRONLY | File::CREAT | File::EXCL | File::BINARY, 0o600) do |f|
+          kept.each { |line| f.write(line.b) }
+          f.flush
         end
+        File.rename(tmp, path)
+        self.class.invalidate_cache(path)
+      ensure
+        FileUtils.rm_f(tmp)
       end
     end
 

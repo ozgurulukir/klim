@@ -380,4 +380,162 @@ class HistoryAndLogsTest < AuditManagerTestCase
     assert_operator File.size(@config.history_file), :<=, AuditManager::HistoryStore::MAX_BYTES
     assert_equal(["keep"], history.all.map { |record| record["job_id"] })
   end
+
+  def test_system_inspector_read_tail_lines_caps_scanned_bytes
+    @config.ensure_directories!
+    path = File.join(@config.logs_dir, "cron.log")
+    File.open(path, "wb") do |f|
+      300.times { |i| f.puts("line-#{i} " + ("z" * 100)) }
+    end
+
+    inspector = AuditManager::SystemInspector.new(@config)
+    lines = inspector.read_tail_lines(path, 500, max_scan_bytes: 2_048)
+    assert_operator lines.size, :>, 0
+    assert_operator lines.size, :<, 50
+    assert_equal "line-299 " + ("z" * 100), lines.last
+  end
+
+  def test_system_inspector_read_log_and_clear_log_reject_symlinks
+    skip "symlinks are not available" if AuditManager::Platform.windows?
+
+    @config.ensure_directories!
+    external = File.join(@tmp_dir, "outside-secret.log")
+    File.write(external, "do-not-read-or-truncate\n")
+    cron_link = File.join(@config.logs_dir, "cron.log")
+    File.symlink(external, cron_link)
+
+    dangling_target = File.join(@tmp_dir, "must-not-exist.log")
+    ui_link = File.join(@config.logs_dir, "ui-spawn.log")
+    File.symlink(dangling_target, ui_link)
+
+    inspector = AuditManager::SystemInspector.new(@config)
+    res = inspector.read_log("cron")
+    assert_equal false, res[:exists]
+    assert_empty res[:lines]
+    assert_equal "", res[:content]
+
+    assert_equal false, inspector.clear_log!("cron")
+    assert_equal "do-not-read-or-truncate\n", File.read(external)
+
+    assert_equal false, inspector.clear_log!("ui-spawn")
+    refute_path_exists dangling_target
+  end
+
+  def test_system_inspector_clear_log_waits_for_log_writer_lock
+    @config.ensure_directories!
+    path = File.join(@config.logs_dir, "cron.log")
+    File.write(path, "keep-until-unlocked\n")
+    inspector = AuditManager::SystemInspector.new(@config)
+
+    locked = Queue.new
+    release = Queue.new
+    holder = Thread.new do
+      AuditManager::LogWriter.with_lock(path) do
+        locked << true
+        release.pop
+      end
+    end
+    locked.pop
+
+    cleared = Queue.new
+    cleaner = Thread.new { cleared << inspector.clear_log!("cron") }
+
+    waited = false
+    begin
+      Timeout.timeout(0.15) do
+        sleep 0.01 while cleared.empty?
+      end
+    rescue Timeout::Error
+      waited = true
+    end
+    assert waited, "clear_log! must wait for LogWriter.with_lock before truncating"
+    assert_equal "keep-until-unlocked\n", File.read(path)
+
+    release << true
+    assert_equal true, cleared.pop
+    assert_equal "", File.read(path)
+    holder.join
+    cleaner.join
+  end
+
+  def test_history_tail_reads_backwards_across_chunk_boundaries
+    history = AuditManager::HistoryStore.new(@config)
+    pad = "p" * 1_000
+    File.open(@config.history_file, "wb") do |f|
+      200.times do |i|
+        f.write(JSON.generate({ "job_id" => "job-#{i}", "status" => "ok", "timestamp" => "t#{i}", "pad" => pad }) + "\n")
+      end
+      f.write("not json\n")
+      f.write("{\"job_id\":\"bad\xFF\",\"status\":\"ok\"}\n".b)
+      f.write(JSON.generate({ "job_id" => "last", "status" => "ok", "timestamp" => "t-last" }))
+    end
+    assert_operator File.size(@config.history_file), :>, AuditManager::HistoryStore::TAIL_CHUNK_BYTES * 2
+
+    assert_empty history.tail(0)
+    assert_empty history.tail(-1)
+
+    records = File.stub(:binread, ->(*) { raise "full-file binread detected" }) do
+      history.tail(3)
+    end
+    assert_equal(%w[last job-199 job-198], records.map { |r| r["job_id"] })
+  end
+
+  def test_history_tail_handles_missing_file_and_single_record_spanning_chunks
+    history = AuditManager::HistoryStore.new(@config)
+    assert_empty history.tail(5)
+
+    huge_pad = "q" * ((AuditManager::HistoryStore::TAIL_CHUNK_BYTES * 2) + 123)
+    File.open(@config.history_file, "wb") do |f|
+      f.write(JSON.generate({ "job_id" => "first", "status" => "ok" }) + "\n")
+      f.write(JSON.generate({ "job_id" => "spanned", "status" => "ok", "pad" => huge_pad }))
+    end
+
+    records = history.tail(2)
+    assert_equal(%w[spanned first], records.map { |r| r["job_id"] })
+    assert_equal huge_pad.bytesize, records.first["pad"].bytesize
+  end
+
+  def test_history_status_snapshot_caches_and_invalidates_on_change
+    history = AuditManager::HistoryStore.new(@config)
+    history.append({ "job_id" => "a", "status" => "ok", "timestamp" => "t1" })
+    history.append({ "job_id" => "b", "status" => "error", "timestamp" => "t2" })
+
+    first = history.status_snapshot
+    assert_equal({ total: 2, last_run_at: "t2" }, first)
+
+    cached = JSON.stub(:parse, ->(*) { raise "cache miss on unchanged history" }) do
+      history.status_snapshot
+    end
+    assert_equal({ total: 2, last_run_at: "t2" }, cached)
+
+    history.append({ "job_id" => "c", "status" => "ok", "timestamp" => "t3" })
+    assert_equal({ total: 3, last_run_at: "t3" }, history.status_snapshot)
+
+    File.write(@config.history_file, JSON.generate({ "job_id" => "only", "status" => "ok", "timestamp" => "t-only" }) + "\n")
+    assert_equal({ total: 1, last_run_at: "t-only" }, history.status_snapshot)
+  end
+
+  def test_history_append_holds_single_exclusive_lock_for_write_and_trim
+    history = AuditManager::HistoryStore.new(@config)
+    padding = "x" * 900
+    total = AuditManager::HistoryStore::KEEP_RECORDS + 1_000
+    File.open(@config.history_file, "w") do |f|
+      total.times { |i| f.puts(JSON.generate({ "job_id" => "job-#{i}", "status" => "ok", "pad" => padding })) }
+    end
+    assert_operator File.size(@config.history_file), :>, AuditManager::HistoryStore::MAX_BYTES
+
+    lock_calls = 0
+    original_with_lock = AuditManager::AtomicFile.method(:with_lock)
+    counting_lock = lambda do |lock_path, &blk|
+      lock_calls += 1
+      original_with_lock.call(lock_path, &blk)
+    end
+
+    AuditManager::AtomicFile.stub(:with_lock, counting_lock) do
+      history.append({ "job_id" => "newest", "status" => "ok", "pad" => padding })
+    end
+
+    assert_equal 1, lock_calls, "append and retention trim must share one exclusive lock acquisition"
+    assert_equal AuditManager::HistoryStore::KEEP_RECORDS, history.count
+  end
 end

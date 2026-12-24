@@ -9,6 +9,9 @@ module AuditManager
       "ui-spawn" => "ui-spawn.log",
       "cron" => "cron.log"
     }.freeze
+    TAIL_CHUNK_BYTES = 64 * 1024
+    MAX_TAIL_SCAN_BYTES = 1 * 1024 * 1024
+    MAX_TAIL_LINES = 2_000
 
     def initialize(config)
       @config = config
@@ -84,68 +87,55 @@ module AuditManager
       return nil unless filename
 
       path = File.join(@config.logs_dir, filename)
-      unless File.file?(path)
-        return {
+      return empty_log_payload(key, filename) if File.symlink?(path)
+
+      File.open(path, read_open_flags) do |file|
+        stat = file.stat
+        return empty_log_payload(key, filename) unless stat.file?
+
+        count = tail_lines.to_i.clamp(0, MAX_TAIL_LINES)
+        tail = read_tail_lines_from_io(file, count, size: stat.size)
+        {
           key: key,
           filename: filename,
-          exists: false,
-          total_lines: 0,
-          shown_lines: 0,
-          size_bytes: 0,
-          updated_at: nil,
-          lines: [],
-          content: ""
+          exists: true,
+          total_lines: count_lines_from_io(file),
+          shown_lines: tail.size,
+          size_bytes: stat.size,
+          updated_at: stat.mtime,
+          lines: tail,
+          content: tail.join("\n")
         }
       end
-
-      stat = File.stat(path)
-      count = tail_lines.to_i.clamp(0, 2_000)
-      tail = read_tail_lines(path, count)
-      {
-        key: key,
-        filename: filename,
-        exists: true,
-        total_lines: count_lines(path),
-        shown_lines: tail.size,
-        size_bytes: stat.size,
-        updated_at: stat.mtime,
-        lines: tail,
-        content: tail.join("\n")
-      }
+    rescue Errno::ENOENT, Errno::ELOOP
+      empty_log_payload(key, filename)
     end
 
     # Walks backwards from EOF in bounded chunks, so a multi-gigabyte log
     # never allocates more than one chunk plus the requested tail.
-    def read_tail_lines(path, count)
-      return [] if count <= 0
+    def read_tail_lines(path, count, max_scan_bytes: MAX_TAIL_SCAN_BYTES)
+      return [] if count <= 0 || File.symlink?(path)
 
-      chunk_size = 64 * 1024
-      position = File.size(path)
-      buffer = +""
-      newlines = 0
-      while position.positive? && newlines <= count
-        length = [chunk_size, position].min
-        position -= length
-        File.open(path, "rb") do |f|
-          f.seek(position)
-          chunk = f.read(length).to_s
-          newlines += chunk.count("\n")
-          buffer = chunk + buffer
-        end
+      File.open(path, read_open_flags) do |file|
+        stat = file.stat
+        return [] unless stat.file?
+
+        read_tail_lines_from_io(file, count, size: stat.size, max_scan_bytes: max_scan_bytes)
       end
-      buffer.force_encoding(Encoding::UTF_8).scrub.lines(chomp: true).last(count) || []
+    rescue Errno::ENOENT, Errno::ELOOP
+      []
     end
 
     def count_lines(path)
-      newlines = 0
-      last_byte = nil
-      File.open(path, "rb") do |f|
-        while (chunk = f.read(64 * 1024))
-          newlines += chunk.count("\n")
-          last_byte = chunk.getbyte(-1)
-        end
+      return 0 if File.symlink?(path)
+
+      File.open(path, read_open_flags) do |file|
+        return 0 unless file.stat.file?
+
+        count_lines_from_io(file)
       end
-      newlines + (last_byte && last_byte != 0x0A ? 1 : 0)
+    rescue Errno::ENOENT, Errno::ELOOP
+      0
     end
 
     def clear_log!(key)
@@ -154,8 +144,74 @@ module AuditManager
 
       @config.ensure_directories!
       path = File.join(@config.logs_dir, filename)
-      File.write(path, "")
+      LogWriter.with_lock(path) do
+        return false if File.symlink?(path)
+
+        flags = File::WRONLY | File::CREAT | File::TRUNC | nofollow_flag
+        File.open(path, flags, 0o600) { |_file| nil }
+      end
       true
+    rescue Errno::ELOOP
+      false
+    end
+
+    private
+
+    def read_tail_lines_from_io(io, count, size: nil, max_scan_bytes: MAX_TAIL_SCAN_BYTES)
+      return [] if count <= 0
+
+      position = size || io.stat.size
+      scanned = 0
+      chunks = []
+      newlines = 0
+      while position.positive? && newlines <= count && scanned < max_scan_bytes
+        length = [TAIL_CHUNK_BYTES, position, max_scan_bytes - scanned].min
+        position -= length
+        io.seek(position, IO::SEEK_SET)
+        chunk = io.read(length).to_s.b
+        break if chunk.empty?
+
+        scanned += chunk.bytesize
+        newlines += chunk.count("\n")
+        chunks << chunk
+      end
+      return [] if chunks.empty?
+
+      buffer = chunks.reverse.join
+      buffer.force_encoding(Encoding::UTF_8).scrub.lines(chomp: true).last(count) || []
+    end
+
+    def count_lines_from_io(io)
+      io.seek(0, IO::SEEK_SET)
+      newlines = 0
+      last_byte = nil
+      while (chunk = io.read(TAIL_CHUNK_BYTES))
+        newlines += chunk.count("\n")
+        last_byte = chunk.getbyte(-1)
+      end
+      newlines + (last_byte && last_byte != 0x0A ? 1 : 0)
+    end
+
+    def empty_log_payload(key, filename)
+      {
+        key: key,
+        filename: filename,
+        exists: false,
+        total_lines: 0,
+        shown_lines: 0,
+        size_bytes: 0,
+        updated_at: nil,
+        lines: [],
+        content: ""
+      }
+    end
+
+    def read_open_flags
+      File::RDONLY | File::BINARY | nofollow_flag
+    end
+
+    def nofollow_flag
+      defined?(File::NOFOLLOW) ? File::NOFOLLOW : 0
     end
   end
 end

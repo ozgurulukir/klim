@@ -229,4 +229,74 @@ class ProcessRunnerTest < AuditManagerTestCase
     assert_includes res[:stderr], "e"
     assert_equal 2, res[:exit_code]
   end
+
+  def test_process_runner_caps_text_output_drains_pipe_and_marks_truncation
+    total_bytes = 256 * 1024
+    cap = 1024
+    res = AuditManager::ProcessRunner.run(
+      [RbConfig.ruby, "-e", "STDOUT.write('A' * #{total_bytes}); STDOUT.flush"],
+      chdir: @repo_dir, timeout_sec: 10, max_output_bytes: cap
+    )
+    assert_equal "ok", res[:status], res.inspect
+    assert_equal 0, res[:exit_code]
+    assert_equal true, res[:stdout_truncated]
+    assert_equal false, res[:stderr_truncated]
+    assert res[:stdout].start_with?("A" * cap)
+    assert_includes res[:stdout], "output truncated at #{cap} bytes"
+    assert_operator res[:stdout].bytesize, :<, total_bytes
+  end
+
+  def test_process_runner_preserves_multibyte_utf8_across_read_chunks
+    chunk_boundary = AuditManager::ProcessRunner::READ_CHUNK_BYTES
+    marker = "\u{1F680}" # 4-byte UTF-8 sequence split across chunk_boundary
+    prefix_len = chunk_boundary - 2
+    script = "STDOUT.write(('a' * #{prefix_len}).b + #{marker.inspect}.b + ('b' * 32).b)"
+    res = AuditManager::ProcessRunner.run(
+      [RbConfig.ruby, "-e", script],
+      chdir: @repo_dir, timeout_sec: 10
+    )
+    assert_equal "ok", res[:status], res.inspect
+    assert_equal false, res[:stdout_truncated]
+    assert_predicate res[:stdout], :valid_encoding?
+    assert_includes res[:stdout], marker
+    refute_includes res[:stdout], "\uFFFD"
+  end
+
+  def test_process_runner_raw_output_fails_closed_on_overflow
+    res = AuditManager::ProcessRunner.run(
+      [RbConfig.ruby, "-e", "STDOUT.write('k' * 2048)"],
+      chdir: @repo_dir, timeout_sec: 10, raw_output: true, max_output_bytes: 128
+    )
+    assert_equal "error", res[:status]
+    assert_nil res[:exit_code]
+    assert_equal true, res[:stdout_truncated]
+
+    _out, _err, status = AuditManager::ProcessRunner.capture(
+      RbConfig.ruby, "-e", "STDERR.write('e' * 2048)",
+      chdir: @repo_dir, timeout_sec: 10, raw_output: true, max_output_bytes: 128
+    )
+    refute_predicate status, :success?
+    assert_nil status.exitstatus
+  end
+
+  def test_inert_git_env_fails_closed_when_raw_output_exceeds_cap
+    original_capture = AuditManager::ProcessRunner.method(:capture)
+    capped_capture = lambda do |*cmd, **kwargs|
+      kwargs[:max_output_bytes] = 16 if kwargs[:raw_output]
+      original_capture.call(*cmd, **kwargs)
+    end
+
+    AuditManager::ProcessRunner.stub(:capture, capped_capture) do
+      assert_nil AuditManager::GitInspector.inert_git_env(chdir: @repo_dir)
+    end
+  end
+
+  def test_process_runner_rejects_nonpositive_max_output_bytes
+    assert_raises(ArgumentError) do
+      AuditManager::ProcessRunner.run([RbConfig.ruby, "-e", "nil"], chdir: @repo_dir, timeout_sec: 5, max_output_bytes: 0)
+    end
+    assert_raises(ArgumentError) do
+      AuditManager::ProcessRunner.run([RbConfig.ruby, "-e", "nil"], chdir: @repo_dir, timeout_sec: 5, max_output_bytes: -10)
+    end
+  end
 end

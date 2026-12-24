@@ -467,10 +467,15 @@ module AuditManager
               "Unknown status '#{LogSanitizer.sanitize_message(opts[:status])}'. Expected: #{VALID_STATUSES.join(", ")}."
       end
 
-      records = @history_store.all
-      records = records.select { |r| r["job_id"] == opts[:job] } if opts[:job]
-      records = records.select { |r| r["status"] == opts[:status] } if opts[:status]
-      records = records.first([opts[:limit].to_i, 1].max) if opts[:limit]
+      limit = [opts[:limit].to_i, 1].max if opts[:limit]
+      if opts[:job] || opts[:status]
+        records = @history_store.all
+        records = records.select { |r| r["job_id"] == opts[:job] } if opts[:job]
+        records = records.select { |r| r["status"] == opts[:status] } if opts[:status]
+        records = records.first(limit) if limit
+      else
+        records = @history_store.all(limit: limit)
+      end
 
       if opts[:json]
         @stdout.puts JSON.pretty_generate(records)

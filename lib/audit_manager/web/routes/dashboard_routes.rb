@@ -65,13 +65,12 @@ module AuditManager
 
           app.get "/api/status" do
             jobs = job_store.all
-            total = history_store.count
-            last = history_store.all(limit: 1).first
+            snapshot = history_store.status_snapshot
             json_response(
               {
                 running_job_ids: running_job_ids(jobs),
-                total_runs: total,
-                last_run_at: last&.dig("timestamp")
+                total_runs: snapshot[:total],
+                last_run_at: snapshot[:last_run_at]
               }
             )
           end

@@ -497,6 +497,35 @@ class CliTest < AuditManagerTestCase
     assert_equal 1, JSON.parse(out).size
   end
 
+  def test_cli_history_passes_limit_when_unfiltered_and_filters_before_limit
+    store = AuditManager::HistoryStore.new(@config)
+    store.append({ "job_id" => "target", "status" => "ok", "timestamp" => "t1" })
+    store.append({ "job_id" => "other", "status" => "ok", "timestamp" => "t2" })
+    store.append({ "job_id" => "other", "status" => "error", "timestamp" => "t3" })
+
+    seen_limits = []
+    original_all = store.method(:all)
+    spy_all = lambda do |limit: nil|
+      seen_limits << limit
+      original_all.call(limit: limit)
+    end
+
+    store.stub(:all, spy_all) do
+      AuditManager::HistoryStore.stub(:new, ->(_cfg) { store }) do
+        code, out, _err = run_cli(["history", "--limit", "2", "--json"])
+        assert_equal 0, code
+        assert_equal 2, JSON.parse(out).size
+        assert_equal [2], seen_limits
+
+        seen_limits.clear
+        code, out, _err = run_cli(["history", "--job", "target", "--limit", "1", "--json"])
+        assert_equal 0, code
+        assert_equal(["target"], JSON.parse(out).map { |r| r["job_id"] })
+        assert_equal [nil], seen_limits
+      end
+    end
+  end
+
   def test_cli_ui_validates_host_and_port
     code, _out, err = run_cli(["ui", "--port", "abc"])
     assert_equal 2, code
