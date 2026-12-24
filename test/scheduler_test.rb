@@ -75,9 +75,12 @@ class SchedulerTest < AuditManagerTestCase
       linux.send(:escape_cron_percent, "%a%".encode("UTF-16LE"))
     end
 
-    # cmd.exe: no backslash escapes; quotes are doubled. A literal '%'
-    # cannot be preserved at the command line (schtasks /TR runs cmd.exe /c,
-    # not a batch file), so it must be rejected rather than silently doubled.
+    # cmd.exe: no backslash escapes; quotes are doubled. A literal '%' cannot be
+    # preserved on a schtasks /TR command line (schtasks runs cmd.exe /c, not a
+    # batch file), so the default (TR) mode rejects it rather than silently
+    # doubling. Launcher-internal lines run inside a batch file after
+    # `setlocal DisableDelayedExpansion`, so batch: true escapes '%' as '%%' and
+    # leaves '!' literal.
     win = AuditManager::Scheduler.new(@config, os: :windows)
     assert_equal '"say ""hi"""', win.send(:windows_quote_arg, 'say "hi"')
     %w[a&b a|b a<b a>b (a) a^b].each do |tok|
@@ -87,30 +90,23 @@ class SchedulerTest < AuditManagerTestCase
       win.send(:windows_quote_arg, "100%")
     end
     assert_includes err.message, "percent"
-    err = assert_raises(AuditManager::ValidationError) do
-      win.send(:windows_env_assignment, "DIR", 'C:\data\100%')
-    end
-    assert_includes err.message, "percent"
     # /TR runs cmd.exe /c without guaranteed DisableDelayedExpansion, so its
-    # default quoting still rejects '!'. Launcher-internal lines run after
-    # DisableDelayedExpansion and opt in with allow_bang: true.
+    # default quoting still rejects '!'.
     err = assert_raises(AuditManager::ValidationError) do
       win.send(:windows_quote_arg, "boom!VAR!")
     end
     assert_includes err.message, "exclamation"
     assert_includes err.message, "command argument"
-    assert_equal "boom!VAR!", win.send(:windows_quote_arg, "boom!VAR!", allow_bang: true)
+
+    # Batch (launcher-internal) mode: '%' escaped as '%%', '!' left literal.
+    assert_equal "boom!VAR!", win.send(:windows_quote_arg, "boom!VAR!", batch: true)
+    assert_equal "100%%", win.send(:windows_quote_arg, "100%", batch: true)
+    assert_equal "a%%b", win.send(:windows_quote_arg, "a%b", batch: true)
     assert_equal "set \"DIR=C:\\data\\boom!VAR!\"",
-                 win.send(:windows_env_assignment, "DIR", 'C:\data\boom!VAR!', allow_bang: true)
-    # '%' is still rejected everywhere, including where '!' is literal.
-    err = assert_raises(AuditManager::ValidationError) do
-      win.send(:windows_quote_arg, "100%", allow_bang: true)
-    end
-    assert_includes err.message, "percent"
-    err = assert_raises(AuditManager::ValidationError) do
-      win.send(:windows_env_assignment, "DIR", 'C:\data\100%', allow_bang: true)
-    end
-    assert_includes err.message, "percent"
+                 win.send(:windows_env_assignment, "DIR", 'C:\data\boom!VAR!')
+    assert_equal "set \"DIR=C:\\data\\100%%\"",
+                 win.send(:windows_env_assignment, "DIR", 'C:\data\100%')
+    assert_equal "C:\\Tools\\100%%\\bin", win.send(:windows_batch_escape_percent, "C:\\Tools\\100%\\bin")
     refute_includes win.send(:windows_quote_arg, 'say "hi"'), '\\"'
   end
 
@@ -975,6 +971,9 @@ class SchedulerTest < AuditManagerTestCase
 
   def test_windows_launcher_keeps_tr_short_and_carries_env_and_args
     scheduler = AuditManager::Scheduler.new(@config, os: :windows)
+    # A cmd-safe data dir keeps the original <data_dir>/launchers layout, so
+    # existing scheduled tasks keep pointing at a valid launcher.
+    assert_equal File.join(@config.data_dir, "launchers"), scheduler.send(:windows_launcher_dir)
     long_path = ["C:\\Windows\\System32", *Array.new(20) { |i| "C:\\Program Files\\Vendor #{i}\\bin" }].join(";")
     ENV.stub(:fetch, ->(key, default = nil) { key == "PATH" ? long_path : default }) do
       assert_operator long_path.length, :>, AuditManager::Scheduler::WINDOWS_TR_MAX_LENGTH
@@ -991,7 +990,7 @@ class SchedulerTest < AuditManagerTestCase
     end
   end
 
-  def test_windows_launcher_allows_bang_in_path_but_tr_still_rejects_bang_in_data_dir
+  def test_windows_launcher_allows_bang_in_path_and_relocates_bang_data_dir
     scheduler = AuditManager::Scheduler.new(@config, os: :windows)
     path_with_bang = "C:\\Windows\\System32;C:\\Tools\\bang!bin;C:\\Program Files\\Ruby\\bin"
     ENV.stub(:fetch, ->(key, default = nil) { key == "PATH" ? path_with_bang : default }) do
@@ -1006,18 +1005,30 @@ class SchedulerTest < AuditManagerTestCase
       assert_includes content, "run bang-path-job"
     end
 
+    # A bang in KLIM_DATA_DIR is no longer fatal: the launcher relocates to a
+    # fixed, hash-keyed root outside the unsafe data dir, so /TR stays cmd-safe
+    # while the launcher body keeps the real (bang-bearing) data dir.
     bang_data_dir = File.join(@tmp_dir, "bang!data")
+    launcher_root = File.join(@tmp_dir, "klim-launchers")
     @config.stub(:data_dir, bang_data_dir) do
-      err = assert_raises(AuditManager::ValidationError) do
-        scheduler.build_schtasks_create_args({ "id" => "bang-dir-job", "cron_expr" => "0 2 * * *" }, :job, write_launcher: true)
+      scheduler.stub(:windows_safe_launcher_root, launcher_root) do
+        args = scheduler.build_schtasks_create_args({ "id" => "bang-dir-job", "cron_expr" => "0 2 * * *" }, :job, write_launcher: true)
+        tr = args[args.index("/TR") + 1]
+        launcher = scheduler.send(:windows_launcher_path, "klim-job-bang-dir-job")
+        assert_equal "\"#{launcher.tr("/", "\\")}\"", tr
+        assert launcher.start_with?(launcher_root), "expected relocation outside the unsafe data dir, got #{launcher}"
+        assert_match(%r{/klim-launchers/[0-9a-f]{16}/klim-job-bang-dir-job\.cmd\z}, launcher)
+        refute_includes tr, "!"
+        refute_includes tr, "%"
+        refute_path_exists File.join(bang_data_dir, "launchers", "klim-job-bang-dir-job.cmd")
+        content = File.read(launcher)
+        assert_includes content, "set \"KLIM_DATA_DIR=#{bang_data_dir}\""
+        assert_includes content, "run bang-dir-job"
       end
-      assert_includes err.message, "exclamation"
-      assert_includes err.message, "launcher path"
-      refute_path_exists File.join(bang_data_dir, "launchers", "klim-job-bang-dir-job.cmd")
     end
   end
 
-  def test_windows_launcher_for_chain_and_tr_length_fail_closed
+  def test_windows_launcher_for_chain_percent_relocation_and_tr_length_fail_closed
     scheduler = AuditManager::Scheduler.new(@config, os: :windows)
     args = scheduler.build_schtasks_create_args({ "id" => "nightly", "cron_expr" => "0 2 * * *" }, :chain, write_launcher: true)
     tr = args[args.index("/TR") + 1]
@@ -1025,6 +1036,23 @@ class SchedulerTest < AuditManagerTestCase
     assert_equal "\"#{launcher.tr("/", "\\")}\"", tr
     assert_includes File.read(launcher), "chains run nightly"
 
+    # A literal '%' in KLIM_DATA_DIR is escaped as '%%' in the batch launcher
+    # (literal-percent escape) and the launcher relocates outside the data dir.
+    launcher_root = File.join(@tmp_dir, "klim-launchers")
+    @config.stub(:data_dir, "C:\\data\\100%") do
+      scheduler.stub(:windows_safe_launcher_root, launcher_root) do
+        args = scheduler.build_schtasks_create_args({ "id" => "pct", "cron_expr" => "0 2 * * *" }, :job, write_launcher: true)
+        tr = args[args.index("/TR") + 1]
+        launcher = scheduler.send(:windows_launcher_path, "klim-job-pct")
+        assert_equal "\"#{launcher.tr("/", "\\")}\"", tr
+        refute_includes tr, "%"
+        content = File.read(launcher)
+        assert_includes content, "set \"KLIM_DATA_DIR=C:\\data\\100%%\""
+        refute_includes content, "set \"KLIM_DATA_DIR=C:\\data\\100%\""
+      end
+    end
+
+    # The 261-character /TR limit is still enforced fail-closed.
     long_dir = File.join(@data_dir, "d" * 250)
     @config.stub(:data_dir, long_dir) do
       err = assert_raises(AuditManager::ValidationError) do
@@ -1034,11 +1062,83 @@ class SchedulerTest < AuditManagerTestCase
       refute_path_exists File.join(long_dir, "launchers", "klim-job-too-long.cmd")
     end
 
-    @config.stub(:data_dir, "C:\\data\\100%") do
-      err = assert_raises(AuditManager::ValidationError) do
-        scheduler.build_schtasks_create_args({ "id" => "pct", "cron_expr" => "0 2 * * *" }, :job, write_launcher: true)
+    # If even the fixed launcher root carries '%' or '!' there is no cmd-safe
+    # path left, so /TR still fails closed with an actionable message. The data
+    # dir must be unsafe too, otherwise no relocation happens.
+    @config.stub(:data_dir, File.join(@tmp_dir, "root-check%data")) do
+      scheduler.stub(:windows_safe_launcher_root, File.join(@tmp_dir, "root%bad")) do
+        err = assert_raises(AuditManager::ValidationError) do
+          scheduler.build_schtasks_create_args({ "id" => "bad-root", "cron_expr" => "0 2 * * *" }, :job, write_launcher: true)
+        end
+        assert_includes err.message, "launcher path"
+        assert_includes err.message, "percent"
+        assert_includes err.message, "LOCALAPPDATA"
       end
-      assert_includes err.message, "percent"
+      scheduler.stub(:windows_safe_launcher_root, File.join(@tmp_dir, "root!bad")) do
+        err = assert_raises(AuditManager::ValidationError) do
+          scheduler.build_schtasks_create_args({ "id" => "bad-root", "cron_expr" => "0 2 * * *" }, :job, write_launcher: true)
+        end
+        assert_includes err.message, "launcher path"
+        assert_includes err.message, "exclamation"
+      end
+    end
+  end
+
+  def test_windows_launcher_escapes_percent_in_path_without_relocating
+    scheduler = AuditManager::Scheduler.new(@config, os: :windows)
+    path_with_pct = "C:\\Tools\\100%\\bin;C:\\Windows\\System32"
+    ENV.stub(:fetch, ->(key, default = nil) { key == "PATH" ? path_with_pct : default }) do
+      args = scheduler.build_schtasks_create_args({ "id" => "pct-path-job", "cron_expr" => "0 2 * * *" }, :job, write_launcher: true)
+      tr = args[args.index("/TR") + 1]
+      # '%' only lives in the launcher body, so /TR is unaffected and no
+      # relocation is needed for a cmd-safe data dir.
+      launcher = File.join(@config.data_dir, "launchers", "klim-job-pct-path-job.cmd")
+      assert_equal "\"#{launcher.tr("/", "\\")}\"", tr
+      content = File.read(launcher)
+      assert_includes content, "set \"PATH=C:\\Tools\\100%%\\bin;C:\\Windows\\System32\""
+      refute_includes content, "set \"PATH=C:\\Tools\\100%\\bin"
+    end
+  end
+
+  def test_windows_launcher_escapes_percent_in_argv_tokens
+    scheduler = AuditManager::Scheduler.new(@config, os: :windows)
+    argv = ["C:\\Ruby\\bin\\ruby.exe", "C:\\app\\100%\\klim", "run", "pct-argv"]
+    scheduler.stub(:job_command_argv, argv) do
+      args = scheduler.build_schtasks_create_args({ "id" => "pct-argv", "cron_expr" => "0 2 * * *" }, :job, write_launcher: true)
+      launcher = File.join(@config.data_dir, "launchers", "klim-job-pct-argv.cmd")
+      assert_equal "\"#{launcher.tr("/", "\\")}\"", args[args.index("/TR") + 1]
+      content = File.read(launcher)
+      assert_includes content, "\"C:\\app\\100%%\\klim\" run pct-argv"
+      refute_includes content, "\"C:\\app\\100%\\klim\""
+      assert_includes content, "run pct-argv"
+    end
+  end
+
+  def test_windows_cleanup_removes_launchers_from_relocated_dir
+    scheduler = AuditManager::Scheduler.new(@config, os: :windows)
+    launcher_root = File.join(@tmp_dir, "klim-launchers")
+    unsafe_dir = File.join(@tmp_dir, "cleanup%data")
+    @config.stub(:data_dir, unsafe_dir) do
+      scheduler.stub(:windows_safe_launcher_root, launcher_root) do
+        dir = scheduler.send(:windows_launcher_dir)
+        assert dir.start_with?(launcher_root), "expected the relocated launcher dir, got #{dir}"
+        FileUtils.mkdir_p(dir)
+        stale = File.join(dir, "klim-job-stale.cmd")
+        active = File.join(dir, "klim-job-active.cmd")
+        File.write(stale, "@echo off\r\n")
+        File.write(active, "@echo off\r\n")
+
+        # The legacy <data_dir>/launchers directory is swept as well.
+        legacy = File.join(unsafe_dir, "launchers", "klim-job-legacy.cmd")
+        FileUtils.mkdir_p(File.dirname(legacy))
+        File.write(legacy, "@echo off\r\n")
+
+        scheduler.send(:cleanup_windows_launchers, ["klim-job-active"])
+
+        refute_path_exists stale
+        assert_path_exists active
+        refute_path_exists legacy
+      end
     end
   end
 
