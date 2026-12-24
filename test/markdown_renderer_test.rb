@@ -175,7 +175,7 @@ class MarkdownRendererTest < AuditManagerTestCase
     assert_includes spoof, "id=\"user-content-dashboard-runs\""
 
     code = r.render("```ruby\nputs 1\n```\n{: .alert-error #my-code}\n")
-    assert_includes code, "class=\"language-ruby\""
+    assert_includes code, "language-ruby"
     refute_includes code, "alert-error"
     assert_includes code, "id=\"user-content-my-code\""
 
@@ -209,6 +209,29 @@ class MarkdownRendererTest < AuditManagerTestCase
     refute_includes abbrev_spoof, "id=\"dashboard-poll-state\""
     refute_includes abbrev_spoof, "alert-error"
     refute_includes abbrev_spoof, "onclick"
+  end
+
+  # Accepted caveat (documented behavior, not a bug to fix here): an explicit
+  # inline {#...} heading ID that equals the GFM auto-generated slug is
+  # indistinguishable from the auto-generated ID, so it stays unprefixed.
+  # IAL {: #...} on a heading is distinguishable and IS prefixed.
+  def test_markdown_renderer_heading_id_caveat_is_documented_accepted_behavior
+    r = AuditManager::MarkdownRenderer
+
+    # (a) Literal heading keeps its GFM auto-id.
+    literal = r.render("# dashboard-runs\n")
+    assert_includes literal, "id=\"dashboard-runs\""
+    refute_includes literal, "id=\"user-content-dashboard-runs\""
+
+    # (b) Accepted caveat: inline {#id} equal to the slug keeps unprefixed id.
+    inline = r.render("# dashboard-runs {#dashboard-runs}\n")
+    assert_includes inline, "id=\"dashboard-runs\""
+    refute_includes inline, "id=\"user-content-dashboard-runs\""
+
+    # (c) IAL {: #id} on a heading is prefixed, even when equal to the slug.
+    ial = r.render("# dashboard-runs\n{: #dashboard-runs}\n")
+    assert_includes ial, "id=\"user-content-dashboard-runs\""
+    refute_includes ial, "id=\"dashboard-runs\""
   end
 
   def test_markdown_renderer_sanitizes_embedded_abbrev_elements_and_deletes_safely

@@ -122,8 +122,22 @@ module AuditManager
 
         io = request.body
         begin
-          raw = io&.read(MAX_JSON_BODY_BYTES + 1)
-          if raw && raw.bytesize > MAX_JSON_BODY_BYTES
+          raw = +"".b
+          if io
+            # Rack permits short reads, so a single read(MAX + 1) may return
+            # only part of a valid body. Accumulate until EOF (nil/empty
+            # chunk) or the limit is exceeded, requesting at most the
+            # remaining bytes plus one to detect an oversized body. Chunks
+            # are forced to binary so appending cannot raise an encoding
+            # compatibility error; UTF-8 validation happens below.
+            while raw.bytesize <= MAX_JSON_BODY_BYTES
+              chunk = io.read(MAX_JSON_BODY_BYTES + 1 - raw.bytesize)
+              break if chunk.nil? || chunk.empty?
+
+              raw << chunk.b
+            end
+          end
+          if raw.bytesize > MAX_JSON_BODY_BYTES
             halt 413, json_response(
               {
                 "ok" => false,

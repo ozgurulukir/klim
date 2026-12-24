@@ -250,6 +250,8 @@ module AuditManager
         attrs.delete("id")
       elsif !raw_id.start_with?(USER_ID_PREFIX)
         attrs["id"] = "#{USER_ID_PREFIX}#{raw_id}"
+      else
+        attrs["id"] = raw_id
       end
     end
     private_class_method :sanitize_id_attr!
