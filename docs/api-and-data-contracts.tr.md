@@ -68,6 +68,7 @@ Global seçenek: `--lang <en|tr>` (veya `KLIM_LANG=en|tr`). Varsayılan dil kano
 | POST | `/scripts`, `/scripts/:name`, `/scripts/:name/delete` | Betik oluşturma, güncelleme ve silme |
 | GET | `/reports`, `/reports?file=...&view=raw&download=1` | Rapor Arşivi ve temizlenmiş HTML/ham indirme görüntüleyici |
 | POST | `/reports/delete` | Güvenli rapor silme |
+| POST | `/reports/bulk_delete` | `report_files[]` için güvenli toplu silme (tüm yollar silmeden önce doğrulanır) |
 | GET | `/system` | Ortam tanılaması (`klim doctor`) ve headless agent erişilebilirliği |
 | POST | `/system/check-updates` | RubyGems güncelleme kontrolünü zorla ve durum bildirimiyle yönlendir |
 | GET | `/cron` | Kullanıcı seviyesi zamanlayıcı önizleme ve durumu |

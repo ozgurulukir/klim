@@ -155,7 +155,8 @@ module AuditManager
       # bytes in nested params (page[]=%FF, foo[bar]=%FF, foo[%FF]=val) are
       # rejected with 400 before scalar_param drops them.
       params.each do |key, value|
-        next if key == "steps" # chain form submits multiple step IDs
+        # Chain step IDs and report bulk-delete checkboxes are multi-value fields.
+        next if %w[steps report_files].include?(key)
 
         params[key] = scalar_param(value) if value.is_a?(Array) || value.is_a?(Hash)
       end

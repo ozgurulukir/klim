@@ -87,11 +87,12 @@ module AuditManager
 
               @reports_total = all_reports.size
               @reports_total_bytes = all_reports.sum { |r| r["size"].to_i }
-              @reports_with_errors = all_reports.count { |r| !r["err_log"].nil? }
+              @reports_with_errors = all_reports.count { |r| r["err_log_size"].to_i.positive? }
               @latest_report_mtime = all_reports.first&.dig("mtime")
 
               @filter_job_id = params["job_id"].to_s.strip
               @filter_query = params["q"].to_s.strip
+              @per_page = [25, 50, 100].include?(params["per_page"].to_i) ? params["per_page"].to_i : 25
 
               filtered = all_reports
               filtered = filtered.select { |r| r["job_id"] == @filter_job_id } unless @filter_job_id.empty?
@@ -104,7 +105,11 @@ module AuditManager
                 end
               end
 
-              @reports = filtered
+              @total_filtered_reports = filtered.size
+              @total_pages = [(@total_filtered_reports.to_f / @per_page).ceil, 1].max
+              requested_page = [params["page"].to_i, 1].max
+              @page = requested_page.clamp(1, @total_pages)
+              @reports = filtered.slice((@page - 1) * @per_page, @per_page) || []
               @notice = params["notice"]
               @error = params["error"]
               return erb :reports
@@ -147,6 +152,27 @@ module AuditManager
             name = File.basename(safe_path)
             if inspector.delete_report!(safe_path)
               redirect "/reports?notice=#{URI.encode_www_form_component(t("ui.reports.notice_deleted", name: name))}"
+            else
+              redirect "/reports?error=#{URI.encode_www_form_component(t("ui.errors.report_delete_failed"))}"
+            end
+          end
+
+          app.post "/reports/bulk_delete" do
+            # Validate every path before deleting anything so a traversal
+            # attempt cannot cause a partial deletion.
+            files = params["report_files"]
+            halt 400, t("ui.errors.report_delete_failed") unless files.is_a?(Array) && !files.empty?
+
+            safe_paths = files.map do |requested|
+              path = resolve_safe_report_path(requested)
+              halt 403, t("ui.errors.report_forbidden") unless path
+
+              path
+            end.uniq
+
+            deleted = safe_paths.count { |path| inspector.delete_report!(path) }
+            if deleted == safe_paths.size
+              redirect "/reports?notice=#{URI.encode_www_form_component(t("ui.reports.notice_bulk_deleted", count: deleted))}"
             else
               redirect "/reports?error=#{URI.encode_www_form_component(t("ui.errors.report_delete_failed"))}"
             end
@@ -225,6 +251,8 @@ module AuditManager
             requested_source = params["source"].to_s
             @active_log = @logs.find { |l| l[:key] == requested_source } || @ui_log
             @log_entries = Dashboard.parse_log_entries(@active_log, report_store, allowed_report_roots)
+            @log_poll_state = history_store.status_snapshot
+            @log_running_ids = running_job_ids(job_store.all)
             @notice = params["notice"]
             @error = params["error"]
             erb :logs

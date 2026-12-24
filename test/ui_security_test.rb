@@ -554,6 +554,23 @@ class UiSecurityTest < AuditManagerTestCase
     assert_equal 403, last_response.status
   end
 
+  def test_bulk_delete_rejects_traversal_and_malformed_params
+    secret = File.join(@tmp_dir, "outside-secret.md")
+    File.write(secret, "# keep\n")
+
+    ["/etc/passwd", "../../../../etc/passwd", secret, "report_files[foo]"].each do |evil|
+      post "/reports/bulk_delete", { "report_files" => [evil] }
+      assert_equal 403, last_response.status, "expected 403 for #{evil}"
+      assert_path_exists secret
+    end
+
+    post "/reports/bulk_delete", { "report_files" => { "foo" => secret } }
+    assert_equal 400, last_response.status
+
+    get "/reports?report_files[]=%FF"
+    assert_equal 400, last_response.status
+  end
+
   def test_nested_invalid_utf8_query_params_return_400_with_security_headers
     ["/?page[]=ok&page[]=%FF", "/?foo[bar]=%FF", "/?foo[%FF]=val"].each do |path|
       get path

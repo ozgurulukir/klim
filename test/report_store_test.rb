@@ -376,4 +376,16 @@ class ReportStoreTest < AuditManagerTestCase
     get "/reports"
     assert_predicate last_response, :ok?
   end
+
+  def test_report_listing_exposes_err_log_size_for_non_empty_stderr_only
+    store = AuditManager::ReportStore.new(@config)
+    job = { "id" => "stderr-size-job", "name" => "Stderr Size Job", "report_dir" => @config.reports_dir }
+    clean = store.write_report(job: job, timestamp_tag: "20261215-170000", report_body: "# Clean\n")
+    noisy = store.write_report(job: job, timestamp_tag: "20261215-170001", report_body: "# Noisy\n", stderr: "warning line\n")
+
+    by_path = store.list_reports([@config.reports_dir], jobs: [job]).to_h { |item| [item["path"], item] }
+    assert_equal 0, by_path.fetch(File.realpath(clean[:report_path]))["err_log_size"]
+    assert_equal "warning line\n".bytesize, by_path.fetch(File.realpath(noisy[:report_path]))["err_log_size"]
+    assert_equal File.realpath(noisy[:err_log_path]), by_path.fetch(File.realpath(noisy[:report_path]))["err_log"]
+  end
 end

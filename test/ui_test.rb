@@ -461,22 +461,26 @@ class UiTest < AuditManagerTestCase
     job_store = AuditManager::JobStore.new(@config)
 
     get "/"
-    assert_match(/<button type="submit" class="btn btn-ghost" disabled title=/, last_response.body)
     assert_match(/<button type="submit" class="btn btn-secondary" disabled title=/, last_response.body)
+    assert_match(/<button type="submit" class="btn btn-primary" disabled title=/, last_response.body)
+    assert_includes last_response.body, "Dry-Run All Enabled (0)"
+    assert_includes last_response.body, "Run All Enabled (0)"
 
     job_store.save({ "id" => "disabled-job", "name" => "Disabled Job", "enabled" => false, "repo_dir" => @repo_dir,
                      "source_type" => "inline", "timeout_sec" => 15 },
                    inline_script: "#!/usr/bin/env bash\necho ok\n", creating: true)
     get "/"
-    assert_match(/<button type="submit" class="btn btn-ghost" disabled title=/, last_response.body)
     assert_match(/<button type="submit" class="btn btn-secondary" disabled title=/, last_response.body)
+    assert_match(/<button type="submit" class="btn btn-primary" disabled title=/, last_response.body)
+    assert_includes last_response.body, "Dry-Run All Enabled (0)"
 
     job_store.save({ "id" => "enabled-job", "name" => "Enabled Job", "enabled" => true, "repo_dir" => @repo_dir,
                      "source_type" => "inline", "timeout_sec" => 15 },
                    inline_script: "#!/usr/bin/env bash\necho ok\n", creating: true)
     get "/"
     refute_match(/disabled title="No enabled jobs to run\./, last_response.body)
-    assert_match(/<button type="submit" class="btn btn-secondary">/, last_response.body)
+    assert_match(%r{<button type="submit" class="btn btn-primary">Run All Enabled \(1\)</button>}, last_response.body)
+    assert_match(%r{<button type="submit" class="btn btn-secondary">Dry-Run All Enabled \(1\)</button>}, last_response.body)
   end
 
   def test_ui_job_form_hides_inactive_source_panels_by_default
@@ -613,6 +617,12 @@ class UiTest < AuditManagerTestCase
     assert_includes last_response.body, "plain error line"
     assert_includes last_response.body, "log-level-error"
     assert_includes last_response.body, "/logs/ui-spawn/clear"
+    assert_includes last_response.body, '<span class="log-entry-line num" translate="no">#1</span>'
+    assert_includes last_response.body, '<time data-iso="2026-12-15T16:00:00+03:00"'
+    assert_includes last_response.body, '<span class="log-line-no num" translate="no">#2</span>'
+    assert_includes last_response.body, "data-log-auto-refresh"
+    assert_includes last_response.body, 'id="log-poll-state"'
+    assert_includes last_response.body, "Auto-refresh"
 
     # Switching to empty cron.log hides Clear action and shows actionable CTA
     get "/logs?source=cron"
@@ -1535,6 +1545,92 @@ class UiTest < AuditManagerTestCase
     narrow_css = css[/@media \(max-width: 768px\)\s*\{.*?\n\}/m]
     assert_match(/\.js \.nav-toggle\s*\{\s*margin-left:\s*0;\s*align-self:\s*flex-end;/,
                  narrow_css, "narrow nav toggle must align right in a column topbar")
+  end
+
+  def test_reports_archive_pagination_stderr_badge_and_bulk_delete
+    AuditManager::JobStore.new(@config).save(
+      {
+        "id" => "bulk-job", "name" => "Bulk Job", "enabled" => false,
+        "repo_dir" => @repo_dir, "source_type" => "prompt",
+        "audit_prompt" => "Check", "timeout_sec" => 30
+      }
+    )
+    reports_dir = File.join(@config.data_dir, "reports")
+    FileUtils.mkdir_p(reports_dir)
+    base_time = Time.utc(2026, 12, 1, 12, 0, 0)
+    created = (0..25).map do |n|
+      path = File.join(reports_dir, format("audit-bulk-job-20261201-%02d0000.md", n))
+      File.write(path, "# Report #{n}\n")
+      File.utime(base_time + n, base_time + n, path)
+      path
+    end
+    File.write(created.last.sub(/\.md\z/, ".err.log"), "warning line\n")
+    File.symlink(File.basename(created.last), File.join(reports_dir, "latest-bulk-job.md")) unless AuditManager::Platform.windows?
+
+    get "/reports"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "Latest for job"
+    assert_includes last_response.body, "stderr 13 B"
+    assert_match(%r{class="metric-value num text-muted">1</div>}, last_response.body)
+    assert_includes last_response.body, "data-reports-select-all"
+    assert_includes last_response.body, 'form="reports-bulk-delete-form"'
+    assert_includes last_response.body, "Showing 1–25 of 26"
+
+    # Pagination preserves filter params in links.
+    get "/reports", { "q" => "audit-bulk", "page" => "2" }
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "Showing 26–26 of 26"
+    assert_includes last_response.body, 'href="/reports?q=audit-bulk">Previous'
+
+    # Bulk delete validates all paths before deleting anything.
+    post "/reports/bulk_delete", { "report_files" => [created.last, "/etc/passwd"] }
+    assert_equal 403, last_response.status
+    assert_path_exists created.last
+
+    post "/reports/bulk_delete", { "report_files" => [created.last, created[0]] }
+    assert_equal 302, last_response.status
+    refute_path_exists created.last
+    refute_path_exists created.last.sub(/\.md\z/, ".err.log")
+    refute_path_exists created[0]
+    assert_path_exists created[1]
+    assert_includes URI.decode_www_form_component(last_response.location), "Deleted 2 reports."
+
+    post "/reports/bulk_delete", {}
+    assert_equal 400, last_response.status
+  end
+
+  def test_dashboard_status_chips_filter_runs_and_row_actions_use_disclosure
+    create_sample_job("chip-job")
+    history = AuditManager::HistoryStore.new(@config)
+    [
+      { "job_id" => "chip-job", "job_name" => "Chip Job", "status" => "error", "timestamp" => "2026-12-20T10:00:00Z",
+        "dirty_tree" => true, "worktree_branch" => "klim/chip-job/1", "changed_files_count" => 5 },
+      { "job_id" => "chip-job", "job_name" => "Chip Job", "status" => "timeout", "timestamp" => "2026-12-21T10:00:00Z" },
+      { "job_id" => "chip-job", "job_name" => "Chip Job", "status" => "skipped_locked", "timestamp" => "2026-12-22T10:00:00Z" }
+    ].each { |record| history.append(record) }
+
+    get "/"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, 'href="/?status=error"'
+    assert_includes last_response.body, 'href="/?status=timeout"'
+    assert_includes last_response.body, 'href="/?status=skipped_locked"'
+    assert_includes last_response.body, 'class="status-note">dirty tree</span>'
+    assert_includes last_response.body, 'class="status-note" translate="no"'
+    assert_includes last_response.body, "worktree: 5f"
+    refute_includes last_response.body, 'class="badge badge-warn">dirty tree</span>'
+    assert_includes last_response.body, '<details class="row-actions-menu">'
+    assert_includes last_response.body, 'aria-label="More actions for Sample Local Repo Audit"'
+    assert_includes last_response.body, 'data-confirm="Delete job &#39;Sample Local Repo Audit&#39;?"'
+
+    get "/?status=error"
+    assert_equal 200, last_response.status
+    assert_match(%r{<a class="chip text-err is-active"\s+href="/\?status=error"\s+aria-current="true"}, last_response.body)
+    assert_includes last_response.body, "dirty tree"
+
+    get "/?status=timeout"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "Timed Out"
+    refute_includes last_response.body, "dirty tree"
   end
 
   def test_format_duration_normalizes_rounding_zero_and_unsafe_numerics

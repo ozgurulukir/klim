@@ -34,6 +34,8 @@
   </div>
 <% end %>
 
+<div id="log-poll-state" data-total-runs="<%= @log_poll_state[:total] %>" data-running-ids="<%= h(@log_running_ids.join(",")) %>" data-last-run-at="<%= h(@log_poll_state[:last_run_at]) %>" hidden></div>
+
 <section class="panel log-workbench" aria-labelledby="log-heading-<%= h(active[:key]) %>" data-log-workbench data-label-no-match="<%= h(t("ui.logs.no_matches")) %>">
   <div class="log-workbench-head">
     <nav class="log-tabs" aria-label="<%= h(t("ui.logs.title")) %>">
@@ -93,6 +95,7 @@
           <button type="button" class="log-seg-btn" data-log-mode="raw" aria-pressed="false"><%= h(t("ui.logs.view_raw")) %></button>
         </div>
 
+        <button type="button" class="btn btn-secondary btn-sm" data-log-auto-refresh aria-pressed="false" aria-label="<%= h(t("ui.js.log_auto_refresh_off")) %>" title="<%= h(t("ui.js.log_auto_refresh_off")) %>"><%= h(t("ui.logs.auto_refresh")) %></button>
         <button type="button" class="btn btn-secondary btn-sm" data-log-wrap aria-pressed="true" hidden><%= h(t("ui.logs.wrap_lines")) %></button>
         <button type="button" class="btn btn-secondary btn-sm" data-copy-target="#log-pre-<%= h(active[:key]) %>"><%= h(t("ui.common.copy")) %></button>
 
@@ -116,6 +119,7 @@
           <details class="log-entry log-entry-json" data-log-item data-search-text="<%= h(entry[:raw].downcase) %>">
             <summary class="log-entry-summary">
               <span class="log-entry-caret" aria-hidden="true">▸</span>
+              <span class="log-entry-line num" translate="no">#<%= entry[:line_number] %></span>
               <span class="log-entry-status">
                 <% if entry[:status] %>
                   <span class="badge <%= h(status_badge_class(entry[:status])) %>"><%= h(status_label(entry[:status])) %></span>
@@ -123,13 +127,11 @@
                   <span class="badge badge-neutral">JSON</span>
                 <% end %>
               </span>
-              <span class="log-entry-time num" translate="no">
-                <% if entry[:timestamp] && !entry[:timestamp].empty? %>
+              <% if entry[:timestamp] && !entry[:timestamp].empty? %>
+                <span class="log-entry-time num" translate="no">
                   <time data-iso="<%= h(entry[:timestamp]) %>" title="<%= h(entry[:timestamp]) %>"><%= h(short_time.empty? ? entry[:timestamp] : short_time) %></time>
-                <% else %>
-                  #<%= entry[:line_number] %>
-                <% end %>
-              </span>
+                </span>
+              <% end %>
               <span class="log-entry-main">
                 <strong class="log-entry-title"><%= h(entry[:title]) %></strong>
                 <% if entry[:subtitle] && !entry[:subtitle].empty? %>
@@ -170,7 +172,7 @@
           </details>
         <% else %>
           <div class="log-entry log-entry-text log-level-<%= h(entry[:level]) %>" data-log-item data-search-text="<%= h(entry[:raw].downcase) %>">
-            <span class="log-line-no num" aria-hidden="true"><%= entry[:line_number] %></span>
+            <span class="log-line-no num" translate="no">#<%= entry[:line_number] %></span>
             <code class="log-line-text" translate="no"><%= h(entry[:raw]) %></code>
           </div>
         <% end %>
