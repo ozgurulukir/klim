@@ -326,4 +326,75 @@ class MarkdownRendererTest < AuditManagerTestCase
     assert_equal({ "id" => "user-content-dashboard-runs" }, bad_el.attr)
     assert_equal({ "id" => "user-content-poll", "class" => "highlight" }, abbrev["HASH"])
   end
+
+  def test_markdown_renderer_escapes_standalone_image_figcaption_alt
+    r = AuditManager::MarkdownRenderer
+
+    # Kramdown interpolates the alt into <figcaption> unescaped; the sanitizer
+    # must not let that emit a live tag.
+    injected = r.render("![<img src=x onerror=alert(1)>](https://example.test/a.png){: standalone}\n")
+    assert_includes injected, "<figure>"
+    assert_includes injected, "alt=\"&lt;img src=x onerror=alert(1)&gt;\""
+    figcaption = injected[%r{<figcaption>(.*)</figcaption>}, 1]
+    assert_equal "&lt;img src=x onerror=alert(1)&gt;", figcaption
+    refute_includes figcaption.to_s, "<"
+
+    # A benign ampersand must stay correct in BOTH the attribute and the caption
+    # (no double-escaping of the attribute, no raw ampersand in the caption).
+    benign = r.render("![Tom & Jerry](u.png){: standalone}\n")
+    assert_includes benign, "alt=\"Tom &amp; Jerry\""
+    assert_includes benign, "<figcaption>Tom &amp; Jerry</figcaption>"
+
+    # An entity-encoded alt must render as literal text rather than
+    # reconstituting a tag once a browser decodes the caption.
+    entity = r.render("![a &#60;b&#62; c](u.png){: standalone}\n")
+    assert_includes entity, "<figcaption>a &amp;#60;b&amp;#62; c</figcaption>"
+    refute_includes entity, "<figcaption>a &#60;b&#62; c</figcaption>"
+    refute_match(%r{<figcaption>.*<b>.*</figcaption>}, entity)
+  end
+
+  def test_markdown_renderer_normalizes_encoded_fragment_links
+    r = AuditManager::MarkdownRenderer
+
+    # Percent-encoded, uppercase and entity-escaped fragments all address the
+    # same auto-generated heading id.
+    out = r.render("# Auto Heading\n\n[x](#Auto%20Heading) [y](#Auto-Heading) [z](#Auto&#32;Heading)\n")
+    assert_equal 3, out.scan("href=\"#user-content-auto-heading\"").length
+    refute_includes out, "href=\"#Auto%20Heading\""
+    refute_includes out, "href=\"#Auto-Heading\""
+    refute_includes out, "href=\"#Auto&#32;Heading\""
+
+    # Unknown targets and full URLs stay untouched (rewrite only if the id exists).
+    missing = r.render("# Auto Heading\n\n[a](#Missing) [b](#Auto%20Missing) [c](https://example.test/#Auto-Heading)\n")
+    assert_includes missing, "href=\"#Missing\""
+    assert_includes missing, "href=\"#Auto%20Missing\""
+    assert_includes missing, "href=\"https://example.test/#Auto-Heading\""
+
+    # Abbreviation ids still match, and already-prefixed fragments are left alone.
+    abbrev = r.render("ABBR\n\n*[ABBR]: desc\n{: #foo}\n\n[jump](#foo) [again](#user-content-foo)\n")
+    assert_includes abbrev, "<abbr id=\"user-content-foo\" title=\"desc\">ABBR</abbr>"
+    assert_equal 2, abbrev.scan("href=\"#user-content-foo\"").length
+    refute_includes abbrev, "user-content-user-content-"
+  end
+
+  def test_markdown_renderer_deduplicates_repeated_ids
+    r = AuditManager::MarkdownRenderer
+
+    out = r.render("# Heading {#user-content-heading}\n\n# Heading\n")
+    assert_equal 1, out.scan("id=\"user-content-heading\"").length
+    assert_equal 1, out.scan("id=\"user-content-heading-1\"").length
+    ids = out.scan(/id="([^"]+)"/).flatten
+    assert_equal ids, ids.uniq
+
+    # The reverse order (auto id first, explicit id second) is also deduplicated.
+    reversed = r.render("# Heading\n\n# Heading {#user-content-heading}\n")
+    ids = reversed.scan(/id="(user-content-heading(?:-\d+)?)"/).flatten
+    assert_equal 2, ids.length
+    assert_equal ids, ids.uniq
+
+    # Deduplication stays inside the user-content- namespace and nothing is
+    # double-prefixed.
+    refute_includes out, "user-content-user-content-"
+    assert_equal ids.length, ids.uniq.length
+  end
 end

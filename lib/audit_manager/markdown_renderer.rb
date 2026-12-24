@@ -51,6 +51,33 @@ module AuditManager
     # Kramdown's abbreviation converter emits el.value as raw HTML.
     UNSAFE_ABBREV_VALUE = /[<>&"'\u0000-\u001F\u007F]/
 
+    # Kramdown's HTML converter interpolates a standalone image's alt text into
+    # <figcaption> *unescaped* (only the `<img alt="...">` attribute is escaped
+    # by html_attributes), so `![<img src=x onerror=...>](u.png){: standalone}`
+    # would emit live markup. Overriding just the figcaption text keeps the
+    # attribute path untouched, which avoids double-escaping the alt attribute.
+    class EscapedFigcaptionHtmlConverter < Kramdown::Converter::Html
+      def convert_standalone_image(el, indent)
+        figure_attr = el.attr.dup
+        image_attr = el.children.first.attr.dup
+
+        if image_attr.key?("class") && !figure_attr.key?("class")
+          figure_attr["class"] = image_attr.delete("class")
+        end
+        if image_attr.key?("id") && !figure_attr.key?("id")
+          figure_attr["id"] = image_attr.delete("id")
+        end
+
+        # CGI.escapeHTML (unlike Kramdown's escape_html(:text)) also escapes the
+        # '&' of entity references, so `&#60;b&#62;` cannot reconstitute a tag.
+        caption = CGI.escapeHTML(image_attr["alt"].to_s)
+        indent_padding = " " * (indent + @indent)
+        body = "#{indent_padding}<img#{html_attributes(image_attr)} />\n"
+        body << "#{indent_padding}<figcaption>#{caption}</figcaption>\n"
+        format_as_indented_block_html("figure", figure_attr, body, indent)
+      end
+    end
+
     module_function
 
     def render(markdown_text)
@@ -66,8 +93,12 @@ module AuditManager
       )
 
       sanitize_tree!(doc.root, {}.compare_by_identity)
+      deduplicate_ids!(doc.root)
       rewrite_fragment_hrefs!(doc.root)
-      doc.to_html
+      # Render through the subclass that escapes the standalone-image
+      # figcaption; `Document#to_html` cannot be told to use another converter.
+      output, = EscapedFigcaptionHtmlConverter.convert(doc.root, doc.options)
+      output
     rescue Kramdown::Error
       "<pre>#{CGI.escapeHTML(source.to_s)}</pre>\n"
     end
@@ -253,6 +284,56 @@ module AuditManager
     end
     private_class_method :sanitize_id_attr!
 
+    # GFM's parser assigns heading IDs without consulting explicit IAL IDs, so
+    # `# Heading {#user-content-heading}` followed by a plain `# Heading` both
+    # end up with `user-content-heading` (Kramdown's converter only dedupes the
+    # IDs it generates itself). Rename later collisions with a numeric suffix
+    # (the style Kramdown's own counter uses) so no two elements share an id.
+    # Only IDs in the `user-content-` namespace reach here after sanitizing.
+    def deduplicate_ids!(root)
+      used = {}
+      abbrev_ids(root).each { |id| used[id] = true }
+
+      each_tree_element(root, {}.compare_by_identity) do |node|
+        # Kramdown's converter ignores :footnote/:footnote_def attributes.
+        next if %i[footnote footnote_def].include?(node.type)
+
+        id = node.attr["id"].to_s
+        next if id.empty?
+
+        node.attr["id"] = unique_id(id, used)
+      end
+    end
+    private_class_method :deduplicate_ids!
+
+    # Abbreviation IALs can store plain attribute hashes in root options; their
+    # IDs are rendered by the converter without appearing in a node, so they are
+    # reserved before node IDs are deduplicated.
+    def abbrev_ids(root)
+      abbrev_attrs = root.options[:abbrev_attr]
+      return [] unless abbrev_attrs.is_a?(Hash)
+
+      abbrev_attrs.filter_map do |_, attrs|
+        next unless attrs.is_a?(Hash)
+
+        id = attrs["id"].to_s
+        id unless id.empty?
+      end
+    end
+    private_class_method :abbrev_ids
+
+    def unique_id(id, used)
+      candidate = id
+      suffix = 0
+      while used.key?(candidate)
+        suffix += 1
+        candidate = "#{id}-#{suffix}"
+      end
+      used[candidate] = true
+      candidate
+    end
+    private_class_method :unique_id
+
     # Manual fragment links (`[jump](#slug)`) still target the prefixed IDs
     # assigned by sanitize_id_attr!. Rewrite them only when the matching
     # prefixed element exists; unknown fragments and full URLs stay as-is.
@@ -268,28 +349,45 @@ module AuditManager
       end
       # Abbreviation IALs can store plain attribute hashes in root options;
       # those IDs are rendered by the converter without appearing in a node.
-      abbrev_attrs = root.options[:abbrev_attr]
-      if abbrev_attrs.is_a?(Hash)
-        abbrev_attrs.each_value do |attrs|
-          next unless attrs.is_a?(Hash)
-
-          id = attrs["id"].to_s
-          ids[id] = true unless id.empty?
-        end
-      end
+      abbrev_ids(root).each { |id| ids[id] = true }
 
       nodes.each do |node|
         href = node.attr["href"]
         next unless href.is_a?(String)
 
-        slug = href[/\A#(.+)\z/, 1]
-        next if slug.nil? || slug.start_with?(USER_ID_PREFIX)
+        fragment = href[/\A#(.+)\z/, 1]
+        next if fragment.nil? || fragment.start_with?(USER_ID_PREFIX)
 
-        prefixed = "#{USER_ID_PREFIX}#{slug}"
-        node.attr["href"] = "##{prefixed}" if ids.key?(prefixed)
+        target = fragment_target_id(fragment, ids)
+        node.attr["href"] = "##{target}" if target
       end
     end
     private_class_method :rewrite_fragment_hrefs!
+
+    # Fragments reach us in the raw spelling the author used (`#Auto%20Heading`,
+    # `#Auto-Heading`, `#Auto&#32;Heading`), while the target id is the slugified
+    # `user-content-auto-heading`. Normalize like a browser does (percent-decode
+    # then entity-decode) and compare both the literal and the slugified form
+    # (plus the slug of the raw fragment) against the collected ids; rewrite only
+    # when one of them exists.
+    def fragment_target_id(fragment, ids)
+      normalized = CGI.unescapeHTML(CGI.unescape(fragment.to_s))
+      [normalized, auto_slug(normalized), auto_slug(fragment)].each do |candidate|
+        prefixed = "#{USER_ID_PREFIX}#{candidate}"
+        return prefixed if ids.key?(prefixed)
+      end
+      nil
+    end
+    private_class_method :fragment_target_id
+
+    # Mirror Kramdown::Converter::Base#basic_generate_id so manual fragments
+    # match the auto-generated heading ids.
+    def auto_slug(text)
+      slug = text.to_s.gsub(/^[^a-zA-Z]+/, "")
+      slug = slug.tr("^a-zA-Z0-9 -", "")
+      slug.tr(" ", "-").downcase
+    end
+    private_class_method :auto_slug
 
     def each_tree_element(node, seen, &block)
       case node
