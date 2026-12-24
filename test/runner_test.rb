@@ -772,6 +772,30 @@ class RunnerTest < AuditManagerTestCase
     end
   end
 
+  def test_runner_validates_agent_args_before_executing_a_script_job
+    # Issue #261: the shipped runner scripts are trusted wrappers that do not
+    # re-enforce the agent_args denylist. This pins the contract they rely on:
+    # Runner#run_script rejects dangerous agent_args with the Ruby validator
+    # *before* the script is spawned, so a rejected job has no side effects.
+    marker = File.join(@tmp_dir, "dangerous-args-script-ran")
+    script_path = File.join(@tmp_dir, "dangerous-args.sh")
+    File.write(script_path, "#!/usr/bin/env bash\nset -euo pipefail\ntouch '#{marker}'\n")
+    File.chmod(0o755, script_path)
+
+    AuditManager::JobStore.new(@config).save(
+      { "id" => "dangerous-args-job", "name" => "Dangerous Args", "enabled" => true,
+        "repo_dir" => @repo_dir, "source_type" => "file", "script_path" => script_path,
+        "agent_type" => "codex", "agent_args" => "--dangerously-bypass-approvals-and-sandbox",
+        "timeout_sec" => 30 }, creating: true
+    )
+
+    rec = AuditManager::Runner.new(config: @config).run_job("dangerous-args-job")
+
+    assert_equal "error", rec["status"]
+    assert_includes File.read(rec["report_file"]), "sandbox/approval override flag"
+    refute_path_exists marker, "the script must not run when agent_args validation fails"
+  end
+
   def test_runner_bootstrap_failure_is_one_sanitized_line_without_backtrace
     blocker = File.join(@tmp_dir, "runner-blocker")
     File.write(blocker, "data")

@@ -30,6 +30,7 @@ Most jobs do **not** need a script. Klim provides three explicit modes:
 - Klim sets the working directory to `repo_dir`.
 - Klim passes job context via environment variables (`AUDIT_JOB_ID`, `AUDIT_REPO_DIR`, `AUDIT_AGENT_TYPE`, `AUDIT_AGENT_BIN`, `AUDIT_PROMPT`, and related fields; see [Configuration Reference](config-reference.md)).
 - Klim saves `stdout` as the Markdown report, writes non-empty `stderr` to `.err.log`, and marks exit code `0` as `ok`.
+- **Trusted wrappers.** Klim validates a job's `agent_args` in Ruby (`AgentRegistry.validate_agent_args!`) before invoking the script, so the shipped scripts (`bin/default_agent_runner.sh`, `bin/default_agent_runner.ps1`, `examples/sample_file_audit.sh`) do **not** re-enforce the forbidden/dangerous flag denylist. Run jobs through `klim run` / `bin/runner.rb` (which validate); never pass untrusted `AUDIT_AGENT_ARGS` to a shipped script directly. The scripts fail closed on `--`, and a dangerous flag both suppresses their isolation default and reaches the agent. Any **custom** `inline`/`file` script you write is likewise your own responsibility: it receives `AUDIT_AGENT_ARGS` verbatim and must validate it if the value is not trusted.
 
 ## Concurrency and timeout model
 

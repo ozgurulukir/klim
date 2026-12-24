@@ -30,6 +30,7 @@ Klim, headless bir çekirdek (`lib/audit_manager/`) ve isteğe bağlı Sinatra +
 - Çalışma dizini (`cwd`) olarak hedef `repo_dir` kullanılır.
 - İş bağlamı ortam değişkenleriyle aktarılır (`AUDIT_JOB_ID`, `AUDIT_REPO_DIR`, `AUDIT_AGENT_TYPE`, `AUDIT_AGENT_BIN`, `AUDIT_PROMPT` ve ilgili alanlar; bkz. [Yapılandırma Referansı](config-reference.tr.md)).
 - `stdout` çıktısı Markdown raporu olarak kaydedilir; `stderr` boş değilse `.err.log` dosyasına yazılır; çıkış kodu `0` ise durum `ok` olur.
+- **Güvenilen sarmalayıcılar.** Klim, betiği çağırmadan önce işin `agent_args` değerini Ruby tarafında (`AgentRegistry.validate_agent_args!`) doğrular; bu nedenle gönderilen betikler (`bin/default_agent_runner.sh`, `bin/default_agent_runner.ps1`, `examples/sample_file_audit.sh`) yasaklı/tehlikeli bayrak listesini **yeniden uygulamaz**. İşleri `klim run` / `bin/runner.rb` üzerinden çalıştırın (doğrulama oradadır); gönderilen bir betiğe güvenilmeyen `AUDIT_AGENT_ARGS` değerini doğrudan geçirmeyin. Betikler `--` karşısında güvenli şekilde durur ve tehlikeli bir bayrak hem izolasyon varsayılanını bastırır hem de agent'a ulaşır. Yazdığınız **özel** `inline`/`file` betikleri de aynı şekilde sizin sorumluluğunuzdadır: `AUDIT_AGENT_ARGS` değerini ham olarak alır ve değer güvenilir değilse doğrulamalıdır.
 
 ## Eşzamanlılık ve Zaman Aşımı Modeli
 
