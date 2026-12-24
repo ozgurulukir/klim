@@ -292,11 +292,27 @@ module AuditManager
     # Only IDs in the `user-content-` namespace reach here after sanitizing.
     def deduplicate_ids!(root)
       used = {}
-      abbrev_ids(root).each { |id| used[id] = true }
+      abbrev_attrs = rendered_abbrev_attrs(root)
+      # Element-valued IALs are reachable through root options as well as
+      # :abbreviation nodes; their attr hash is deduplicated only once, via the
+      # abbreviation path.
+      abbrev_containers = {}.compare_by_identity
+      abbrev_attrs.each_value { |attrs| abbrev_containers[attrs] = true }
+      seen_abbrevs = {}
 
       each_tree_element(root, {}.compare_by_identity) do |node|
+        if node.type == :abbreviation
+          name = node.value.to_s
+          unless seen_abbrevs.key?(name)
+            seen_abbrevs[name] = true
+            deduplicate_abbrev_id!(abbrev_attrs[name], used)
+          end
+          next
+        end
+
         # Kramdown's converter ignores :footnote/:footnote_def attributes.
         next if %i[footnote footnote_def].include?(node.type)
+        next if abbrev_containers[node.attr]
 
         id = node.attr["id"].to_s
         next if id.empty?
@@ -306,21 +322,36 @@ module AuditManager
     end
     private_class_method :deduplicate_ids!
 
-    # Abbreviation IALs can store plain attribute hashes in root options; their
-    # IDs are rendered by the converter without appearing in a node, so they are
-    # reserved before node IDs are deduplicated.
-    def abbrev_ids(root)
+    # Kramdown's converter reads `@root.options[:abbrev_attr][el.value]` for
+    # every :abbreviation node; definitions with no such node never render, so
+    # their IDs must not reserve IDs or act as fragment targets. IAL entries can
+    # be plain attribute hashes or Element subtrees whose `attr` holds them.
+    def rendered_abbrev_attrs(root)
       abbrev_attrs = root.options[:abbrev_attr]
-      return [] unless abbrev_attrs.is_a?(Hash)
+      return {} unless abbrev_attrs.is_a?(Hash)
 
-      abbrev_attrs.filter_map do |_, attrs|
-        next unless attrs.is_a?(Hash)
+      names = []
+      each_tree_element(root, {}.compare_by_identity) do |node|
+        names << node.value.to_s if node.type == :abbreviation
+      end
 
-        id = attrs["id"].to_s
-        id unless id.empty?
+      names.each_with_object({}) do |name, found|
+        next if found.key?(name)
+
+        raw = abbrev_attrs[name]
+        container = raw.is_a?(Kramdown::Element) ? raw.attr : raw
+        found[name] = container if container.is_a?(Hash)
       end
     end
-    private_class_method :abbrev_ids
+    private_class_method :rendered_abbrev_attrs
+
+    def deduplicate_abbrev_id!(attrs, used)
+      return unless attrs.is_a?(Hash)
+
+      id = attrs["id"].to_s
+      attrs["id"] = unique_id(id, used) unless id.empty?
+    end
+    private_class_method :deduplicate_abbrev_id!
 
     def unique_id(id, used)
       candidate = id
@@ -347,9 +378,12 @@ module AuditManager
         id = node.attr["id"].to_s
         found[id] = true unless id.empty?
       end
-      # Abbreviation IALs can store plain attribute hashes in root options;
-      # those IDs are rendered by the converter without appearing in a node.
-      abbrev_ids(root).each { |id| ids[id] = true }
+      # Only rendered abbreviations contribute IDs; their IAL hashes were
+      # deduplicated in place alongside element IDs.
+      rendered_abbrev_attrs(root).each_value do |attrs|
+        id = attrs["id"].to_s
+        ids[id] = true unless id.empty?
+      end
 
       nodes.each do |node|
         href = node.attr["href"]
