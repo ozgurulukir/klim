@@ -113,6 +113,31 @@ class StoresTest < AuditManagerTestCase
     assert_raises(AuditManager::ValidationError) { AuditManager::ChainStore.new(@config).all }
   end
 
+  def test_invalid_utf8_store_files_raise_actionable_validation_error
+    # JSON.parse accepts invalid UTF-8 inside JSON strings, so a single bad byte
+    # in the hand-editable jobs.json used to slip past the shape check, reach
+    # JobStore#hydrate_defaults, and raise ArgumentError from .strip mid-request
+    # (HTTP 500 on every dashboard route). The shared load_records boundary now
+    # rejects undecodable bytes and refuses to overwrite the store.
+    invalid_jobs_json = "[{\"id\":\"bad\",\"name\":\"x\",\"repo_dir\":\"/tmp\",\"agent_type\":\"\xFF\"}]\n".b
+    File.binwrite(@config.jobs_file, invalid_jobs_json)
+    store = AuditManager::JobStore.new(@config)
+
+    error = assert_raises(AuditManager::ValidationError) { store.all }
+    assert_includes error.message, "not valid UTF-8"
+    assert_includes error.message, "To fix"
+
+    assert_raises(AuditManager::ValidationError) do
+      store.save({ "id" => "survivor", "name" => "Survivor", "repo_dir" => @repo_dir,
+                   "source_type" => "prompt", "audit_prompt" => "hi", "timeout_sec" => 30 }, creating: true)
+    end
+    assert_equal invalid_jobs_json, File.binread(@config.jobs_file)
+
+    # The same guard covers the other array-of-object stores.
+    File.binwrite(@config.prompts_file, "[{\"id\":\"bad\xFF\",\"title\":\"x\"}]\n".b)
+    assert_raises(AuditManager::ValidationError) { AuditManager::PromptStore.new(@config).all }
+  end
+
   def test_stores_use_private_file_modes_and_bootstrap_is_atomic_shape
     skip "POSIX file mode bits are not enforced on Windows" if AuditManager::Platform.windows?
     assert_equal 0o700, File.stat(@config.data_dir).mode & 0o777

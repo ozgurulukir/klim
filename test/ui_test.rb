@@ -953,6 +953,33 @@ class UiTest < AuditManagerTestCase
     assert_equal false, JSON.parse(last_response.body)["ok"]
   end
 
+  def test_dashboard_routes_take_controlled_error_for_invalid_utf8_store
+    # A single invalid byte in jobs.json must not raise ArgumentError during
+    # request handling: the store rejects it with a ValidationError, which the
+    # shared error handler renders as the same sanitized 500 as any other
+    # corrupt store (issue #258). A throwaway subclass with raise_errors=false
+    # exposes that production response instead of Sinatra's test-mode re-raise.
+    File.binwrite(@config.jobs_file,
+                  "[{\"id\":\"bad\",\"name\":\"x\",\"repo_dir\":\"/tmp\",\"agent_type\":\"\xFF\"}]\n".b)
+
+    @probe_app = Class.new(AuditManager::DashboardApp)
+    @probe_app.set :raise_errors, false
+    @_rack_test_sessions = nil
+    @_rack_test_current_session = nil
+    header "Origin", "http://127.0.0.1"
+
+    ["/", "/health", "/api/status"].each do |path|
+      errors = StringIO.new
+      get path, {}, { "rack.errors" => errors }
+
+      assert_equal 500, last_response.status, "#{path} must take the controlled corrupt-store path"
+      assert_includes last_response.body, "Internal server error.", path
+      assert_includes errors.string, "AuditManager::ValidationError", "#{path} should log a ValidationError"
+      refute_includes errors.string, "ArgumentError", "#{path} must not raise ArgumentError"
+      refute_includes last_response.body, "invalid byte sequence", "#{path} must not leak internals"
+    end
+  end
+
   def test_job_toggle_and_delete_with_malformed_ids_render_404_not_500
     post "/jobs/invalid%00id/toggle"
     assert_equal 404, last_response.status
