@@ -1549,9 +1549,8 @@ class UiTest < AuditManagerTestCase
     assert_equal "13m 31s", formatter.format_duration(811.49)
     assert_equal "1h 5m 3s", formatter.format_duration(3903.2)
     assert_equal "24h", formatter.format_duration(Float::MAX)
-    assert_equal "12.5s", formatter.format_duration("12.5")
 
-    [nil, "", "abc", -1, -0.1, Float::NAN, Float::INFINITY, -Float::INFINITY, 10**400, { "a" => 1 }].each do |bad|
+    [nil, "", "abc", "12.5", "0x10", -1, -0.1, Float::NAN, Float::INFINITY, -Float::INFINITY, 10**400, { "a" => 1 }].each do |bad|
       assert_nil formatter.format_duration(bad), "expected nil for #{bad.inspect}"
     end
   end

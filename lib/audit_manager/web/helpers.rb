@@ -283,9 +283,16 @@ module AuditManager
 
       # One compact duration format across dashboard, chains, runs and logs:
       # 12.4s for sub-minute values, "13m 31s" / "1h 5m 3s" for longer ones.
-      # Returns nil for missing or non-numeric values so callers can show "—".
+      # Returns nil for missing or non-Numeric values (including numeric
+      # strings, matching HistoryStore#valid_duration) so callers show "—".
       def format_duration(seconds)
-        value = Float(seconds, exception: false)
+        return nil unless seconds.is_a?(Numeric)
+
+        value = begin
+          seconds.to_f
+        rescue RangeError, TypeError
+          nil
+        end
         return nil unless value&.finite? && value >= 0
         return "0.0s" if value.zero?
 
@@ -315,8 +322,8 @@ module AuditManager
         q << "job_id=#{URI.encode_www_form_component(@filter_job_id)}" unless @filter_job_id.to_s.empty?
         q << "status=#{URI.encode_www_form_component(@filter_status)}" unless @filter_status.to_s.empty?
         q << "per_page=#{@per_page}" unless @per_page == 25
-        q << "sort=#{sort}" if sort && sort != "time"
-        q << "sort_dir=#{sort_dir}" if sort_dir && sort_dir != "desc"
+        q << "sort=#{URI.encode_www_form_component(sort.to_s)}" if sort && sort != "time"
+        q << "sort_dir=#{URI.encode_www_form_component(sort_dir.to_s)}" if sort_dir && sort_dir != "desc"
         q << "page=#{page}" if page && page > 1
         q.empty? ? "/" : "/?#{q.join("&")}"
       end
