@@ -20,12 +20,16 @@ module AuditManager
       # Dir.children + extension checks instead of Dir.glob: glob
       # metacharacters ([ ] * ? { }) in KLIM_DATA_DIR would otherwise
       # silently hide every saved script. Dotfiles stay excluded, matching
-      # glob's leading-dot rule.
+      # glob's leading-dot rule. The extension match is case-insensitive,
+      # mirroring case_insensitive_script_entry below (Windows glob was
+      # case-insensitive too).
       Dir.children(@config.scripts_dir).filter_map do |entry|
         next if entry.start_with?(".")
 
         ext = File.extname(entry)
-        next unless %w[.sh .ps1].include?(ext)
+        # :ascii avoids ArgumentError on extensions containing invalid
+        # byte sequences, which plain downcase raises on.
+        next unless %w[.sh .ps1].include?(ext.downcase(:ascii))
 
         path = File.join(@config.scripts_dir, entry)
         real = contained_realpath(path)
@@ -44,6 +48,10 @@ module AuditManager
       rescue SystemCallError
         nil
       end
+    rescue SystemCallError
+      # The directory vanished (or became unreadable) between the exist?
+      # check and enumeration; like glob, list nothing instead of raising.
+      []
     end
 
     def find(name)

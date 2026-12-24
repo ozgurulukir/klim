@@ -615,6 +615,19 @@ class WorktreeTest < AuditManagerTestCase
     refute gc.send(:chain_running?)
   end
 
+  def test_gc_chain_running_fails_safe_when_locks_dir_unreadable
+    gc = AuditManager::WorktreeGC.new(@config)
+    # Enumeration failure other than a vanished dir: assume a chain may be
+    # running so GC deletes nothing.
+    Dir.stub(:children, ->(*) { raise Errno::EACCES }) do
+      assert gc.send(:chain_running?)
+    end
+    # A vanished locks dir cannot hold locks.
+    Dir.stub(:children, ->(*) { raise Errno::ENOENT }) do
+      refute gc.send(:chain_running?)
+    end
+  end
+
   def test_gc_removes_stale_worktrees_and_preserves_active_locked_runs
     original_capture = AuditManager::ProcessRunner.method(:capture)
     failing_commit = lambda do |*args, **kwargs|

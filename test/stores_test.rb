@@ -330,6 +330,21 @@ class StoresTest < AuditManagerTestCase
     assert_equal ["hello"], names
   end
 
+  def test_script_store_all_lists_uppercase_extension_and_survives_vanishing_dir
+    # Manually placed uppercase-extension scripts were listed by Windows
+    # glob (and count as clash candidates); keep listing them.
+    File.write(File.join(@config.scripts_dir, "Upper.SH"), "#!/usr/bin/env bash\necho upper\n")
+    store = AuditManager::ScriptStore.new(@config)
+    names = store.all.map { |script| script["name"] }
+    assert_equal ["Upper"], names
+
+    # A scripts dir removed between the exist? check and enumeration must
+    # list nothing (like glob) instead of raising Errno::ENOENT.
+    Dir.stub(:children, ->(*) { raise Errno::ENOENT }) do
+      assert_equal [], store.all
+    end
+  end
+
   def test_script_store_concurrent_creates_with_same_name_allow_only_one
     scripts = AuditManager::ScriptStore.new(@config)
     body = "#!/usr/bin/env bash\necho racer\n"

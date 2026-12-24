@@ -190,7 +190,13 @@ module AuditManager
         true
       end
     rescue Errno::ENOENT
+      # The locks dir vanished between the exist? check and enumeration:
+      # no chain locks can be held under a missing directory.
       false
+    rescue SystemCallError
+      # Enumeration itself failed (e.g. unreadable locks dir): fail safe
+      # and assume a chain may be running so GC deletes nothing.
+      true
     end
 
     # Route git calls through the inert helper so repo-local fsmonitor,

@@ -126,3 +126,12 @@ jobs:
           $errors = $null
           [System.Management.Automation.Language.Parser]::ParseFile("bin/default_agent_runner.ps1", [ref]$null, [ref]$errors) | Out-Null
           if ($errors) { $errors; exit 1 }
+
+      # The full suite is POSIX-only (see test job), but the Windows
+      # .cmd/.ps1 dispatch tests are platform-gated on powershell.exe, so
+      # windows-latest is the only job that can run them: sibling-.ps1
+      # preference for npm/pnpm shims and fail-closed bare-.cmd dispatch.
+      - name: Run Windows .cmd/.ps1 dispatch tests
+        if: runner.os == 'Windows'
+        shell: bash
+        run: bundle exec ruby test/shipped_scripts_test.rb -n "/pathext|bare_cmd/"
