@@ -134,7 +134,16 @@ jobs:
       - name: Run Windows .cmd/.ps1 dispatch tests
         if: runner.os == 'Windows'
         shell: bash
-        # MSYS_NO_PATHCONV: without it MSYS2 rewrites the leading-slash
-        # -n regex into a Windows path, silently filtering out every
-        # alternative except the last one.
-        run: MSYS_NO_PATHCONV=1 bundle exec ruby test/shipped_scripts_test.rb -n "/pathext|bare_cmd/"
+        # Exact test names, not a -n /regex/: MSYS2 bash rewrites
+        # leading-slash arguments into Windows paths (and
+        # MSYS_NO_PATHCONV breaks bundle itself), which silently
+        # filtered the regex down to one test. The grep guard fails
+        # the step if a rename ever makes a selector match nothing.
+        run: |
+          run_selected() {
+            out=$(bundle exec ruby test/shipped_scripts_test.rb -n "$1" 2>&1) || { echo "$out"; exit 1; }
+            echo "$out"
+            echo "$out" | grep -q "^1 runs," || { echo "Expected exactly 1 selected test for $1" >&2; exit 1; }
+          }
+          run_selected test_windows_runner_resolves_pathext_and_powershell_agent_shims
+          run_selected test_windows_runner_fails_closed_for_bare_cmd_shim_without_ps1_sibling
