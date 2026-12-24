@@ -18,7 +18,7 @@ module AuditManager
     WORKTREE_MODES = %w[worktree_write worktree_autonomous].freeze
     MAX_BRANCH_SUFFIX_ATTEMPTS = 5
     NO_HOOKS_MUTEX = Mutex.new
-    @no_hooks_dirs = []
+    @no_hooks_dirs = {}
     @no_hooks_cleanup_registered = false
 
     def self.worktree_mode?(mode)
@@ -40,17 +40,20 @@ module AuditManager
     # way they could in a fixed shared /tmp path. Memoized per process and
     # recreated if deleted or replaced with a symlink; klim never writes hooks
     # into it.
-    def self.no_hooks_dir
+    def self.no_hooks_dir(base_dir = nil)
       NO_HOOKS_MUTEX.synchronize do
-        if @no_hooks_dir && @no_hooks_dir_pid == Process.pid && File.directory?(@no_hooks_dir) && !File.symlink?(@no_hooks_dir)
-          return @no_hooks_dir
+        base = base_dir.to_s.strip.empty? ? Dir.tmpdir : File.expand_path(base_dir.to_s)
+        entry = (@no_hooks_dirs ||= {})[base]
+        if entry && entry[0] == Process.pid && File.directory?(entry[1]) && !File.symlink?(entry[1])
+          return entry[1]
         end
 
-        dir = Dir.mktmpdir("klim-no-hooks-")
-        @no_hooks_dir = dir
-        @no_hooks_dir_pid = Process.pid
-        @no_hooks_dirs ||= []
-        @no_hooks_dirs << [Process.pid, dir]
+        unless File.directory?(base)
+          FileUtils.mkdir_p(base)
+          File.chmod(0o700, base) unless Platform.windows?
+        end
+        dir = Dir.mktmpdir("klim-no-hooks-", base)
+        @no_hooks_dirs[base] = [Process.pid, dir]
         register_no_hooks_cleanup!
         dir
       end
@@ -61,9 +64,14 @@ module AuditManager
 
       @no_hooks_cleanup_registered = true
       at_exit do
-        dirs = NO_HOOKS_MUTEX.synchronize { Array(@no_hooks_dirs).dup }
-        dirs.each do |pid, dir|
-          next unless pid == Process.pid
+        next unless NO_HOOKS_MUTEX.try_lock
+
+        begin
+          dirs = (@no_hooks_dirs || {}).values.select { |pid, _| pid == Process.pid }.map { |_, dir| dir }
+        ensure
+          NO_HOOKS_MUTEX.unlock
+        end
+        dirs.each do |dir|
           next unless dir && File.directory?(dir) && !File.symlink?(dir)
 
           FileUtils.rm_rf(dir)
@@ -120,16 +128,15 @@ module AuditManager
 
       reused_branch = !continue_branch.to_s.strip.empty?
       branch = nil
-      branch_state = { preexisting: true }
+      branch_state = { branch: nil, preexisting: true }
       creation_succeeded = false
       begin
         if reused_branch
           branch = continue_branch.to_s.strip
           base_commit = attach_existing_branch!(repo_dir, worktree_path, branch)
         else
-          branch = select_unique_branch!(repo_dir, job_id, timestamp_tag)
-          branch_state[:preexisting] = false
-          base_commit = create_new_branch!(repo_dir, worktree_path, branch, base_ref, branch_state: branch_state)
+          base_commit = create_new_branch!(repo_dir, worktree_path, job_id, timestamp_tag, base_ref, branch_state: branch_state)
+          branch = branch_state[:branch]
         end
         creation_succeeded = true
       ensure
@@ -137,7 +144,7 @@ module AuditManager
         # admin entry (e.g. via a failing post-checkout hook). Roll back any
         # partial creation so nothing leaks to WorktreeGC as skipped_unknown,
         # while never deleting a branch that already existed beforehand.
-        rollback_worktree_creation!(repo_dir, worktree_path, branch, keep_branch: branch_state[:preexisting]) unless creation_succeeded
+        rollback_worktree_creation!(repo_dir, worktree_path, branch_state[:branch], keep_branch: branch_state[:preexisting]) unless creation_succeeded
       end
       result = {
         "branch" => branch,
@@ -234,15 +241,6 @@ module AuditManager
       base_commit.strip
     end
 
-    def select_unique_branch!(repo_dir, job_id, timestamp_tag)
-      MAX_BRANCH_SUFFIX_ATTEMPTS.times do
-        candidate = "klim/#{job_id}/#{timestamp_tag}-#{SecureRandom.hex(4)}"
-        return candidate unless branch_exists?(repo_dir, candidate)
-      end
-
-      raise ValidationError, "Cannot create worktree because a unique branch name could not be allocated for job '#{job_id}' after #{MAX_BRANCH_SUFFIX_ATTEMPTS} attempts."
-    end
-
     def branch_exists?(repo_dir, branch)
       _out, err, st = git_capture("rev-parse", "--verify", "--quiet", "refs/heads/#{branch}", chdir: repo_dir)
       return true if st.success?
@@ -251,7 +249,14 @@ module AuditManager
       raise ValidationError, "Cannot verify branch '#{branch}' in '#{repo_dir}': #{err.strip}"
     end
 
-    def create_new_branch!(repo_dir, worktree_path, branch, base_ref, branch_state: nil)
+    def zero_oid_for(repo_dir)
+      out, _err, st = git_capture("rev-parse", "--show-object-format", chdir: repo_dir)
+      st.success? && out.strip == "sha256" ? "0" * 64 : "0" * 40
+    rescue StandardError
+      "0" * 40
+    end
+
+    def create_new_branch!(repo_dir, worktree_path, job_id, timestamp_tag, base_ref, branch_state:)
       ref = base_ref.to_s.strip
       ref = "HEAD" if ref.empty?
       if ref.start_with?("-")
@@ -264,14 +269,28 @@ module AuditManager
       end
 
       base_commit = base_commit.strip
+      zero_oid = zero_oid_for(repo_dir)
 
-      _out, add_err, add_st = git_capture("worktree", "add", "-b", branch, worktree_path, base_commit, chdir: repo_dir)
-      unless add_st.success?
-        branch_state[:preexisting] = true if branch_state && add_err.match?(/\ba branch named .* already exists\b/i)
-        raise ValidationError, "Cannot create git worktree '#{branch}': #{add_err.strip}"
+      MAX_BRANCH_SUFFIX_ATTEMPTS.times do
+        candidate = "klim/#{job_id}/#{timestamp_tag}-#{SecureRandom.hex(4)}"
+        _out, ref_err, ref_st = git_capture("update-ref", "refs/heads/#{candidate}", base_commit, zero_oid, chdir: repo_dir)
+        unless ref_st.success?
+          next if branch_exists?(repo_dir, candidate)
+
+          raise ValidationError, "Cannot create branch '#{candidate}' in '#{repo_dir}': #{ref_err.strip}"
+        end
+
+        branch_state[:branch] = candidate
+        branch_state[:preexisting] = false
+        _out, add_err, add_st = git_capture("worktree", "add", worktree_path, candidate, chdir: repo_dir)
+        unless add_st.success?
+          raise ValidationError, "Cannot create git worktree '#{candidate}': #{add_err.strip}"
+        end
+
+        return base_commit
       end
 
-      base_commit
+      raise ValidationError, "Cannot create worktree because a unique branch name could not be allocated for job '#{job_id}' after #{MAX_BRANCH_SUFFIX_ATTEMPTS} attempts."
     end
 
     def finalize_changes!(worktree_path, base_commit, job_id, timestamp_tag, result)
@@ -383,7 +402,7 @@ module AuditManager
     def git_capture(*, chdir:, git_options: [])
       env = inert_git_env_for(chdir)
       ProcessRunner.capture("git", *GitInspector::INERT_GIT_OPTIONS, *git_options,
-                            "-c", "core.hooksPath=#{self.class.no_hooks_dir}",
+                            "-c", "core.hooksPath=#{self.class.no_hooks_dir(@config.data_dir)}",
                             *, chdir: chdir, env: env)
     end
 
