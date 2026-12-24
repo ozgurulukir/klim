@@ -1478,12 +1478,6 @@ textarea.prose-input {
   overflow-x: auto;
 }
 
-.log-block {
-  max-height: 540px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-
 .log-block.is-wrapped {
   white-space: pre-wrap;
   word-break: break-word;

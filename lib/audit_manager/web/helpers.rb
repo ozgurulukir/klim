@@ -342,7 +342,7 @@ module AuditManager
       end
 
       # Clicking the active status chip clears the status filter while keeping
-      # the job/sort/pagination parameters intact.
+      # the job and sort parameters and resetting pagination to the first page.
       def status_chip_url(status)
         dashboard_url(status: @filter_status == status ? nil : status, page: 1)
       end
