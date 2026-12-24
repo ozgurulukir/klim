@@ -384,17 +384,17 @@ class MarkdownRendererTest < AuditManagerTestCase
     assert_equal 1, out.scan("id=\"user-content-heading\"").length
     assert_equal 1, out.scan("id=\"user-content-heading-1\"").length
     ids = out.scan(/id="([^"]+)"/).flatten
-    assert_equal ids, ids.uniq
+    assert_equal ids.uniq, ids
 
     # The reverse order (auto id first, explicit id second) is also deduplicated.
     reversed = r.render("# Heading\n\n# Heading {#user-content-heading}\n")
     ids = reversed.scan(/id="(user-content-heading(?:-\d+)?)"/).flatten
     assert_equal 2, ids.length
-    assert_equal ids, ids.uniq
+    assert_equal ids.uniq, ids
 
     # Deduplication stays inside the user-content- namespace and nothing is
     # double-prefixed.
     refute_includes out, "user-content-user-content-"
-    assert_equal ids.length, ids.uniq.length
+    assert_equal ids.uniq.length, ids.length
   end
 end
