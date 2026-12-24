@@ -9,7 +9,8 @@
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
 </head>
-<body>
+<% page_id = request.path_info == "/" ? "dashboard" : request.path_info.sub(%r{\A/}, "").split("/").first.to_s.gsub(/[^a-z0-9_-]/i, "") %>
+<body data-page="<%= h(page_id.empty? ? "other" : page_id) %>">
   <a class="skip-link" href="#main-content"><%= h(t("nav.skip_to_content")) %></a>
 
   <header class="topbar">

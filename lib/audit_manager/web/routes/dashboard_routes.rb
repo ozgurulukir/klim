@@ -220,7 +220,7 @@ module AuditManager
             @logs = [@ui_log, @cron_log]
             requested_source = params["source"].to_s
             @active_log = @logs.find { |l| l[:key] == requested_source } || @ui_log
-            @log_entries = Dashboard.parse_log_entries(@active_log)
+            @log_entries = Dashboard.parse_log_entries(@active_log, report_store, allowed_report_roots)
             @notice = params["notice"]
             @error = params["error"]
             erb :logs
@@ -235,17 +235,18 @@ module AuditManager
           end
         end
 
-        def self.parse_log_entries(log)
+        def self.parse_log_entries(log, report_store = nil, allowed_roots = nil)
           lines = Array(log[:lines])
           return [] if lines.empty?
 
+          store, roots = default_report_context(report_store, allowed_roots)
           offset = [log[:total_lines].to_i - lines.size, 0].max
           entries = []
           lines.each_with_index do |line, idx|
             trimmed = line.to_s.strip
             next if trimmed.empty?
 
-            entries << build_log_entry(trimmed, line, offset + idx + 1)
+            entries << build_log_entry(trimmed, line, offset + idx + 1, report_store: store, allowed_roots: roots)
           end
           entries.reverse
         end
@@ -253,13 +254,13 @@ module AuditManager
         CHAIN_SUMMARY_LOG_REGEX = /\AChain\s+(\S+)\s+run=(\S+)\s+status=(\S+)\s+duration=([0-9.]+)s\z/
         CHAIN_STEP_LOG_REGEX = /\A\[(\d+)\]\s+(\S+)\s+status=(\S+)\s+duration=([0-9.]+)s\s+handoff=(\S+)(?:\s+report=(.+))?\z/
 
-        def self.build_log_entry(trimmed, raw_line, line_number)
+        def self.build_log_entry(trimmed, raw_line, line_number, report_store: nil, allowed_roots: nil)
           if trimmed.start_with?("{") && trimmed.end_with?("}")
             parsed = JSON.parse(trimmed)
-            return build_json_entry(parsed, raw_line, line_number) if parsed.is_a?(Hash)
+            return build_json_entry(parsed, raw_line, line_number, report_store: report_store, allowed_roots: allowed_roots) if parsed.is_a?(Hash)
           end
 
-          chain_entry = build_chain_log_entry(trimmed, raw_line, line_number)
+          chain_entry = build_chain_log_entry(trimmed, raw_line, line_number, report_store: report_store, allowed_roots: allowed_roots)
           return chain_entry if chain_entry
 
           build_text_entry(raw_line, line_number)
@@ -267,7 +268,7 @@ module AuditManager
           build_text_entry(raw_line, line_number)
         end
 
-        def self.build_json_entry(parsed, raw_line, line_number)
+        def self.build_json_entry(parsed, raw_line, line_number, report_store: nil, allowed_roots: nil)
           report_file = parsed["report_file"].to_s
           {
             kind: :json,
@@ -283,14 +284,14 @@ module AuditManager
             duration_sec: coerce_numeric(parsed["duration_sec"]),
             exit_code: coerce_numeric(parsed["exit_code"]),
             repo_dir: parsed["repo_dir"]&.to_s,
-            report_file: valid_report_path?(report_file) ? report_file : nil,
+            report_file: valid_report_path?(report_file, report_store: report_store, allowed_roots: allowed_roots) ? report_file : nil,
             error: parsed["error"]&.to_s,
             pretty_json: JSON.pretty_generate(parsed),
             raw: raw_line
           }
         end
 
-        def self.build_chain_log_entry(trimmed, raw_line, line_number)
+        def self.build_chain_log_entry(trimmed, raw_line, line_number, report_store: nil, allowed_roots: nil)
           if (m = CHAIN_SUMMARY_LOG_REGEX.match(trimmed))
             payload = { "type" => "chain_run", "chain_id" => m[1], "run_id" => m[2], "status" => m[3], "duration_sec" => m[4].to_f }
             return {
@@ -335,7 +336,7 @@ module AuditManager
               duration_sec: m[4].to_f,
               exit_code: nil,
               repo_dir: nil,
-              report_file: valid_report_path?(report_file) ? report_file : nil,
+              report_file: valid_report_path?(report_file, report_store: report_store, allowed_roots: allowed_roots) ? report_file : nil,
               error: nil,
               pretty_json: JSON.pretty_generate(payload),
               raw: raw_line
@@ -357,11 +358,25 @@ module AuditManager
           end
         end
 
-        def self.valid_report_path?(report_file)
-          !report_file.empty? &&
-            (report_file.end_with?(".md") || report_file.end_with?(".err.log")) &&
-            File.file?(report_file)
-        rescue ArgumentError, SystemCallError
+        def self.default_report_context(report_store, allowed_roots)
+          store = report_store || AuditManager::ReportStore.new(AuditManager::Config.new)
+          roots = allowed_roots || store.allowed_roots
+          [store, roots]
+        end
+
+        def self.valid_report_path?(report_file, report_store: nil, allowed_roots: nil)
+          path = report_file.to_s
+          return false if path.strip.empty? || !path.valid_encoding?
+          return false unless path.end_with?(*ReportStore::ALLOWED_EXTENSIONS)
+
+          store, roots = default_report_context(report_store, allowed_roots)
+          reports_dir = store.resolve_report_dir({})
+          candidate = File.absolute_path?(path) ? File.expand_path(path) : File.expand_path(path, reports_dir)
+          candidate_roots = roots + [reports_dir]
+          return false unless candidate_roots.any? { |root| store.inside_root?(candidate, root) }
+
+          !store.resolve_safe_path(path, allowed_roots: roots).nil?
+        rescue ArgumentError, EncodingError, SystemCallError
           # NUL bytes / over-long names raise ArgumentError, unreadable
           # directories raise SystemCallError: treat as "not a report".
           false

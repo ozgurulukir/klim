@@ -161,4 +161,105 @@ class MarkdownRendererTest < AuditManagerTestCase
     assert_includes deep_html, "&lt;script&gt;alert(1)&lt;/script&gt;"
     refute_includes deep_html, "<script>"
   end
+
+  def test_markdown_renderer_allowlists_classes_and_prefixes_user_ids
+    r = AuditManager::MarkdownRenderer
+
+    # UI-spoofing classes are stripped while structural/language classes survive.
+    spoof = r.render("warning\n{: #dashboard-runs .alert-error .btn-primary .badge-ok .fake-alert}\n")
+    refute_includes spoof, "alert-error"
+    refute_includes spoof, "btn-primary"
+    refute_includes spoof, "badge-ok"
+    refute_includes spoof, "fake-alert"
+    refute_includes spoof, "id=\"dashboard-runs\""
+    assert_includes spoof, "id=\"user-content-dashboard-runs\""
+
+    code = r.render("```ruby\nputs 1\n```\n{: .alert-error #my-code}\n")
+    assert_includes code, "language-ruby"
+    refute_includes code, "alert-error"
+    assert_includes code, "id=\"user-content-my-code\""
+
+    task = r.render("- [x] done\n")
+    assert_includes task, "class=\"task-list\""
+    assert_includes task, "class=\"task-list-item\""
+    assert_includes task, "class=\"task-list-item-checkbox\""
+
+    # Explicit inline {#...} and IAL {: #...} IDs on headings are prefixed,
+    # while auto-generated heading IDs and TOC/footnote IDs remain intact.
+    inline_id = r.render("# Title {#dashboard-runs}\n")
+    refute_includes inline_id, "id=\"dashboard-runs\""
+    assert_includes inline_id, "id=\"user-content-dashboard-runs\""
+
+    ial_heading = r.render("* TOC\n{:toc}\n\n# Auto Heading\n\n# Custom\n{: #live-poll-toggle .alert-success}\n")
+    assert_includes ial_heading, "id=\"markdown-toc\""
+    assert_includes ial_heading, "id=\"auto-heading\""
+    assert_includes ial_heading, "href=\"#auto-heading\""
+    refute_includes ial_heading, "id=\"live-poll-toggle\""
+    assert_includes ial_heading, "id=\"user-content-live-poll-toggle\""
+    assert_includes ial_heading, "href=\"#user-content-live-poll-toggle\""
+    refute_includes ial_heading, "alert-success"
+
+    # Explicit IAL cannot spoof footnote or abbreviation IDs/classes.
+    fn_spoof = r.render("hi\n{: #fn:1}\n")
+    assert_includes fn_spoof, "id=\"user-content-fn:1\""
+    refute_includes fn_spoof, "id=\"fn:1\""
+
+    abbrev_spoof = r.render("ABBR\n\n*[ABBR]: desc\n{: #dashboard-poll-state .alert-error onclick=\"alert(1)\"}\n")
+    assert_includes abbrev_spoof, "id=\"user-content-dashboard-poll-state\""
+    refute_includes abbrev_spoof, "id=\"dashboard-poll-state\""
+    refute_includes abbrev_spoof, "alert-error"
+    refute_includes abbrev_spoof, "onclick"
+  end
+
+  # Accepted caveat (documented behavior, not a bug to fix here): an explicit
+  # inline {#...} heading ID that equals the GFM auto-generated slug is
+  # indistinguishable from the auto-generated ID, so it stays unprefixed.
+  # IAL {: #...} on a heading is distinguishable and IS prefixed.
+  def test_markdown_renderer_heading_id_caveat_is_documented_accepted_behavior
+    r = AuditManager::MarkdownRenderer
+
+    # (a) Literal heading keeps its GFM auto-id.
+    literal = r.render("# dashboard-runs\n")
+    assert_includes literal, "id=\"dashboard-runs\""
+    refute_includes literal, "id=\"user-content-dashboard-runs\""
+
+    # (b) Accepted caveat: inline {#id} equal to the slug keeps unprefixed id.
+    inline = r.render("# dashboard-runs {#dashboard-runs}\n")
+    assert_includes inline, "id=\"dashboard-runs\""
+    refute_includes inline, "id=\"user-content-dashboard-runs\""
+
+    # (c) IAL {: #id} on a heading is prefixed, even when equal to the slug.
+    ial = r.render("# dashboard-runs\n{: #dashboard-runs}\n")
+    assert_includes ial, "id=\"user-content-dashboard-runs\""
+    refute_includes ial, "id=\"dashboard-runs\""
+  end
+
+  def test_markdown_renderer_sanitizes_embedded_abbrev_elements_and_deletes_safely
+    r = AuditManager::MarkdownRenderer
+
+    # Build a synthetic AST with an Element inside :abbrev_attr carrying
+    # symbol-keyed IAL attributes and invalid non-hash/element entries.
+    root = Kramdown::Element.new(:root)
+    bad_el = Kramdown::Element.new(
+      :abbreviation,
+      "ABBR",
+      { onclick: "alert(1)", id: "dashboard-runs", class: "alert-error" },
+      ial: { onclick: "alert(1)", id: "x", class: "badge-ok" }
+    )
+    root.options[:abbrev_attr] = {
+      "BAD_STR" => "not-a-hash",
+      "BAD_NUM" => 42,
+      "EL" => bad_el,
+      "HASH" => { onclick: "alert(1)", id: "poll", class: "alert-error highlight", href: "javascript:alert(1)" }
+    }
+
+    r.send(:sanitize_tree!, root, {}.compare_by_identity)
+
+    abbrev = root.options[:abbrev_attr]
+    refute abbrev.key?("BAD_STR")
+    refute abbrev.key?("BAD_NUM")
+    assert_nil bad_el.options[:ial]
+    assert_equal({ "id" => "user-content-dashboard-runs" }, bad_el.attr)
+    assert_equal({ "id" => "user-content-poll", "class" => "highlight" }, abbrev["HASH"])
+  end
 end

@@ -280,11 +280,16 @@ class UiAppJsTest < AuditManagerTestCase
       var captured = { reloaded: false, delays: [] };
 
       if (mode.indexOf("poll-") === 0) {
+        var page = mode === "poll-report-page" ? "reports" : "dashboard";
         global.document = {
-          body: { dataset: { page: "dashboard" } },
+          body: { dataset: { page: page } },
           hidden: false,
           activeElement: null,
+          querySelector: function (sel) {
+            return mode === "poll-report-page" && sel === 'form[action="/jobs/run-all"]' ? {} : null;
+          },
           getElementById: function (id) {
+            if (mode === "poll-report-page" && id === "dashboard-runs") return {};
             if (id === "dashboard-poll-state") return {
               getAttribute: function (name) {
                 var key = name.replace(/^data-/, "");
@@ -306,7 +311,7 @@ class UiAppJsTest < AuditManagerTestCase
         global.clearTimeout = function () {};
         eval(pollCode);
         initLivePolling();
-        captured.next();
+        if (captured.next) captured.next();
         origSetTimeout(function () {
           global.setTimeout = origSetTimeout;
           process.stdout.write(JSON.stringify(captured));
@@ -345,6 +350,10 @@ class UiAppJsTest < AuditManagerTestCase
     changed_state = { "rendered" => rendered, "api" => { "total_runs" => 6, "running_job_ids" => [], "last_run_at" => "2026-01-01T00:00:03Z" } }
     changed = run_node_harness(harness, poll_code, inspect_code, "poll-changed", JSON.generate(changed_state))
     assert_equal true, changed["reloaded"], "a run completing before the first poll must trigger reload"
+
+    report_page = run_node_harness(harness, poll_code, inspect_code, "poll-report-page", JSON.generate(changed_state))
+    assert_equal false, report_page["reloaded"], "report pages must not poll even if spoofed DOM elements exist"
+    assert_empty report_page["delays"]
 
     forbidden_state = { "api" => { "ok" => false, "error" => "Path is not a configured local repository." } }
     forbidden = run_node_harness(harness, poll_code, inspect_code, "forbidden", JSON.generate(forbidden_state))

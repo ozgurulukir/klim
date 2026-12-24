@@ -29,16 +29,6 @@ module AuditManager
     # single-line log in the error handler below.
     set :dump_errors, false
 
-    # Normalize array-shaped query params once at the boundary so route
-    # handlers never call to_i / Pathname / File.join on an Array.
-    before do
-      params.each do |key, value|
-        next if key == "steps" # chain form submits multiple step IDs
-
-        params[key] = scalar_param(value) if value.is_a?(Array) || value.is_a?(Hash)
-      end
-    end
-
     SECURITY_HEADERS = {
       "X-Frame-Options" => "DENY",
       "X-Content-Type-Options" => "nosniff",
@@ -161,6 +151,14 @@ module AuditManager
       headers(SECURITY_HEADERS)
       verify_same_origin!
       reject_invalid_param_encoding!
+      # Normalize array-shaped query params after UTF-8 validation so invalid
+      # bytes in nested params (page[]=%FF, foo[bar]=%FF, foo[%FF]=val) are
+      # rejected with 400 before scalar_param drops them.
+      params.each do |key, value|
+        next if key == "steps" # chain form submits multiple step IDs
+
+        params[key] = scalar_param(value) if value.is_a?(Array) || value.is_a?(Hash)
+      end
       requested = AuditManager::I18n.normalize_locale(params["lang"])
       if requested
         response.set_cookie("klim_lang", value: requested, path: "/", same_site: :lax)

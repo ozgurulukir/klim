@@ -9,6 +9,7 @@ module AuditManager
     module Helpers
       SAFE_HTTP_METHODS = %w[GET HEAD OPTIONS].freeze
       LOOPBACK_HOSTS = %w[127.0.0.1 localhost ::1 [::1]].freeze
+      MAX_JSON_BODY_BYTES = 2 * 1024 * 1024
 
       def h(text)
         Rack::Utils.escape_html(text.to_s)
@@ -119,14 +120,44 @@ module AuditManager
       def parse_json_or_params
         return params unless request.content_type.to_s.include?("application/json")
 
-        # Rack hands us raw bytes. JSON.parse accepts invalid UTF-8 inside
-        # JSON strings and returns UTF-8-tagged invalid strings that later
-        # raise ArgumentError from .strip/regex (HTTP 500). Reject undecodable
-        # bodies once here so every JSON route takes the existing 400 path.
-        body = request.body.read.to_s.dup.force_encoding(Encoding::UTF_8)
-        raise EncodingError, "Invalid UTF-8 in JSON request body." unless body.valid_encoding?
+        io = request.body
+        begin
+          raw = +"".b
+          if io
+            # Rack permits short reads, so a single read(MAX + 1) may return
+            # only part of a valid body. Accumulate until EOF (nil/empty
+            # chunk) or the limit is exceeded, requesting at most the
+            # remaining bytes plus one to detect an oversized body. Chunks
+            # are forced to binary so appending cannot raise an encoding
+            # compatibility error; UTF-8 validation happens below.
+            while raw.bytesize <= MAX_JSON_BODY_BYTES
+              chunk = io.read(MAX_JSON_BODY_BYTES + 1 - raw.bytesize)
+              break if chunk.nil? || chunk.empty?
 
-        JSON.parse(body)
+              raw << chunk.b
+            end
+          end
+          if raw.bytesize > MAX_JSON_BODY_BYTES
+            halt 413, json_response(
+              {
+                "ok" => false,
+                "error" => "Cannot parse JSON request body because it exceeds #{MAX_JSON_BODY_BYTES} bytes. To fix, reduce the payload size and retry."
+              },
+              status: 413
+            )
+          end
+
+          # Rack hands us raw bytes. JSON.parse accepts invalid UTF-8 inside
+          # JSON strings and returns UTF-8-tagged invalid strings that later
+          # raise ArgumentError from .strip/regex (HTTP 500). Reject undecodable
+          # bodies once here so every JSON route takes the existing 400 path.
+          body = raw.to_s.dup.force_encoding(Encoding::UTF_8)
+          raise EncodingError, "Invalid UTF-8 in JSON request body." unless body.valid_encoding?
+
+          JSON.parse(body)
+        ensure
+          io.rewind if io.respond_to?(:rewind)
+        end
       end
 
       # Reject invalid UTF-8 in query/form params at the request boundary so
