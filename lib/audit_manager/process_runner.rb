@@ -29,6 +29,10 @@ module AuditManager
     ].freeze
 
     UNSET_ENV_KEYS = (CONTEXT_UNSET_ENV_KEYS + BUNDLER_UNSET_ENV_KEYS).freeze
+    READ_CHUNK_BYTES = 64 * 1024
+    # Per-stream cap: stdout and stderr are each capped separately at this limit.
+    DEFAULT_MAX_OUTPUT_BYTES = 4 * 1024 * 1024
+    TRUNCATION_MARKER = "\n...[output truncated at %<limit>d bytes]...\n"
 
     module_function
 
@@ -55,20 +59,26 @@ module AuditManager
       end
     end
 
-    def capture(*cmd, chdir:, env: {}, timeout_sec: 60, raw_output: false)
-      res = run(cmd, chdir: chdir, timeout_sec: timeout_sec, env: env, raw_output: raw_output)
+    def capture(*cmd, chdir:, env: {}, timeout_sec: 60, raw_output: false, max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES)
+      res = run(cmd, chdir: chdir, timeout_sec: timeout_sec, env: env,
+                     raw_output: raw_output, max_output_bytes: max_output_bytes)
       status = ResultStatus.new(res[:timed_out] ? nil : res[:exit_code])
       [res[:stdout], res[:stderr], status]
     end
 
-    def run(cmd, chdir:, timeout_sec:, env: {}, raw_output: false)
+    def run(cmd, chdir:, timeout_sec:, env: {}, raw_output: false, max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES)
       timeout = Float(timeout_sec, exception: false)
       if timeout.nil? || timeout <= 0
         raise ArgumentError, "timeout_sec must be a positive number of seconds (got #{timeout_sec.inspect})"
       end
 
-      stdout_str = +""
-      stderr_str = +""
+      max_bytes = Integer(max_output_bytes, exception: false)
+      if max_bytes.nil? || max_bytes <= 0
+        raise ArgumentError, "max_output_bytes must be a positive integer (got #{max_output_bytes.inspect})"
+      end
+
+      out_res = empty_reader_result(raw_output: raw_output)
+      err_res = empty_reader_result(raw_output: raw_output)
       timed_out = false
       exit_code = nil
 
@@ -95,8 +105,8 @@ module AuditManager
       popen_args = [child_env, [argv.first, argv.first], *argv[1..]]
       Open3.popen3(*popen_args, **spawn_opts) do |stdin, stdout, stderr, wait_thr|
         stdin.close
-        out_reader = Thread.new { raw_output ? read_raw(stdout) : read_quietly(stdout) }
-        err_reader = Thread.new { raw_output ? read_raw(stderr) : read_quietly(stderr) }
+        out_reader = Thread.new { read_stream(stdout, raw_output: raw_output, max_bytes: max_bytes) }
+        err_reader = Thread.new { read_stream(stderr, raw_output: raw_output, max_bytes: max_bytes) }
 
         if wait_thr.join(timeout).nil?
           timed_out = true
@@ -111,8 +121,8 @@ module AuditManager
         # write ends open after the child exits or is killed; reading the
         # reader threads unconditionally would block past the timeout while
         # the caller holds the job lock. Drain with bounded deadlines.
-        stdout_str = drain_reader(out_reader, stdout)
-        stderr_str = drain_reader(err_reader, stderr)
+        out_res = drain_reader(out_reader, stdout, raw_output: raw_output)
+        err_res = drain_reader(err_reader, stderr, raw_output: raw_output)
         # Always reap, including the timeout path, so no zombie is left behind.
         # A child stuck in uninterruptible sleep cannot be reaped; stop waiting
         # and record the documented unknown status instead of hanging.
@@ -126,6 +136,11 @@ module AuditManager
         end
       end
 
+      # Raw callers (e.g. GitInspector.inert_git_env) must never trust a partial
+      # or unreadable config dump; fail closed on overflow or stream error.
+      raw_failed = raw_output && (out_res[:truncated] || out_res[:error] || err_res[:truncated] || err_res[:error])
+      exit_code = nil if raw_failed
+
       status =
         if timed_out
           "timeout"
@@ -136,48 +151,110 @@ module AuditManager
         end
 
       {
-        stdout: stdout_str,
-        stderr: stderr_str,
+        stdout: out_res[:output],
+        stderr: err_res[:output],
         exit_code: exit_code,
         timed_out: timed_out,
-        status: status
+        status: status,
+        stdout_truncated: out_res[:truncated],
+        stderr_truncated: err_res[:truncated]
       }
     end
 
     # Subprocess bytes are not guaranteed valid UTF-8 (agents, git output,
-    # scripts in any locale). Normalize at the read boundary so every consumer
-    # -- draft parsing, report/handoff extraction, stderr logging -- can use
-    # ordinary string operations without encoding exceptions.
-    def read_quietly(io)
-      AuditManager::TextNormalizer.to_utf8(io.read.to_s)
-    rescue StandardError
-      ""
+    # scripts in any locale). Normalize once after capping raw bytes so
+    # multi-byte characters spanning read chunks remain intact.
+    def read_quietly(io, max_bytes: DEFAULT_MAX_OUTPUT_BYTES)
+      read_stream(io, raw_output: false, max_bytes: max_bytes)[:output]
     end
 
     # Raw byte capture for callers that must inspect undecodable config keys
     # before deciding to fail closed. Callers must validate encoding before
     # any string or regex operation on the returned bytes.
-    def read_raw(io)
-      io.read.to_s.b
-    rescue StandardError
-      "".b
+    def read_raw(io, max_bytes: DEFAULT_MAX_OUTPUT_BYTES)
+      read_stream(io, raw_output: true, max_bytes: max_bytes)[:output]
     end
 
-    def drain_reader(thread, io)
-      return thread.value.to_s if thread.join(2)
+    def read_stream(io, raw_output:, max_bytes: DEFAULT_MAX_OUTPUT_BYTES)
+      bytes, truncated = read_bounded_bytes(io, max_bytes: max_bytes)
+      if raw_output
+        { output: bytes, truncated: truncated, error: false }
+      else
+        text = AuditManager::TextNormalizer.to_utf8(bytes)
+        text = "#{text}#{format(TRUNCATION_MARKER, limit: max_bytes)}" if truncated
+        { output: text, truncated: truncated, error: false }
+      end
+    rescue StandardError
+      empty_reader_result(raw_output: raw_output, error: true)
+    end
+
+    # Retains up to max_bytes while continuing to drain the pipe so the child
+    # process cannot block on a full write buffer. Falls back to #read only
+    # when an IO-like double does not implement #readpartial.
+    def read_bounded_bytes(io, max_bytes:)
+      limit = [max_bytes.to_i, 0].max
+      buffer = +""
+      buffer.force_encoding(Encoding::BINARY)
+      truncated = false
+
+      if io.respond_to?(:readpartial)
+        loop do
+          chunk = io.readpartial(READ_CHUNK_BYTES)
+          break if chunk.nil?
+          next if chunk.empty?
+
+          bin = chunk.encoding == Encoding::BINARY ? chunk : chunk.b
+          if buffer.bytesize < limit
+            remaining = limit - buffer.bytesize
+            if bin.bytesize <= remaining
+              buffer << bin
+            else
+              buffer << bin.byteslice(0, remaining)
+              truncated = true
+            end
+          else
+            truncated = true
+          end
+        end
+      else
+        data = io.read.to_s.b
+        if data.bytesize > limit
+          buffer << data.byteslice(0, limit)
+          truncated = true
+        else
+          buffer << data
+        end
+      end
+      [buffer, truncated]
+    rescue EOFError
+      [buffer, truncated]
+    end
+
+    def empty_reader_result(raw_output:, error: false)
+      { output: raw_output ? "".b : "", truncated: false, error: error }
+    end
+
+    def drain_reader(thread, io, raw_output: false)
+      return normalize_reader_result(thread.value, raw_output: raw_output) if thread.join(2)
 
       begin
         io.close
       rescue StandardError
         nil
       end
-      return thread.value.to_s if thread.join(1)
+      return normalize_reader_result(thread.value, raw_output: raw_output) if thread.join(1)
 
       thread.kill
       thread.join(1)
-      ""
+      empty_reader_result(raw_output: raw_output, error: true)
     rescue StandardError
-      ""
+      empty_reader_result(raw_output: raw_output, error: true)
+    end
+
+    def normalize_reader_result(value, raw_output:)
+      return value if value.is_a?(Hash) && value.key?(:output)
+
+      { output: raw_output ? value.to_s.b : value.to_s, truncated: false, error: false }
     end
 
     # Kills the direct child's process group plus any descendant that escaped

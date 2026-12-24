@@ -13,8 +13,13 @@ module AuditManager
 
     module_function
 
+    # Non-reentrant: nested same-path acquisition deadlocks.
+    def with_lock(path, &)
+      AtomicFile.with_lock(lock_path_for(path), &)
+    end
+
     def rotate_if_needed!(path, max_bytes: MAX_BYTES, max_archives: MAX_ARCHIVES)
-      AtomicFile.with_lock(lock_path_for(path)) do
+      with_lock(path) do
         # Re-check under the lock: another caller may have rotated the log
         # while we waited, leaving a fresh (small) file at `path`.
         return false unless File.file?(path)
