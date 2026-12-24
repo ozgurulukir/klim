@@ -89,9 +89,20 @@ module AuditManager
     # Parse 5-field cron expression into structured parts. Invalid input is
     # rejected rather than coerced to a default, so callers can never install
     # a schedule the operator did not intend.
-    def parse_cron(expr)
+    def self.parse_cron(expr)
       parts = validate_cron_fields(expr.to_s.strip.split(/\s+/))
       { minute: parts[0], hour: parts[1], day: parts[2], month: parts[3], weekday: parts[4] }
+    end
+
+    def self.valid_cron_expr?(expr)
+      parse_cron(expr)
+      true
+    rescue ValidationError
+      false
+    end
+
+    def parse_cron(expr)
+      self.class.parse_cron(expr)
     end
 
     # Returns nil when expr is exactly representable on platform, otherwise a
@@ -164,10 +175,7 @@ module AuditManager
     end
 
     def valid_cron_expr?(expr)
-      parse_cron(expr)
-      true
-    rescue ValidationError
-      false
+      self.class.valid_cron_expr?(expr)
     end
 
     # Returns the reason a schedule cannot be installed exactly on the
@@ -248,7 +256,7 @@ module AuditManager
     # back. Rejects non-five-field input, alphabetic junk (including L and ?),
     # descending ranges and out-of-bounds numbers instead of silently
     # substituting defaults.
-    def validate_cron_fields(parts)
+    def self.validate_cron_fields(parts)
       unless parts.size == 5
         raise ValidationError, "cron_expr must have exactly five fields (minute hour day month weekday); got #{parts.size}."
       end
@@ -284,7 +292,7 @@ module AuditManager
     # values, comma-list items, range endpoints and step divisors. A step of
     # zero or larger than the field maximum is rejected so no renderer ever
     # receives an impossible schedule.
-    def validate_cron_field_bounds(field, index, limit)
+    def self.validate_cron_field_bounds(field, index, limit)
       field.split(",", -1).each do |segment|
         main, step = segment.split("/", 2)
         # validate_cron_fields checks the grammar first; use to_s so a
@@ -303,6 +311,7 @@ module AuditManager
         end
       end
     end
+    private_class_method :validate_cron_fields, :validate_cron_field_bounds
 
     def enabled_jobs
       @job_store.enabled_jobs
@@ -346,9 +355,8 @@ module AuditManager
     # backends; invalid input falls back to the default schedule and emits a
     # warning, never a silent substitution.
     def validated_cron_expr(raw, item: nil, kind: nil)
-      parts = raw.to_s.strip.split(/\s+/)
-      validate_cron_fields(parts)
-      parts.join(" ")
+      cron = self.class.parse_cron(raw)
+      cron.values_at(:minute, :hour, :day, :month, :weekday).join(" ")
     rescue ValidationError => e
       label = item.is_a?(Hash) ? "#{kind} '#{item["id"]}' " : ""
       cron_warnings << LogSanitizer.sanitize_message(
@@ -423,6 +431,8 @@ module AuditManager
       stderr = (schedule_warnings + cron_warnings).join("\n")
       ok = schedule_warnings.empty?
       { ok: ok, exit_code: ok ? 0 : 1, stdout: block, stderr: stderr, backend: :crontab, platform: :linux }
+    rescue ValidationError => e
+      { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :crontab, platform: :linux }
     end
 
     # Shared by install and remove so concurrent Klim processes cannot
@@ -588,16 +598,21 @@ module AuditManager
     # HOME/KLIM_DATA_DIR would otherwise silently skip cleanup (matching
     # LogWriter.prune_archives!). A missing directory lists nothing, like
     # glob did.
-    def matching_child_paths(dir, prefix:, suffix:)
+    def matching_child_paths(dir, prefix:, suffix:, case_insensitive: false)
       return [] unless Dir.exist?(dir)
 
+      prefix_cmp = case_insensitive ? prefix.downcase(:ascii) : prefix
+      suffix_cmp = case_insensitive ? suffix.downcase(:ascii) : suffix
       Dir.children(dir).filter_map do |entry|
-        next unless entry.start_with?(prefix) && entry.end_with?(suffix)
+        next unless entry.valid_encoding?
+
+        entry_cmp = case_insensitive ? entry.downcase(:ascii) : entry
+        next unless entry_cmp.start_with?(prefix_cmp) && entry_cmp.end_with?(suffix_cmp)
         next unless entry.bytesize >= prefix.bytesize + suffix.bytesize
 
         File.join(dir, entry)
       end
-    rescue SystemCallError
+    rescue Errno::ENOENT
       []
     end
 
@@ -710,7 +725,7 @@ module AuditManager
           platform: :macos
         }
       end
-    rescue Errno::ENOENT, ValidationError => e
+    rescue SystemCallError, ValidationError => e
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :launchd, platform: :macos }
     end
 
@@ -731,7 +746,7 @@ module AuditManager
           platform: :macos
         }
       end
-    rescue Errno::ENOENT, ValidationError => e
+    rescue SystemCallError, ValidationError => e
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :launchd, platform: :macos }
     end
 
@@ -800,6 +815,7 @@ module AuditManager
       quoted = argv.map { |a| windows_quote_arg(a) }.join(" ")
       [
         "@echo off",
+        "setlocal DisableDelayedExpansion",
         windows_env_assignment("KLIM_DATA_DIR", @config.data_dir),
         windows_env_assignment("PATH", ENV.fetch("PATH", "")),
         quoted
@@ -816,8 +832,8 @@ module AuditManager
     # data dir can never be used for path traversal.
     def cleanup_windows_launchers(active_slugs)
       dir = File.join(@config.data_dir, WINDOWS_LAUNCHERS_DIR)
-      matching_child_paths(dir, prefix: "", suffix: ".cmd").each do |path|
-        slug = File.basename(path, ".cmd")
+      matching_child_paths(dir, prefix: "", suffix: ".cmd", case_insensitive: true).each do |path|
+        slug = File.basename(path).sub(/\.cmd\z/i, "")
         next unless slug.match?(/\A[a-zA-Z0-9][a-zA-Z0-9_-]{0,100}\z/)
         next if active_slugs.include?(slug)
 
@@ -857,7 +873,7 @@ module AuditManager
     # cmd.exe `set VAR="value"` stores the quotes literally, unlike argv
     # quoting. Quote the whole assignment instead so the value stays clean.
     def windows_env_assignment(name, value)
-      text = reject_percent!(value, name).gsub(/[\r\n\p{Cc}"]/, "")
+      text = reject_cmd_expansion_chars!(value, name).gsub(/[\r\n\p{Cc}"]/, "")
       "set \"#{name}=#{text}\""
     end
 
@@ -866,21 +882,29 @@ module AuditManager
     # embedded quotes because cmd.exe has no backslash escape for a quote
     # inside a quoted argument.
     def windows_quote_arg(raw)
-      text = reject_percent!(raw, "command argument").gsub(/[\r\n\p{Cc}]/, "")
+      text = reject_cmd_expansion_chars!(raw, "command argument").gsub(/[\r\n\p{Cc}]/, "")
       text = text.gsub('"', '""')
       text.match?(/[\s"^\\&|<>()]/) ? "\"#{text}\"" : text
     end
 
     # schtasks /TR runs `cmd.exe /c ...`, not a batch file: '%%' does not
-    # escape a literal percent there and '%VAR%' still expands. Fail closed
-    # rather than silently change a value the operator did not intend.
-    def reject_percent!(value, label)
+    # escape a literal percent there and '%VAR%' still expands. '!' also
+    # expands when delayed expansion is enabled via /V:ON or the registry.
+    # Fail closed rather than silently change a value the operator did not intend.
+    def reject_cmd_expansion_chars!(value, label)
       text = value.to_s
-      return text unless text.include?("%")
+      if text.include?("%")
+        raise ValidationError,
+              "Cannot create a Windows scheduled task because #{label} contains a percent character (%). " \
+              "To fix, use a value without '%' because cmd.exe cannot preserve a literal percent at the command line."
+      end
+      if text.include?("!")
+        raise ValidationError,
+              "Cannot create a Windows scheduled task because #{label} contains an exclamation mark (!). " \
+              "To fix, use a value without '!' because cmd.exe can expand '!VAR!' when delayed expansion is enabled."
+      end
 
-      raise ValidationError,
-            "Cannot create a Windows scheduled task because #{label} contains a percent character (%). " \
-            "To fix, use a value without '%' because cmd.exe cannot preserve a literal percent at the command line."
+      text
     end
 
     # Namespace jobs and chains so a job named 'chain-foo' can never collide
@@ -1054,7 +1078,7 @@ module AuditManager
           platform: :windows
         }
       end
-    rescue Errno::ENOENT, ValidationError => e
+    rescue SystemCallError, ValidationError => e
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :task_scheduler, platform: :windows }
     end
 
@@ -1094,7 +1118,7 @@ module AuditManager
           platform: :windows
         }
       end
-    rescue Errno::ENOENT, ValidationError => e
+    rescue SystemCallError, ValidationError => e
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :task_scheduler, platform: :windows }
     end
 

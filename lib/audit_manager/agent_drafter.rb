@@ -29,7 +29,7 @@ module AuditManager
     def self.timeout_sec_value(raw)
       case raw
       when Integer then raw
-      when String then raw.to_i
+      when String then raw.valid_encoding? ? (Integer(raw.strip, 10, exception: false) || 0) : 0
       when Float then raw.finite? ? raw.to_i : 0
       else 0
       end

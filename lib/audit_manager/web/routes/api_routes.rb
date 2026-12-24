@@ -26,6 +26,7 @@ module AuditManager
               return json_response({ "ok" => false, "error" => "No job definitions provided." }, status: 422)
             end
 
+            existing_ids = job_store.all.to_set { |j| j["id"] }
             created = []
             skipped_existing = []
             errors = []
@@ -37,7 +38,7 @@ module AuditManager
               end
 
               id = raw["id"].to_s.strip
-              if !id.empty? && job_store.find(id)
+              if !id.empty? && existing_ids.include?(id)
                 skipped_existing << id
                 next
               end
@@ -68,6 +69,7 @@ module AuditManager
                 end
                 AuditManager::AgentDrafter.validate_draft_agent_args!(attrs["agent_args"])
                 saved = job_store.save(attrs, inline_script: raw["inline_script"], creating: true)
+                existing_ids.add(saved["id"])
                 created << saved
               rescue AuditManager::ValidationError => e
                 errors << "#{id.empty? ? "(unnamed)" : id}: #{e.message}"

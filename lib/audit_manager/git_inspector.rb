@@ -107,13 +107,7 @@ module AuditManager
       ProcessRunner.capture("git", *INERT_GIT_OPTIONS, *, chdir: chdir, env: resolved_env)
     end
 
-    def inspect_repo(repo_dir)
-      return default_info unless Dir.exist?(repo_dir)
-
-      env = inert_git_env(chdir: repo_dir)
-      inside, _err, status = capture_inert_git("rev-parse", "--is-inside-work-tree", chdir: repo_dir, env: env)
-      return default_info unless status.success? && scrub_output(inside).strip == "true"
-
+    def read_repo_summary(repo_dir, env:)
       hash_out, _err, hash_st = capture_inert_git("rev-parse", "--short", "HEAD", chdir: repo_dir, env: env)
       msg_out, _err, msg_st = capture_inert_git("log", "-1", "--pretty=%s", chdir: repo_dir, env: env)
       porcelain_out, _err, st_st = capture_inert_git("status", "--porcelain", "--ignore-submodules=all", chdir: repo_dir, env: env)
@@ -129,6 +123,17 @@ module AuditManager
           "message" => commit_msg
         }
       }
+    end
+    private_class_method :read_repo_summary
+
+    def inspect_repo(repo_dir)
+      return default_info unless Dir.exist?(repo_dir)
+
+      env = inert_git_env(chdir: repo_dir)
+      inside, _err, status = capture_inert_git("rev-parse", "--is-inside-work-tree", chdir: repo_dir, env: env)
+      return default_info unless status.success? && scrub_output(inside).strip == "true"
+
+      read_repo_summary(repo_dir, env: env)
     rescue SystemCallError, EncodingError
       default_info
     end
@@ -147,7 +152,7 @@ module AuditManager
       end
 
       branch_out, _err, br_st = capture_inert_git("rev-parse", "--abbrev-ref", "HEAD", chdir: expanded, env: env)
-      info = inspect_repo(expanded)
+      info = read_repo_summary(expanded, env: env)
       info.merge(
         "exists" => true,
         "is_git_repo" => true,

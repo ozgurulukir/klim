@@ -350,8 +350,10 @@ class DraftingTest < AuditManagerTestCase
     assert_equal 0, value.call(0)
     assert_equal 12, value.call(12.9)
     assert_equal 300, value.call("300")
-    # String branch: "1e999".to_i is 1 (unlike Float 1e999 -> Infinity).
-    assert_equal 1, value.call("1e999")
+    assert_equal 30, value.call(" 30 ")
+    assert_equal 0, value.call("10abc")
+    assert_equal 0, value.call("1e999")
+    assert_equal 0, value.call("\xFF".dup.force_encoding(Encoding::UTF_8))
   end
 
   def test_drafting_pipeline_resource_job_draft_ignores_non_scalar_and_non_finite_timeout_sec

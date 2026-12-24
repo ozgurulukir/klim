@@ -98,10 +98,15 @@ module AuditManager
 
           app.get "/scripts" do
             @page_title = t("ui.scripts.title")
-            @scripts = script_store.all
-            @jobs = job_store.all
             @notice = params["notice"]
             @error = params["error"]
+            begin
+              @scripts = script_store.all
+            rescue SystemCallError => e
+              @scripts = []
+              @error = LogSanitizer.sanitize_message(e.message)
+            end
+            @jobs = job_store.all
             erb :scripts
           end
 

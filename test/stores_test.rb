@@ -351,6 +351,106 @@ class StoresTest < AuditManagerTestCase
     Dir.stub(:children, ->(*) { raise Errno::ENOENT }) do
       assert_equal [], store.all
     end
+
+    # Non-ENOENT errors (e.g. EACCES) must propagate instead of masking an outage.
+    Dir.stub(:children, ->(*) { raise Errno::EACCES, "Permission denied" }) do
+      assert_raises(Errno::EACCES) { store.all }
+    end
+
+    # Invalid-encoding directory entries are skipped consistently with
+    # case_insensitive_script_entry instead of raising.
+    bad_entry = "bad\xFF.sh".dup.force_encoding(Encoding::UTF_8)
+    Dir.stub(:children, ->(*) { [bad_entry, "Upper.SH"] }) do
+      assert_equal(["Upper"], store.all.map { |script| script["name"] })
+    end
+  end
+
+  def test_job_and_chain_stores_validate_cron_expr_on_save
+    jobs = AuditManager::JobStore.new(@config)
+    chains = AuditManager::ChainStore.new(@config)
+
+    err = assert_raises(AuditManager::ValidationError) do
+      jobs.save({
+                  "id" => "bad-cron-job",
+                  "name" => "Bad Cron",
+                  "repo_dir" => @repo_dir,
+                  "source_type" => "prompt",
+                  "audit_prompt" => "hi",
+                  "timeout_sec" => 30,
+                  "cron_expr" => "61 2 * * *"
+                }, creating: true)
+    end
+    assert_includes err.message, "cron_expr"
+
+    saved_job = jobs.save({
+                            "id" => "good-cron-job",
+                            "name" => "Good Cron",
+                            "repo_dir" => @repo_dir,
+                            "source_type" => "prompt",
+                            "audit_prompt" => "hi",
+                            "timeout_sec" => 30,
+                            "cron_expr" => ""
+                          }, creating: true)
+    assert_equal AuditManager::Config::DEFAULT_CRON_EXPR, saved_job["cron_expr"]
+
+    chain_err = assert_raises(AuditManager::ValidationError) do
+      chains.save({
+                    "id" => "bad-cron-chain",
+                    "name" => "Bad Cron Chain",
+                    "steps" => ["good-cron-job"],
+                    "cron_expr" => "not a cron"
+                  }, creating: true)
+    end
+    assert_includes chain_err.message, "cron_expr"
+
+    saved_chain = chains.save({
+                                "id" => "good-cron-chain",
+                                "name" => "Good Cron Chain",
+                                "steps" => ["good-cron-job"],
+                                "cron_expr" => ""
+                              }, creating: true)
+    assert_equal "", saved_chain["cron_expr"]
+  end
+
+  def test_chain_store_preloads_job_ids_once_when_validating_steps
+    jobs = AuditManager::JobStore.new(@config)
+    %w[step-a step-b step-c].each do |id|
+      jobs.save({
+                  "id" => id,
+                  "name" => id,
+                  "repo_dir" => @repo_dir,
+                  "source_type" => "prompt",
+                  "audit_prompt" => "hi",
+                  "timeout_sec" => 30
+                }, creating: true)
+    end
+
+    chains = AuditManager::ChainStore.new(@config)
+    inner_store = chains.instance_variable_get(:@job_store)
+    all_calls = 0
+    find_calls = 0
+    orig_all = inner_store.method(:all)
+    orig_find = inner_store.method(:find)
+    all_spy = lambda do
+      all_calls += 1
+      orig_all.call
+    end
+    find_spy = lambda do |id|
+      find_calls += 1
+      orig_find.call(id)
+    end
+    inner_store.stub(:all, all_spy) do
+      inner_store.stub(:find, find_spy) do
+        chains.save({
+                      "id" => "multi-step-chain",
+                      "name" => "Multi Step",
+                      "steps" => %w[step-a step-b step-c]
+                    }, creating: true)
+      end
+    end
+
+    assert_equal 1, all_calls
+    assert_equal 0, find_calls
   end
 
   def test_script_store_concurrent_creates_with_same_name_allow_only_one
