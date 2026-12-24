@@ -1342,6 +1342,7 @@ class UiTest < AuditManagerTestCase
     fake.define_singleton_method(:status) { { ok: true, content: bad, error: "", backend: :crontab } }
     fake.define_singleton_method(:install!) { { ok: false, exit_code: 1, stdout: "", stderr: bad, backend: :crontab } }
     fake.define_singleton_method(:remove!) { { ok: false, exit_code: 1, stdout: "", stderr: bad, backend: :crontab } }
+    # Sibling UI branch adds install_state; stub keeps this fake compatible after stacking.
     fake.define_singleton_method(:install_state) { |**| { state: :error, diff: nil } }
 
     AuditManager::Scheduler.stub(:new, fake) do

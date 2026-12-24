@@ -1778,17 +1778,25 @@ class SchedulerTest < AuditManagerTestCase
     bad_stderr = "crontab: \xFF\xFE\n".dup.force_encoding(Encoding::UTF_8)
     fail_status = Struct.new(:success?, :exitstatus).new(false, 1)
     Open3.stub(:capture3, ->(*_args, **_kwargs) { ["", bad_stderr, fail_status] }) do
+      # Stderr is scrubbed, not strictly validated: the real crontab error
+      # survives instead of being masked by an invalid-UTF-8 message.
       status = linux.status
       assert_equal false, status[:ok]
-      assert_includes status[:error], "invalid UTF-8"
+      assert_predicate status[:error], :valid_encoding?
+      assert_includes status[:error], "crontab:"
+      refute_includes status[:error], "invalid UTF-8"
 
       read = linux.send(:read_user_crontab)
       assert_equal false, read[:ok]
-      assert_includes read[:error], "invalid UTF-8"
+      assert_predicate read[:error], :valid_encoding?
+      assert_includes read[:error], "crontab:"
+      refute_includes read[:error], "invalid UTF-8"
 
       write = linux.send(:write_user_crontab, "")
       assert_equal false, write[:ok]
-      assert_includes write[:stderr], "invalid UTF-8"
+      assert_predicate write[:stderr], :valid_encoding?
+      assert_includes write[:stderr], "crontab:"
+      refute_includes write[:stderr], "invalid UTF-8"
     end
 
     bad_line = "# comment \xFF\xFE\n".dup.force_encoding(Encoding::UTF_8)
@@ -1909,9 +1917,32 @@ class SchedulerTest < AuditManagerTestCase
     Open3.stub(:capture3, ->(*_args, **_kwargs) { ["", bad_stderr, fail_status] }) do
       result = linux.send(:write_user_crontab, "# dummy\n")
       refute result[:ok]
-      assert_includes result[:stderr], "because it contains invalid UTF-8"
-      assert_equal 1, result[:stderr].scan("the user crontab").length
+      assert_predicate result[:stderr], :valid_encoding?
+      assert_includes result[:stderr], "crontab: warning"
+      refute_includes result[:stderr], "invalid UTF-8"
     end
+  end
+
+  def test_scheduler_linux_no_crontab_with_invalid_utf8_stderr_is_treated_as_empty
+    linux = AuditManager::Scheduler.new(@config, os: :linux)
+    bad_stderr = "no crontab for user\xFF\n".dup.force_encoding(Encoding::UTF_8)
+    fail_status = Struct.new(:success?, :exitstatus).new(false, 1)
+
+    Open3.stub(:capture3, ->(*_args, **_kwargs) { ["", bad_stderr, fail_status] }) do
+      read = linux.send(:read_user_crontab)
+      assert read[:ok]
+      assert_equal "", read[:content]
+    end
+  end
+
+  def test_scheduler_invalid_utf8_cron_expr_degrades_to_skip_and_fallback
+    scheduler = AuditManager::Scheduler.new(@config, os: :linux)
+    bad_expr = "0 2 * * *\xFF".dup.force_encoding(Encoding::UTF_8)
+
+    refute AuditManager::Scheduler.valid_cron_expr?(bad_expr)
+    refute scheduler.valid_cron_expr?(bad_expr)
+    assert_kind_of String, scheduler.cron_limitation(bad_expr, :windows)
+    assert_equal AuditManager::Config::DEFAULT_CRON_EXPR, scheduler.send(:validated_cron_expr, bad_expr)
   end
 
   def test_scheduler_macos_normalizes_non_utf8_launchctl_output

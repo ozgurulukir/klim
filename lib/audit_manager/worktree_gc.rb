@@ -3,6 +3,7 @@
 require "fileutils"
 require "json"
 require_relative "git_inspector"
+require_relative "text_normalizer"
 require_relative "worktree_manager"
 
 module AuditManager
@@ -53,11 +54,29 @@ module AuditManager
       summary
     end
 
+    # Dir.children tags names with the filesystem encoding, which is
+    # ASCII-8BIT under LANG=C: valid_encoding? is then always true, so
+    # undecodable names leak into the summary and `klim gc --json`
+    # crashes with JSON::GeneratorError. Force UTF-8 before checking so
+    # the guard is encoding-tag independent, and record scrubbed invalid
+    # names in the given bucket instead of silently dropping them.
+    def valid_utf8_names(names, summary, bucket)
+      valid = []
+      names.each do |name|
+        if name.dup.force_encoding(Encoding::UTF_8).valid_encoding?
+          valid << name
+        else
+          summary[bucket] << TextNormalizer.to_utf8(name)
+        end
+      end
+      valid.sort
+    end
+
     def process_worktrees(summary, dry_run:)
       return unless Dir.exist?(@config.worktrees_dir)
 
       chain_busy = chain_running?
-      Dir.children(@config.worktrees_dir).select(&:valid_encoding?).sort.each do |name|
+      valid_utf8_names(Dir.children(@config.worktrees_dir), summary, "skipped_unsafe").each do |name|
         entry = File.join(@config.worktrees_dir, name)
         unless safe_worktree_path?(entry)
           summary["skipped_unsafe"] << name
@@ -103,7 +122,7 @@ module AuditManager
     def sweep_orphan_manifests(summary, dry_run:)
       return unless Dir.exist?(@config.worktree_meta_dir)
 
-      Dir.children(@config.worktree_meta_dir).select(&:valid_encoding?).sort.each do |filename|
+      valid_utf8_names(Dir.children(@config.worktree_meta_dir), summary, "skipped_unsafe").each do |filename|
         next unless filename.end_with?(".json")
 
         manifest_path = File.join(@config.worktree_meta_dir, filename)
@@ -135,7 +154,7 @@ module AuditManager
     def sweep_orphan_no_hooks_dirs(summary, dry_run:)
       return unless Dir.exist?(@config.data_dir)
 
-      Dir.children(@config.data_dir).select(&:valid_encoding?).sort.each do |name|
+      valid_utf8_names(Dir.children(@config.data_dir), summary, "skipped_unsafe_no_hooks").each do |name|
         if no_hooks_lock_entry?(name)
           sweep_orphan_no_hooks_lock(name, summary, dry_run: dry_run)
         elsif name.start_with?(NO_HOOKS_DIR_PREFIX)

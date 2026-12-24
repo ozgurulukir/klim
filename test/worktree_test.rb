@@ -1276,6 +1276,37 @@ class WorktreeTest < AuditManagerTestCase
     assert_path_exists bad_manifest
   end
 
+  def test_gc_invalid_utf8_filenames_are_skipped_scrubbed_and_never_deleted
+    @config.ensure_directories!
+    # ASCII-8BIT-forced names simulate LANG=C, where Dir.children tags
+    # names as binary and valid_encoding? alone would let them through.
+    bad_worktree_name = "bad\xFFworktree".dup.force_encoding(Encoding::ASCII_8BIT)
+    bad_worktree = File.join(@config.worktrees_dir, bad_worktree_name)
+    FileUtils.mkdir_p(bad_worktree)
+    File.write(File.join(bad_worktree, "keep.txt"), "keep\n")
+
+    bad_manifest_name = "bad\xFFmanifest.json".dup.force_encoding(Encoding::ASCII_8BIT)
+    bad_manifest = File.join(@config.worktree_meta_dir, bad_manifest_name)
+    File.write(bad_manifest, "{}\n")
+
+    bad_data_name = "bad\xFFdata".dup.force_encoding(Encoding::ASCII_8BIT)
+    bad_data_entry = File.join(@config.data_dir, bad_data_name)
+    FileUtils.mkdir_p(bad_data_entry)
+
+    summary = AuditManager::WorktreeGC.new(@config).run
+
+    # JSON generation must not raise JSON::GeneratorError on the summary.
+    parsed = JSON.parse(JSON.pretty_generate(summary))
+    assert_includes parsed["skipped_unsafe"], "bad\uFFFDworktree"
+    assert_includes parsed["skipped_unsafe"], "bad\uFFFDmanifest.json"
+    assert_includes parsed["skipped_unsafe_no_hooks"], "bad\uFFFDdata"
+    assert_empty summary["removed"]
+    assert Dir.exist?(bad_worktree)
+    assert_path_exists File.join(bad_worktree, "keep.txt")
+    assert_path_exists bad_manifest
+    assert Dir.exist?(bad_data_entry)
+  end
+
   def test_gc_skips_pruning_when_job_lock_is_claimed_after_initial_probe
     @config.ensure_directories!
     name = "racelock0001"

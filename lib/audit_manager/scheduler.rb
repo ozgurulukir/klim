@@ -99,7 +99,7 @@ module AuditManager
     def self.valid_cron_expr?(expr)
       parse_cron(expr)
       true
-    rescue ValidationError
+    rescue ValidationError, EncodingError, ArgumentError
       false
     end
 
@@ -168,7 +168,7 @@ module AuditManager
 
         nil
       end
-    rescue ValidationError => e
+    rescue ValidationError, EncodingError, ArgumentError => e
       e.message
     end
 
@@ -359,7 +359,7 @@ module AuditManager
     def validated_cron_expr(raw, item: nil, kind: nil)
       cron = self.class.parse_cron(raw)
       cron.values_at(:minute, :hour, :day, :month, :weekday).join(" ")
-    rescue ValidationError => e
+    rescue ValidationError, EncodingError, ArgumentError => e
       label = item.is_a?(Hash) ? "#{kind} '#{item["id"]}' " : ""
       cron_warnings << LogSanitizer.sanitize_message(
         "Warning: #{label}cron_expr '#{raw}' is invalid: #{e.message} " \
@@ -503,11 +503,15 @@ module AuditManager
       { ok: false, exit_code: 1, stdout: "", stderr: crontab[:error], backend: :crontab, platform: :linux }
     end
 
-    # crontab -l / crontab - output is external, untrusted bytes: a single
+    # crontab -l stdout is external, untrusted bytes: a single
     # non-UTF-8 byte (e.g. a comment written under a legacy POSIX locale)
     # makes String#strip and regex operations raise Encoding::CompatibilityError
-    # or ArgumentError in the dashboard and CLI. Validate once at the read
-    # boundary and raise an actionable ValidationError instead of crashing.
+    # or ArgumentError in the dashboard and CLI. Validate stdout once at the
+    # read boundary (it round-trips into a rewrite) and raise an actionable
+    # ValidationError instead of crashing. Stderr is only ever displayed, so
+    # callers scrub it with TextNormalizer instead: strictly validating it
+    # would mask the real crontab error (e.g. "no crontab for user") behind
+    # a misleading invalid-UTF-8 message.
     def validate_crontab_utf8!(text, action)
       normalized = text.to_s.dup.force_encoding(Encoding::UTF_8)
       return normalized if normalized.valid_encoding?
@@ -523,7 +527,7 @@ module AuditManager
       if st.success?
         { ok: true, content: validate_crontab_utf8!(stdout, "read the user crontab"), backend: :crontab, platform: :linux }
       else
-        { ok: false, content: "", error: validate_crontab_utf8!(stderr, "read the user crontab").strip,
+        { ok: false, content: "", error: TextNormalizer.to_utf8(stderr).strip,
           backend: :crontab, platform: :linux }
       end
     rescue SystemCallError, ValidationError, EncodingError, ArgumentError => e
@@ -537,7 +541,7 @@ module AuditManager
       stdout, stderr, st = Open3.capture3("crontab", "-l")
       return { ok: true, content: validate_crontab_utf8!(stdout, "read the user crontab") } if st.success?
 
-      safe_stderr = validate_crontab_utf8!(stderr, "read the user crontab")
+      safe_stderr = TextNormalizer.to_utf8(stderr)
       return { ok: true, content: "" } if safe_stderr.match?(/no crontab for/i)
 
       { ok: false, content: "", error: safe_stderr.strip.empty? ? "crontab -l failed" : safe_stderr.strip }
@@ -547,9 +551,10 @@ module AuditManager
 
     def write_user_crontab(content)
       _out, stderr, st = Open3.capture3("crontab", "-", stdin_data: content)
-      # A successful crontab write may still emit non-UTF-8 bytes on stderr
-      # (e.g. warnings under a legacy locale); only failures are actionable.
-      safe_stderr = st.success? ? TextNormalizer.to_utf8(stderr) : validate_crontab_utf8!(stderr, "update the user crontab")
+      # Stderr is only ever displayed, never rewritten, so scrub it instead
+      # of strictly validating: a non-UTF-8 byte in a failure message must
+      # not mask the real crontab error behind an invalid-UTF-8 one.
+      safe_stderr = TextNormalizer.to_utf8(stderr)
       {
         ok: st.success?,
         exit_code: st.exitstatus,
