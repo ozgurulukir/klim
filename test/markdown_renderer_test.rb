@@ -484,4 +484,53 @@ class MarkdownRendererTest < AuditManagerTestCase
     assert_equal 3, ids.length
     assert_equal 2, ids.uniq.length
   end
+
+  def test_markdown_renderer_ignores_unused_element_abbreviation_ials_as_fragment_targets
+    r = AuditManager::MarkdownRenderer
+
+    # An unused Element-valued abbreviation IAL must not reserve the
+    # heading's ID, and a fragment with no rendered owner stays untouched
+    # instead of pointing at the never-rendered container.
+    root = Kramdown::Element.new(:root)
+    root.children << Kramdown::Element.new(:header, "Foo", { "id" => "user-content-foo" })
+    root.children << Kramdown::Element.new(:a, "jump", { "href" => "#foo" })
+    root.children << Kramdown::Element.new(:a, "dangling", { "href" => "#bar" })
+    root.options[:abbrev_attr] = {
+      "UNUSED" => Kramdown::Element.new(:unused, nil, { "id" => "user-content-foo" }),
+      "DANGLING" => Kramdown::Element.new(:unused, nil, { "id" => "user-content-bar" })
+    }
+    r.send(:deduplicate_ids!, root)
+    r.send(:rewrite_fragment_hrefs!, root)
+
+    assert_equal "user-content-foo", root.children[0].attr["id"]
+    assert_equal "#user-content-foo", root.children[1].attr["href"]
+    assert_equal "#bar", root.children[2].attr["href"]
+  end
+
+  def test_markdown_renderer_abbreviation_before_heading_keeps_unsuffixed_id
+    r = AuditManager::MarkdownRenderer
+
+    # The abbreviation renders before the heading, so it keeps the
+    # unsuffixed ID; the heading is suffixed and TOC/jump links follow.
+    out = r.render(<<~MD)
+      * TOC
+      {:toc}
+
+      ABBR
+
+      # Foo {#foo}
+
+      [jump](#foo)
+
+      *[ABBR]: desc
+      {: #foo}
+    MD
+    assert_includes out, "<abbr id=\"user-content-foo\" title=\"desc\">ABBR</abbr>"
+    assert_includes out, "<h1 id=\"user-content-foo-1\">Foo</h1>"
+    assert_includes out, "href=\"#user-content-foo-1\""
+    assert_includes out, "href=\"#user-content-foo\""
+    refute_includes out, "href=\"#foo\""
+    ids = out.scan(/id="([^"]+)"/).flatten
+    assert_equal ids.uniq, ids
+  end
 end

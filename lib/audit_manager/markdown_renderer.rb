@@ -371,9 +371,23 @@ module AuditManager
     def rewrite_fragment_hrefs!(root)
       nodes = []
       each_tree_element(root, {}.compare_by_identity) { |node| nodes << node }
+      # Element-valued abbreviation IALs are visited through root options;
+      # unused ones never render, so skip the wrappers here. Rendered ones
+      # contribute their IDs from the rendered set below instead.
+      abbrev_containers = {}.compare_by_identity
+      abbrev_attr = root.options[:abbrev_attr]
+      if abbrev_attr.is_a?(Hash)
+        abbrev_attr.each_value do |value|
+          abbrev_containers[value] = true if value.is_a?(Kramdown::Element)
+        end
+      end
       ids = nodes.each_with_object({}) do |node, found|
         # Kramdown's converter ignores :footnote/:footnote_def attributes.
         next if %i[footnote footnote_def].include?(node.type)
+        # An :abbreviation node's own attributes are never emitted; its
+        # rendered ID comes from the abbrev_attr entry added below.
+        next if node.type == :abbreviation
+        next if abbrev_containers[node]
 
         id = node.attr["id"].to_s
         found[id] = true unless id.empty?
