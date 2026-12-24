@@ -1098,6 +1098,59 @@ class SchedulerTest < AuditManagerTestCase
     ENV.stub(:[], ->(key) { key == "APPDATA" ? " C:\\Roaming " : "" }) do
       assert_equal File.join("C:\\Roaming", "klim-launchers"), scheduler.send(:windows_safe_launcher_root)
     end
+
+    # A real LOCALAPPDATA wins over APPDATA and is stripped.
+    ENV.stub(:[], ->(key) { key == "LOCALAPPDATA" ? " C:\\Users\\u\\AppData\\Local " : "C:\\Roaming" }) do
+      assert_equal File.join("C:\\Users\\u\\AppData\\Local", "klim-launchers"), scheduler.send(:windows_safe_launcher_root)
+    end
+  end
+
+  def test_windows_safe_launcher_root_rejects_relative_root_and_missing_home
+    scheduler = AuditManager::Scheduler.new(@config, os: :windows)
+    # A relative LOCALAPPDATA/APPDATA must fail closed instead of resolving
+    # against the process working directory.
+    ENV.stub(:[], ->(key) { key == "LOCALAPPDATA" ? "relative_appdata" : "" }) do
+      err = assert_raises(AuditManager::ValidationError) { scheduler.send(:windows_safe_launcher_root) }
+      assert_includes err.message, "LOCALAPPDATA"
+      assert_includes err.message, "absolute"
+    end
+    ENV.stub(:[], ->(key) { key == "APPDATA" ? "relative_appdata" : "" }) do
+      err = assert_raises(AuditManager::ValidationError) { scheduler.send(:windows_safe_launcher_root) }
+      assert_includes err.message, "LOCALAPPDATA"
+    end
+
+    # A missing home with no LOCALAPPDATA/APPDATA must fail closed instead of
+    # producing /AppData/Local/... on the current drive root.
+    ENV.stub(:[], ->(_key) { "" }) do
+      AuditManager::Platform.stub(:resolve_home, nil) do
+        err = assert_raises(AuditManager::ValidationError) { scheduler.send(:windows_safe_launcher_root) }
+        assert_includes err.message, "LOCALAPPDATA"
+      end
+    end
+  end
+
+  def test_windows_launcher_dir_normalizes_hash_key_for_equivalent_data_dirs
+    scheduler = AuditManager::Scheduler.new(@config, os: :windows)
+    launcher_root = File.join(@tmp_dir, "klim-launchers")
+    base = File.join(@tmp_dir, "100%data")
+    variants = [
+      base,
+      "#{base}#{File::SEPARATOR}",
+      File.join(@tmp_dir, "sub", "..", "100%data"),
+      base.upcase
+    ]
+
+    scheduler.stub(:windows_safe_launcher_root, launcher_root) do
+      paths = variants.map do |variant|
+        @config.stub(:data_dir, variant) do
+          scheduler.build_schtasks_create_args({ "id" => "norm", "cron_expr" => "0 2 * * *" }, :job, write_launcher: true)
+          scheduler.send(:windows_launcher_path, "klim-job-norm")
+        end
+      end
+      assert_equal 1, paths.uniq.size, "equivalent data dir spellings must map to one launcher dir: #{paths.uniq.inspect}"
+      assert_match(%r{/klim-launchers/[0-9a-f]{16}/klim-job-norm\.cmd\z}, paths.first)
+      assert_path_exists paths.first
+    end
   end
 
   def test_windows_launcher_escapes_percent_in_path_without_relocating

@@ -824,7 +824,9 @@ module AuditManager
     def windows_launcher_dir
       return File.join(@config.data_dir, WINDOWS_LAUNCHERS_DIR) if windows_cmd_safe_path?(@config.data_dir)
 
-      File.join(windows_safe_launcher_root, Digest::SHA256.hexdigest(@config.data_dir.to_s)[0, 16])
+      key = File.expand_path(@config.data_dir.to_s)
+      key = key.downcase if @os == :windows
+      File.join(windows_safe_launcher_root, Digest::SHA256.hexdigest(key)[0, 16])
     end
 
     # Fixed, cmd-safe, user-level root independent of @config.data_dir, so a
@@ -832,14 +834,35 @@ module AuditManager
     # seam: tests must never write into the developer's real home. Blank or
     # whitespace-only env values are treated as unset (mirroring
     # Platform.default_data_dir), so a stray-space LOCALAPPDATA cannot become a
-    # bogus relative launcher root.
+    # bogus relative launcher root; relative roots fail closed.
     def windows_safe_launcher_root
       base = ENV["LOCALAPPDATA"].to_s.strip
       if base.empty?
         appdata = ENV["APPDATA"].to_s.strip
-        base = appdata.empty? ? File.join(Platform.resolve_home.to_s, "AppData", "Local") : appdata
+        if appdata.empty?
+          home = Platform.resolve_home.to_s
+          if home.empty?
+            raise ValidationError, "Cannot create a Windows scheduled task because HOME is not set. " \
+                                   "To fix, set LOCALAPPDATA (or HOME/USERPROFILE on Windows)."
+          end
+
+          base = File.join(home, "AppData", "Local")
+        else
+          base = appdata
+        end
       end
+      unless windows_absolute_path?(base)
+        raise ValidationError, "Cannot create a Windows scheduled task because the launcher root '#{base}' is not an absolute path. " \
+                               "To fix, set LOCALAPPDATA (or APPDATA) to an absolute path."
+      end
+
       File.join(base, "klim-launchers")
+    end
+
+    # Accept POSIX absolute paths plus Windows drive/UNC roots so a Windows
+    # launcher root validates the same way on a non-Windows test host.
+    def windows_absolute_path?(path)
+      File.absolute_path?(path) || path.match?(%r{\A[A-Za-z]:[\\/]}) || path.start_with?("\\\\")
     end
 
     def windows_launcher_path(slug)
