@@ -1891,6 +1891,116 @@ class SchedulerTest < AuditManagerTestCase
     assert_raises(AuditManager::ValidationError) { AuditManager::Scheduler.parse_cron("bad") }
   end
 
+  def test_scheduler_linux_successful_crontab_write_tolerates_invalid_utf8_stderr
+    linux = AuditManager::Scheduler.new(@config, os: :linux)
+    bad_stderr = "crontab: warning \xFF\xFE\n".dup.force_encoding(Encoding::UTF_8)
+    ok_status = Struct.new(:success?, :exitstatus).new(true, 0)
+
+    Open3.stub(:capture3, ->(*_args, **_kwargs) { ["", bad_stderr, ok_status] }) do
+      result = linux.send(:write_user_crontab, "# dummy\n")
+      assert result[:ok]
+      assert_equal "Updated user crontab.\n", result[:stdout]
+      assert_predicate result[:stderr], :valid_encoding?
+      assert_includes result[:stderr], "crontab: warning"
+      refute_includes result[:stderr], "invalid UTF-8"
+    end
+
+    fail_status = Struct.new(:success?, :exitstatus).new(false, 1)
+    Open3.stub(:capture3, ->(*_args, **_kwargs) { ["", bad_stderr, fail_status] }) do
+      result = linux.send(:write_user_crontab, "# dummy\n")
+      refute result[:ok]
+      assert_includes result[:stderr], "because it contains invalid UTF-8"
+      assert_equal 1, result[:stderr].scan("the user crontab").length
+    end
+  end
+
+  def test_scheduler_macos_normalizes_non_utf8_launchctl_output
+    mac = AuditManager::Scheduler.new(@config, os: :macos)
+    ok_status = Struct.new(:success?).new(true)
+    fail_status = Struct.new(:success?).new(false)
+    bad_stdout = "PID Status Label\n1 0 io.klim.job \xFF\xFE\n".dup.force_encoding(Encoding::UTF_8)
+    bad_stderr = "launchctl: \xFF\xFE failed\n".dup.force_encoding(Encoding::UTF_8)
+
+    Open3.stub(:capture3, [bad_stdout, bad_stderr, ok_status]) do
+      result = mac.send(:status_macos)
+      assert result[:ok]
+      assert_predicate result[:content], :valid_encoding?
+      assert_includes result[:content], "io.klim.job"
+    end
+
+    Open3.stub(:capture3, ["", bad_stderr, fail_status]) do
+      result = mac.send(:status_macos)
+      refute result[:ok]
+      assert_predicate result[:error], :valid_encoding?
+      assert_includes result[:error], "launchctl:"
+    end
+
+    agents_dir = File.join(@tmp_dir, "launch-agents-utf8")
+    FileUtils.mkdir_p(agents_dir)
+    create_sample_job("sample-local-audit")
+    Open3.stub(:capture3, ["", bad_stderr, fail_status]) do
+      mac.stub(:launch_agents_dir, agents_dir) do
+        result = mac.install!
+        refute result[:ok]
+        assert_predicate result[:stderr], :valid_encoding?
+        assert_includes result[:stderr], "launchctl:"
+      end
+    end
+
+    Open3.stub(:capture3, ->(*_args, **_kwargs) { raise Encoding::CompatibilityError, "incompatible encoding" }) do
+      result = mac.send(:status_macos)
+      refute result[:ok]
+      assert_includes result[:error], "incompatible encoding"
+    end
+  end
+
+  def test_scheduler_windows_normalizes_non_utf8_schtasks_output
+    win = AuditManager::Scheduler.new(@config, os: :windows)
+    ok_status = Struct.new(:success?).new(true)
+    fail_status = Struct.new(:success?).new(false)
+    bad_stdout = "Folder: \\Klim\nTaskName: \\Klim\\job-a \xFF\xFE\n".dup.force_encoding(Encoding::UTF_8)
+    bad_stderr = "ERROR: \xFF\xFE Access is denied\n".dup.force_encoding(Encoding::UTF_8)
+
+    Open3.stub(:capture3, [bad_stdout, bad_stderr, ok_status]) do
+      result = win.send(:status_windows)
+      assert result[:ok]
+      assert_predicate result[:content], :valid_encoding?
+      assert_includes result[:content], "\\Klim\\job-a"
+    end
+
+    Open3.stub(:capture3, ["", bad_stderr, fail_status]) do
+      result = win.send(:status_windows)
+      refute result[:ok]
+      assert_predicate result[:error], :valid_encoding?
+      assert_includes result[:error], "Access is denied"
+    end
+
+    create_sample_job("sample-local-audit")
+    csv_out = "\"TaskName\",\"Status\"\n\"\\Klim\\job-a\",\"Ready\"\n\xFF\xFE\n".dup.force_encoding(Encoding::UTF_8)
+    capture = lambda do |*args, **_kwargs|
+      if args.include?("/Query")
+        [csv_out, "", ok_status]
+      elsif args.include?("/Create")
+        [bad_stdout, "", ok_status]
+      else
+        ["", bad_stderr, fail_status]
+      end
+    end
+    Open3.stub(:capture3, capture) do
+      result = win.install!
+      assert_predicate result[:stderr], :valid_encoding?, result[:stderr].inspect
+      assert_includes result[:stderr], "Access is denied"
+      result = win.remove!
+      assert_predicate result[:stderr], :valid_encoding?, result[:stderr].inspect
+    end
+
+    Open3.stub(:capture3, ->(*_args, **_kwargs) { raise ArgumentError, "invalid byte sequence in UTF-8" }) do
+      result = win.send(:status_windows)
+      refute result[:ok]
+      assert_includes result[:error], "invalid byte sequence"
+    end
+  end
+
   private
 
   # Cron conversion semantics: each expression is checked on all three
