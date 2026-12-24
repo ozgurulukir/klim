@@ -38,7 +38,8 @@ module AuditManager
               chain["steps"].uniq.each { |job_id| @chain_refs[job_id] << chain["name"] }
             end
             @filter_job_id = params["job_id"].to_s.strip
-            @filter_status = params["status"].to_s.strip
+            raw_status = params["status"].to_s.strip
+            @filter_status = %w[ok error timeout skipped_locked].include?(raw_status) ? raw_status : ""
             @sort = %w[time duration].include?(params["sort"].to_s) ? params["sort"].to_s : "time"
             @sort_dir = %w[asc desc].include?(params["sort_dir"].to_s) ? params["sort_dir"].to_s : "desc"
 
@@ -100,11 +101,15 @@ module AuditManager
               filtered = all_reports
               filtered = filtered.select { |r| r["job_id"] == @filter_job_id } unless @filter_job_id.empty?
               unless @filter_query.empty?
-                needle = @filter_query.downcase
+                # Plain downcase breaks Turkish dotted/dotless I: "İ".downcase
+                # becomes "i\u0307" and "ı" stays dotless, so fold both to "i"
+                # on the query and the haystack alike.
+                fold = ->(text) { text.to_s.downcase.gsub("i\u0307", "i").gsub("ı", "i") }
+                needle = fold.call(@filter_query)
                 filtered = filtered.select do |r|
-                  r["filename"].to_s.downcase.include?(needle) ||
-                    r["job_id"].to_s.downcase.include?(needle) ||
-                    r["job_name"].to_s.downcase.include?(needle)
+                  fold.call(r["filename"]).include?(needle) ||
+                    fold.call(r["job_id"]).include?(needle) ||
+                    fold.call(r["job_name"]).include?(needle)
                 end
               end
 

@@ -1672,6 +1672,12 @@ class UiTest < AuditManagerTestCase
     assert_equal 200, last_response.status
     assert_includes last_response.body, "Timed Out"
     refute_includes last_response.body, "dirty tree"
+
+    get "/?status=bogus"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "Timed Out", "unknown status must fall back to no filter"
+    assert_includes last_response.body, "dirty tree", "unknown status must fall back to no filter"
+    refute_includes last_response.body, 'aria-current="true"'
   end
 
   def test_format_duration_normalizes_rounding_zero_and_unsafe_numerics
