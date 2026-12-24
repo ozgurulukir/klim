@@ -829,11 +829,14 @@ module AuditManager
 
     # Fixed, cmd-safe, user-level root independent of @config.data_dir, so a
     # relocated launcher never travels through the unsafe data dir. Stubbable
-    # seam: tests must never write into the developer's real home.
+    # seam: tests must never write into the developer's real home. Blank or
+    # whitespace-only env values are treated as unset (mirroring
+    # Platform.default_data_dir), so a stray-space LOCALAPPDATA cannot become a
+    # bogus relative launcher root.
     def windows_safe_launcher_root
-      base = ENV["LOCALAPPDATA"].to_s
+      base = ENV["LOCALAPPDATA"].to_s.strip
       if base.empty?
-        appdata = ENV["APPDATA"].to_s
+        appdata = ENV["APPDATA"].to_s.strip
         base = appdata.empty? ? File.join(Platform.resolve_home.to_s, "AppData", "Local") : appdata
       end
       File.join(base, "klim-launchers")

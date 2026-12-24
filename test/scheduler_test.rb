@@ -1084,6 +1084,22 @@ class SchedulerTest < AuditManagerTestCase
     end
   end
 
+  def test_windows_safe_launcher_root_treats_blank_env_as_unset
+    scheduler = AuditManager::Scheduler.new(@config, os: :windows)
+    # Whitespace-only values are treated as unset, mirroring
+    # Platform.default_data_dir, so a stray-space LOCALAPPDATA cannot become a
+    # bogus relative launcher root.
+    ENV.stub(:[], ->(key) { key == "LOCALAPPDATA" ? "   " : "" }) do
+      expected = File.join(AuditManager::Platform.resolve_home.to_s, "AppData", "Local", "klim-launchers")
+      assert_equal expected, scheduler.send(:windows_safe_launcher_root)
+    end
+
+    # Real values are stripped; APPDATA is the fallback when LOCALAPPDATA is blank.
+    ENV.stub(:[], ->(key) { key == "APPDATA" ? " C:\\Roaming " : "" }) do
+      assert_equal File.join("C:\\Roaming", "klim-launchers"), scheduler.send(:windows_safe_launcher_root)
+    end
+  end
+
   def test_windows_launcher_escapes_percent_in_path_without_relocating
     scheduler = AuditManager::Scheduler.new(@config, os: :windows)
     path_with_pct = "C:\\Tools\\100%\\bin;C:\\Windows\\System32"
