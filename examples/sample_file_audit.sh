@@ -36,24 +36,54 @@ else
   INERT_GIT_OPTS+=(-c core.hooksPath=)
 fi
 
-# GIT_CONFIG_* overrides (highest precedence) handle filter driver names
-# containing '=' that cannot be expressed with `-c key=value`.
-INERT_GIT_COUNT=0
-while IFS= read -r -d '' _cfg_entry; do
-  _cfg_key="${_cfg_entry%%$'\n'*}"
-  case "$_cfg_key" in
-    filter.*.clean|filter.*.smudge|filter.*.process|filter.*.required)
-      _cfg_setting="${_cfg_key##*.}"
-      _cfg_driver="${_cfg_key#filter.}"
-      _cfg_driver="${_cfg_driver%.*}"
-      if [ "$_cfg_setting" = "required" ]; then _cfg_value="false"; else _cfg_value=""; fi
-      export "GIT_CONFIG_KEY_${INERT_GIT_COUNT}=filter.${_cfg_driver}.${_cfg_setting}"
-      export "GIT_CONFIG_VALUE_${INERT_GIT_COUNT}=${_cfg_value}"
-      INERT_GIT_COUNT=$((INERT_GIT_COUNT + 1))
-      ;;
-  esac
-done < <(git "${INERT_GIT_OPTS[@]}" config --list --null 2>/dev/null || true)
-export GIT_CONFIG_COUNT="$INERT_GIT_COUNT"
+# GIT_CONFIG_* overrides (highest precedence) require git >= 2.31 and handle
+# filter driver names containing '=' that cannot be expressed with `-c key=value`.
+git_version_at_least_2_31() {
+  local version_out major minor
+  version_out="$(git --version 2>/dev/null)" || return 1
+  version_out="${version_out%%$'\n'*}"
+  version_out="${version_out%$'\r'}"
+  if [[ "$version_out" =~ ^git\ version\ ([0-9]+)\.([0-9]+) ]]; then
+    major=$((10#${BASH_REMATCH[1]}))
+    minor=$((10#${BASH_REMATCH[2]}))
+    [ "$major" -gt 2 ] || { [ "$major" -eq 2 ] && [ "$minor" -ge 31 ]; }
+  else
+    return 1
+  fi
+}
+
+INERT_GIT_READY=0
+GIT_SKIP_REASON=""
+if ! git_version_at_least_2_31; then
+  printf 'Warning: skipping repository git probes because git >= 2.31 is required for GIT_CONFIG_* overrides.\n' >&2
+  GIT_SKIP_REASON="skipped: git < 2.31"
+else
+  _cfg_tmp="$(mktemp 2>/dev/null || true)"
+  if [ -n "$_cfg_tmp" ] && git "${INERT_GIT_OPTS[@]}" config --list --null >"$_cfg_tmp" 2>/dev/null; then
+    INERT_GIT_COUNT=0
+    while IFS= read -r -d '' _cfg_entry; do
+      _cfg_key="${_cfg_entry%%$'\n'*}"
+      case "$_cfg_key" in
+        filter.*.clean|filter.*.smudge|filter.*.process|filter.*.required)
+          _cfg_setting="${_cfg_key##*.}"
+          _cfg_driver="${_cfg_key#filter.}"
+          _cfg_driver="${_cfg_driver%.*}"
+          if [ "$_cfg_setting" = "required" ]; then _cfg_value="false"; else _cfg_value=""; fi
+          export "GIT_CONFIG_KEY_${INERT_GIT_COUNT}=filter.${_cfg_driver}.${_cfg_setting}"
+          export "GIT_CONFIG_VALUE_${INERT_GIT_COUNT}=${_cfg_value}"
+          INERT_GIT_COUNT=$((INERT_GIT_COUNT + 1))
+          ;;
+      esac
+    done < "$_cfg_tmp"
+    rm -f -- "$_cfg_tmp"
+    export GIT_CONFIG_COUNT="$INERT_GIT_COUNT"
+    INERT_GIT_READY=1
+  else
+    [ -n "$_cfg_tmp" ] && rm -f -- "$_cfg_tmp"
+    printf 'Warning: skipping repository git probes because git config --list --null failed.\n' >&2
+    GIT_SKIP_REASON="skipped: git config unavailable"
+  fi
+fi
 
 inert_git() {
   git "${INERT_GIT_OPTS[@]}" "$@"
@@ -72,10 +102,15 @@ run_agent_cmd() {
 
 GIT_BRANCH="(no git)"
 GIT_STATUS="(no git)"
-if [ "$(inert_git rev-parse --is-inside-work-tree 2>/dev/null || true)" = "true" ]; then
-  GIT_BRANCH="$(inert_git symbolic-ref --quiet --short HEAD 2>/dev/null || echo 'detached')"
-  GIT_STATUS="$(inert_git status --short 2>/dev/null | head -n 40 || true)"
-  [ -z "$GIT_STATUS" ] && GIT_STATUS="(clean)"
+if [ "$INERT_GIT_READY" -eq 1 ]; then
+  if [ "$(inert_git rev-parse --is-inside-work-tree 2>/dev/null || true)" = "true" ]; then
+    GIT_BRANCH="$(inert_git symbolic-ref --quiet --short HEAD 2>/dev/null || echo 'detached')"
+    GIT_STATUS="$(inert_git status --short 2>/dev/null | head -n 40 || true)"
+    [ -z "$GIT_STATUS" ] && GIT_STATUS="(clean)"
+  fi
+else
+  GIT_BRANCH="unknown"
+  GIT_STATUS="(${GIT_SKIP_REASON})"
 fi
 
 TODO_COUNT="$(grep -rnE 'TODO|FIXME|HACK' --exclude-dir=.git --exclude-dir=vendor --exclude-dir=node_modules --exclude-dir=data . 2>/dev/null | wc -l | tr -d ' ' || true)"
