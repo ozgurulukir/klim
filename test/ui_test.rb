@@ -751,6 +751,56 @@ class UiTest < AuditManagerTestCase
     assert_in_delta 42.5, summary_entry[:duration_sec], 0.01
   end
 
+  def test_valid_report_path_enforces_allowed_roots_containment
+    outside_dir = File.join(@tmp_dir, "outside-reports")
+    FileUtils.mkdir_p(outside_dir)
+    outside_md = File.join(outside_dir, "secret.md")
+    File.write(outside_md, "# Secret\n")
+
+    inside_md = File.join(@config.reports_dir, "audit-valid-20261215-120000.md")
+    File.write(inside_md, "# Valid\n")
+
+    inside_txt = File.join(@config.reports_dir, "notes.txt")
+    File.write(inside_txt, "not a report\n")
+
+    dashboard = AuditManager::Web::Routes::Dashboard
+    refute dashboard.valid_report_path?(outside_md)
+    refute dashboard.valid_report_path?(inside_txt)
+    assert dashboard.valid_report_path?(inside_md)
+
+    # Confirm out-of-root paths are rejected before File.file? is probed.
+    checked = []
+    original_file_q = File.method(:file?)
+    fake_file_q = lambda do |path|
+      checked << path
+      original_file_q.call(path)
+    end
+    File.stub(:file?, fake_file_q) do
+      refute dashboard.valid_report_path?(outside_md)
+    end
+    refute_includes checked, outside_md
+
+    # Escaping symlink inside reports_dir is rejected via realpath containment.
+    begin
+      escaping_link = File.join(@config.reports_dir, "escape.md")
+      File.symlink(outside_md, escaping_link)
+      refute dashboard.valid_report_path?(escaping_link)
+    rescue NotImplementedError, Errno::EPERM, Errno::EACCES
+      # Symlinks unavailable on this host.
+    end
+
+    # parse_log_entries clears out-of-root report_file values.
+    entries = dashboard.parse_log_entries(
+      total_lines: 2,
+      lines: [
+        JSON.generate("timestamp" => "2026-12-15T12:00:00Z", "status" => "ok", "job_id" => "a", "report_file" => outside_md),
+        "  [1] step-one status=ok duration=1.0s handoff=ok report=#{outside_md}"
+      ]
+    )
+    assert_nil entries[0][:report_file]
+    assert_nil entries[1][:report_file]
+  end
+
   def test_ui_chain_create_and_update_persist_flags_and_validation_rerenders
     create_sample_job("sample-local-audit")
 

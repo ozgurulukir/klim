@@ -554,6 +554,49 @@ class UiSecurityTest < AuditManagerTestCase
     assert_equal 403, last_response.status
   end
 
+  def test_nested_invalid_utf8_query_params_return_400_with_security_headers
+    ["/?page[]=ok&page[]=%FF", "/?foo[bar]=%FF", "/?foo[%FF]=val"].each do |path|
+      get path
+      assert_equal 400, last_response.status, "expected 400 for #{path}"
+      assert_equal "DENY", last_response.headers["X-Frame-Options"]
+    end
+  end
+
+  def test_oversized_json_request_body_returns_413_and_rewinds_body
+    oversized = JSON.generate({ "intent" => "a" * (AuditManager::Web::Helpers::MAX_JSON_BODY_BYTES + 1) })
+    ["/api/jobs", "/api/jobs/draft"].each do |route|
+      post route, oversized, { "CONTENT_TYPE" => "application/json" }
+      assert_equal 413, last_response.status, "expected 413 for #{route}"
+      assert_equal false, JSON.parse(last_response.body)["ok"]
+    end
+
+    # Direct helper check confirms request.body is rewound even after 413.
+    io = StringIO.new(oversized)
+    req = Struct.new(:content_type, :body, :params).new("application/json", io, {})
+    harness = Object.new
+    harness.extend(AuditManager::Web::Helpers)
+    harness.define_singleton_method(:request) { req }
+    harness.define_singleton_method(:params) { req.params }
+    harness.define_singleton_method(:content_type) { |_type| nil }
+    harness.define_singleton_method(:status) { |_code| nil }
+    harness.define_singleton_method(:halt) { |code, body| throw :halted, [code, body] }
+
+    halted = catch(:halted) { harness.parse_json_or_params }
+    assert_equal 413, halted.first
+    assert_equal 0, io.pos
+  end
+
+  def test_body_data_page_scopes_dashboard_separately_from_reports
+    get "/"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, '<body data-page="dashboard">'
+
+    get "/reports"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, '<body data-page="reports">'
+    refute_includes last_response.body, 'data-page="dashboard"'
+  end
+
   def test_json_body_invalid_utf8_returns_400_across_routes
     bodies = [
       "{\"intent\":\"\xFF\"}".b,

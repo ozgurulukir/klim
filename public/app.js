@@ -269,10 +269,7 @@
   // 7. Adaptive live polling on the dashboard. Runs even when no banner is
   // present (i.e. nothing is running yet) so a newly started job is noticed.
   function initLivePolling() {
-    var isDashboard =
-      (document.body && document.body.dataset.page === "dashboard") ||
-      !!document.getElementById("dashboard-runs") ||
-      !!document.querySelector('form[action="/jobs/run-all"]');
+    var isDashboard = Boolean(document.body && document.body.dataset && document.body.dataset.page === "dashboard");
     if (!isDashboard) return;
 
     var toggleBtn = document.getElementById("live-poll-toggle");

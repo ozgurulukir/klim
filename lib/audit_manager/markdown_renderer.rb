@@ -25,6 +25,13 @@ module AuditManager
     NAMED_URL_ENTITY_PATTERN = /&(colon|tab|newline|sol|bsol);/i
     COMMON_ATTRS = %w[id class title].freeze
     URL_ATTRS = %w[href src cite].freeze
+    SAFE_CLASS_TOKENS = %w[
+      footnotes footnote reversefootnote
+      highlight
+      task-list task-list-item task-list-item-checkbox
+    ].freeze
+    LANGUAGE_CLASS_PATTERN = /\Alanguage-[A-Za-z0-9_+-]+\z/
+    USER_ID_PREFIX = "user-content-"
     ALLOWED_ATTRS = {
       a: %w[href].freeze,
       img: %w[src alt width height].freeze,
@@ -126,16 +133,13 @@ module AuditManager
     def sanitize_tree_value!(value, seen, attribute_hash: false)
       case value
       when Kramdown::Element
-        sanitize_tree!(value, seen)
         sanitize_attrs!(value) unless attribute_hash
-        sanitize_embedded_values!(value, seen)
+        sanitize_tree!(value, seen)
       when Hash
-        value.each do |key, entry|
-          if attribute_hash
-            sanitize_attr_hash!(value, key, entry, seen)
-          else
-            sanitize_tree_value!(entry, seen)
-          end
+        if attribute_hash
+          value.delete_if { |_, entry| !sanitize_attr_hash!(entry, seen) }
+        else
+          value.each_value { |entry| sanitize_tree_value!(entry, seen) }
         end
       when Array
         value.each { |entry| sanitize_tree_value!(entry, seen) }
@@ -144,22 +148,20 @@ module AuditManager
     private_class_method :sanitize_tree_value!
 
     # Abbreviation IAL values may be plain attribute hashes or Element
-    # subtrees; both must satisfy the same attribute allowlist.
-    def sanitize_attr_hash!(hash, key, raw, seen)
-      unless raw.is_a?(Hash) || raw.is_a?(Kramdown::Element)
-        hash.delete(key)
-        return
-      end
+    # subtrees; both must satisfy the same attribute, class, id, and IAL rules.
+    def sanitize_attr_hash!(raw, seen)
+      return false unless raw.is_a?(Hash) || raw.is_a?(Kramdown::Element)
 
-      attrs = raw.is_a?(Hash) ? raw : raw.attr
       allowed = COMMON_ATTRS + ALLOWED_ATTRS.fetch(:abbreviation, [])
-      attrs.keep_if { |attr_key, _| allowed.include?(attr_key.to_s) }
-      URL_ATTRS.each do |attr_key|
-        next unless attrs.key?(attr_key)
-
-        attrs[attr_key] = safe_url?(attrs[attr_key]) ? attrs[attr_key].to_s : "#"
+      if raw.is_a?(Kramdown::Element)
+        raw_ial = raw.options[:ial]
+        sanitize_ial!(raw)
+        sanitize_attr_map!(raw.attr, allowed: allowed, prefix_id: !auto_generated_header_id?(raw, raw_ial))
+        sanitize_tree!(raw, seen)
+      else
+        sanitize_attr_map!(raw, allowed: allowed, prefix_id: true)
       end
-      sanitize_tree!(raw, seen) if raw.is_a?(Kramdown::Element)
+      true
     end
     private_class_method :sanitize_attr_hash!
 
@@ -187,6 +189,7 @@ module AuditManager
       # IAL attributes ({: onclick=...}) are merged by the converter after
       # parsing, so they have to be removed at the AST stage as well; only
       # safe structural :refs (e.g. {:toc}) are preserved.
+      raw_ial = element.options[:ial]
       sanitize_ial!(element)
       # MathJax's no-attribute path escapes the math value; any attribute
       # switches Kramdown to a raw `$...$` span/div branch.
@@ -197,14 +200,76 @@ module AuditManager
       # For raw HTML elements the tag name (value), not the kramdown node
       # type, decides which attributes are allowed (e.g. task checkboxes).
       allowed = allowed_attributes_for(element)
-      element.attr.keep_if { |key, _| allowed.include?(key.to_s) }
-      URL_ATTRS.each do |key|
-        next unless element.attr.key?(key)
-
-        element.attr[key] = safe_url?(element.attr[key]) ? element.attr[key].to_s : "#"
-      end
+      sanitize_attr_map!(
+        element.attr,
+        allowed: allowed,
+        prefix_id: !auto_generated_header_id?(element, raw_ial)
+      )
     end
     private_class_method :sanitize_attrs!
+
+    def sanitize_attr_map!(attrs, allowed:, prefix_id: true)
+      attrs.keys.each do |attr_key|
+        str_key = attr_key.to_s
+        val = attrs.delete(attr_key)
+        next unless allowed.include?(str_key)
+
+        attrs[str_key] = val
+      end
+
+      URL_ATTRS.each do |attr_key|
+        next unless attrs.key?(attr_key)
+
+        attrs[attr_key] = safe_url?(attrs[attr_key]) ? attrs[attr_key].to_s : "#"
+      end
+
+      sanitize_class_attr!(attrs)
+      sanitize_id_attr!(attrs) if prefix_id
+    end
+    private_class_method :sanitize_attr_map!
+
+    def sanitize_class_attr!(attrs)
+      return unless attrs.key?("class")
+
+      kept = attrs["class"].to_s.split.select do |token|
+        SAFE_CLASS_TOKENS.include?(token) || LANGUAGE_CLASS_PATTERN.match?(token)
+      end
+      if kept.empty?
+        attrs.delete("class")
+      else
+        attrs["class"] = kept.join(" ")
+      end
+    end
+    private_class_method :sanitize_class_attr!
+
+    def sanitize_id_attr!(attrs)
+      return unless attrs.key?("id")
+
+      raw_id = attrs["id"].to_s.strip
+      if raw_id.empty?
+        attrs.delete("id")
+      elsif !raw_id.start_with?(USER_ID_PREFIX)
+        attrs["id"] = "#{USER_ID_PREFIX}#{raw_id}"
+      end
+    end
+    private_class_method :sanitize_id_attr!
+
+    # Preserve Kramdown GFM auto-generated header IDs so TOC anchors work,
+    # while prefixing explicit IAL/inline {#...} IDs that could clobber app IDs.
+    def auto_generated_header_id?(element, raw_ial)
+      return false unless element.type == :header
+      return false if raw_ial.is_a?(Hash) && raw_ial.keys.any? { |k| k.to_s == "id" }
+
+      raw_text = element.options[:raw_text].to_s
+      return false if raw_text.empty?
+
+      expected = raw_text.downcase.gsub(Kramdown::Parser::GFM::NON_WORD_RE, "").tr(" \t", "-")
+      return false if expected.empty?
+
+      id = element.attr["id"].to_s
+      id == expected || id.match?(/\A#{Regexp.escape(expected)}-\d+\z/)
+    end
+    private_class_method :auto_generated_header_id?
 
     # Entity-encoded, whitespace-split and control-character-obfuscated
     # schemes must be decoded before the scheme check.
