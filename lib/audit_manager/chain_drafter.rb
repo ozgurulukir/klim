@@ -186,7 +186,7 @@ module AuditManager
           "agent_type" => agent,
           "agent_bin" => @config.default_agent_bin_for(agent),
           "agent_model" => item["agent_model"].to_s.strip,
-          "agent_args" => validated_draft_args(item["agent_args"]),
+          "agent_args" => validated_draft_args(item["agent_args"], agent),
           "source_type" => Config::DEFAULT_SOURCE_TYPE,
           "audit_prompt" => prompt,
           "timeout_sec" => timeout,
@@ -196,8 +196,8 @@ module AuditManager
       end
     end
 
-    def validated_draft_args(raw)
-      AuditManager::AgentDrafter.validate_draft_agent_args!(raw)
+    def validated_draft_args(raw, agent_type)
+      AuditManager::AgentDrafter.validate_draft_agent_args!(raw, agent_type: agent_type)
       raw.to_s.strip
     end
 

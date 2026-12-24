@@ -477,7 +477,7 @@ class RunnerTest < AuditManagerTestCase
     # already sanitize; this one did not).
     message = "attack\r\e[31mRED\e[0m\u202Epdf.exe\nsecond"
     boom = StandardError.new(message)
-    rec = AuditManager::AgentRegistry.stub(:validate_agent_args!, ->(*) { raise boom }) do
+    rec = AuditManager::AgentRegistry.stub(:validate_agent_args!, ->(*, **) { raise boom }) do
       AuditManager::Runner.new(config: @config).run_job("unsafe-error-job")
     end
 

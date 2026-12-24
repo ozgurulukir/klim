@@ -18,8 +18,8 @@ module AuditManager
 
     # Shared gate for AI-produced agent_args: drafts and API-ingested jobs
     # must not carry directory overrides or sandbox/approval bypass flags.
-    def self.validate_draft_agent_args!(raw_args)
-      AgentRegistry.validate_agent_args!(raw_args)
+    def self.validate_draft_agent_args!(raw_args, agent_type: nil)
+      AgentRegistry.validate_agent_args!(raw_args, agent_type: agent_type)
     end
 
     # Untrusted agent JSON may put an Array/Hash/Boolean in a numeric field;
@@ -49,7 +49,7 @@ module AuditManager
     # Returns { ok: true, agent_type:, parsed:, stdout: } or { ok: false, error:, raw_excerpt: }.
     def request_json(prompt:, agent_type:, fence_tag: nil, agent_args: "", timeout_sec: nil)
       chosen = resolve_agent(agent_type)
-      validate_agent_args!(agent_args)
+      validate_agent_args!(agent_args, agent_type: chosen)
       default_bin = @config.default_agent_bin_for(chosen)
       resolved = AgentRegistry.resolve_binary(default_bin)
       unless resolved
@@ -148,8 +148,8 @@ module AuditManager
       end_idx < 0 ? "" : s[0..end_idx]
     end
 
-    def validate_agent_args!(raw_args)
-      self.class.validate_draft_agent_args!(raw_args)
+    def validate_agent_args!(raw_args, agent_type: nil)
+      self.class.validate_draft_agent_args!(raw_args, agent_type: agent_type)
     end
 
     def execute_readonly(agent_type:, agent_bin:, agent_args:, prompt:, timeout_sec:)

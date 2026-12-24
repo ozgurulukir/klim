@@ -139,6 +139,26 @@ class AgentRegistryTest < AuditManagerTestCase
     )
   end
 
+  def test_agent_registry_codex_read_only_always_pins_sandbox_after_extras
+    reg = AuditManager::AgentRegistry
+    ["", "--sandbox danger-full-access", "--sandbox=danger-full-access", "-sdanger-full-access", "--yolo"].each do |args|
+      cmd = reg.build_command(agent_type: "codex", agent_bin: "codex", prompt: "hi",
+                              agent_args: args, workspace_mode: "read_only")
+      assert_equal ["-s", "read-only", "--", "hi"], cmd.last(4), "expected unconditional read-only pin for #{args.inspect}"
+    end
+    assert_equal(
+      ["codex", "exec", "--sandbox", "danger-full-access", "-s", "read-only", "--", "hi"],
+      reg.build_command(agent_type: "codex", agent_bin: "codex", prompt: "hi",
+                        agent_args: "--sandbox danger-full-access", workspace_mode: "read_only")
+    )
+    # Write mode still honors a user-supplied sandbox override as last flag.
+    assert_equal(
+      ["codex", "exec", "-s", "danger-full-access", "--", "hi"],
+      reg.build_command(agent_type: "codex", agent_bin: "codex", prompt: "hi",
+                        agent_args: "-s danger-full-access", workspace_mode: "worktree_write")
+    )
+  end
+
   def test_agent_registry_flag_present_recognizes_attached_and_combined_forms
     reg = AuditManager::AgentRegistry
     assert reg.flag_present?(["-C/tmp/evil"], "-C", "--cd")
@@ -238,5 +258,114 @@ class AgentRegistryTest < AuditManagerTestCase
     ["--model m1", "-m claude-sonnet-4-6", "-mac", "-mcfoo", "--max-turns 5", "--verbose", "--include-directories /tmp/reports"].each do |args|
       assert_silent { reg.validate_agent_args!(args) }
     end
+  end
+
+  def test_agent_registry_validation_normalizes_long_flag_spellings
+    reg = AuditManager::AgentRegistry
+    dangerous = [
+      "--FULL-AUTO", "--full_auto", "--permission_mode plan", "--allowed_tools Bash",
+      "--approval_mode default", "--allowedTools=x", "--allowedtools=x",
+      "--conf /tmp/x.toml", "--c foo", "-full-auto", "---full-auto",
+      "--bypass-approvals-and-sandbox", "--trust-all", "--skip-trust",
+      "--dangerously-bypass-hook-trust"
+    ]
+    dangerous.each do |args|
+      err = assert_raises(AuditManager::ValidationError, "expected rejection of #{args}") do
+        reg.validate_agent_args!(args)
+      end
+      assert_includes err.message, "sandbox/approval override flag", "unexpected error for #{args}: #{err.message}"
+    end
+    ["--model m1", "--max-turns 5", "--verbose", "--include-directories /tmp/reports"].each do |args|
+      assert_silent { reg.validate_agent_args!(args) }
+    end
+  end
+
+  def test_agent_registry_validation_per_agent_short_flags
+    reg = AuditManager::AgentRegistry
+    %w[claude agy opencode].each { |type| assert_silent { reg.validate_agent_args!("-c", agent_type: type) } }
+    %w[codex gemini custom].each do |type|
+      assert_raises(AuditManager::ValidationError) { reg.validate_agent_args!("-c", agent_type: type) }
+    end
+    assert_raises(AuditManager::ValidationError) { reg.validate_agent_args!("-c") }
+
+    %w[claude agy opencode gemini].each { |type| assert_silent { reg.validate_agent_args!("-a", agent_type: type) } }
+    %w[codex custom].each do |type|
+      assert_raises(AuditManager::ValidationError) { reg.validate_agent_args!("-a", agent_type: type) }
+    end
+
+    %w[gemini opencode].each { |type| assert_silent { reg.validate_agent_args!("-s", agent_type: type) } }
+    %w[codex claude agy custom].each do |type|
+      assert_raises(AuditManager::ValidationError) { reg.validate_agent_args!("-s", agent_type: type) }
+    end
+    assert_raises(AuditManager::ValidationError) { reg.validate_agent_args!("-sy", agent_type: "gemini") }
+    assert_raises(AuditManager::ValidationError) { reg.validate_agent_args!("-y", agent_type: "gemini") }
+
+    assert_raises(AuditManager::ValidationError) { reg.validate_agent_args!("-p profile", agent_type: "codex") }
+    assert_raises(AuditManager::ValidationError) { reg.validate_agent_args!("--profile prod", agent_type: "codex") }
+    assert_silent { reg.validate_agent_args!("-p", agent_type: "claude") }
+
+    %w[agy claude codex opencode gemini custom].each do |type|
+      assert_raises(AuditManager::ValidationError) { reg.validate_agent_args!("-C", agent_type: type) }
+    end
+  end
+
+  def test_agent_registry_validation_per_agent_equals_attached_short_values
+    reg = AuditManager::AgentRegistry
+    {
+      "-c=model_permissions=full" => %w[codex gemini custom],
+      "-p=danger-full-auto" => %w[codex],
+      "-s=danger-full-access" => %w[codex claude agy custom]
+    }.each do |args, rejected_types|
+      AuditManager::AgentRegistry::ALLOWED_IDS.each do |type|
+        err = begin
+          reg.validate_agent_args!(args, agent_type: type)
+          nil
+        rescue AuditManager::ValidationError => e
+          e
+        end
+        if rejected_types.include?(type)
+          refute_nil err, "expected rejection of #{args} for #{type}"
+          assert_includes err.message, "'#{args.split("=", 2).first}'"
+        else
+          assert_nil err, "expected #{args} to be allowed for #{type}: #{err&.message}"
+        end
+      end
+    end
+  end
+
+  def test_agent_registry_validation_reports_specific_offending_flag
+    reg = AuditManager::AgentRegistry
+    [
+      ["-vC/tmp/evil", "-C", "directory override flag"],
+      ["-vcmodel_permissions=full", "-c", "sandbox/approval override flag"],
+      ["-vsdanger", "-s", "sandbox/approval override flag"],
+      ["-p=danger-full-auto", "-p", "sandbox/approval override flag"]
+    ].each do |args, expected_flag, kind|
+      err = assert_raises(AuditManager::ValidationError) { reg.validate_agent_args!(args, agent_type: "codex") }
+      assert_includes err.message, kind
+      assert_includes err.message, "'#{expected_flag}'"
+      refute_includes err.message, "'#{args}'"
+    end
+  end
+
+  def test_agent_registry_build_command_read_only_isolation_flags
+    reg = AuditManager::AgentRegistry
+    assert_equal(
+      ["agy", "--disable-slash-commands", "--settings", '{"permissions":{"deny":["write_file(*)"]}}', "-p=hi"],
+      reg.build_command(agent_type: "agy", agent_bin: "agy", prompt: "hi", workspace_mode: "read_only")
+    )
+    assert_equal(
+      ["claude", "--permission-mode", "dontAsk", "-p", "--", "hi"],
+      reg.build_command(agent_type: "claude", agent_bin: "claude", prompt: "hi", workspace_mode: "read_only")
+    )
+    assert_equal(
+      ["gemini", "--approval-mode", "default", "-p", "hi"],
+      reg.build_command(agent_type: "gemini", agent_bin: "gemini", prompt: "hi", workspace_mode: "read_only")
+    )
+    assert_equal(
+      ["claude", "--model", "m", "--verbose", "--permission-mode", "dontAsk", "-p", "--", "hi"],
+      reg.build_command(agent_type: "claude", agent_bin: "claude", prompt: "hi", agent_model: "m",
+                        agent_args: "--verbose", workspace_mode: "read_only")
+    )
   end
 end

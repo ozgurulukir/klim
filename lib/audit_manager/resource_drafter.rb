@@ -125,8 +125,8 @@ module AuditManager
       PROMPT
     end
 
-    def validated_draft_args(raw)
-      AuditManager::AgentDrafter.validate_draft_agent_args!(raw)
+    def validated_draft_args(raw, agent_type)
+      AuditManager::AgentDrafter.validate_draft_agent_args!(raw, agent_type: agent_type)
       raw.to_s.strip
     end
 
@@ -151,7 +151,7 @@ module AuditManager
           "agent_type" => target_agent,
           "agent_bin" => @config.default_agent_bin_for(target_agent),
           "agent_model" => p["agent_model"].to_s.strip,
-          "agent_args" => validated_draft_args(p["agent_args"]),
+          "agent_args" => validated_draft_args(p["agent_args"], target_agent),
           "repo_dir" => repo,
           "workspace_mode" => workspace_mode,
           "cron_expr" => p["cron_expr"].to_s.strip.empty? ? Config::DEFAULT_CRON_EXPR : p["cron_expr"].to_s.strip,
