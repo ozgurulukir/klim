@@ -149,3 +149,4 @@ jobs:
           }
           run_selected test_windows_runner_resolves_pathext_and_powershell_agent_shims
           run_selected test_windows_runner_fails_closed_for_bare_cmd_shim_without_ps1_sibling
+          run_selected test_windows_cmd_script_executes_paths_with_metacharacters

@@ -342,7 +342,7 @@ module AuditManager
         git_info, local_inspection_error = safe_git_info(repo_dir)
       else
         git_info ||= GitInspector.default_info
-        local_inspection_error = nil
+        local_inspection_error = inspection_error
       end
 
       resolved = AgentRegistry.resolve_binary(agent_bin)

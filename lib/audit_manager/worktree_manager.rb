@@ -42,12 +42,13 @@ module AuditManager
     # into it.
     def self.no_hooks_dir
       NO_HOOKS_MUTEX.synchronize do
-        if @no_hooks_dir && File.directory?(@no_hooks_dir) && !File.symlink?(@no_hooks_dir)
+        if @no_hooks_dir && @no_hooks_dir_pid == Process.pid && File.directory?(@no_hooks_dir) && !File.symlink?(@no_hooks_dir)
           return @no_hooks_dir
         end
 
         dir = Dir.mktmpdir("klim-no-hooks-")
         @no_hooks_dir = dir
+        @no_hooks_dir_pid = Process.pid
         @no_hooks_dirs ||= []
         @no_hooks_dirs << [Process.pid, dir]
         register_no_hooks_cleanup!

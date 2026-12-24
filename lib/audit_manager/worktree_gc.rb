@@ -226,7 +226,7 @@ module AuditManager
       return nil unless lock_file
 
       begin
-        return nil unless lock_file.flock(File::LOCK_EX | File::LOCK_NB)
+        return nil unless AtomicFile.try_exclusive_lock(lock_file)
 
         begin
           yield
