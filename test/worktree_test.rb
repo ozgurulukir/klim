@@ -357,6 +357,114 @@ class WorktreeTest < AuditManagerTestCase
     assert_predicate race_st, :success?, "branch created by a racing process must not be deleted"
   end
 
+  def test_worktree_df_ref_collision_retries_next_candidate_without_deleting_refs
+    manager = AuditManager::WorktreeManager.new(@config)
+    tag = "20261224-124000"
+    df_candidate = "klim/df-job/#{tag}-aaaaaaaa"
+    df_ref = "refs/heads/#{df_candidate}/sub"
+    _out, err, st = Open3.capture3("git", "update-ref", df_ref, "HEAD", chdir: @repo_dir)
+    assert_predicate st, :success?, err
+
+    hex_values = %w[aaaaaaaa bbbbbbbb]
+    result = nil
+    _out, err_log = capture_io do
+      result = SecureRandom.stub(:hex, ->(n) { n == 4 ? hex_values.shift : "123456" * 2 }) do
+        manager.with_isolated_worktree(repo_dir: @repo_dir, job_id: "df-job", timestamp_tag: tag) { |_wt| nil }
+      end
+    end
+    assert_empty err_log
+    assert_equal "klim/df-job/#{tag}-bbbbbbbb", result["branch"]
+    _out, _err, check_st = Open3.capture3("git", "show-ref", "--verify", "--quiet", df_ref, chdir: @repo_dir)
+    assert_predicate check_st, :success?, "D/F-conflicting ref must remain intact"
+  end
+
+  def test_worktree_update_ref_genuine_error_fails_fast
+    manager = AuditManager::WorktreeManager.new(@config)
+    original_capture = AuditManager::ProcessRunner.method(:capture)
+    genuine_failure = lambda do |*args, **kwargs|
+      if args.include?("update-ref")
+        ["", "fatal: update_ref failed: invalid object\n", AuditManager::ProcessRunner::ResultStatus.new(128)]
+      else
+        original_capture.call(*args, **kwargs)
+      end
+    end
+
+    err = AuditManager::ProcessRunner.stub(:capture, genuine_failure) do
+      assert_raises(AuditManager::ValidationError) do
+        manager.with_isolated_worktree(repo_dir: @repo_dir, job_id: "genuine-ref-job",
+                                       timestamp_tag: "20261224-124100") { |_wt| flunk "block must not run" }
+      end
+    end
+    assert_includes err.message, "invalid object"
+  end
+
+  def test_worktree_zero_oid_for_propagates_validation_error
+    wm = AuditManager::WorktreeManager.new(@config)
+    original_capture = wm.method(:git_capture)
+    inert_boom = AuditManager::ValidationError.new("inert git configuration could not be read")
+    failing_capture = lambda do |*args, **kwargs|
+      raise inert_boom if args.include?("--show-object-format")
+
+      original_capture.call(*args, **kwargs)
+    end
+
+    err = wm.stub(:git_capture, failing_capture) do
+      assert_raises(AuditManager::ValidationError) do
+        wm.with_isolated_worktree(repo_dir: @repo_dir, job_id: "zero-oid-job",
+                                  timestamp_tag: "20261224-124200") { |_wt| flunk "block must not run" }
+      end
+    end
+    assert_equal "inert git configuration could not be read", err.message
+    assert_empty Dir.children(@config.worktrees_dir)
+    branches, _out, st = Open3.capture3("git", "branch", "--list", "klim/zero-oid-job/*", chdir: @repo_dir)
+    assert_predicate st, :success?
+    assert_empty branches.strip
+  end
+
+  def test_worktree_cas_branch_creation_in_sha256_repo
+    sha256_repo = File.join(@tmp_dir, "sha256_repo")
+    FileUtils.mkdir_p(sha256_repo)
+    _out, err, st = Open3.capture3("git", "init", "--object-format=sha256", sha256_repo)
+    skip "local git lacks sha256 support: #{err.strip}" unless st.success?
+
+    git_env = {
+      "GIT_CONFIG_NOSYSTEM" => "1",
+      "GIT_CONFIG_GLOBAL" => File.join(sha256_repo, ".empty-gitconfig"),
+      "GIT_AUTHOR_NAME" => "Test User",
+      "GIT_AUTHOR_EMAIL" => "test@example.local",
+      "GIT_COMMITTER_NAME" => "Test User",
+      "GIT_COMMITTER_EMAIL" => "test@example.local"
+    }
+    git = lambda do |*args|
+      out, e, s = Open3.capture3(git_env, "git", *args, chdir: sha256_repo)
+      raise "sha256 fixture git #{args.join(" ")} failed: #{e.strip}" unless s.success?
+
+      out
+    end
+    File.write(File.join(sha256_repo, "README.md"), "# SHA-256 Repo\n")
+    git.call("add", "README.md")
+    git.call("commit", "-m", "Initial commit")
+
+    tag = "20261224-124300"
+    colliding = "klim/sha256-job/#{tag}-aaaaaaaa"
+    git.call("branch", colliding)
+
+    wm = AuditManager::WorktreeManager.new(@config)
+    assert_equal "0" * 64, wm.send(:zero_oid_for, sha256_repo)
+
+    hex_values = %w[aaaaaaaa bbbbbbbb]
+    result = SecureRandom.stub(:hex, ->(n) { n == 4 ? hex_values.shift : "123456" * 2 }) do
+      wm.with_isolated_worktree(repo_dir: sha256_repo, job_id: "sha256-job", timestamp_tag: tag) do |wt|
+        File.write(File.join(wt[:path], "sha256.txt"), "sha256\n")
+      end
+    end
+    assert_equal "klim/sha256-job/#{tag}-bbbbbbbb", result["branch"]
+    assert_equal ["sha256.txt"], result["changed_files"]
+    assert_empty Dir.children(@config.worktrees_dir)
+    _out, _err, check_st = Open3.capture3("git", "show-ref", "--verify", "--quiet", "refs/heads/#{colliding}", chdir: sha256_repo)
+    assert_predicate check_st, :success?, "pre-existing candidate branch must remain intact"
+  end
+
   def test_worktree_localized_update_ref_failure_preserves_preexisting_branch_and_retries
     manager = AuditManager::WorktreeManager.new(@config)
     tag = "20261224-121000"

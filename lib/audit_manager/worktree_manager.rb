@@ -15,6 +15,9 @@ module AuditManager
   class WorktreeManager
     SAFE_TAG_REGEX = /\A[a-zA-Z0-9_-]{1,64}\z/
     KLIM_BRANCH_REGEX = %r{\Aklim/[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}/[a-zA-Z0-9_-]{1,64}\z}
+    # D/F conflicts on refs/heads/... do not create the candidate ref, so
+    # branch_exists? alone cannot detect them; update-ref reports them in these forms.
+    REF_COLLISION_REGEX = /cannot lock ref|reference already exists|exists; cannot create/
     WORKTREE_MODES = %w[worktree_write worktree_autonomous].freeze
     MAX_BRANCH_SUFFIX_ATTEMPTS = 5
     NO_HOOKS_MUTEX = Mutex.new
@@ -250,10 +253,10 @@ module AuditManager
     end
 
     def zero_oid_for(repo_dir)
+      # Fail closed: any error here (e.g. ValidationError from an inert git
+      # env) must propagate rather than silently using a SHA-1 zero OID.
       out, _err, st = git_capture("rev-parse", "--show-object-format", chdir: repo_dir)
       st.success? && out.strip == "sha256" ? "0" * 64 : "0" * 40
-    rescue StandardError
-      "0" * 40
     end
 
     def create_new_branch!(repo_dir, worktree_path, job_id, timestamp_tag, base_ref, branch_state:)
@@ -275,7 +278,7 @@ module AuditManager
         candidate = "klim/#{job_id}/#{timestamp_tag}-#{SecureRandom.hex(4)}"
         _out, ref_err, ref_st = git_capture("update-ref", "refs/heads/#{candidate}", base_commit, zero_oid, chdir: repo_dir)
         unless ref_st.success?
-          next if branch_exists?(repo_dir, candidate)
+          next if ref_err.to_s.match?(REF_COLLISION_REGEX) || branch_exists?(repo_dir, candidate)
 
           raise ValidationError, "Cannot create branch '#{candidate}' in '#{repo_dir}': #{ref_err.strip}"
         end
