@@ -23,7 +23,9 @@ module AuditManager
       def store_snapshot(path, stamp, snapshot)
         SNAPSHOT_CACHE_MUTEX.synchronize do
           @snapshot_cache.shift while @snapshot_cache.size >= SNAPSHOT_CACHE_MAX_ENTRIES && !@snapshot_cache.key?(path)
-          @snapshot_cache[path] = { stamp: stamp, snapshot: snapshot.freeze }
+          stored = snapshot.dup
+          stored[:last_run_at] = stored[:last_run_at].dup.freeze if stored[:last_run_at].is_a?(String)
+          @snapshot_cache[path] = { stamp: stamp, snapshot: stored.freeze }
         end
       end
 

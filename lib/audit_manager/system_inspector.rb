@@ -88,6 +88,7 @@ module AuditManager
 
       path = File.join(@config.logs_dir, filename)
       return empty_log_payload(key, filename) if File.symlink?(path)
+      return empty_log_payload(key, filename) unless File.file?(path)
 
       File.open(path, read_open_flags) do |file|
         stat = file.stat
@@ -107,7 +108,7 @@ module AuditManager
           content: tail.join("\n")
         }
       end
-    rescue Errno::ENOENT, Errno::ELOOP
+    rescue Errno::ENOENT, Errno::ELOOP, Errno::ENXIO
       empty_log_payload(key, filename)
     end
 
@@ -115,6 +116,7 @@ module AuditManager
     # never allocates more than one chunk plus the requested tail.
     def read_tail_lines(path, count, max_scan_bytes: MAX_TAIL_SCAN_BYTES)
       return [] if count <= 0 || File.symlink?(path)
+      return [] unless File.file?(path)
 
       File.open(path, read_open_flags) do |file|
         stat = file.stat
@@ -122,19 +124,20 @@ module AuditManager
 
         read_tail_lines_from_io(file, count, size: stat.size, max_scan_bytes: max_scan_bytes)
       end
-    rescue Errno::ENOENT, Errno::ELOOP
+    rescue Errno::ENOENT, Errno::ELOOP, Errno::ENXIO
       []
     end
 
     def count_lines(path)
       return 0 if File.symlink?(path)
+      return 0 unless File.file?(path)
 
       File.open(path, read_open_flags) do |file|
         return 0 unless file.stat.file?
 
         count_lines_from_io(file)
       end
-    rescue Errno::ENOENT, Errno::ELOOP
+    rescue Errno::ENOENT, Errno::ELOOP, Errno::ENXIO
       0
     end
 
@@ -207,11 +210,15 @@ module AuditManager
     end
 
     def read_open_flags
-      File::RDONLY | File::BINARY | nofollow_flag
+      File::RDONLY | File::BINARY | nofollow_flag | nonblock_flag
     end
 
     def nofollow_flag
       defined?(File::NOFOLLOW) ? File::NOFOLLOW : 0
+    end
+
+    def nonblock_flag
+      defined?(File::NONBLOCK) ? File::NONBLOCK : 0
     end
   end
 end

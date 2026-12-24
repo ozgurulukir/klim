@@ -13,6 +13,7 @@ module AuditManager
 
     module_function
 
+    # Non-reentrant: nested same-path acquisition deadlocks.
     def with_lock(path, &)
       AtomicFile.with_lock(lock_path_for(path), &)
     end

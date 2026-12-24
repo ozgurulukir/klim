@@ -421,6 +421,19 @@ class HistoryAndLogsTest < AuditManagerTestCase
     refute_path_exists dangling_target
   end
 
+  def test_system_inspector_read_log_does_not_block_on_fifo
+    skip "FIFOs are not available" unless File.respond_to?(:mkfifo)
+
+    @config.ensure_directories!
+    File.mkfifo(File.join(@config.logs_dir, "cron.log"))
+
+    inspector = AuditManager::SystemInspector.new(@config)
+    result = Timeout.timeout(5) { inspector.read_log("cron") }
+    assert_equal false, result[:exists]
+    assert_empty result[:lines]
+    assert_equal "", result[:content]
+  end
+
   def test_system_inspector_clear_log_waits_for_log_writer_lock
     @config.ensure_directories!
     path = File.join(@config.logs_dir, "cron.log")

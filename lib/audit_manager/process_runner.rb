@@ -30,6 +30,7 @@ module AuditManager
 
     UNSET_ENV_KEYS = (CONTEXT_UNSET_ENV_KEYS + BUNDLER_UNSET_ENV_KEYS).freeze
     READ_CHUNK_BYTES = 64 * 1024
+    # Per-stream cap: stdout and stderr are each capped separately at this limit.
     DEFAULT_MAX_OUTPUT_BYTES = 4 * 1024 * 1024
     TRUNCATION_MARKER = "\n...[output truncated at %<limit>d bytes]...\n"
 
