@@ -176,6 +176,15 @@ class I18nTest < AuditManagerTestCase
     assert_equal "Sort by Duration", AuditManager::I18n.t("ui.dashboard.sort_by", locale: "en", column: "Duration")
     assert_equal "Toggle navigation", AuditManager::I18n.t("nav.toggle_menu", locale: "en")
     assert_equal "Menüyü aç / kapat", AuditManager::I18n.t("nav.toggle_menu", locale: "tr")
+
+    assert_equal "Show PATH", AuditManager::I18n.t("ui.cron.show_path", locale: "en")
+    assert_equal "PATH değerini göster", AuditManager::I18n.t("ui.cron.show_path", locale: "tr")
+    assert_equal "1 paused job(s) not included in the generated preview.",
+                 AuditManager::I18n.t("ui.cron.excluded_paused_jobs", locale: "en", count: 1)
+    assert_equal "1 duraklatılmış iş önerilen zamanlamaya dahil edilmedi.",
+                 AuditManager::I18n.t("ui.cron.excluded_paused_jobs", locale: "tr", count: 1)
+    assert_equal "Schedule", AuditManager::I18n.t("ui.chains.schedule_label", locale: "en")
+    assert_equal "Zamanlama", AuditManager::I18n.t("ui.chains.schedule_label", locale: "tr")
   end
 
   private

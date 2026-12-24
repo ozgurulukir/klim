@@ -672,6 +672,45 @@ class UiSecurityTest < AuditManagerTestCase
     assert_includes last_response.body, 'aria-sort="ascending"'
   end
 
+  def test_prompt_filter_and_cron_diff_escape_untrusted_content_under_csp
+    AuditManager::PromptStore.new(@config).save(
+      {
+        "id" => "xss-prompt",
+        "title" => "Audit <img src=x onerror=alert(1)>",
+        "description" => "Check \"quotes\"",
+        "content" => "Inspect auth"
+      },
+      creating: true
+    )
+
+    get "/prompts?q=%22%3E%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E"
+    assert_equal 200, last_response.status
+    body = last_response.body
+    assert_includes body, "No prompts match your filter"
+    refute_includes body, "<img src=x onerror=alert(1)>"
+    refute_match(/<script(?![^>]*\bsrc\s*=)/i, body)
+    refute_match(/\son\w+\s*=/i, body.gsub(/value="[^"]*"/, 'value=""').gsub(/&lt;[^&]*&gt;/, ""))
+    refute_match(/\sstyle\s*=/i, body)
+
+    preview_block = AuditManager::Scheduler.new(@config).preview[:stdout]
+    injected = preview_block.b.sub(
+      "# END KLIM MANAGED BLOCK".b,
+      "<img src=x onerror=alert(1)>\xFF\n# END KLIM MANAGED BLOCK".b
+    )
+    ok_status = Struct.new(:success?).new(true)
+    Open3.stub(:capture3, ->(*_args, **_kwargs) { [injected.b, "", ok_status] }) do
+      get "/cron"
+      assert_equal 200, last_response.status
+      body = last_response.body
+      assert_includes body, 'badge badge-warn">Differs from Preview'
+      assert_includes body, "&lt;img src=x onerror=alert(1)&gt;"
+      refute_includes body, "<img src=x onerror=alert(1)>"
+      refute_match(/<script(?![^>]*\bsrc\s*=)/i, body)
+      refute_match(/\son\w+\s*=/i, body.gsub(/value="[^"]*"/, 'value=""').gsub(/&lt;[^&]*&gt;/, ""))
+      refute_match(/\sstyle\s*=/i, body)
+    end
+  end
+
   private
 
   # Switches Rack::Test to an isolated Sinatra subclass so probe routes never

@@ -19,6 +19,7 @@ module AuditManager
     WINDOWS_LAUNCHERS_DIR = "launchers"
     # schtasks.exe rejects /TR values longer than 261 characters.
     WINDOWS_TR_MAX_LENGTH = 261
+    DIFF_MAX_CELLS = 250_000
     WINDOWS_STEP_CRON_ERROR =
       "schtasks cannot represent '*/N' steps exactly because MINUTE/HOURLY tasks have no fixed start time (/ST); " \
       "use an explicit numeric minute and hour schedule"
@@ -86,6 +87,136 @@ module AuditManager
       else status_linux
       end
     end
+
+    # Extracts the managed block (markers included) from crontab text. Both the
+    # current and legacy AGY-AUDIT-MANAGER markers are recognized so an older
+    # install is not reported as "not installed".
+    def managed_block(text)
+      lines = self.class.send(:normalize_diff_lines, text)
+      start_idx = lines.index { |line| managed_begin?(line.strip) }
+      return nil unless start_idx
+
+      end_idx = ((start_idx + 1)..).find { |i| managed_end?(lines[i].strip) }
+      return nil unless end_idx
+
+      lines[start_idx..end_idx].join("\n")
+    end
+
+    # Compares the generated preview with the current scheduler status and
+    # returns the state rendered on the schedule page plus the unified diff.
+    def install_state(preview: self.preview, current: status)
+      return { state: :error, diff: nil } unless current[:ok] && preview[:ok]
+
+      if backend == :crontab
+        current_block = managed_block(current[:content])
+        return { state: :not_installed, diff: nil } unless current_block
+
+        preview_block = managed_block(preview[:stdout])
+        return { state: :error, diff: nil } unless preview_block
+
+        diff = self.class.unified_diff(current_block, preview_block)
+        state = diff.empty? ? :up_to_date : :differs
+        { state: state, diff: diff }
+      else
+        # launchd/schtasks previews are plist XML or CLI commands rather than a
+        # crontab managed block. Detect installed entries via platform markers
+        # and skip the line diff instead of comparing unrelated formats.
+        marker = backend == :launchd ? LAUNCHD_PREFIX : "\\#{WINDOWS_FOLDER}\\"
+        state = TextNormalizer.to_utf8(current[:content]).include?(marker) ? :installed_other : :not_installed
+        { state: state, diff: nil }
+      end
+    end
+
+    # Minimal unified line diff (LCS) with 3 lines of context, no external gem.
+    # Returns [] when the two texts are identical.
+    def self.unified_diff(old_text, new_text, context: 3)
+      old_lines = normalize_diff_lines(old_text)
+      new_lines = normalize_diff_lines(new_text)
+      return [] if old_lines == new_lines
+
+      ops =
+        if old_lines.size * new_lines.size > DIFF_MAX_CELLS
+          old_lines.map { |line| [:delete, line] } + new_lines.map { |line| [:add, line] }
+        else
+          lcs_ops(old_lines, new_lines)
+        end
+
+      build_unified_hunks(ops, context: context)
+    end
+
+    def self.normalize_diff_lines(text)
+      TextNormalizer.to_utf8(text).gsub("\r\n", "\n").gsub("\r", "\n").split("\n", -1).tap do |lines|
+        lines.pop if lines.last == ""
+      end
+    end
+    private_class_method :normalize_diff_lines
+
+    def self.lcs_ops(old_lines, new_lines)
+      m = old_lines.size
+      n = new_lines.size
+      dp = Array.new(m + 1) { Array.new(n + 1, 0) }
+      m.downto(1) do |i|
+        n.downto(1) do |j|
+          dp[i - 1][j - 1] = old_lines[i - 1] == new_lines[j - 1] ? dp[i][j] + 1 : [dp[i][j - 1], dp[i - 1][j]].max
+        end
+      end
+
+      ops = []
+      i = 0
+      j = 0
+      while i < m && j < n
+        if old_lines[i] == new_lines[j]
+          ops << [:equal, old_lines[i]]
+          i += 1
+          j += 1
+        elsif dp[i + 1][j] >= dp[i][j + 1]
+          ops << [:delete, old_lines[i]]
+          i += 1
+        else
+          ops << [:add, new_lines[j]]
+          j += 1
+        end
+      end
+      ops.concat(old_lines[i..].map { |line| [:delete, line] }) if i < m
+      ops.concat(new_lines[j..].map { |line| [:add, line] }) if j < n
+      ops
+    end
+    private_class_method :lcs_ops
+
+    def self.build_unified_hunks(ops, context:)
+      changed = ops.each_index.reject { |idx| ops[idx][0] == :equal }
+      return [] if changed.empty?
+
+      old_before = [0]
+      new_before = [0]
+      ops.each do |entry|
+        op = entry[0]
+        old_before << (old_before.last + (op == :add ? 0 : 1))
+        new_before << (new_before.last + (op == :delete ? 0 : 1))
+      end
+
+      ranges = []
+      changed.each do |idx|
+        from = [idx - context, 0].max
+        to = [idx + context, ops.size - 1].min
+        if ranges.empty? || from > ranges.last[1] + 1
+          ranges << [from, to]
+        else
+          ranges.last[1] = to
+        end
+      end
+
+      prefixes = { equal: " ", delete: "-", add: "+" }
+      lines = ["--- current", "+++ preview"]
+      ranges.each do |from, to|
+        old_count = old_before[to + 1] - old_before[from]
+        new_count = new_before[to + 1] - new_before[from]
+        lines << "@@ -#{old_before[from] + 1},#{old_count} +#{new_before[from] + 1},#{new_count} @@"
+        ops[from..to].each { |entry| lines << "#{prefixes[entry[0]]}#{entry[1]}" }
+      end
+      lines
+    end
+    private_class_method :build_unified_hunks
 
     # Parse 5-field cron expression into structured parts. Invalid input is
     # rejected rather than coerced to a default, so callers can never install

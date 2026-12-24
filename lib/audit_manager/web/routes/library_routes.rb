@@ -9,7 +9,17 @@ module AuditManager
         def self.registered(app)
           app.get "/prompts" do
             @page_title = t("ui.prompts.title")
-            @prompts = prompt_store.all
+            @filter_query = params["q"].to_s.strip
+            @prompts_total = prompt_store.all
+            @prompts =
+              if @filter_query.empty?
+                @prompts_total
+              else
+                needle = @filter_query.downcase
+                @prompts_total.select do |pr|
+                  %w[title id description content].any? { |field| pr[field].to_s.downcase.include?(needle) }
+                end
+              end
             @notice = params["notice"]
             @error = params["error"]
             erb :prompts

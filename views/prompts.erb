@@ -27,13 +27,36 @@
       <h2 id="prompts-heading"><%= h(t("ui.prompts.saved_heading")) %> <span class="count-pill num"><%= @prompts.size %></span></h2>
       <small class="panel-subtitle"><%= h(t("ui.prompts.saved_subtitle")) %></small>
     </div>
+    <div class="actions">
+      <form action="/prompts" method="get" class="filter-form">
+        <% %w[notice error lang].each do |key| %>
+          <% unless params[key].to_s.empty? %>
+            <input type="hidden" name="<%= key %>" value="<%= h(params[key]) %>">
+          <% end %>
+        <% end %>
+        <input type="search" name="q" value="<%= h(@filter_query) %>" aria-label="<%= h(t("ui.prompts.search_placeholder")) %>" placeholder="<%= h(t("ui.prompts.search_placeholder")) %>" autocomplete="off" spellcheck="false" class="filter-search-input">
+        <button type="submit" class="btn btn-secondary btn-sm"><%= h(t("ui.common.filter")) %></button>
+        <% unless @filter_query.empty? %>
+          <a class="btn btn-ghost btn-sm" href="/prompts"><%= h(t("ui.dashboard.clear_filters")) %></a>
+        <% end %>
+      </form>
+    </div>
   </div>
+  <% unless @filter_query.empty? %>
+    <p class="panel-subtitle filter-summary"><%= h(t("ui.prompts.filter_summary", shown: @prompts.size, total: @prompts_total.size)) %></p>
+  <% end %>
 
   <% if @prompts.empty? %>
     <div class="empty-state">
-      <p class="empty-title"><%= h(t("ui.prompts.empty_title")) %></p>
-      <p class="muted"><%= h(t("ui.prompts.empty_desc")) %></p>
-      <a class="btn btn-primary" href="/prompts/new"><%= h(t("ui.prompts.empty_cta")) %></a>
+      <% if @filter_query.empty? %>
+        <p class="empty-title"><%= h(t("ui.prompts.empty_title")) %></p>
+        <p class="muted"><%= h(t("ui.prompts.empty_desc")) %></p>
+        <a class="btn btn-primary" href="/prompts/new"><%= h(t("ui.prompts.empty_cta")) %></a>
+      <% else %>
+        <p class="empty-title"><%= h(t("ui.prompts.empty_filtered_title")) %></p>
+        <p class="muted"><%= h(t("ui.prompts.empty_filtered_desc")) %></p>
+        <a class="btn btn-secondary" href="/prompts"><%= h(t("ui.dashboard.clear_filters")) %></a>
+      <% end %>
     </div>
   <% else %>
     <div class="table-wrap">

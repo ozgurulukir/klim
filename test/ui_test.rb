@@ -1651,4 +1651,155 @@ class UiTest < AuditManagerTestCase
       assert_nil formatter.format_duration(bad), "expected nil for #{bad.inspect}"
     end
   end
+
+  def test_prompt_library_search_filters_and_preserves_query_params
+    store = AuditManager::PromptStore.new(@config)
+    store.save({ "id" => "en-audit", "title" => "Security Audit", "description" => "Check auth", "content" => "Audit SQL" }, creating: true)
+    store.save({ "id" => "tr-denetim", "title" => "Güvenlik Denetimi", "description" => "Yetki kontrolü", "content" => "SQL incele" }, creating: true)
+
+    get "/prompts"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, 'action="/prompts" method="get" class="filter-form"'
+    assert_includes last_response.body, 'class="filter-search-input"'
+    assert_includes last_response.body, "Security Audit"
+    assert_includes last_response.body, "Güvenlik Denetimi"
+
+    get "/prompts", { "q" => "denetim", "notice" => "Saved" }
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "Güvenlik Denetimi"
+    refute_includes last_response.body, "Security Audit"
+    assert_includes last_response.body, "Showing 1 of 2 prompts"
+    assert_includes last_response.body, 'href="/prompts">Clear Filters</a>'
+    assert_includes last_response.body, 'type="hidden" name="notice" value="Saved"'
+
+    get "/prompts", { "q" => "yetki" }
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "Güvenlik Denetimi"
+    refute_includes last_response.body, "Security Audit"
+
+    get "/prompts", { "q" => "no-such-prompt" }
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "No prompts match your filter"
+    assert_includes last_response.body, 'href="/prompts">Clear Filters</a>'
+  end
+
+  def test_cron_install_states_diff_excluded_jobs_and_path_disclosure
+    AuditManager::JobStore.new(@config).save(
+      {
+        "id" => "cron-active", "name" => "Active", "enabled" => true, "repo_dir" => @repo_dir,
+        "source_type" => "prompt", "audit_prompt" => "Check", "cron_expr" => "0 2 * * *"
+      }, creating: true
+    )
+    AuditManager::JobStore.new(@config).save(
+      {
+        "id" => "cron-paused", "name" => "Paused", "enabled" => false, "repo_dir" => @repo_dir,
+        "source_type" => "prompt", "audit_prompt" => "Check", "cron_expr" => "0 4 * * *"
+      }, creating: true
+    )
+    AuditManager::ChainStore.new(@config).save(
+      { "id" => "cron-chain", "name" => "Paused Chain", "steps" => ["cron-active"], "cron_expr" => "0 5 * * *", "enabled" => false },
+      creating: true
+    )
+
+    preview_block = AuditManager::Scheduler.new(@config).preview[:stdout]
+    ok_status = Struct.new(:success?).new(true)
+    fail_status = Struct.new(:success?).new(false)
+
+    # Empty crontab: not installed, diff explains empty current, PATH collapsed.
+    Open3.stub(:capture3, ->(*_args, **_kwargs) { ["", "", ok_status] }) do
+      get "/cron"
+      assert_equal 200, last_response.status
+      body = last_response.body
+      assert_includes body, 'badge badge-neutral">Not Installed'
+      assert_includes body, "No managed block installed yet."
+      assert_includes body, '<details class="cron-path-details">'
+      assert_includes body, "<summary>Show PATH</summary>"
+      assert_includes body, "1 paused job(s) not included in the generated preview."
+      assert_includes body, "1 disabled scheduled chain(s) not included in the generated preview."
+      refute_includes body, "/cron/remove"
+      refute_includes body, "PATH=/usr"
+    end
+
+    # Identical managed block: up to date, no diff.
+    Open3.stub(:capture3, ->(*_args, **_kwargs) { [preview_block, "", ok_status] }) do
+      get "/cron"
+      assert_equal 200, last_response.status
+      body = last_response.body
+      assert_includes body, 'badge badge-ok">Up to Date'
+      assert_includes body, "No differences between the generated preview and the installed managed block."
+      assert_includes body, "/cron/remove"
+      refute_includes body, "cron-diff-block"
+    end
+
+    # Outdated managed block: differs state with +/- unified diff lines.
+    stale_block = preview_block.sub("0 2 * * *", "0 3 * * *")
+    Open3.stub(:capture3, ->(*_args, **_kwargs) { [stale_block, "", ok_status] }) do
+      get "/cron"
+      assert_equal 200, last_response.status
+      body = last_response.body
+      assert_includes body, 'badge badge-warn">Differs from Preview'
+      assert_includes body, "-0 3 * * *"
+      assert_includes body, "+0 2 * * *"
+      assert_includes body, "@@ -1,5 +1,5 @@"
+      assert_includes body, "/cron/remove"
+    end
+
+    # Read error: distinct error badge, never "Not Installed" or Remove.
+    Open3.stub(:capture3, ->(*_args, **_kwargs) { ["", "Permission denied", fail_status] }) do
+      get "/cron"
+      assert_equal 200, last_response.status
+      body = last_response.body
+      assert_includes body, 'badge badge-error">Status Unavailable'
+      assert_includes body, "Permission denied"
+      refute_includes body, 'badge badge-neutral">Not Installed'
+      refute_includes body, "/cron/remove"
+    end
+  end
+
+  def test_scheduler_install_state_handles_non_crontab_backends_and_unified_diff
+    mac = AuditManager::Scheduler.new(@config, os: :macos)
+    assert_equal :not_installed, mac.install_state(preview: mac.preview, current: { ok: true, content: "" })[:state]
+    mac_state = mac.install_state(preview: mac.preview, current: { ok: true, content: "io.klim.cron-active\n" })
+    assert_equal :installed_other, mac_state[:state]
+    assert_nil mac_state[:diff]
+
+    win = AuditManager::Scheduler.new(@config, os: :windows)
+    assert_equal :not_installed, win.install_state(preview: win.preview, current: { ok: true, content: "" })[:state]
+    assert_equal :installed_other, win.install_state(preview: win.preview, current: { ok: true, content: "TaskName: \\Klim\\klim-job-cron-active\n" })[:state]
+    assert_equal :error, win.install_state(preview: win.preview, current: { ok: false, content: "" })[:state]
+
+    assert_empty AuditManager::Scheduler.unified_diff("a\nb\n", "a\nb\n")
+    diff = AuditManager::Scheduler.unified_diff("a\nb\nc\n", "a\nx\nc\n")
+    assert_includes diff, "-b"
+    assert_includes diff, "+x"
+    assert_includes diff, " a"
+    assert_includes diff, " c"
+  end
+
+  def test_chains_schedule_policy_labels_and_action_tooltips
+    create_sample_job("chain-tooltip-job")
+    AuditManager::ChainStore.new(@config).save(
+      {
+        "id" => "chain-tooltip", "name" => "Tooltip Chain", "steps" => ["chain-tooltip-job"],
+        "cron_expr" => "0 3 * * *", "handoff_mode" => "strict", "stop_on_error" => true, "enabled" => true
+      }, creating: true
+    )
+
+    get "/chains"
+    assert_equal 200, last_response.status
+    body = last_response.body
+    assert_includes body, 'chain-meta-label">Schedule</span>'
+    assert_includes body, 'chain-meta-label">Policy</span>'
+    assert_includes body, 'title="Handoff mode: controls how step output is passed to the next step."'
+    assert_includes body, 'title="Simulate steps without invoking the external agent (AUDIT_DRY_RUN=1)."'
+    assert_includes body, 'title="Inspect recorded runs and step handoffs."'
+
+    get "/chains?lang=tr"
+    assert_equal 200, last_response.status
+    tr_body = last_response.body
+    assert_includes tr_body, 'chain-meta-label">Zamanlama</span>'
+    assert_includes tr_body, 'chain-meta-label">Politika</span>'
+    assert_includes tr_body, "Harici agent&#39;ı çalıştırmadan adımları simüle eder"
+    assert_includes tr_body, "Kayıtlı koşumları ve adım handoff&#39;larını inceleyin."
+  end
 end

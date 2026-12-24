@@ -14,5 +14,9 @@ module AuditManager
     def remove! = @scheduler.remove!
     def current_user_crontab = @scheduler.status
     alias status current_user_crontab
+
+    def managed_block(text) = @scheduler.managed_block(text)
+    def install_state(preview: self.preview, current: status) = @scheduler.install_state(preview: preview, current: current)
+    def self.unified_diff(old_text, new_text, context: 3) = Scheduler.unified_diff(old_text, new_text, context: context)
   end
 end

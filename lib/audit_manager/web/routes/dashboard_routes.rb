@@ -210,12 +210,20 @@ module AuditManager
             @page_title = t("ui.cron.title", backend: cron_manager.backend)
             @preview = cron_manager.preview
             @current = cron_manager.status
-            @cron_installed = @current[:ok] && (
-              @current[:content].include?("BEGIN KLIM MANAGED BLOCK") ||
-              @current[:content].include?("BEGIN AGY-AUDIT-MANAGER") ||
-              @current[:content].include?("io.klim.") ||
-              @current[:content].include?("\\Klim\\")
-            )
+            state_info = cron_manager.install_state(preview: @preview, current: @current)
+            @cron_state = state_info[:state]
+            @cron_diff = (state_info[:diff] || []).join("\n")
+            @cron_installed = %i[up_to_date differs installed_other].include?(@cron_state)
+            @excluded_paused_jobs = begin
+              job_store.all.count { |job| !job["enabled"] }
+            rescue SystemCallError
+              0
+            end
+            @excluded_paused_chains = begin
+              chain_store.all.count { |chain| !chain["enabled"] && !chain["cron_expr"].to_s.strip.empty? }
+            rescue SystemCallError
+              0
+            end
             @notice = params["notice"]
             @error = params["error"]
             erb :cron
