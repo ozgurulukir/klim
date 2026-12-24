@@ -134,4 +134,7 @@ jobs:
       - name: Run Windows .cmd/.ps1 dispatch tests
         if: runner.os == 'Windows'
         shell: bash
-        run: bundle exec ruby test/shipped_scripts_test.rb -n "/pathext|bare_cmd/"
+        # MSYS_NO_PATHCONV: without it MSYS2 rewrites the leading-slash
+        # -n regex into a Windows path, silently filtering out every
+        # alternative except the last one.
+        run: MSYS_NO_PATHCONV=1 bundle exec ruby test/shipped_scripts_test.rb -n "/pathext|bare_cmd/"
