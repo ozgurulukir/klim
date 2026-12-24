@@ -130,11 +130,11 @@ module AuditManager
       latest_file = File.join(chain_dir(chain_id), "latest.json")
       return nil unless File.file?(latest_file)
 
-      pointer = JSON.parse(File.read(latest_file))
-      return nil unless pointer.is_a?(Hash)
+      pointer = read_utf8_json(latest_file)
+      return nil unless pointer
 
       read_run(chain_id, pointer["chain_run_id"])
-    rescue JSON::ParserError, ValidationError, TypeError, NoMethodError, SystemCallError
+    rescue ValidationError, TypeError, NoMethodError
       nil
     end
 
@@ -158,13 +158,25 @@ module AuditManager
       manifest_path = File.join(runs_dir(chain_id), run_id, "manifest.json")
       return nil unless File.file?(manifest_path)
 
-      manifest = JSON.parse(File.read(manifest_path))
-      manifest.is_a?(Hash) ? manifest : nil
-    rescue JSON::ParserError, SystemCallError, ArgumentError, EncodingError
+      read_utf8_json(manifest_path)
+    rescue ValidationError
       nil
     end
 
     private
+
+    # Run artifacts are hand-editable JSON; JSON.parse accepts invalid UTF-8
+    # inside strings, so validate the raw bytes before parsing to keep
+    # undecodable strings out of callers (e.g. list_runs sorting started_at).
+    def read_utf8_json(path)
+      raw = File.binread(path).force_encoding(Encoding::UTF_8)
+      return nil unless raw.valid_encoding?
+
+      parsed = JSON.parse(raw)
+      parsed.is_a?(Hash) ? parsed : nil
+    rescue JSON::ParserError, SystemCallError, EncodingError, ArgumentError
+      nil
+    end
 
     def normalize_and_validate(attrs)
       raw_id = attrs["id"]

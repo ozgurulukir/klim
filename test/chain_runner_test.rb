@@ -447,6 +447,23 @@ class ChainRunnerTest < AuditManagerTestCase
     assert_empty chain_store.list_runs("artifact-chain")
   end
 
+  def test_chain_store_ignores_invalid_utf8_run_artifacts
+    create_sample_job("sample-local-audit")
+    chain_store = AuditManager::ChainStore.new(@config)
+    chain_store.save({ "id" => "utf8-chain", "name" => "UTF-8", "steps" => ["sample-local-audit"] }, creating: true)
+
+    run_dir = File.join(chain_store.runs_dir("utf8-chain"), "run-1")
+    FileUtils.mkdir_p(run_dir)
+    File.binwrite(File.join(chain_store.chain_dir("utf8-chain"), "latest.json"),
+                  "{\"chain_run_id\":\"run-1\",\"started_at\":\"\xFF\"}\n".b)
+    File.binwrite(File.join(run_dir, "manifest.json"),
+                  "{\"chain_run_id\":\"run-1\",\"started_at\":\"\xFF\",\"status\":\"ok\"}\n".b)
+
+    assert_nil chain_store.latest_run("utf8-chain")
+    assert_nil chain_store.read_run("utf8-chain", "run-1")
+    assert_empty chain_store.list_runs("utf8-chain")
+  end
+
   def test_chain_delete_refuses_while_chain_run_holds_lock
     create_sample_job("sample-local-audit")
     chain_store = AuditManager::ChainStore.new(@config)
