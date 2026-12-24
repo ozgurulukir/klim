@@ -286,6 +286,7 @@ class UiAppJsTest < AuditManagerTestCase
           hidden: false,
           activeElement: null,
           querySelector: function (sel) {
+            if (mode === "poll-dialog-open" && sel === "dialog[open]") return {};
             return mode === "poll-report-page" && sel === 'form[action="/jobs/run-all"]' ? {} : null;
           },
           getElementById: function (id) {
@@ -354,6 +355,10 @@ class UiAppJsTest < AuditManagerTestCase
     report_page = run_node_harness(harness, poll_code, inspect_code, "poll-report-page", JSON.generate(changed_state))
     assert_equal false, report_page["reloaded"], "report pages must not poll even if spoofed DOM elements exist"
     assert_empty report_page["delays"]
+
+    dialog_open = run_node_harness(harness, poll_code, inspect_code, "poll-dialog-open", JSON.generate(changed_state))
+    assert_equal false, dialog_open["reloaded"], "an open dialog must not be reloaded away by live polling"
+    assert_equal [3000, 3000], dialog_open["delays"]
 
     forbidden_state = { "api" => { "ok" => false, "error" => "Path is not a configured local repository." } }
     forbidden = run_node_harness(harness, poll_code, inspect_code, "forbidden", JSON.generate(forbidden_state))
@@ -515,7 +520,9 @@ class UiAppJsTest < AuditManagerTestCase
         makeTime("2026-12-24T11:58:00Z"),
         makeTime("2026-12-24T10:00:00Z"),
         makeTime("2026-12-22T12:00:00Z"),
-        makeTime("2020-01-01T00:00:00Z")
+        makeTime("2020-01-01T00:00:00Z"),
+        makeTime("2026-12-24T12:00:30Z"),
+        makeTime("2026-12-24T12:02:00Z")
       ];
       eval(tCode);
       eval(formatCode);
@@ -529,10 +536,13 @@ class UiAppJsTest < AuditManagerTestCase
     assert_equal ["just now", "2m ago", "2h ago", "2d ago"], en["texts"][0, 4]
     refute_match(/ago/, en["texts"][4], "older timestamps must fall back to absolute formatting")
     assert_equal ["2026-12-24T12:00:00Z", "2026-12-24T11:58:00Z", "2026-12-24T10:00:00Z"], en["titles"][0, 3]
+    assert_equal "just now", en["texts"][5], "small future timestamps (clock skew) must read as just now"
+    refute_match(/ago|just now/, en["texts"][6], "large future timestamps must fall back to absolute formatting")
 
     tr = run_node_harness(harness, t_code, format_code, "tr", JSON.generate(bridge))
     assert_equal ["az önce", "2 dk önce", "2 saat önce", "2 gün önce"], tr["texts"][0, 4]
     assert_equal "2020-01-01T00:00:00Z", tr["titles"][4]
+    assert_equal "az önce", tr["texts"][5]
   end
 
   def test_confirm_dialog_handles_cancel_escape_accept_and_fallback
@@ -924,6 +934,98 @@ class UiAppJsTest < AuditManagerTestCase
 
     dashboard = run_node_harness(harness, log_code, "dashboard", JSON.generate(changed))
     assert_empty dashboard["delays"], "logs poller must not run on the dashboard"
+  end
+
+  def test_log_auto_refresh_in_flight_disable_does_not_reload_or_reschedule
+    app_js = File.read(File.expand_path("../public/app.js", __dir__))
+    from = app_js.index("  // 18. Optional auto-refresh for the log workbench.")
+    to = app_js.index('  document.addEventListener("DOMContentLoaded"', from)
+    assert from && to && from < to, "log auto-refresh snippet not found"
+    log_code = app_js[from...to]
+
+    harness = <<~JS
+      var code = process.argv[2];
+      var mode = process.argv[3];
+      var api = JSON.parse(process.argv[4]);
+      function t(key) { return key === "ui.js.log_auto_refresh_on" ? "Auto-refresh on" : "Auto-refresh off"; }
+      var attrs = {
+        "data-total-runs": "2", "data-running-ids": "", "data-last-run-at": "2026-01-01T00:00:00Z"
+      };
+      var origSetTimeout = global.setTimeout;
+      var captured = { reloaded: false, delays: [], pressed: [], classes: [] };
+      var clickFn = null;
+      var btn = {
+        attrs: { "aria-pressed": "false" },
+        classList: { toggle: function (name, on) { captured.classes.push([name, on]); } },
+        setAttribute: function (k, v) {
+          this.attrs[k] = v;
+          if (k === "aria-pressed") captured.pressed.push(v);
+        },
+        addEventListener: function (type, fn) { if (type === "click") clickFn = fn; }
+      };
+      global.document = {
+        body: { dataset: { page: "logs" } },
+        hidden: false,
+        activeElement: { tagName: "BODY" },
+        querySelector: function (sel) { return sel === "[data-log-auto-refresh]" ? btn : null; },
+        getElementById: function (id) {
+          if (id !== "log-poll-state") return null;
+          return { getAttribute: function (k) { return attrs[k] || null; } };
+        }
+      };
+      global.window = { location: { reload: function () { captured.reloaded = true; } } };
+      var resolveFetch = null;
+      var rejectFetch = null;
+      global.fetch = function () {
+        return new Promise(function (resolve, reject) { resolveFetch = resolve; rejectFetch = reject; });
+      };
+      global.setTimeout = function (fn, delay) {
+        captured.delays.push(delay);
+        captured.next = fn;
+        return 1;
+      };
+      global.clearTimeout = function () {};
+      eval(code);
+      initLogAutoRefresh();
+      captured.delays = [];
+      clickFn();
+      if (captured.next) captured.next();
+      captured.delays = [];
+      if (mode.indexOf("race-") === 0) clickFn();
+      if (mode === "focus-changed") global.document.activeElement = { tagName: "INPUT" };
+      captured.delays = [];
+      if (mode === "race-changed" || mode === "enabled-changed" || mode === "focus-changed") {
+        resolveFetch({ ok: true, json: function () { return Promise.resolve(api); } });
+      } else {
+        rejectFetch(new Error("offline"));
+      }
+      origSetTimeout(function () {
+        origSetTimeout(function () {
+          process.stdout.write(JSON.stringify(captured));
+        }, 0);
+      }, 0);
+    JS
+    changed = { "total_runs" => 3, "running_job_ids" => [], "last_run_at" => "2026-01-01T00:00:03Z" }
+
+    race_changed = run_node_harness(harness, log_code, "race-changed", JSON.generate(changed))
+    assert_equal %w[true false], race_changed["pressed"]
+    assert_equal [["is-active", true], ["is-active", false]], race_changed["classes"]
+    assert_equal false, race_changed["reloaded"], "disabling during an in-flight fetch must cancel the reload"
+    assert_empty race_changed["delays"], "disabling during an in-flight fetch must not schedule a stray timer"
+
+    race_error = run_node_harness(harness, log_code, "race-error", JSON.generate(changed))
+    assert_equal false, race_error["reloaded"]
+    assert_empty race_error["delays"], "a rejected in-flight fetch must not reschedule after disable"
+
+    enabled_error = run_node_harness(harness, log_code, "enabled-error", JSON.generate(changed))
+    assert_equal [3000], enabled_error["delays"], "a failed fetch must still retry while enabled"
+
+    enabled_changed = run_node_harness(harness, log_code, "enabled-changed", JSON.generate(changed))
+    assert_equal true, enabled_changed["reloaded"], "an in-flight fetch must reload when still enabled"
+
+    focus_changed = run_node_harness(harness, log_code, "focus-changed", JSON.generate(changed))
+    assert_equal false, focus_changed["reloaded"], "focusing the log search during an in-flight fetch must cancel the reload"
+    assert_equal [3000], focus_changed["delays"], "focusing during an in-flight fetch must reschedule instead of reloading"
   end
 
   private

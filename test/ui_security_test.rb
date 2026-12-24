@@ -571,6 +571,24 @@ class UiSecurityTest < AuditManagerTestCase
     assert_equal 400, last_response.status
   end
 
+  def test_bulk_delete_rejects_nested_hashes_arrays_and_invalid_utf8_in_report_files
+    [
+      { "report_files" => [{ "foo" => "bar" }] },
+      { "report_files" => [{ "foo" => "bar" }, "valid.md"] }
+    ].each do |payload|
+      post "/reports/bulk_delete", payload
+      assert_equal 400, last_response.status, "expected 400 for #{payload.inspect}"
+    end
+
+    [
+      "report_files[][]=nested.md",
+      "report_files[]=%FF"
+    ].each do |body|
+      post "/reports/bulk_delete", body, { "CONTENT_TYPE" => "application/x-www-form-urlencoded" }
+      assert_equal 400, last_response.status, "expected 400 for #{body}"
+    end
+  end
+
   def test_nested_invalid_utf8_query_params_return_400_with_security_headers
     ["/?page[]=ok&page[]=%FF", "/?foo[bar]=%FF", "/?foo[%FF]=val"].each do |path|
       get path

@@ -59,14 +59,16 @@
     <div class="metric-label"><%= h(t("ui.dashboard.errors_breakdown")) %></div>
     <div class="chip-list status-chips">
       <% [
-           ["error", @summary["error"].to_i, "text-err"],
-           ["timeout", @summary["timeout"].to_i, "text-warn"],
-           ["skipped_locked", @summary["skipped_locked"].to_i, ""]
-         ].each do |st, count, tone| %>
-        <a class="chip <%= tone %> <%= @filter_status == st ? "is-active" : "" %>"
-           href="<%= h(dashboard_url(status: st, page: 1)) %>"
-           <%= @filter_status == st ? 'aria-current="true"' : "" %>
-           aria-label="<%= h(t("ui.dashboard.status_filter", status: status_label(st), count: count)) %>">
+           ["error", "text-err"],
+           ["timeout", "text-warn"],
+           ["skipped_locked", ""]
+         ].each do |st, tone| %>
+        <% active = @filter_status == st %>
+        <% count = @status_counts[st].to_i %>
+        <a class="chip <%= [tone, (active ? "is-active" : nil)].compact.join(" ") %>"
+           href="<%= h(status_chip_url(st)) %>"
+           <%= active ? 'aria-current="true"' : "" %>
+           aria-label="<%= h(t(active ? "ui.dashboard.clear_status_filter" : "ui.dashboard.status_filter", status: status_label(st), count: count)) %>">
           <span><%= h(status_label(st)) %></span>
           <span class="num"><%= count %></span>
         </a>

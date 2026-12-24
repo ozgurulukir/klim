@@ -203,10 +203,10 @@ module AuditManager
     end
 
     # Single locked dashboard read returning [total_matching, page_entries].
-    # Unfiltered totals come from the cached snapshot; filtered totals and the
-    # page are read from the same file handle. Yields the dashboard summary
-    # derived from that snapshot so callers see one consistent view even when
-    # a run appends concurrently.
+    # Unfiltered totals come from the cached snapshot; filtered totals, the
+    # job-scoped status counts and the page are read from the same file handle.
+    # Yields the dashboard summary and status counts derived from that snapshot
+    # so callers see one consistent view even when a run appends concurrently.
     def dashboard_page(limit:, offset: 0, job_id: nil, status: nil, sort: nil, sort_dir: nil)
       return [0, []] if limit <= 0
 
@@ -220,13 +220,19 @@ module AuditManager
 
       with_shared_lock do
         unless File.exist?(@config.history_file)
-          yield dashboard_summary(EMPTY_SNAPSHOT) if block_given?
+          if block_given?
+            yield dashboard_summary(EMPTY_SNAPSHOT), Hash.new(0)
+            return [0, entries]
+          end
           return [0, entries]
         end
 
         File.open(@config.history_file, File::RDONLY | File::BINARY) do |file|
           snapshot = load_snapshot_locked(file)
-          yield dashboard_summary(snapshot) if block_given?
+          status_counts = if block_given?
+                            job_filter.nil? ? snapshot[:counts] : status_counts_in_file(file, job_filter)
+                          end
+          yield dashboard_summary(snapshot), status_counts if block_given?
 
           total = if unfiltered
                     snapshot[:total]
@@ -243,7 +249,10 @@ module AuditManager
       end
       [total, entries]
     rescue Errno::ENOENT
-      yield dashboard_summary(EMPTY_SNAPSHOT) if block_given?
+      if block_given?
+        yield dashboard_summary(EMPTY_SNAPSHOT), Hash.new(0)
+        return [0, []]
+      end
       [0, []]
     end
 
@@ -441,6 +450,18 @@ module AuditManager
         count += 1
       end
       count
+    end
+
+    def status_counts_in_file(file, job_filter)
+      counts = Hash.new(0)
+      each_line_reverse(file) do |line|
+        parsed = parse_record_line(line)
+        next unless parsed
+        next unless record_matches_filters?(parsed, job_filter, nil)
+
+        counts[parsed["status"].to_s] += 1
+      end
+      counts
     end
 
     def collect_page(file, limit, skip, job_filter, status_filter)

@@ -34,7 +34,7 @@
   </div>
 <% end %>
 
-<div id="log-poll-state" data-total-runs="<%= @log_poll_state[:total] %>" data-running-ids="<%= h(@log_running_ids.join(",")) %>" data-last-run-at="<%= h(@log_poll_state[:last_run_at]) %>" hidden></div>
+<div id="log-poll-state" data-total-runs="<%= h(@log_poll_state[:total]) %>" data-running-ids="<%= h(@log_running_ids.join(",")) %>" data-last-run-at="<%= h(@log_poll_state[:last_run_at]) %>" hidden></div>
 
 <section class="panel log-workbench" aria-labelledby="log-heading-<%= h(active[:key]) %>" data-log-workbench data-label-no-match="<%= h(t("ui.logs.no_matches")) %>">
   <div class="log-workbench-head">

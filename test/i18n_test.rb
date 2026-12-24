@@ -174,8 +174,8 @@ class I18nTest < AuditManagerTestCase
     assert_equal "Please confirm", AuditManager::I18n.t("ui.js.confirm_title", locale: "en")
     assert_equal "Lütfen onaylayın", AuditManager::I18n.t("ui.js.confirm_title", locale: "tr")
     assert_equal "Sort by Duration", AuditManager::I18n.t("ui.dashboard.sort_by", locale: "en", column: "Duration")
-    assert_equal "Toggle navigation", AuditManager::I18n.t("nav.toggle_menu", locale: "en")
-    assert_equal "Menüyü aç / kapat", AuditManager::I18n.t("nav.toggle_menu", locale: "tr")
+    assert_equal "Toggle Menu", AuditManager::I18n.t("nav.toggle_menu", locale: "en")
+    assert_equal "Menü aç / kapat", AuditManager::I18n.t("nav.toggle_menu", locale: "tr")
 
     assert_equal "Show PATH", AuditManager::I18n.t("ui.cron.show_path", locale: "en")
     assert_equal "PATH değerini göster", AuditManager::I18n.t("ui.cron.show_path", locale: "tr")

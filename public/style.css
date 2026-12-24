@@ -123,6 +123,7 @@ a:focus-visible,
 button:focus-visible,
 input:focus-visible,
 select:focus-visible,
+summary:focus-visible,
 textarea:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -464,7 +465,7 @@ code {
 .table-wrap {
   overflow-x: auto;
   margin: 0 -20px;
-  padding: 0 20px;
+  padding: 6px 20px;
 }
 
 table {
@@ -794,6 +795,13 @@ tr.is-paused:focus-within td .chain-pipeline {
 .btn-secondary:hover:not(:disabled) {
   background: var(--surface-subtle);
   border-color: var(--ink-muted);
+}
+
+.btn-secondary.is-active,
+.btn-secondary.is-active:hover:not(:disabled) {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .btn-ghost {
@@ -1470,12 +1478,6 @@ textarea.prose-input {
   overflow-x: auto;
 }
 
-.log-block {
-  max-height: 540px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-
 .log-block.is-wrapped {
   white-space: pre-wrap;
   word-break: break-word;
@@ -2096,7 +2098,7 @@ textarea.prose-input {
 
   .table-wrap {
     margin: 0 -16px;
-    padding: 0 16px;
+    padding: 6px 16px;
   }
 
   .report-panel {
@@ -2117,7 +2119,13 @@ textarea.prose-input {
 /* Print styles for reports */
 @media print {
   body {
+    color-scheme: light;
     background: #FFFFFF;
+    color: #111827;
+    --ink: #111827;
+    --ink-muted: #526071;
+    --surface: #FFFFFF;
+    --surface-subtle: #FFFFFF;
   }
 
   .topbar,

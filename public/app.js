@@ -147,7 +147,9 @@
 
       var elapsed = now - parsed.getTime();
       var relative = null;
-      if (elapsed >= 0 && elapsed < 7 * 24 * 60 * 60 * 1000) {
+      // Clamp small negative elapsed (clock skew) to "just now"; large
+      // future stamps keep the absolute date below.
+      if (elapsed >= -60000 && elapsed < 7 * 24 * 60 * 60 * 1000) {
         var minutes = Math.floor(elapsed / 60000);
         var hours = Math.floor(elapsed / 3600000);
         var days = Math.floor(elapsed / 86400000);
@@ -341,7 +343,7 @@
     }
 
     function poll() {
-      if (paused || document.hidden || focusInField()) {
+      if (paused || document.hidden || focusInField() || (document.querySelector && document.querySelector("dialog[open]"))) {
         schedule(3000);
         return;
       }
@@ -349,6 +351,10 @@
       fetch("/api/status", { cache: "no-store" })
         .then(function (r) { return r.json(); })
         .then(function (data) {
+          if (paused || document.hidden || focusInField() || (document.querySelector && document.querySelector("dialog[open]"))) {
+            schedule(3000);
+            return;
+          }
           var running = (data.running_job_ids || []).slice().sort().join(",");
           var current = { total: data.total_runs, running: running, lastRunAt: data.last_run_at || null };
           if (baseline === null) {
@@ -1608,6 +1614,11 @@
       fetch("/api/status", { cache: "no-store" })
         .then(function (r) { return r.json(); })
         .then(function (data) {
+          if (!enabled) return;
+          if (document.hidden || focusInField()) {
+            schedule(3000);
+            return;
+          }
           var running = (data.running_job_ids || []).slice().sort().join(",");
           var current = { total: data.total_runs, running: running, lastRunAt: data.last_run_at || null };
           if (baseline === null) {
@@ -1619,6 +1630,7 @@
           schedule(3000);
         })
         .catch(function () {
+          if (!enabled) return;
           schedule(3000);
         });
     }
@@ -1637,6 +1649,7 @@
 
   document.addEventListener("DOMContentLoaded", function () {
     document.documentElement.classList.add("js");
+    initNavToggle();
     formatTimestamps();
     initAlerts();
     initCopyButtons();
@@ -1654,11 +1667,15 @@
     initPromptForm();
     initScriptForm();
     initChainForm();
-    initNavToggle();
     if (typeof setInterval === "function") {
       setInterval(function () {
         if (!document.hidden) formatTimestamps();
       }, 60000);
+    }
+    if (typeof document.addEventListener === "function") {
+      document.addEventListener("visibilitychange", function () {
+        if (!document.hidden) formatTimestamps();
+      });
     }
   });
 })();
