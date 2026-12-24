@@ -68,6 +68,7 @@ Global option: `--lang <en|tr>` (or `KLIM_LANG=en|tr`). Default is canonical Eng
 | POST | `/scripts`, `/scripts/:name`, `/scripts/:name/delete` | Script create, update, and delete |
 | GET | `/reports`, `/reports?file=...&view=raw&download=1` | Reports Archive and sanitized HTML/raw download viewer |
 | POST | `/reports/delete` | Safe report deletion |
+| POST | `/reports/bulk_delete` | Safe bulk deletion of `report_files[]` (all paths validated before any deletion) |
 | GET | `/system` | Environment diagnostics (`klim doctor`) and headless agent availability |
 | POST | `/system/check-updates` | Force a RubyGems update check and redirect with a status notice |
 | GET | `/cron` | User-level scheduler preview and status |

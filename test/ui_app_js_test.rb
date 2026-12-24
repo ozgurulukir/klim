@@ -813,6 +813,221 @@ class UiAppJsTest < AuditManagerTestCase
     assert_equal "just now", result["text"]
   end
 
+  def test_reports_bulk_selection_syncs_select_all_and_delete_button
+    app_js = File.read(File.expand_path("../public/app.js", __dir__))
+    from = app_js.index("  // 17. Report archive bulk selection:")
+    to = app_js.index('  document.addEventListener("DOMContentLoaded"', from)
+    assert from && to && from < to, "bulk selection snippet not found"
+    bulk_code = app_js[from...to]
+
+    harness = <<~JS
+      var code = process.argv[2];
+      var listeners = {};
+      function checkbox() {
+        return { checked: false, indeterminate: false,
+          addEventListener: function (type, fn) { listeners["box" + this.id + ":" + type] = fn; } };
+      }
+      var boxes = [checkbox(), checkbox(), checkbox()];
+      boxes.forEach(function (b, i) { b.id = i; });
+      var selectAll = checkbox();
+      selectAll.addEventListener = function (type, fn) { listeners["all:" + type] = fn; };
+      var deleteBtn = { disabled: true };
+      global.document = {
+        querySelector: function (sel) {
+          if (sel === "[data-reports-select-all]") return selectAll;
+          if (sel === "[data-bulk-delete-btn]") return deleteBtn;
+          return null;
+        },
+        querySelectorAll: function (sel) { return sel === "[data-report-file-checkbox]" ? boxes : []; }
+      };
+      eval(code);
+      initReportsBulkActions();
+      var initial = { disabled: deleteBtn.disabled, checked: selectAll.checked };
+      boxes[0].checked = true;
+      listeners["box0:change"]();
+      var partial = { disabled: deleteBtn.disabled, checked: selectAll.checked, indeterminate: selectAll.indeterminate };
+      selectAll.checked = true;
+      listeners["all:change"]();
+      var all = { disabled: deleteBtn.disabled, checked: boxes.every(function (b) { return b.checked; }) };
+      process.stdout.write(JSON.stringify({ initial: initial, partial: partial, all: all }));
+    JS
+    result = run_node_harness(harness, bulk_code)
+    assert_equal true, result["initial"]["disabled"]
+    assert_equal false, result["partial"]["disabled"]
+    assert_equal false, result["partial"]["checked"]
+    assert_equal true, result["partial"]["indeterminate"]
+    assert_equal false, result["all"]["disabled"]
+    assert_equal true, result["all"]["checked"]
+  end
+
+  def test_log_auto_refresh_toggles_and_pauses_while_search_is_focused
+    app_js = File.read(File.expand_path("../public/app.js", __dir__))
+    from = app_js.index("  // 18. Optional auto-refresh for the log workbench.")
+    to = app_js.index('  document.addEventListener("DOMContentLoaded"', from)
+    assert from && to && from < to, "log auto-refresh snippet not found"
+    log_code = app_js[from...to]
+
+    harness = <<~JS
+      var code = process.argv[2];
+      var mode = process.argv[3];
+      var api = JSON.parse(process.argv[4]);
+      function t(key) { return key === "ui.js.log_auto_refresh_on" ? "Auto-refresh on" : "Auto-refresh off"; }
+      var attrs = {
+        "data-total-runs": "2", "data-running-ids": "", "data-last-run-at": "2026-01-01T00:00:00Z"
+      };
+      var origSetTimeout = global.setTimeout;
+      var captured = { reloaded: false, delays: [], pressed: [], labels: [] };
+      var clickFn = null;
+      var btn = {
+        attrs: { "aria-pressed": "false" },
+        classList: { toggle: function () {} },
+        setAttribute: function (k, v) {
+          this.attrs[k] = v;
+          if (k === "aria-pressed") captured.pressed.push(v);
+          if (k === "aria-label") captured.labels.push(v);
+        },
+        addEventListener: function (type, fn) { if (type === "click") clickFn = fn; }
+      };
+      global.document = {
+        body: { dataset: { page: mode === "dashboard" ? "dashboard" : "logs" } },
+        hidden: false,
+        activeElement: mode === "focused" ? { tagName: "INPUT" } : { tagName: "BODY" },
+        querySelector: function (sel) { return sel === "[data-log-auto-refresh]" ? btn : null; },
+        getElementById: function (id) {
+          if (id !== "log-poll-state") return null;
+          return { getAttribute: function (k) { return attrs[k] || null; } };
+        }
+      };
+      global.window = { location: { reload: function () { captured.reloaded = true; } } };
+      global.fetch = function () {
+        return Promise.resolve({ ok: true, json: function () { return Promise.resolve(api); } });
+      };
+      global.setTimeout = function (fn, delay) {
+        captured.delays.push(delay);
+        captured.next = fn;
+        return 1;
+      };
+      global.clearTimeout = function () {};
+      eval(code);
+      initLogAutoRefresh();
+      if (captured.delays.length) captured.delays = [];
+      if (clickFn) clickFn();
+      if (captured.next) captured.next();
+      origSetTimeout(function () {
+        process.stdout.write(JSON.stringify(captured));
+      }, 0);
+    JS
+    unchanged = { "total_runs" => 2, "running_job_ids" => [], "last_run_at" => "2026-01-01T00:00:00Z" }
+    result = run_node_harness(harness, log_code, "logs", JSON.generate(unchanged))
+    assert_equal ["true"], result["pressed"], "toggle must start off and enable on click"
+    assert_equal "Auto-refresh on", result["labels"].last
+    assert_includes result["delays"], 3000
+    assert_equal false, result["reloaded"]
+
+    focused = run_node_harness(harness, log_code, "focused", JSON.generate(unchanged))
+    assert_includes focused["delays"], 3000, "focused search must reschedule without fetching"
+    assert_equal false, focused["reloaded"]
+
+    changed = { "total_runs" => 3, "running_job_ids" => [], "last_run_at" => "2026-01-01T00:00:03Z" }
+    updated = run_node_harness(harness, log_code, "logs", JSON.generate(changed))
+    assert_equal true, updated["reloaded"], "new runs must trigger a log refresh"
+
+    dashboard = run_node_harness(harness, log_code, "dashboard", JSON.generate(changed))
+    assert_empty dashboard["delays"], "logs poller must not run on the dashboard"
+  end
+
+  def test_log_auto_refresh_in_flight_disable_does_not_reload_or_reschedule
+    app_js = File.read(File.expand_path("../public/app.js", __dir__))
+    from = app_js.index("  // 18. Optional auto-refresh for the log workbench.")
+    to = app_js.index('  document.addEventListener("DOMContentLoaded"', from)
+    assert from && to && from < to, "log auto-refresh snippet not found"
+    log_code = app_js[from...to]
+
+    harness = <<~JS
+      var code = process.argv[2];
+      var mode = process.argv[3];
+      var api = JSON.parse(process.argv[4]);
+      function t(key) { return key === "ui.js.log_auto_refresh_on" ? "Auto-refresh on" : "Auto-refresh off"; }
+      var attrs = {
+        "data-total-runs": "2", "data-running-ids": "", "data-last-run-at": "2026-01-01T00:00:00Z"
+      };
+      var origSetTimeout = global.setTimeout;
+      var captured = { reloaded: false, delays: [], pressed: [], classes: [] };
+      var clickFn = null;
+      var btn = {
+        attrs: { "aria-pressed": "false" },
+        classList: { toggle: function (name, on) { captured.classes.push([name, on]); } },
+        setAttribute: function (k, v) {
+          this.attrs[k] = v;
+          if (k === "aria-pressed") captured.pressed.push(v);
+        },
+        addEventListener: function (type, fn) { if (type === "click") clickFn = fn; }
+      };
+      global.document = {
+        body: { dataset: { page: "logs" } },
+        hidden: false,
+        activeElement: { tagName: "BODY" },
+        querySelector: function (sel) { return sel === "[data-log-auto-refresh]" ? btn : null; },
+        getElementById: function (id) {
+          if (id !== "log-poll-state") return null;
+          return { getAttribute: function (k) { return attrs[k] || null; } };
+        }
+      };
+      global.window = { location: { reload: function () { captured.reloaded = true; } } };
+      var resolveFetch = null;
+      var rejectFetch = null;
+      global.fetch = function () {
+        return new Promise(function (resolve, reject) { resolveFetch = resolve; rejectFetch = reject; });
+      };
+      global.setTimeout = function (fn, delay) {
+        captured.delays.push(delay);
+        captured.next = fn;
+        return 1;
+      };
+      global.clearTimeout = function () {};
+      eval(code);
+      initLogAutoRefresh();
+      captured.delays = [];
+      clickFn();
+      if (captured.next) captured.next();
+      captured.delays = [];
+      if (mode.indexOf("race-") === 0) clickFn();
+      if (mode === "focus-changed") global.document.activeElement = { tagName: "INPUT" };
+      captured.delays = [];
+      if (mode === "race-changed" || mode === "enabled-changed" || mode === "focus-changed") {
+        resolveFetch({ ok: true, json: function () { return Promise.resolve(api); } });
+      } else {
+        rejectFetch(new Error("offline"));
+      }
+      origSetTimeout(function () {
+        origSetTimeout(function () {
+          process.stdout.write(JSON.stringify(captured));
+        }, 0);
+      }, 0);
+    JS
+    changed = { "total_runs" => 3, "running_job_ids" => [], "last_run_at" => "2026-01-01T00:00:03Z" }
+
+    race_changed = run_node_harness(harness, log_code, "race-changed", JSON.generate(changed))
+    assert_equal %w[true false], race_changed["pressed"]
+    assert_equal [["is-active", true], ["is-active", false]], race_changed["classes"]
+    assert_equal false, race_changed["reloaded"], "disabling during an in-flight fetch must cancel the reload"
+    assert_empty race_changed["delays"], "disabling during an in-flight fetch must not schedule a stray timer"
+
+    race_error = run_node_harness(harness, log_code, "race-error", JSON.generate(changed))
+    assert_equal false, race_error["reloaded"]
+    assert_empty race_error["delays"], "a rejected in-flight fetch must not reschedule after disable"
+
+    enabled_error = run_node_harness(harness, log_code, "enabled-error", JSON.generate(changed))
+    assert_equal [3000], enabled_error["delays"], "a failed fetch must still retry while enabled"
+
+    enabled_changed = run_node_harness(harness, log_code, "enabled-changed", JSON.generate(changed))
+    assert_equal true, enabled_changed["reloaded"], "an in-flight fetch must reload when still enabled"
+
+    focus_changed = run_node_harness(harness, log_code, "focus-changed", JSON.generate(changed))
+    assert_equal false, focus_changed["reloaded"], "focusing the log search during an in-flight fetch must cancel the reload"
+    assert_equal [3000], focus_changed["delays"], "focusing during an in-flight fetch must reschedule instead of reloading"
+  end
+
   private
 
   # True when `name` can be spawned from PATH on this host. On Windows,

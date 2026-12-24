@@ -35,7 +35,7 @@
   </div>
   <div class="metric-item">
     <div class="metric-label"><%= h(t("ui.reports.with_errors")) %></div>
-    <div class="metric-value num <%= @reports_with_errors > 0 ? "text-err" : "" %>"><%= @reports_with_errors %></div>
+    <div class="metric-value num text-muted"><%= @reports_with_errors %></div>
   </div>
   <div class="metric-item">
     <div class="metric-label"><%= h(t("ui.reports.latest_generated")) %></div>
@@ -52,21 +52,35 @@
 <section class="panel" aria-labelledby="reports-heading">
   <div class="panel-header">
     <div>
-      <h2 id="reports-heading"><%= h(t("ui.reports.archive_heading")) %> <span class="count-pill num"><%= @reports.size %></span></h2>
+      <h2 id="reports-heading"><%= h(t("ui.reports.archive_heading")) %> <span class="count-pill num"><%= @total_filtered_reports %></span></h2>
     </div>
-    <form action="/reports" method="get" class="filter-form">
-      <input type="search" name="q" value="<%= h(@filter_query) %>" aria-label="<%= h(t("ui.reports.search_placeholder")) %>" placeholder="<%= h(t("ui.reports.search_placeholder")) %>" autocomplete="off" spellcheck="false" class="filter-search-input">
-      <select name="job_id" aria-label="<%= h(t("ui.dashboard.col_job")) %>">
-        <option value=""><%= h(t("ui.common.all_jobs")) %></option>
-        <% @jobs.each do |job| %>
-          <option value="<%= h(job["id"]) %>" <%= @filter_job_id == job["id"] ? "selected" : "" %>><%= h(job["name"]) %> (<%= h(job["id"]) %>)</option>
+    <div class="actions">
+      <form id="reports-bulk-delete-form" action="/reports/bulk_delete" method="post" class="inline-form" data-confirm="<%= h(t("ui.reports.confirm_bulk_delete")) %>">
+        <input type="hidden" name="q" value="<%= h(@filter_query) %>">
+        <input type="hidden" name="job_id" value="<%= h(@filter_job_id) %>">
+        <input type="hidden" name="per_page" value="<%= @per_page %>">
+        <input type="hidden" name="page" value="<%= @page %>">
+        <button type="submit" class="btn btn-danger-ghost btn-sm" disabled data-bulk-delete-btn><%= h(t("ui.reports.bulk_delete")) %></button>
+      </form>
+      <form action="/reports" method="get" class="filter-form">
+        <input type="search" name="q" value="<%= h(@filter_query) %>" aria-label="<%= h(t("ui.reports.search_placeholder")) %>" placeholder="<%= h(t("ui.reports.search_placeholder")) %>" autocomplete="off" spellcheck="false" class="filter-search-input">
+        <select name="job_id" aria-label="<%= h(t("ui.dashboard.col_job")) %>">
+          <option value=""><%= h(t("ui.common.all_jobs")) %></option>
+          <% @jobs.each do |job| %>
+            <option value="<%= h(job["id"]) %>" <%= @filter_job_id == job["id"] ? "selected" : "" %>><%= h(job["name"]) %> (<%= h(job["id"]) %>)</option>
+          <% end %>
+        </select>
+        <select name="per_page" aria-label="<%= h(t("ui.dashboard.per_page_label")) %>">
+          <% [25, 50, 100].each do |n| %>
+            <option value="<%= n %>" <%= @per_page == n ? "selected" : "" %>><%= n %></option>
+          <% end %>
+        </select>
+        <button type="submit" class="btn btn-secondary btn-sm"><%= h(t("ui.common.filter")) %></button>
+        <% unless @filter_job_id.empty? && @filter_query.empty? %>
+          <a class="btn btn-ghost btn-sm" href="/reports"><%= h(t("ui.dashboard.clear_filters")) %></a>
         <% end %>
-      </select>
-      <button type="submit" class="btn btn-secondary btn-sm"><%= h(t("ui.common.filter")) %></button>
-      <% unless @filter_job_id.empty? && @filter_query.empty? %>
-        <a class="btn btn-ghost btn-sm" href="/reports"><%= h(t("ui.dashboard.clear_filters")) %></a>
-      <% end %>
-    </form>
+      </form>
+    </div>
   </div>
 
   <% if @reports.empty? %>
@@ -86,6 +100,9 @@
       <table>
         <thead>
           <tr>
+            <th scope="col" class="col-select">
+              <input type="checkbox" data-reports-select-all aria-label="<%= h(t("ui.reports.select_all")) %>">
+            </th>
             <th scope="col"><%= h(t("ui.reports.col_file")) %></th>
             <th scope="col"><%= h(t("ui.reports.col_status")) %></th>
             <th scope="col" class="num"><%= h(t("ui.reports.col_size")) %></th>
@@ -96,11 +113,14 @@
         <tbody>
           <% @reports.each do |rep| %>
             <tr>
+              <td class="col-select">
+                <input type="checkbox" name="report_files[]" value="<%= h(rep["path"]) %>" form="reports-bulk-delete-form" data-report-file-checkbox aria-label="<%= h(t("ui.reports.select_report", name: rep["filename"])) %>">
+              </td>
               <td class="col-job">
                 <div class="cell-title-row">
                   <a class="report-title-link" href="<%= h(report_url(rep["path"])) %>" translate="no"><%= h(rep["filename"]) %></a>
                   <% if rep["is_latest"] %>
-                    <span class="badge badge-ok"><%= h(t("ui.reports.latest_badge")) %></span>
+                    <span class="badge badge-neutral"><%= h(t("ui.reports.latest_badge")) %></span>
                   <% end %>
                 </div>
                 <div class="chip-list">
@@ -122,8 +142,8 @@
                   <% else %>
                     <span class="muted">—</span>
                   <% end %>
-                  <% if rep["err_log"] %>
-                    <a href="<%= h(report_url(rep["err_log"], raw: true)) %>" class="badge badge-error" translate="no">stderr</a>
+                  <% if rep["err_log"] && rep["err_log_size"].to_i.positive? %>
+                    <a href="<%= h(report_url(rep["err_log"], raw: true)) %>" class="badge badge-neutral" translate="no"><%= h(t("ui.reports.stderr_badge", size: format_bytes(rep["err_log_size"]))) %></a>
                   <% end %>
                 </div>
               </td>
@@ -147,5 +167,27 @@
         </tbody>
       </table>
     </div>
+    <% if @total_filtered_reports > 0 %>
+      <% from_idx = ((@page - 1) * @per_page) + 1 %>
+      <% to_idx = [(@page * @per_page), @total_filtered_reports].min %>
+      <nav class="pagination-bar" aria-label="<%= h(t("ui.js.pagination")) %>">
+        <span class="subtle-sm num"><%= h(t("ui.dashboard.showing_range", from: from_idx, to: to_idx, total: @total_filtered_reports)) %></span>
+        <% if @total_pages > 1 %>
+          <div class="actions">
+            <% if @page > 1 %>
+              <a class="btn btn-secondary btn-sm" href="<%= h(reports_page_url(@page - 1)) %>"><%= h(t("ui.dashboard.prev_page")) %></a>
+            <% else %>
+              <span class="btn btn-secondary btn-sm is-disabled" aria-disabled="true"><%= h(t("ui.dashboard.prev_page")) %></span>
+            <% end %>
+            <span class="subtle-sm num"><%= h(t("ui.dashboard.page_of", page: @page, total: @total_pages)) %></span>
+            <% if @page < @total_pages %>
+              <a class="btn btn-secondary btn-sm" href="<%= h(reports_page_url(@page + 1)) %>"><%= h(t("ui.dashboard.next_page")) %></a>
+            <% else %>
+              <span class="btn btn-secondary btn-sm is-disabled" aria-disabled="true"><%= h(t("ui.dashboard.next_page")) %></span>
+            <% end %>
+          </div>
+        <% end %>
+      </nav>
+    <% end %>
   <% end %>
 </section>

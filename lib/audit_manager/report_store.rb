@@ -112,7 +112,7 @@ module AuditManager
     end
 
     def resolve_safe_path(requested_path, allowed_roots:)
-      return nil if requested_path.to_s.strip.empty?
+      return nil unless requested_path.is_a?(String) && !requested_path.strip.empty?
 
       candidate =
         if Pathname.new(requested_path).absolute?
@@ -127,7 +127,7 @@ module AuditManager
       return nil unless real.end_with?(*ALLOWED_EXTENSIONS)
 
       allowed_roots.any? { |root| inside_root?(real, root) } ? real : nil
-    rescue SystemCallError, ArgumentError, EncodingError
+    rescue SystemCallError, ArgumentError, EncodingError, TypeError
       nil
     end
 
@@ -300,6 +300,7 @@ module AuditManager
       inferred_job_id = run&.dig("job_id") || infer_job_id_from_filename(basename)
       job = inferred_job_id ? jobs_by_id[inferred_job_id] : nil
       stat = File.stat(real)
+      err_log = err_log_for_report(real)
 
       {
         "path" => real,
@@ -311,9 +312,16 @@ module AuditManager
         "job_name" => run&.dig("job_name") || job&.dig("name"),
         "status" => run&.dig("status"),
         "agent_type" => run&.dig("agent_type") || job&.dig("agent_type"),
-        "err_log" => err_log_for_report(real),
+        "err_log" => err_log,
+        "err_log_size" => err_log ? safe_file_size(err_log) : 0,
         "is_latest" => latest_targets.include?(real)
       }
+    end
+
+    def safe_file_size(path)
+      File.size(path)
+    rescue SystemCallError, ArgumentError, EncodingError
+      0
     end
 
     def reconcile_latest_pointer!(dir, deleted_path, deleted_basename)

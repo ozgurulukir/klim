@@ -38,7 +38,8 @@ module AuditManager
               chain["steps"].uniq.each { |job_id| @chain_refs[job_id] << chain["name"] }
             end
             @filter_job_id = params["job_id"].to_s.strip
-            @filter_status = params["status"].to_s.strip
+            raw_status = params["status"].to_s.strip
+            @filter_status = %w[ok error timeout skipped_locked].include?(raw_status) ? raw_status : ""
             @sort = %w[time duration].include?(params["sort"].to_s) ? params["sort"].to_s : "time"
             @sort_dir = %w[asc desc].include?(params["sort_dir"].to_s) ? params["sort_dir"].to_s : "desc"
 
@@ -54,7 +55,10 @@ module AuditManager
               status: @filter_status,
               sort: @sort,
               sort_dir: @sort_dir
-            ) { |summary| @summary = summary }
+            ) do |summary, status_counts|
+              @summary = summary
+              @status_counts = status_counts
+            end
             @total_pages = [(@total_filtered_runs.to_f / @per_page).ceil, 1].max
             @page = requested_page.clamp(1, @total_pages)
 
@@ -87,24 +91,33 @@ module AuditManager
 
               @reports_total = all_reports.size
               @reports_total_bytes = all_reports.sum { |r| r["size"].to_i }
-              @reports_with_errors = all_reports.count { |r| !r["err_log"].nil? }
+              @reports_with_errors = all_reports.count { |r| r["err_log_size"].to_i.positive? }
               @latest_report_mtime = all_reports.first&.dig("mtime")
 
               @filter_job_id = params["job_id"].to_s.strip
               @filter_query = params["q"].to_s.strip
+              @per_page = [25, 50, 100].include?(params["per_page"].to_i) ? params["per_page"].to_i : 25
 
               filtered = all_reports
               filtered = filtered.select { |r| r["job_id"] == @filter_job_id } unless @filter_job_id.empty?
               unless @filter_query.empty?
-                needle = @filter_query.downcase
+                # Plain downcase breaks Turkish dotted/dotless I: "İ".downcase
+                # becomes "i\u0307" and "ı" stays dotless, so fold both to "i"
+                # on the query and the haystack alike.
+                fold = ->(text) { text.to_s.downcase.gsub("i\u0307", "i").gsub("ı", "i") }
+                needle = fold.call(@filter_query)
                 filtered = filtered.select do |r|
-                  r["filename"].to_s.downcase.include?(needle) ||
-                    r["job_id"].to_s.downcase.include?(needle) ||
-                    r["job_name"].to_s.downcase.include?(needle)
+                  fold.call(r["filename"]).include?(needle) ||
+                    fold.call(r["job_id"]).include?(needle) ||
+                    fold.call(r["job_name"]).include?(needle)
                 end
               end
 
-              @reports = filtered
+              @total_filtered_reports = filtered.size
+              @total_pages = [(@total_filtered_reports.to_f / @per_page).ceil, 1].max
+              requested_page = [params["page"].to_i, 1].max
+              @page = requested_page.clamp(1, @total_pages)
+              @reports = filtered.slice((@page - 1) * @per_page, @per_page) || []
               @notice = params["notice"]
               @error = params["error"]
               return erb :reports
@@ -150,6 +163,39 @@ module AuditManager
             else
               redirect "/reports?error=#{URI.encode_www_form_component(t("ui.errors.report_delete_failed"))}"
             end
+          end
+
+          app.post "/reports/bulk_delete" do
+            # Validate every path before deleting anything so a traversal
+            # attempt cannot cause a partial deletion. Nested hashes/arrays in
+            # report_files[] are rejected instead of reaching Pathname.new.
+            files = params["report_files"]
+            unless files.is_a?(Array) && !files.empty? && files.all?(String)
+              halt 400, t("ui.errors.report_delete_failed")
+            end
+
+            safe_paths = files.map do |requested|
+              path = resolve_safe_report_path(requested)
+              halt 403, t("ui.errors.report_forbidden") unless path
+
+              path
+            end.uniq
+
+            @filter_query = params["q"].to_s.strip
+            @filter_job_id = params["job_id"].to_s.strip
+            @per_page = [25, 50, 100].include?(params["per_page"].to_i) ? params["per_page"].to_i : 25
+            @page = [params["page"].to_i, 1].max
+            return_path = reports_url(page: @page)
+            separator = return_path.include?("?") ? "&" : "?"
+
+            deleted = safe_paths.count { |path| inspector.delete_report!(path) }
+            message =
+              if deleted == safe_paths.size
+                t("ui.reports.notice_bulk_deleted", count: deleted)
+              else
+                t("ui.reports.notice_bulk_deleted_partial", deleted: deleted, total: safe_paths.size)
+              end
+            redirect "#{return_path}#{separator}notice=#{URI.encode_www_form_component(message)}"
           end
 
           app.get "/system" do
@@ -226,6 +272,8 @@ module AuditManager
             requested_source = params["source"].to_s
             @active_log = @logs.find { |l| l[:key] == requested_source } || @ui_log
             @log_entries = Dashboard.parse_log_entries(@active_log, report_store, allowed_report_roots)
+            @log_poll_state = history_store.status_snapshot
+            @log_running_ids = running_job_ids(job_store.all)
             @notice = params["notice"]
             @error = params["error"]
             erb :logs

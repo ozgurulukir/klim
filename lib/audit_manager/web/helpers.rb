@@ -312,20 +312,39 @@ module AuditManager
         dashboard_url(page: page_num)
       end
 
+      def reports_page_url(page_num)
+        reports_url(page: page_num)
+      end
+
+      def reports_url(page: nil)
+        q = []
+        q << "q=#{URI.encode_www_form_component(@filter_query)}" unless @filter_query.to_s.empty?
+        q << "job_id=#{URI.encode_www_form_component(@filter_job_id)}" unless @filter_job_id.to_s.empty?
+        q << "per_page=#{@per_page}" unless @per_page == 25
+        q << "page=#{page}" if page && page > 1
+        q.empty? ? "/reports" : "/reports?#{q.join("&")}"
+      end
+
       def dashboard_sort_url(column)
         next_dir = @sort == column && @sort_dir == "desc" ? "asc" : "desc"
         dashboard_url(sort: column, sort_dir: next_dir, page: 1)
       end
 
-      def dashboard_url(sort: @sort, sort_dir: @sort_dir, page: nil)
+      def dashboard_url(sort: @sort, sort_dir: @sort_dir, page: nil, status: @filter_status)
         q = []
         q << "job_id=#{URI.encode_www_form_component(@filter_job_id)}" unless @filter_job_id.to_s.empty?
-        q << "status=#{URI.encode_www_form_component(@filter_status)}" unless @filter_status.to_s.empty?
+        q << "status=#{URI.encode_www_form_component(status)}" unless status.to_s.empty?
         q << "per_page=#{@per_page}" unless @per_page == 25
         q << "sort=#{URI.encode_www_form_component(sort.to_s)}" if sort && sort != "time"
         q << "sort_dir=#{URI.encode_www_form_component(sort_dir.to_s)}" if sort_dir && sort_dir != "desc"
         q << "page=#{page}" if page && page > 1
         q.empty? ? "/" : "/?#{q.join("&")}"
+      end
+
+      # Clicking the active status chip clears the status filter while keeping
+      # the job and sort parameters and resetting pagination to the first page.
+      def status_chip_url(status)
+        dashboard_url(status: @filter_status == status ? nil : status, page: 1)
       end
 
       def dashboard_sort_header(column, label, extra_class: "")
