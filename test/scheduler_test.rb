@@ -1729,6 +1729,74 @@ class SchedulerTest < AuditManagerTestCase
     end
   end
 
+  def test_scheduler_linux_invalid_utf8_crontab_returns_actionable_error
+    # A single non-UTF-8 byte in crontab -l output used to raise
+    # Encoding::CompatibilityError from .strip in the dashboard/CLI (issue #268).
+    linux = AuditManager::Scheduler.new(@config, os: :linux)
+    bad_stdout = "# comment \xFF\xFE\n".dup.force_encoding(Encoding::UTF_8)
+    ok_status = Struct.new(:success?).new(true)
+    bad_capture = ->(*_args, **_kwargs) { [bad_stdout, "", ok_status] }
+    write_calls = []
+
+    Open3.stub(:capture3, bad_capture) do
+      status = linux.status
+      assert_equal false, status[:ok]
+      assert_equal "", status[:content]
+      assert_includes status[:error], "invalid UTF-8"
+      assert_includes status[:error], "To fix"
+      assert_equal :crontab, status[:backend]
+      assert_equal :linux, status[:platform]
+
+      read = linux.send(:read_user_crontab)
+      assert_equal false, read[:ok]
+      assert_equal "", read[:content]
+      assert_includes read[:error], "invalid UTF-8"
+
+      install_res = linux.install!
+      assert_equal false, install_res[:ok]
+      assert_equal 1, install_res[:exit_code]
+      assert_includes install_res[:stderr], "invalid UTF-8"
+
+      remove_res = linux.remove!
+      assert_equal false, remove_res[:ok]
+      assert_equal 1, remove_res[:exit_code]
+      assert_includes remove_res[:stderr], "invalid UTF-8"
+    end
+
+    # No crontab write should ever be attempted when the read is undecodable.
+    linux.stub(:write_user_crontab, ->(content) { write_calls << content }) do
+      linux.stub(:read_user_crontab, { ok: true, content: bad_stdout }) do
+        refute linux.install![:ok]
+        refute linux.remove![:ok]
+      end
+    end
+    assert_empty write_calls
+  end
+
+  def test_scheduler_linux_invalid_utf8_stderr_and_marker_helpers
+    linux = AuditManager::Scheduler.new(@config, os: :linux)
+    bad_stderr = "crontab: \xFF\xFE\n".dup.force_encoding(Encoding::UTF_8)
+    fail_status = Struct.new(:success?, :exitstatus).new(false, 1)
+    Open3.stub(:capture3, ->(*_args, **_kwargs) { ["", bad_stderr, fail_status] }) do
+      status = linux.status
+      assert_equal false, status[:ok]
+      assert_includes status[:error], "invalid UTF-8"
+
+      read = linux.send(:read_user_crontab)
+      assert_equal false, read[:ok]
+      assert_includes read[:error], "invalid UTF-8"
+
+      write = linux.send(:write_user_crontab, "")
+      assert_equal false, write[:ok]
+      assert_includes write[:stderr], "invalid UTF-8"
+    end
+
+    bad_line = "# comment \xFF\xFE\n".dup.force_encoding(Encoding::UTF_8)
+    refute linux.send(:managed_begin?, bad_line)
+    refute linux.send(:managed_end?, bad_line)
+    assert_equal bad_line, linux.send(:strip_managed_block, bad_line)
+  end
+
   def test_scheduler_previews_and_statuses_rescue_system_call_errors
     AuditManager::AtomicFile.stub(:load_records, ->(*) { raise Errno::EACCES, "Permission denied" }) do
       mac = AuditManager::Scheduler.new(@config, os: :macos)

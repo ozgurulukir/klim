@@ -655,7 +655,7 @@ module AuditManager
     end
 
     def sanitize_stream(text)
-      text.to_s.split("\n", -1).map { |line| LogSanitizer.sanitize_message(line) }.join("\n")
+      TextNormalizer.to_utf8(text).split("\n", -1).map { |line| LogSanitizer.sanitize_message(line) }.join("\n")
     end
 
     def read_text_file!(path, label)

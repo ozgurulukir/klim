@@ -798,6 +798,34 @@ class CliTest < AuditManagerTestCase
     end
   end
 
+  def test_cli_cron_status_survives_invalid_utf8_content
+    # sanitize_stream previously called String#split on raw bytes and raised
+    # ArgumentError, caught generically by the CLI top-level rescue.
+    bad = "# comment \xFF\xFE\nkeep: 1\n".dup.force_encoding(Encoding::UTF_8)
+    fake_scheduler = Object.new
+    fake_scheduler.define_singleton_method(:status) { { ok: true, content: bad } }
+
+    AuditManager::Scheduler.stub(:new, fake_scheduler) do
+      code, out, err = run_cli(["cron", "status"])
+      assert_equal 0, code, err
+      assert_empty err
+      assert_includes out, "\uFFFD"
+      assert_includes out, "keep: 1"
+    end
+  end
+
+  def test_cli_cron_status_reports_actionable_invalid_utf8_crontab_error
+    bad_stdout = "# comment \xFF\xFE\n".dup.force_encoding(Encoding::UTF_8)
+    ok_status = Struct.new(:success?).new(true)
+    Open3.stub(:capture3, ->(*_args, **_kwargs) { [bad_stdout, "", ok_status] }) do
+      code, out, err = run_cli(["cron", "status"])
+      assert_equal 1, code
+      assert_empty out
+      assert_includes err, "invalid UTF-8"
+      assert_includes err, "To fix"
+    end
+  end
+
   def test_cli_history_rejects_unknown_status
     store = AuditManager::HistoryStore.new(@config)
     store.append({ "job_id" => "h1", "status" => "ok", "timestamp" => "t1" })

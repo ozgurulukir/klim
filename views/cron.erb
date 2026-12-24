@@ -44,33 +44,37 @@
 
   <% if @preview[:ok] %>
     <%
-      raw_preview = @preview[:stdout].to_s
+      raw_preview = AuditManager::TextNormalizer.to_utf8(@preview[:stdout])
       block_match = raw_preview[/# BEGIN KLIM MANAGED BLOCK.*?# END KLIM MANAGED BLOCK[^\n]*/m]
       display_preview = (block_match || raw_preview).strip
     %>
     <pre id="cron-preview-code" class="code-block" translate="no"><%= h(display_preview) %></pre>
   <% else %>
-    <div class="alert alert-error" role="alert"><%= h(@preview[:stderr]) %></div>
+    <div class="alert alert-error" role="alert"><%= h(AuditManager::TextNormalizer.to_utf8(@preview[:stderr])) %></div>
   <% end %>
 </section>
 
 <section class="panel" aria-labelledby="cron-current-heading">
+  <%
+    current_content = AuditManager::TextNormalizer.to_utf8(@current[:content]).strip
+    current_error = AuditManager::TextNormalizer.to_utf8(@current[:error])
+  %>
   <div class="panel-header">
     <div>
       <h2 id="cron-current-heading"><%= h(t("ui.cron.current_heading")) %></h2>
       <small class="panel-subtitle"><%= h(t("ui.cron.current_subtitle", backend: cron_manager.backend)) %></small>
     </div>
-    <% if @current[:ok] && !@current[:content].strip.empty? %>
+    <% if @current[:ok] && !current_content.empty? %>
       <button type="button" class="btn btn-secondary btn-sm" data-copy-target="#cron-current-code"><%= h(t("ui.common.copy")) %></button>
     <% end %>
   </div>
 
-  <% if @current[:ok] && !@current[:content].strip.empty? %>
-    <pre id="cron-current-code" class="code-block" translate="no"><%= h(@current[:content].strip) %></pre>
+  <% if @current[:ok] && !current_content.empty? %>
+    <pre id="cron-current-code" class="code-block" translate="no"><%= h(current_content) %></pre>
   <% else %>
     <div class="empty-state">
       <p class="empty-title"><%= h(t("ui.cron.empty_title")) %></p>
-      <p class="muted"><%= h(t("ui.cron.empty_desc")) %><% unless @current[:error].to_s.empty? %> (<%= h(@current[:error]) %>)<% end %></p>
+      <p class="muted"><%= h(t("ui.cron.empty_desc")) %><% unless current_error.empty? %> (<%= h(current_error) %>)<% end %></p>
     </div>
   <% end %>
 </section>

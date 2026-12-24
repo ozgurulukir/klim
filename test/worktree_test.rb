@@ -1242,6 +1242,40 @@ class WorktreeTest < AuditManagerTestCase
     end
   end
 
+  def test_gc_invalid_utf8_manifest_does_not_abort_sweep_or_no_hooks_cleanup
+    @config.ensure_directories!
+    bad_name = "badutf80001"
+    bad_entry = File.join(@config.worktrees_dir, bad_name)
+    FileUtils.mkdir_p(bad_entry)
+    bad_manifest = File.join(@config.worktree_meta_dir, "#{bad_name}.json")
+    File.binwrite(bad_manifest,
+                  "{\"job_id\":\"job1\",\"worktree_dir\":\"/tmp/\xFF\",\"repo_dir\":\"/tmp\"}\n".b)
+
+    good_name = "goodutf80001"
+    good_entry = File.join(@config.worktrees_dir, good_name)
+    FileUtils.mkdir_p(good_entry)
+    write_worktree_manifest(good_name, job_id: "gc-utf8-good", repo_dir: @repo_dir)
+    orphan_hooks = Dir.mktmpdir("klim-no-hooks-", @config.data_dir)
+    File.open("#{orphan_hooks}.lock", File::RDWR | File::CREAT, 0o600) { |f| f.flock(File::LOCK_EX) }
+
+    gc = AuditManager::WorktreeGC.new(@config)
+    assert_nil gc.send(:read_meta, bad_name, bad_entry)
+
+    dry = gc.run(dry_run: true)
+    assert_includes dry["skipped_unknown"], bad_name
+    assert_includes dry["removed"].map { |i| i["name"] }, good_name
+    assert_includes dry["removed_no_hooks"], File.basename(orphan_hooks)
+
+    summary = gc.run
+    assert_includes summary["skipped_unknown"], bad_name
+    assert_includes summary["removed"].map { |i| i["name"] }, good_name
+    assert_includes summary["removed_no_hooks"], File.basename(orphan_hooks)
+    refute_path_exists good_entry
+    refute_path_exists orphan_hooks
+    assert Dir.exist?(bad_entry), "corrupt manifest must never authorize deleting its worktree"
+    assert_path_exists bad_manifest
+  end
+
   def test_gc_skips_pruning_when_job_lock_is_claimed_after_initial_probe
     @config.ensure_directories!
     name = "racelock0001"

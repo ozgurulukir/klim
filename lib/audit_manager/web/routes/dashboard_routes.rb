@@ -180,11 +180,12 @@ module AuditManager
             @page_title = t("ui.cron.title", backend: cron_manager.backend)
             @preview = cron_manager.preview
             @current = cron_manager.status
+            current_content = AuditManager::TextNormalizer.to_utf8(@current[:content])
             @cron_installed = @current[:ok] && (
-              @current[:content].include?("BEGIN KLIM MANAGED BLOCK") ||
-              @current[:content].include?("BEGIN AGY-AUDIT-MANAGER") ||
-              @current[:content].include?("io.klim.") ||
-              @current[:content].include?("\\Klim\\")
+              current_content.include?("BEGIN KLIM MANAGED BLOCK") ||
+              current_content.include?("BEGIN AGY-AUDIT-MANAGER") ||
+              current_content.include?("io.klim.") ||
+              current_content.include?("\\Klim\\")
             )
             @notice = params["notice"]
             @error = params["error"]
@@ -196,7 +197,7 @@ module AuditManager
             if res[:ok]
               redirect "/cron?notice=#{URI.encode_www_form_component(t("ui.cron.notice_installed", backend: cron_manager.backend))}"
             else
-              msg = res[:stderr].to_s.strip
+              msg = AuditManager::TextNormalizer.to_utf8(res[:stderr]).strip
               msg = t("ui.cron.error_install", code: res[:exit_code]) if msg.empty?
               redirect "/cron?error=#{URI.encode_www_form_component(msg)}"
             end
@@ -207,7 +208,7 @@ module AuditManager
             if res[:ok]
               redirect "/cron?notice=#{URI.encode_www_form_component(t("ui.cron.notice_removed"))}"
             else
-              msg = res[:stderr].to_s.strip
+              msg = AuditManager::TextNormalizer.to_utf8(res[:stderr]).strip
               msg = t("ui.cron.error_remove", code: res[:exit_code]) if msg.empty?
               redirect "/cron?error=#{URI.encode_www_form_component(msg)}"
             end

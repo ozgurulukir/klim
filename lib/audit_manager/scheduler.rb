@@ -432,7 +432,7 @@ module AuditManager
       stderr = (schedule_warnings + cron_warnings).join("\n")
       ok = schedule_warnings.empty?
       { ok: ok, exit_code: ok ? 0 : 1, stdout: block, stderr: stderr, backend: :crontab, platform: :linux }
-    rescue SystemCallError, ValidationError => e
+    rescue SystemCallError, ValidationError, EncodingError, ArgumentError => e
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :crontab, platform: :linux }
     end
 
@@ -468,9 +468,10 @@ module AuditManager
         crontab = read_user_crontab
         return crontab_read_failure(crontab) unless crontab[:ok]
 
+        content = validate_crontab_utf8!(crontab[:content], "read the user crontab")
         @schedule_warnings = []
         @cron_warnings = []
-        cleaned = strip_managed_block(crontab[:content])
+        cleaned = strip_managed_block(content)
         block = render_linux_block
         updated = cleaned.strip.empty? ? block : "#{cleaned.rstrip}\n\n#{block}"
         result = write_user_crontab(updated)
@@ -481,7 +482,7 @@ module AuditManager
         end
         result
       end
-    rescue SystemCallError, ValidationError => e
+    rescue SystemCallError, ValidationError, EncodingError, ArgumentError => e
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :crontab, platform: :linux }
     end
 
@@ -490,9 +491,10 @@ module AuditManager
         crontab = read_user_crontab
         return crontab_read_failure(crontab) unless crontab[:ok]
 
-        write_user_crontab(strip_managed_block(crontab[:content]))
+        content = validate_crontab_utf8!(crontab[:content], "read the user crontab")
+        write_user_crontab(strip_managed_block(content))
       end
-    rescue SystemCallError, ValidationError => e
+    rescue SystemCallError, ValidationError, EncodingError, ArgumentError => e
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :crontab, platform: :linux }
     end
 
@@ -500,14 +502,30 @@ module AuditManager
       { ok: false, exit_code: 1, stdout: "", stderr: crontab[:error], backend: :crontab, platform: :linux }
     end
 
+    # crontab -l / crontab - output is external, untrusted bytes: a single
+    # non-UTF-8 byte (e.g. a comment written under a legacy POSIX locale)
+    # makes String#strip and regex operations raise Encoding::CompatibilityError
+    # or ArgumentError in the dashboard and CLI. Validate once at the read
+    # boundary and raise an actionable ValidationError instead of crashing.
+    def validate_crontab_utf8!(text, action)
+      normalized = text.to_s.dup.force_encoding(Encoding::UTF_8)
+      return normalized if normalized.valid_encoding?
+
+      raise ValidationError,
+            "Cannot #{action} because the user crontab contains invalid UTF-8. " \
+            "To fix, edit the crontab with 'crontab -e' and remove or convert non-UTF-8 bytes, " \
+            "or set a UTF-8 locale (e.g. LANG=C.UTF-8)."
+    end
+
     def status_linux
       stdout, stderr, st = Open3.capture3("crontab", "-l")
       if st.success?
-        { ok: true, content: stdout, backend: :crontab, platform: :linux }
+        { ok: true, content: validate_crontab_utf8!(stdout, "read the user crontab"), backend: :crontab, platform: :linux }
       else
-        { ok: false, content: "", error: stderr.strip, backend: :crontab, platform: :linux }
+        { ok: false, content: "", error: validate_crontab_utf8!(stderr, "read the user crontab").strip,
+          backend: :crontab, platform: :linux }
       end
-    rescue SystemCallError => e
+    rescue SystemCallError, ValidationError, EncodingError, ArgumentError => e
       { ok: false, content: "", error: e.message, backend: :crontab, platform: :linux }
     end
 
@@ -516,11 +534,13 @@ module AuditManager
     # a failed read can never wipe an existing crontab.
     def read_user_crontab
       stdout, stderr, st = Open3.capture3("crontab", "-l")
-      return { ok: true, content: stdout } if st.success?
-      return { ok: true, content: "" } if stderr.to_s.match?(/no crontab for/i)
+      return { ok: true, content: validate_crontab_utf8!(stdout, "read the user crontab") } if st.success?
 
-      { ok: false, content: "", error: stderr.to_s.strip.empty? ? "crontab -l failed" : stderr.strip }
-    rescue SystemCallError => e
+      safe_stderr = validate_crontab_utf8!(stderr, "read the user crontab")
+      return { ok: true, content: "" } if safe_stderr.match?(/no crontab for/i)
+
+      { ok: false, content: "", error: safe_stderr.strip.empty? ? "crontab -l failed" : safe_stderr.strip }
+    rescue SystemCallError, ValidationError, EncodingError, ArgumentError => e
       { ok: false, content: "", error: e.message }
     end
 
@@ -530,11 +550,11 @@ module AuditManager
         ok: st.success?,
         exit_code: st.exitstatus,
         stdout: st.success? ? "Updated user crontab.\n" : "",
-        stderr: stderr,
+        stderr: validate_crontab_utf8!(stderr, "update the user crontab"),
         backend: :crontab,
         platform: :linux
       }
-    rescue SystemCallError => e
+    rescue SystemCallError, ValidationError, EncodingError, ArgumentError => e
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :crontab, platform: :linux }
     end
 
@@ -577,10 +597,14 @@ module AuditManager
     end
 
     def managed_begin?(line)
+      return false unless line.valid_encoding?
+
       [CRON_BEGIN, "# BEGIN AGY-AUDIT-MANAGER"].include?(line.strip)
     end
 
     def managed_end?(line)
+      return false unless line.valid_encoding?
+
       [CRON_END, "# END AGY-AUDIT-MANAGER"].include?(line.strip)
     end
 
