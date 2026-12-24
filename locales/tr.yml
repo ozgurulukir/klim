@@ -506,7 +506,7 @@ ui:
     ai_draft_button: "Formu Doldur"
     ai_draft_empty_intent: "Lütfen önce zincirin ne yapmasını istediğinizi yazın."
     ai_draft_loading: "%{agent} ile hazırlanıyor..."
-    ai_draft_waiting: "Yerel '%{agent}' agent'ından salt-okunur zincir taslağı isteniyor (en fazla 60 sn)..."
+    ai_draft_waiting: "Yerel '%{agent}' agent'ından salt-okunur zincir taslağı isteniyor (en fazla %{timeout} sn)..."
     ai_draft_success: "Form %{agent} tarafından dolduruldu. Alanları gözden geçirip Zincir Oluştur'a tıklayın."
     ai_draft_missing_jobs: "Henüz tanımlı olmayan önerilen işler:"
     ai_draft_suggested_title: "Bu Zincir İçin Önerilen Yeni İşler"
@@ -517,7 +517,7 @@ ui:
   ai_draft:
     empty_intent: "Lütfen önce ne oluşturmak istediğinizi yazın."
     loading: "%{agent} ile hazırlanıyor..."
-    waiting: "Yerel '%{agent}' agent'ından salt-okunur taslak isteniyor (en fazla 60 sn)..."
+    waiting: "Yerel '%{agent}' agent'ından salt-okunur taslak isteniyor (en fazla %{timeout} sn)..."
     success: "Form %{agent} tarafından dolduruldu. Alanları gözden geçirip kaydedebilirsiniz."
     job_heading: "Yerel Agent ile İş Taslağı (AI Otomatik Doldurma)"
     job_subtitle: "Yapmak istediğiniz periyodik denetimi veya görevi doğal dille yazın. Seçili agent salt-okunur olarak formu doldurur."

@@ -19,7 +19,7 @@
   <section id="ai-draft-panel" class="panel ai-draft-panel" aria-labelledby="ai-draft-heading"
            data-msg-empty="<%= h(t("ui.chains.ai_draft_empty_intent")) %>"
            data-msg-loading="<%= h(t("ui.chains.ai_draft_loading")) %>"
-           data-msg-waiting="<%= h(t("ui.chains.ai_draft_waiting")) %>"
+           data-msg-waiting="<%= h(t("ui.chains.ai_draft_waiting", timeout: config.draft_timeout_sec)) %>"
            data-msg-success="<%= h(t("ui.chains.ai_draft_success")) %>"
            data-msg-missing="<%= h(t("ui.chains.ai_draft_missing_jobs")) %>"
            data-msg-creating-jobs="<%= h(t("ui.chains.ai_draft_creating_jobs")) %>"

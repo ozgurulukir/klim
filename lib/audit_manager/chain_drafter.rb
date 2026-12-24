@@ -15,7 +15,7 @@ module AuditManager
       @agent_drafter = agent_drafter || AgentDrafter.new(config: @config)
     end
 
-    def draft(intent:, agent_type: nil, agent_args: nil, timeout_sec: DEFAULT_TIMEOUT_SEC)
+    def draft(intent:, agent_type: nil, agent_args: nil, timeout_sec: nil)
       clean_intent = intent.to_s.strip
       if clean_intent.empty?
         raise ValidationError, "Cannot draft chain because intent is empty. To fix, describe what you want the chain to do."

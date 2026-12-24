@@ -32,6 +32,7 @@ $env:KLIM_DATA_DIR = "$env:LOCALAPPDATA\klim"
 | `AUDIT_DRY_RUN` | `0` | `lib/audit_manager/runner.rb`, `examples/sample_file_audit.sh` | `1` olduğunda harici agent CLI çağırmadan etkisiz bir özet raporu üretir. Prompt işlerinde (`worktree_write`/`worktree_autonomous` dahil) garantiler: harici agent çağrılmaz, worktree oluşturulmaz ve depo incelemesi yapılmaz; rapor iş yapılandırmasının önizlemesidir ve depo durumu/commit'in okunmadığını açıkça belirtir. Gerçek depo tanımlayıcıları veya git alt süreç çıktısı yer almaz. `inline`/`file` özel betikleri dry-run sırasında çalıştırılmaz ve prompt işleriyle aynı sentetik raporu/handoff'u alır; yan etkili betikler asla tetiklenmez. Dry-run sırasında bunları çalıştırmak için runner'da bir opt-in seçeneği yoktur. |
 | `KLIM_NO_UPDATE_CHECK` | tanımlı değil | `lib/audit_manager/update_checker.rb` | `1` (`true`/`yes`/`on`) olduğunda RubyGems güncelleme kontrollerini ve CLI/UI bildirimlerini devre dışı bırakır. |
 | `KLIM_INLINE_REPORT_MAX_BYTES` | `16384` | `lib/audit_manager/config.rb` | Agent prompt'una eklenen `context_report_path` rapor gövdesini sınırlar; `Config` tarafından okunur ve özel betikler tarafından devralınır. Geçersiz veya pozitif olmayan değerler varsayılan sınıra döner. |
+| `KLIM_DRAFT_TIMEOUT_SEC` | `120` | `lib/audit_manager/config.rb` | Salt-okunur yerel agent ile AI form taslağı oluşturma zaman aşımı (`AgentDrafter`, saniye, `1..86400`). Geçersiz veya aralık dışı değerler varsayılana döner. |
 
 ## Runner tarafından betiklere aktarılan değişkenler
 
@@ -69,6 +70,7 @@ Source: `lib/audit_manager/config.rb`
 | `DEFAULT_CHAIN_ENABLED` | `true` | Zincirler duraklatılmadıkça etkindir. |
 | `DEFAULT_CHAIN_STOP_ON_ERROR` | `true` | Zincirler aksini belirtmedikçe başarısız adımda durur. |
 | `DEFAULT_INLINE_REPORT_MAX_BYTES` | `16384` | Satır içine alınan rapor bağlamı için varsayılan sınır (`KLIM_INLINE_REPORT_MAX_BYTES`). |
+| `DEFAULT_DRAFT_TIMEOUT_SEC` | `120` | Salt-okunur AI form taslağı oluşturma için varsayılan zaman aşımı (`KLIM_DRAFT_TIMEOUT_SEC`). |
 
 ## Kullanıcı veri dizini düzeni (`<data_dir>`)
 

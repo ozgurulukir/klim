@@ -30,6 +30,9 @@ module AuditManager
     DEFAULT_CHAIN_STOP_ON_ERROR = true
     # Cap on report context inlined into a prompt; prevents prompt blow-up.
     DEFAULT_INLINE_REPORT_MAX_BYTES = 16_384
+    # Slow local or reasoning CLIs (e.g. opencode) can exceed 60s when drafting
+    # structured JSON; override via KLIM_DRAFT_TIMEOUT_SEC.
+    DEFAULT_DRAFT_TIMEOUT_SEC = 120
     BARE_BIN_REGEX = /\A[A-Za-z0-9._+-]+\z/
 
     attr_reader :root_dir, :data_dir
@@ -119,6 +122,14 @@ module AuditManager
       raw = ENV["KLIM_INLINE_REPORT_MAX_BYTES"].to_s.strip
       limit = Integer(raw, 10, exception: false)
       limit&.positive? ? limit : DEFAULT_INLINE_REPORT_MAX_BYTES
+    end
+
+    # Unparseable or out-of-range values fall back to the default so a
+    # malformed env value cannot disable or unbind the drafter timeout.
+    def draft_timeout_sec
+      raw = ENV["KLIM_DRAFT_TIMEOUT_SEC"].to_s.strip
+      limit = Integer(raw, 10, exception: false)
+      limit&.between?(MIN_TIMEOUT_SEC, MAX_TIMEOUT_SEC) ? limit : DEFAULT_DRAFT_TIMEOUT_SEC
     end
 
     def default_inline_script(windows: Platform.windows?)

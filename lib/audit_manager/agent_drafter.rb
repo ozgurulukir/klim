@@ -10,7 +10,7 @@ module AuditManager
   # Reusable read-only seam for invoking a local headless coding agent on the fly
   # to draft structured JSON payloads (chains, jobs, prompts, etc.) without touching any repo files.
   class AgentDrafter
-    DEFAULT_TIMEOUT_SEC = 60
+    DEFAULT_TIMEOUT_SEC = Config::DEFAULT_DRAFT_TIMEOUT_SEC
 
     def initialize(config: Config.new)
       @config = config
@@ -47,7 +47,7 @@ module AuditManager
 
     # Execute a read-only prompt in Dir.tmpdir and parse a fenced (or raw) JSON object from stdout.
     # Returns { ok: true, agent_type:, parsed:, stdout: } or { ok: false, error:, raw_excerpt: }.
-    def request_json(prompt:, agent_type:, fence_tag: nil, agent_args: "", timeout_sec: DEFAULT_TIMEOUT_SEC)
+    def request_json(prompt:, agent_type:, fence_tag: nil, agent_args: "", timeout_sec: nil)
       chosen = resolve_agent(agent_type)
       validate_agent_args!(agent_args)
       default_bin = @config.default_agent_bin_for(chosen)
@@ -56,19 +56,21 @@ module AuditManager
         raise ValidationError, "Cannot draft because agent binary '#{default_bin}' (#{chosen}) was not found in PATH."
       end
 
+      effective_timeout = timeout_sec.nil? ? @config.draft_timeout_sec : self.class.timeout_sec_value(timeout_sec)
+
       begin
         stdout, stderr, exit_code, timed_out = execute_readonly(
           agent_type: chosen,
           agent_bin: resolved,
           agent_args: agent_args.to_s.strip,
           prompt: prompt,
-          timeout_sec: self.class.timeout_sec_value(timeout_sec)
+          timeout_sec: effective_timeout
         )
       rescue SystemCallError, ArgumentError, EncodingError => e
         return { ok: false, error: "Agent '#{chosen}' could not be executed: #{LogSanitizer.sanitize_message(e.message)}" }
       end
       if timed_out
-        return { ok: false, error: "Agent '#{chosen}' timed out after #{self.class.timeout_sec_value(timeout_sec)}s while drafting." }
+        return { ok: false, error: "Agent '#{chosen}' timed out after #{effective_timeout}s while drafting." }
       end
 
       if exit_code != 0

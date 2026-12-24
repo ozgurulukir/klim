@@ -17,7 +17,7 @@ module AuditManager
       @agent_drafter = agent_drafter || AgentDrafter.new(config: @config)
     end
 
-    def draft_job(intent:, agent_type: nil, agent_args: nil, timeout_sec: DEFAULT_TIMEOUT_SEC)
+    def draft_job(intent:, agent_type: nil, agent_args: nil, timeout_sec: nil)
       execute_draft(
         kind: "job",
         intent: intent,
@@ -32,7 +32,7 @@ module AuditManager
       )
     end
 
-    def draft_prompt(intent:, agent_type: nil, agent_args: nil, timeout_sec: DEFAULT_TIMEOUT_SEC)
+    def draft_prompt(intent:, agent_type: nil, agent_args: nil, timeout_sec: nil)
       execute_draft(
         kind: "prompt",
         intent: intent,
@@ -46,7 +46,7 @@ module AuditManager
       )
     end
 
-    def draft_script(intent:, agent_type: nil, agent_args: nil, timeout_sec: DEFAULT_TIMEOUT_SEC)
+    def draft_script(intent:, agent_type: nil, agent_args: nil, timeout_sec: nil)
       execute_draft(
         kind: "script",
         intent: intent,

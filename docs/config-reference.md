@@ -30,6 +30,7 @@ $env:KLIM_DATA_DIR = "$env:LOCALAPPDATA\klim"
 | `AUDIT_DRY_RUN` | `0` | When `1`, generates a safe no-op report without invoking external AI CLIs. For prompt jobs (including `worktree_write`/`worktree_autonomous`), guarantees are: no external agent is spawned, no worktree is created, and no repository inspection is performed — the report is a preview of the job configuration and explicitly says repository state/commit were not read. It never reports real-repo identifiers or git subprocess output. `inline`/`file` custom scripts are not executed under dry-run and receive the same synthetic report/handoff as prompt jobs, so side-effecting scripts are never executed; no runner opt-in is provided to execute them during dry-run. |
 | `KLIM_NO_UPDATE_CHECK` | unset | When `1` (`true`/`yes`/`on`), disables RubyGems update checks and CLI/UI update notices. |
 | `KLIM_INLINE_REPORT_MAX_BYTES` | `16384` | Caps inlined `context_report_path` report bodies appended to agent prompts; read by `Config` and inherited by custom scripts. Invalid/non-positive values fall back to the default. |
+| `KLIM_DRAFT_TIMEOUT_SEC` | `120` | Timeout in seconds for read-only local-agent AI form drafting (`AgentDrafter`); accepts `1..86400`. Invalid/out-of-range values fall back to the default. |
 
 ## Script environment variables (`inline` and `file` modes)
 
@@ -71,6 +72,7 @@ Source: `lib/audit_manager/config.rb`
 | `DEFAULT_CHAIN_ENABLED` | `true` | Chains are active unless paused. |
 | `DEFAULT_CHAIN_STOP_ON_ERROR` | `true` | Chains halt on a failed step unless configured to continue. |
 | `DEFAULT_INLINE_REPORT_MAX_BYTES` | `16384` | Default cap for inlined report context (`KLIM_INLINE_REPORT_MAX_BYTES`). |
+| `DEFAULT_DRAFT_TIMEOUT_SEC` | `120` | Default timeout in seconds for read-only AI form drafting (`KLIM_DRAFT_TIMEOUT_SEC`). |
 
 ## Data directory layout
 

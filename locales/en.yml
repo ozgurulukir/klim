@@ -506,7 +506,7 @@ ui:
     ai_draft_button: "Draft Form"
     ai_draft_empty_intent: "Please describe what you want the chain to do first."
     ai_draft_loading: "Drafting with %{agent}..."
-    ai_draft_waiting: "Asking local agent '%{agent}' to draft the chain form (read-only, up to 60s)..."
+    ai_draft_waiting: "Asking local agent '%{agent}' to draft the chain form (read-only, up to %{timeout}s)..."
     ai_draft_success: "Form filled by %{agent}. Review the fields below and click Create Chain."
     ai_draft_missing_jobs: "Suggested jobs not yet created:"
     ai_draft_suggested_title: "Suggested New Jobs for This Chain"
@@ -517,7 +517,7 @@ ui:
   ai_draft:
     empty_intent: "Please describe what you want to create first."
     loading: "Drafting with %{agent}..."
-    waiting: "Asking local agent '%{agent}' to draft the form (read-only, up to 60s)..."
+    waiting: "Asking local agent '%{agent}' to draft the form (read-only, up to %{timeout}s)..."
     success: "Form filled by %{agent}. Review the fields below and save when ready."
     job_heading: "Draft Job with Local Agent (AI Autofill)"
     job_subtitle: "Describe the recurring check or task in plain language. Your selected agent drafts the job fields read-only."

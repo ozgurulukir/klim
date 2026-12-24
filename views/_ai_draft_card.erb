@@ -2,7 +2,7 @@
          data-endpoint="<%= h(endpoint) %>"
          data-msg-empty="<%= h(t("ui.ai_draft.empty_intent")) %>"
          data-msg-loading="<%= h(t("ui.ai_draft.loading")) %>"
-         data-msg-waiting="<%= h(t("ui.ai_draft.waiting")) %>"
+         data-msg-waiting="<%= h(t("ui.ai_draft.waiting", timeout: config.draft_timeout_sec)) %>"
          data-msg-success="<%= h(t("ui.ai_draft.success")) %>">
   <div class="panel-header">
     <div>

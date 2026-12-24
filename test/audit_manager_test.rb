@@ -34,7 +34,7 @@ class AuditManagerTest < Minitest::Test
   # temp dir or UI tests would read/write the developer's real data dir.
   ISOLATED_ENV_KEYS = %w[
     AUDIT_DATA_DIR KLIM_DATA_DIR KLIM_LANG AUDIT_DRY_RUN KLIM_NO_UPDATE_CHECK
-    KLIM_INLINE_REPORT_MAX_BYTES
+    KLIM_INLINE_REPORT_MAX_BYTES KLIM_DRAFT_TIMEOUT_SEC
   ].freeze
 
   def setup
@@ -52,6 +52,7 @@ class AuditManagerTest < Minitest::Test
     ENV.delete("KLIM_LANG")
     ENV.delete("AUDIT_DRY_RUN")
     ENV.delete("KLIM_INLINE_REPORT_MAX_BYTES")
+    ENV.delete("KLIM_DRAFT_TIMEOUT_SEC")
     @probe_app = nil
     Thread.current[:klim_locale] = nil
     @config = AuditManager::Config.new(data_dir: @data_dir)
@@ -8278,6 +8279,66 @@ class AuditManagerTest < Minitest::Test
       saved_cap.nil? ? ENV.delete("KLIM_INLINE_REPORT_MAX_BYTES") : ENV["KLIM_INLINE_REPORT_MAX_BYTES"] = saved_cap
       saved_dry.nil? ? ENV.delete("AUDIT_DRY_RUN") : ENV["AUDIT_DRY_RUN"] = saved_dry
     end
+  end
+
+  def test_config_draft_timeout_uses_120s_default_and_honors_env_override
+    assert_equal 120, AuditManager::Config::DEFAULT_DRAFT_TIMEOUT_SEC
+    assert_equal 120, AuditManager::AgentDrafter::DEFAULT_TIMEOUT_SEC
+    assert_equal 120, @config.draft_timeout_sec
+
+    ["", "0", "-5", "abc", (AuditManager::Config::MAX_TIMEOUT_SEC + 1).to_s].each do |raw|
+      ENV["KLIM_DRAFT_TIMEOUT_SEC"] = raw
+      assert_equal 120, @config.draft_timeout_sec, "draft timeout for #{raw.inspect}"
+    end
+
+    ENV["KLIM_DRAFT_TIMEOUT_SEC"] = "180"
+    assert_equal 180, @config.draft_timeout_sec
+
+    # UI waiting text reflects the configured draft timeout in both views.
+    get "/chains/new"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "up to 180s"
+
+    get "/jobs/new"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "up to 180s"
+
+    # AgentDrafter uses KLIM_DRAFT_TIMEOUT_SEC when timeout_sec is omitted and honors explicit overrides.
+    drafter = AuditManager::AgentDrafter.new(config: @config)
+    seen_timeouts = []
+    fake_run = lambda do |_cmd, chdir:, timeout_sec:|
+      assert chdir
+      seen_timeouts << timeout_sec
+      { stdout: "", stderr: "", exit_code: nil, timed_out: true }
+    end
+
+    AuditManager::AgentRegistry.stub(:resolve_binary, "/usr/bin/true") do
+      AuditManager::ProcessRunner.stub(:run, fake_run) do
+        res_env = drafter.request_json(prompt: "hi", agent_type: "opencode")
+        refute res_env[:ok]
+        assert_includes res_env[:error], "timed out after 180s"
+
+        res_explicit = drafter.request_json(prompt: "hi", agent_type: "opencode", timeout_sec: 45)
+        refute res_explicit[:ok]
+        assert_includes res_explicit[:error], "timed out after 45s"
+
+        chain_res = AuditManager::ChainDrafter.new(config: @config, agent_drafter: drafter).draft(
+          intent: "Review PRs",
+          agent_type: "opencode"
+        )
+        refute chain_res["ok"]
+        assert_includes chain_res["error"], "timed out after 180s"
+
+        job_res = AuditManager::ResourceDrafter.new(config: @config, agent_drafter: drafter).draft_job(
+          intent: "Review PRs",
+          agent_type: "opencode"
+        )
+        refute job_res["ok"]
+        assert_includes job_res["error"], "timed out after 180s"
+      end
+    end
+
+    assert_equal [180, 45, 180, 180], seen_timeouts
   end
 
   def test_ui_new_job_default_repo_dir_prefers_configured_job_then_cwd
