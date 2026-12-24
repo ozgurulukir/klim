@@ -992,8 +992,9 @@ class UiAppJsTest < AuditManagerTestCase
       if (captured.next) captured.next();
       captured.delays = [];
       if (mode.indexOf("race-") === 0) clickFn();
+      if (mode === "focus-changed") global.document.activeElement = { tagName: "INPUT" };
       captured.delays = [];
-      if (mode === "race-changed" || mode === "enabled-changed") {
+      if (mode === "race-changed" || mode === "enabled-changed" || mode === "focus-changed") {
         resolveFetch({ ok: true, json: function () { return Promise.resolve(api); } });
       } else {
         rejectFetch(new Error("offline"));
@@ -1021,6 +1022,10 @@ class UiAppJsTest < AuditManagerTestCase
 
     enabled_changed = run_node_harness(harness, log_code, "enabled-changed", JSON.generate(changed))
     assert_equal true, enabled_changed["reloaded"], "an in-flight fetch must reload when still enabled"
+
+    focus_changed = run_node_harness(harness, log_code, "focus-changed", JSON.generate(changed))
+    assert_equal false, focus_changed["reloaded"], "focusing the log search during an in-flight fetch must cancel the reload"
+    assert_equal [3000], focus_changed["delays"], "focusing during an in-flight fetch must reschedule instead of reloading"
   end
 
   private

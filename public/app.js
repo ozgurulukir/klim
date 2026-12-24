@@ -351,6 +351,10 @@
       fetch("/api/status", { cache: "no-store" })
         .then(function (r) { return r.json(); })
         .then(function (data) {
+          if (paused || document.hidden || focusInField() || (document.querySelector && document.querySelector("dialog[open]"))) {
+            schedule(3000);
+            return;
+          }
           var running = (data.running_job_ids || []).slice().sort().join(",");
           var current = { total: data.total_runs, running: running, lastRunAt: data.last_run_at || null };
           if (baseline === null) {
@@ -1611,6 +1615,10 @@
         .then(function (r) { return r.json(); })
         .then(function (data) {
           if (!enabled) return;
+          if (document.hidden || focusInField()) {
+            schedule(3000);
+            return;
+          }
           var running = (data.running_job_ids || []).slice().sort().join(",");
           var current = { total: data.total_runs, running: running, lastRunAt: data.last_run_at || null };
           if (baseline === null) {
