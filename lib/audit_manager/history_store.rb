@@ -476,16 +476,31 @@ module AuditManager
 
       sorted = if sort == "duration"
                  descending = sort_dir != "asc"
-                 key = ->(record) { record["duration_sec"].is_a?(Numeric) ? record["duration_sec"].to_f : -1.0 }
                  matching.each_with_index.sort do |(a, ai), (b, bi)|
-                   cmp = key.call(a) <=> key.call(b)
-                   cmp = -cmp if descending
+                   va = valid_duration(a["duration_sec"])
+                   vb = valid_duration(b["duration_sec"])
+                   cmp = if va && vb
+                           descending ? vb <=> va : va <=> vb
+                         elsif va
+                           -1
+                         elsif vb
+                           1
+                         else
+                           0
+                         end
                    cmp.zero? ? ai <=> bi : cmp
                  end.map(&:first)
                else
                  sort_dir == "asc" ? matching.reverse : matching
                end
       sorted[offset, limit] || []
+    end
+
+    def valid_duration(value)
+      return nil unless value.is_a?(Numeric)
+
+      seconds = value.to_f
+      seconds.finite? && seconds >= 0 ? seconds : nil
     end
 
     def blank_filter?(value)

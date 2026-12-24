@@ -478,7 +478,7 @@ class UiAppJsTest < AuditManagerTestCase
 
   def test_relative_timestamps_use_localized_strings_and_keep_iso_title
     app_js = File.read(File.expand_path("../public/app.js", __dir__))
-    t_code = app_js[/  function t\(key, vars\) \{.*?\n  \}\n/m]
+    t_code = app_js[/  var i18nBridgeCache = .*?\n  function t\(key, vars\) \{.*?\n  \}\n/m]
     format_code = app_js[%r{  // 1\. Format <time data-iso=.*?\n  \}\n}m]
     assert t_code && format_code, "timestamp formatting snippets not found"
 
@@ -560,7 +560,8 @@ class UiAppJsTest < AuditManagerTestCase
         showModal: function () { this.open = true; captured.dialogOpen = true; },
         close: function () { this.open = false; },
         addEventListener: function (type, fn) { dialogListeners[type] = fn; },
-        querySelector: function (sel) { return sel.indexOf("cancel") >= 0 ? cancelBtn : acceptBtn; }
+        querySelector: function (sel) { return sel.indexOf("cancel") >= 0 ? cancelBtn : acceptBtn; },
+        getBoundingClientRect: function () { return { left: 100, right: 540, top: 80, bottom: 400 }; }
       };
       var messageEl = { textContent: "" };
       var form = {
@@ -597,6 +598,8 @@ class UiAppJsTest < AuditManagerTestCase
         acceptBtn.click();
         captured.openAfterAccept = dialog.open;
       }
+      if (mode === "backdrop" && dialog) dialogListeners.click({ target: dialog, clientX: 10, clientY: 10 });
+      if (mode === "padding" && dialog) dialogListeners.click({ target: dialog, clientX: 110, clientY: 90 });
       captured.openAfterMode = dialog ? dialog.open : null;
       process.stdout.write(JSON.stringify(captured));
     JS
@@ -620,6 +623,12 @@ class UiAppJsTest < AuditManagerTestCase
     assert_equal [true], fallback["prevented"]
     assert_equal 1, fallback["confirms"]
     assert_equal 0, fallback["submitted"]
+
+    backdrop = run_node_harness(harness, confirm_code, "backdrop")
+    assert_equal false, backdrop["openAfterMode"], "clicking the backdrop must close the dialog"
+
+    padding = run_node_harness(harness, confirm_code, "padding")
+    assert_equal true, padding["openAfterMode"], "clicking dialog padding must not close the dialog"
   end
 
   def test_nav_toggle_updates_aria_expanded_and_closes_on_escape_or_link
@@ -665,6 +674,133 @@ class UiAppJsTest < AuditManagerTestCase
     assert_equal [true, false, true, false], result["classes"]
     assert_equal "false", result["finalExpanded"]
     assert_equal 1, result["focused"], "Escape must restore focus to the toggle"
+  end
+
+  def test_nav_toggle_respects_open_dialog_and_restores_focus_on_desktop_resize
+    app_js = File.read(File.expand_path("../public/app.js", __dir__))
+    nav_code = app_js[%r{  // 16\. Accessible collapsed navigation.*?\n  \}\n}m]
+    assert nav_code, "nav toggle snippet not found"
+
+    harness = <<~JS
+      var navCode = process.argv[2];
+      var scenario = process.argv[3];
+      var listeners = {};
+      var docListeners = {};
+      var mqListeners = [];
+      var toggleAttrs = { "aria-expanded": "false" };
+      var captured = { focused: [] };
+      var toggle = {
+        getAttribute: function (k) { return toggleAttrs[k]; },
+        setAttribute: function (k, v) { toggleAttrs[k] = v; },
+        addEventListener: function (type, fn) { listeners[type] = fn; },
+        focus: function () { captured.focused.push("toggle"); }
+      };
+      var firstLink = { focus: function () { captured.focused.push("first-link"); } };
+      var navLink = { focus: function () { captured.focused.push("nav-link"); } };
+      var nav = {
+        classList: { toggle: function () {} },
+        addEventListener: function (type, fn) { listeners["nav-" + type] = fn; },
+        contains: function (el) { return el === nav || el === navLink; },
+        querySelector: function () { return firstLink; }
+      };
+      var doc = {
+        activeElement: null,
+        getElementById: function (id) { return id === "nav-toggle" ? toggle : id === "main-nav" ? nav : null; },
+        addEventListener: function (type, fn) { docListeners[type] = fn; },
+        querySelector: function (sel) {
+          return scenario === "dialog-open" && sel === "dialog[open]" ? { open: true } : null;
+        }
+      };
+      global.document = doc;
+      global.window = { matchMedia: function () { return {
+        addEventListener: function (type, fn) { mqListeners.push(fn); }
+      }; } };
+      eval(navCode);
+      initNavToggle();
+      listeners.click();
+      if (scenario === "dialog-open") {
+        docListeners.keydown({ key: "Escape" });
+        captured.expanded = toggleAttrs["aria-expanded"];
+      } else if (scenario === "resize-from-link") {
+        doc.activeElement = navLink;
+        mqListeners[0]({ matches: false });
+        captured.expanded = toggleAttrs["aria-expanded"];
+      } else if (scenario === "resize-from-toggle") {
+        doc.activeElement = toggle;
+        mqListeners[0]({ matches: false });
+        captured.expanded = toggleAttrs["aria-expanded"];
+      }
+      process.stdout.write(JSON.stringify(captured));
+    JS
+    dialog_open = run_node_harness(harness, nav_code, "dialog-open")
+    assert_equal "true", dialog_open["expanded"], "Escape must not collapse nav while a dialog is open"
+    assert_equal [], dialog_open["focused"]
+
+    from_link = run_node_harness(harness, nav_code, "resize-from-link")
+    assert_equal "false", from_link["expanded"]
+    assert_equal ["nav-link"], from_link["focused"], "desktop resize must keep focus on the focused nav link"
+
+    from_toggle = run_node_harness(harness, nav_code, "resize-from-toggle")
+    assert_equal "false", from_toggle["expanded"]
+    assert_equal ["first-link"], from_toggle["focused"], "desktop resize must move focus off the hidden toggle"
+  end
+
+  def test_timestamp_interval_skips_hidden_documents_and_caches_i18n_bridge
+    app_path = File.expand_path("../public/app.js", __dir__)
+
+    harness = <<~JS
+      var appPath = process.argv[2];
+      var bridge = JSON.stringify({ en: { time_just_now: "just now" } });
+      var calls = { parse: 0 };
+      var originalParse = JSON.parse;
+      JSON.parse = function () { calls.parse += 1; return originalParse.apply(JSON, arguments); };
+      var node = {
+        attrs: { "data-iso": new Date().toISOString() },
+        textContent: "",
+        getAttribute: function (k) { return this.attrs[k] || null; },
+        setAttribute: function (k, v) { this.attrs[k] = v; }
+      };
+      var intervalFn = null;
+      var domReady = null;
+      global.document = {
+        hidden: true,
+        documentElement: {
+          classList: { add: function () {} },
+          getAttribute: function (name) {
+            if (name === "data-i18n") return bridge;
+            if (name === "data-intl-locale") return "en-US";
+            return null;
+          },
+          lang: "en"
+        },
+        addEventListener: function (type, fn) { if (type === "DOMContentLoaded") domReady = fn; },
+        getElementById: function () { return null; },
+        querySelector: function () { return null; },
+        querySelectorAll: function (sel) { return sel === "time[data-iso]" ? [node, node, node] : []; }
+      };
+      global.window = global;
+      global.addEventListener = function () {};
+      global.setInterval = function (fn) { intervalFn = fn; };
+      require(appPath);
+      domReady();
+      var parseAfterFirst = calls.parse;
+      document.hidden = true;
+      intervalFn();
+      var parseWhileHidden = calls.parse;
+      document.hidden = false;
+      intervalFn();
+      process.stdout.write(JSON.stringify({
+        parseAfterFirst: parseAfterFirst,
+        parseWhileHidden: parseWhileHidden,
+        parseAfterVisible: calls.parse,
+        text: node.textContent
+      }));
+    JS
+    result = run_node_harness(harness, app_path)
+    assert_equal 1, result["parseAfterFirst"], "data-i18n bridge must be parsed once, not per <time>"
+    assert_equal result["parseAfterFirst"], result["parseWhileHidden"], "hidden ticks must skip formatting"
+    assert_equal result["parseAfterFirst"], result["parseAfterVisible"], "visible ticks must reuse cached bridge"
+    assert_equal "just now", result["text"]
   end
 
   private

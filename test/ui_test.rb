@@ -1495,4 +1495,64 @@ class UiTest < AuditManagerTestCase
     assert_equal 200, last_response.status
     assert_includes last_response.body, 'data-intl-locale="tr-TR"'
   end
+
+  def test_dark_theme_component_overrides_follow_base_rules_in_cascade
+    css = File.read(File.expand_path("../public/style.css", __dir__))
+    dark_blocks = []
+    offset = 0
+    while (start = css.index("@media (prefers-color-scheme: dark)", offset))
+      body_start = css.index("{", start)
+      depth = 0
+      pos = body_start
+      while pos
+        depth += 1 if css[pos] == "{"
+        depth -= 1 if css[pos] == "}"
+        break if depth.zero?
+
+        pos += 1
+      end
+      dark_blocks << css[(body_start + 1)...pos]
+      offset = pos + 1
+    end
+
+    assert_operator dark_blocks.size, :>=, 2, "expected token and component dark blocks"
+    assert_match(/\A\s*:root\s*\{/, dark_blocks.first, "first dark block should only override :root tokens")
+
+    override_start = css.rindex("@media (prefers-color-scheme: dark)")
+    component_overrides = dark_blocks.last
+    base_selectors = [".alert-success", ".alert-error", ".alert-warn", ".alert-close:hover",
+                      ".log-tab:hover", ".log-toolbar", ".chain-handoff-box"]
+    base_selectors.each do |selector|
+      assert_includes component_overrides, selector, "dark override missing #{selector}"
+      base_pos = css.index(/^\s*#{Regexp.escape(selector)}\s*\{/)
+      assert base_pos && base_pos < override_start,
+             "dark override block must come after base #{selector} rule so it wins the cascade"
+      dark_blocks[0...-1].each do |block|
+        refute_includes block, selector, "dark override for #{selector} must not precede base rules"
+      end
+    end
+
+    narrow_css = css[/@media \(max-width: 768px\)\s*\{.*?\n\}/m]
+    assert_match(/\.js \.nav-toggle\s*\{\s*margin-left:\s*0;\s*align-self:\s*flex-end;/,
+                 narrow_css, "narrow nav toggle must align right in a column topbar")
+  end
+
+  def test_format_duration_normalizes_rounding_zero_and_unsafe_numerics
+    formatter = Object.new.extend(AuditManager::Web::Helpers)
+    assert_equal "0.0s", formatter.format_duration(0)
+    assert_equal "0.0s", formatter.format_duration(-0.0)
+    assert_equal "0.0s", formatter.format_duration(0.04)
+    assert_equal "12.4s", formatter.format_duration(12.4)
+    assert_equal "59.4s", formatter.format_duration(59.4)
+    assert_equal "1m", formatter.format_duration(59.96)
+    assert_equal "1m", formatter.format_duration(60)
+    assert_equal "13m 31s", formatter.format_duration(811.49)
+    assert_equal "1h 5m 3s", formatter.format_duration(3903.2)
+    assert_equal "24h", formatter.format_duration(Float::MAX)
+    assert_equal "12.5s", formatter.format_duration("12.5")
+
+    [nil, "", "abc", -1, -0.1, Float::NAN, Float::INFINITY, -Float::INFINITY, 10**400, { "a" => 1 }].each do |bad|
+      assert_nil formatter.format_duration(bad), "expected nil for #{bad.inspect}"
+    end
+  end
 end

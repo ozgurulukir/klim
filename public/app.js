@@ -70,16 +70,27 @@
     }
   };
 
+  var i18nBridgeCache = { raw: null, parsed: {} };
+
+  function serverI18nStrings() {
+    var root = document.documentElement;
+    var encoded = root && root.getAttribute("data-i18n");
+    if (!encoded) return {};
+    if (i18nBridgeCache.raw === encoded) return i18nBridgeCache.parsed;
+    var parsed = {};
+    try {
+      parsed = JSON.parse(encoded) || {};
+    } catch (e) {
+      parsed = {};
+    }
+    i18nBridgeCache = { raw: encoded, parsed: parsed };
+    return parsed;
+  }
+
   function t(key, vars) {
     var root = document.documentElement;
     var locale = ((root && (root.getAttribute("data-locale") || root.lang)) || "en").split("-")[0];
-    var serverStrings = {};
-    try {
-      var encoded = root && root.getAttribute("data-i18n");
-      if (encoded) serverStrings = JSON.parse(encoded) || {};
-    } catch (e) {
-      serverStrings = {};
-    }
+    var serverStrings = serverI18nStrings();
     // The bridge carries per-locale leaf keys (e.g. poll_pause) while the
     // built-in dict is keyed by full names (ui.js.poll_pause); resolve both.
     var shortKey = key.replace(/^ui\.js\./, "");
@@ -426,7 +437,13 @@
         closeDialog();
       });
       dialog.addEventListener("click", function (e) {
-        if (e.target === dialog) closeDialog();
+        if (e.target !== dialog || typeof dialog.getBoundingClientRect !== "function") return;
+        var rect = dialog.getBoundingClientRect();
+        // A click on the dialog's own padding also has e.target === dialog;
+        // only coordinates outside the box mean the user hit the backdrop.
+        var outside = e.clientX < rect.left || e.clientX > rect.right ||
+          e.clientY < rect.top || e.clientY > rect.bottom;
+        if (outside) closeDialog();
       });
     }
 
@@ -1496,14 +1513,26 @@
     });
 
     document.addEventListener("keydown", function (e) {
-      if (e.key === "Escape" && toggle.getAttribute("aria-expanded") === "true") {
-        setOpen(false, true);
-      }
+      if (e.key !== "Escape" || toggle.getAttribute("aria-expanded") !== "true") return;
+      // A native <dialog> handles Escape itself; don't also collapse the nav.
+      if (document.querySelector && document.querySelector("dialog[open]")) return;
+      setOpen(false, true);
     });
 
     if (mq) {
       var onChange = function (event) {
-        if (!event.matches) setOpen(false);
+        if (event.matches) return;
+        var active = document.activeElement;
+        var focusInNav = active && typeof nav.contains === "function" && nav.contains(active);
+        var toggleFocused = active === toggle;
+        setOpen(false, false);
+        if (focusInNav || toggleFocused) {
+          var target = focusInNav && active !== nav && typeof active.focus === "function"
+            ? active
+            : (nav.querySelector && nav.querySelector("a"));
+          if (target && typeof target.focus === "function") target.focus();
+          else if (typeof toggle.focus === "function") toggle.focus();
+        }
       };
       if (typeof mq.addEventListener === "function") mq.addEventListener("change", onChange);
       else if (typeof mq.addListener === "function") mq.addListener(onChange);
@@ -1528,6 +1557,10 @@
     initScriptForm();
     initChainForm();
     initNavToggle();
-    if (typeof setInterval === "function") setInterval(formatTimestamps, 60000);
+    if (typeof setInterval === "function") {
+      setInterval(function () {
+        if (!document.hidden) formatTimestamps();
+      }, 60000);
+    }
   });
 })();

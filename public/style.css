@@ -67,34 +67,6 @@
     --empty-bg: #1E293B;
     --focus-ring: 0 0 0 3px rgba(94, 234, 212, 0.35);
   }
-
-  .alert-success {
-    color: #BBF7D0;
-    border-color: var(--ok-border);
-  }
-
-  .alert-error {
-    color: #FECACA;
-    border-color: var(--err-border);
-  }
-
-  .alert-warn {
-    color: #FDE68A;
-    border-color: var(--warn-border);
-  }
-
-  .alert-close:hover {
-    background: rgba(230, 237, 247, 0.1);
-  }
-
-  .log-tab:hover {
-    background: var(--surface);
-  }
-
-  .log-toolbar,
-  .chain-handoff-box {
-    background: rgba(230, 237, 247, 0.04);
-  }
 }
 
 *, *::before, *::after {
@@ -1979,6 +1951,11 @@ textarea.prose-input {
     padding-bottom: 12px;
   }
 
+  .js .nav-toggle {
+    margin-left: 0;
+    align-self: flex-end;
+  }
+
   .nav {
     width: 100%;
     gap: 6px;
@@ -2429,4 +2406,36 @@ textarea.prose-input {
 
 .confirm-dialog-actions {
   justify-content: flex-end;
+}
+
+/* Dark component overrides must follow every base rule so same-specificity
+   light declarations cannot win the cascade. Token overrides live in :root above. */
+@media (prefers-color-scheme: dark) {
+  .alert-success {
+    color: #BBF7D0;
+    border-color: var(--ok-border);
+  }
+
+  .alert-error {
+    color: #FECACA;
+    border-color: var(--err-border);
+  }
+
+  .alert-warn {
+    color: #FDE68A;
+    border-color: var(--warn-border);
+  }
+
+  .alert-close:hover {
+    background: rgba(230, 237, 247, 0.1);
+  }
+
+  .log-tab:hover {
+    background: var(--surface);
+  }
+
+  .log-toolbar,
+  .chain-handoff-box {
+    background: rgba(230, 237, 247, 0.04);
+  }
 }

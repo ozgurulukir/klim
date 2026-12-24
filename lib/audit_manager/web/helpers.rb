@@ -285,11 +285,14 @@ module AuditManager
       # 12.4s for sub-minute values, "13m 31s" / "1h 5m 3s" for longer ones.
       # Returns nil for missing or non-numeric values so callers can show "—".
       def format_duration(seconds)
-        value = seconds.is_a?(Numeric) ? seconds.to_f : Float(seconds, exception: false)
+        value = Float(seconds, exception: false)
         return nil unless value&.finite? && value >= 0
-        return format("%.1fs", value) if value < 60
+        return "0.0s" if value.zero?
 
-        hours, remainder = value.round.divmod(3600)
+        rounded = [value.round, AuditManager::Config::MAX_TIMEOUT_SEC].min
+        return format("%.1fs", value) if rounded < 60
+
+        hours, remainder = rounded.divmod(3600)
         minutes, secs = remainder.divmod(60)
         parts = []
         parts << "#{hours}h" if hours.positive?
