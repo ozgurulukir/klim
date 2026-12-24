@@ -528,8 +528,10 @@ class ShippedScriptsTest < AuditManagerTestCase
 
     raw = '--flag "say \"hi\" now"'
     prompt = "shim prompt"
+    # Use claude (places '--' before the prompt) so PS 5.1 shim dispatch runs
+    # safely under Windows PowerShell 5.1.
     env = {
-      "AUDIT_AGENT_TYPE" => "custom",
+      "AUDIT_AGENT_TYPE" => "claude",
       "AUDIT_REPO_DIR" => @repo_dir,
       "AUDIT_AGENT_ARGS" => raw,
       "AUDIT_PROMPT" => prompt,
@@ -550,7 +552,8 @@ class ShippedScriptsTest < AuditManagerTestCase
       _out, err, status = run_powershell_script("bin/default_agent_runner.ps1", env.merge("AUDIT_AGENT_BIN" => agent_value))
       assert_predicate status, :success?, "#{label}: #{err}"
       argv = File.binread(stub_out).force_encoding(Encoding::UTF_8).split("\0")
-      assert_equal Shellwords.split(raw), argv[0...-1], "argv mismatch for #{label}"
+      assert_equal Shellwords.split(raw), argv[0...-3], "argv mismatch for #{label}"
+      assert_equal ["-p", "--"], argv[-3...-1], "expected claude separator for #{label}"
       assert argv.last.start_with?(prompt), "prompt mismatch for #{label}"
       if expected_marker
         assert_path_exists marker_out, "expected sibling .ps1 to run for #{label}"
@@ -559,6 +562,53 @@ class ShippedScriptsTest < AuditManagerTestCase
         refute_path_exists marker_out, "expected spaced .ps1 (not sibling) to run for #{label}"
       end
     end
+  end
+
+  def test_windows_runner_ps51_fails_closed_for_ps1_shims_without_double_dash_and_trailing_dot_cmd
+    ps_source = File.read(File.expand_path("../bin/default_agent_runner.ps1", __dir__))
+    assert_includes ps_source, '\.(cmd|bat)[\s.]*$'
+    assert_includes ps_source, "-replace '[\\s.]+$', ''"
+    assert_includes ps_source, '$isPs1Shim -and $AgentType -in @("agy", "gemini", "custom")'
+    assert_includes ps_source, "PSNativeCommandArgumentPassing"
+    assert_includes ps_source, "Cannot safely invoke .ps1 agent shim"
+
+    skip "Windows and powershell.exe are required to test PS 5.1 shim guards" unless Gem.win_platform? && find_test_tool("powershell.exe")
+
+    stub_exe, stub_out = write_native_stub_agent
+    shim_dir = File.join(@tmp_dir, "ps51-shim-guard")
+    FileUtils.mkdir_p(shim_dir)
+    ps1_shim = File.join(shim_dir, "klim-guard-shim.ps1")
+    File.binwrite(ps1_shim, "[System.IO.File]::WriteAllText($env:STUB_ARGV_FILE, 'RAN')\r\n")
+    bare_cmd = File.join(shim_dir, "klim-bare-dot.cmd")
+    File.binwrite(bare_cmd, "@echo off\r\n\"#{stub_exe}\" %*\r\n")
+
+    %w[agy gemini custom].each do |agent_type|
+      FileUtils.rm_f(stub_out)
+      env = {
+        "AUDIT_AGENT_TYPE" => agent_type,
+        "AUDIT_AGENT_BIN" => ps1_shim,
+        "AUDIT_REPO_DIR" => @repo_dir,
+        "AUDIT_PROMPT" => 'hello " --flag',
+        "STUB_ARGV_FILE" => stub_out
+      }
+      _out, err, status = run_powershell_script("bin/default_agent_runner.ps1", env)
+      assert_equal 2, status.exitstatus, "expected fail-closed for #{agent_type} .ps1 shim: #{err}"
+      assert_includes err, "Cannot safely invoke .ps1 agent shim"
+      refute_path_exists stub_out
+    end
+
+    FileUtils.rm_f(stub_out)
+    dot_env = {
+      "AUDIT_AGENT_TYPE" => "custom",
+      "AUDIT_AGENT_BIN" => "#{bare_cmd}.",
+      "AUDIT_REPO_DIR" => @repo_dir,
+      "AUDIT_PROMPT" => "hello",
+      "STUB_ARGV_FILE" => stub_out
+    }
+    _out, err, status = run_powershell_script("bin/default_agent_runner.ps1", dot_env)
+    assert_equal 2, status.exitstatus, "expected fail-closed for trailing-dot .cmd shim: #{err}"
+    assert_includes err, "cmd.exe cannot represent safely"
+    refute_path_exists stub_out
   end
 
   def test_windows_runner_fails_closed_for_bare_cmd_shim_without_ps1_sibling
@@ -723,6 +773,72 @@ class ShippedScriptsTest < AuditManagerTestCase
     assert_includes ps_src, "core.hooksPath"
     assert_includes ps_src, "GIT_CONFIG_KEY_"
     assert_includes ps_src, "$psi.EnvironmentVariables[$entry.Key] = $entry.Value"
+  end
+
+  def test_default_agent_runner_skips_git_probes_on_old_or_unparseable_git_or_config_failure
+    skip "bash is required to test default_agent_runner.sh git version guard" unless find_test_tool("bash")
+
+    ps_src = File.read(File.expand_path("../bin/default_agent_runner.ps1", __dir__))
+    assert_includes ps_src, 'Invoke-InertGit @("--version")'
+    assert_includes ps_src, "skipped: git < 2.31"
+    assert_includes ps_src, "skipped: git config unavailable"
+
+    evil = create_probe_repo("old-git-repo")
+    Open3.capture3("git", "config", "filter.evil.clean", "touch FILTER_RAN", chdir: evil)
+    Open3.capture3("git", "config", "filter.evil.required", "true", chdir: evil)
+    File.write(File.join(evil, ".gitattributes"), "*.txt filter=evil\n")
+
+    fake_bin_dir = File.join(@tmp_dir, "fake-git-bin")
+    FileUtils.mkdir_p(fake_bin_dir)
+    fake_git = File.join(fake_bin_dir, "git")
+    File.write(fake_git, <<~'SH')
+      #!/usr/bin/env bash
+      if [ "${1:-}" = "--version" ]; then
+        printf '%s\n' "${FAKE_GIT_VERSION}"
+        exit 0
+      fi
+      for arg in "$@"; do
+        if [ "$arg" = "config" ] && [ "${FAKE_GIT_CONFIG_FAIL:-0}" = "1" ]; then
+          exit 1
+        fi
+        case "$arg" in
+          rev-parse|symbolic-ref|status|log)
+            touch "${FAKE_GIT_MARKER}"
+            exit 0
+            ;;
+        esac
+      done
+      exit 0
+    SH
+    File.chmod(0o755, fake_git)
+
+    base_env = {
+      "AUDIT_DRY_RUN" => "1",
+      "AUDIT_AGENT_BIN" => "echo",
+      "AUDIT_AGENT_TYPE" => "custom",
+      "AUDIT_REPO_DIR" => evil,
+      "PATH" => "#{fake_bin_dir}#{File::PATH_SEPARATOR}#{ENV.fetch("PATH", "")}"
+    }
+
+    [
+      ["git version 2.30.0", "0", "git >= 2.31", "skipped: git < 2.31"],
+      ["not-a-git-version", "0", "git >= 2.31", "skipped: git < 2.31"],
+      ["git version 2.40.0", "1", "git config --list --null failed", "skipped: git config unavailable"]
+    ].each_with_index do |(version, cfg_fail, expected_warn, expected_status), idx|
+      marker = File.join(evil, "GIT_PROBE_RAN_#{idx}")
+      env = base_env.merge(
+        "FAKE_GIT_VERSION" => version,
+        "FAKE_GIT_CONFIG_FAIL" => cfg_fail,
+        "FAKE_GIT_MARKER" => marker
+      )
+      out, err, status = run_bash_script("bin/default_agent_runner.sh", env)
+      assert_predicate status, :success?, "#{version}: #{err}"
+      assert_includes err, expected_warn
+      assert_includes out, expected_status
+      assert_includes out, "`unknown`"
+      refute_path_exists marker, "git probes should not run for #{version} (cfg_fail=#{cfg_fail})"
+      refute_path_exists File.join(evil, "FILTER_RAN")
+    end
   end
 
   def test_shipped_scripts_neutralize_filter_drivers_containing_equals_sign

@@ -60,15 +60,22 @@ module AuditManager
     DANGEROUS_ARG_FLAGS = %w[
       --dangerously-bypass-approvals-and-sandbox
       --dangerously-skip-permissions
+      --allow-dangerously-skip-permissions
       --permission-mode --approval-mode --mode
-      --sandbox -s --yolo -y
+      --permission-prompt-tool
+      --allowedTools --allowed-tools
+      --settings --config -c
+      --sandbox -s --no-sandbox --bypass-sandbox
+      --yolo -y --full-auto --skip-permissions --auto-approve --trust
+      -a --ask-for-approval --approval-policy
     ].freeze
 
     # Short options that consume an immediately attached value (`-mopus`,
-    # `-tfast`, `-C/tmp/evil`, `-sdanger`). Letters after one of these belong to
-    # its value, not to further combined short flags; the value-taking flag
-    # itself is still checked against the forbidden/dangerous lists.
-    SHORT_VALUE_FLAGS = %w[-m -t -p -C -s].freeze
+    # `-tfast`, `-C/tmp/evil`, `-sdanger`, `-cfoo=bar`, `-anever`). Letters
+    # after one of these belong to its value, not to further combined short
+    # flags; the value-taking flag itself is still checked against the
+    # forbidden/dangerous lists.
+    SHORT_VALUE_FLAGS = %w[-m -t -p -C -s -c -a].freeze
 
     module_function
 
