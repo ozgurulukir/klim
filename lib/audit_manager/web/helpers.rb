@@ -281,13 +281,51 @@ module AuditManager
         end
       end
 
+      # One compact duration format across dashboard, chains, runs and logs:
+      # 12.4s for sub-minute values, "13m 31s" / "1h 5m 3s" for longer ones.
+      # Returns nil for missing or non-numeric values so callers can show "—".
+      def format_duration(seconds)
+        value = seconds.is_a?(Numeric) ? seconds.to_f : Float(seconds, exception: false)
+        return nil unless value&.finite? && value >= 0
+        return format("%.1fs", value) if value < 60
+
+        hours, remainder = value.round.divmod(3600)
+        minutes, secs = remainder.divmod(60)
+        parts = []
+        parts << "#{hours}h" if hours.positive?
+        parts << "#{minutes}m" if minutes.positive? || hours.zero?
+        parts << "#{secs}s" if secs.positive? || parts.empty?
+        parts.join(" ")
+      end
+
       def dashboard_page_url(page_num)
+        dashboard_url(page: page_num)
+      end
+
+      def dashboard_sort_url(column)
+        next_dir = @sort == column && @sort_dir == "desc" ? "asc" : "desc"
+        dashboard_url(sort: column, sort_dir: next_dir, page: 1)
+      end
+
+      def dashboard_url(sort: @sort, sort_dir: @sort_dir, page: nil)
         q = []
         q << "job_id=#{URI.encode_www_form_component(@filter_job_id)}" unless @filter_job_id.to_s.empty?
         q << "status=#{URI.encode_www_form_component(@filter_status)}" unless @filter_status.to_s.empty?
         q << "per_page=#{@per_page}" unless @per_page == 25
-        q << "page=#{page_num}" if page_num > 1
+        q << "sort=#{sort}" if sort && sort != "time"
+        q << "sort_dir=#{sort_dir}" if sort_dir && sort_dir != "desc"
+        q << "page=#{page}" if page && page > 1
         q.empty? ? "/" : "/?#{q.join("&")}"
+      end
+
+      def dashboard_sort_header(column, label, extra_class: "")
+        active = @sort == column
+        direction = @sort_dir == "asc" ? "ascending" : "descending"
+        aria_sort = active ? direction : "none"
+        indicator = active ? { "ascending" => "↑", "descending" => "↓" }.fetch(direction) : "↕"
+        classes = ["sortable-col", extra_class].reject(&:empty?).join(" ")
+        link = %(<a class="sort-link" href="#{h(dashboard_sort_url(column))}" aria-label="#{h(t("ui.dashboard.sort_by", column: label))}">#{h(label)} <span class="sort-indicator" aria-hidden="true">#{indicator}</span></a>)
+        %(<th scope="col" class="#{classes}" aria-sort="#{aria_sort}">#{link}</th>)
       end
 
       def load_job_form_helpers

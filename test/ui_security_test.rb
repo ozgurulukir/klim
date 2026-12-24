@@ -621,6 +621,40 @@ class UiSecurityTest < AuditManagerTestCase
     assert_equal "Café ✓", AuditManager::JobStore.new(@config).find("utf8-api")["name"]
   end
 
+  def test_shared_foundation_markup_escapes_confirm_and_sort_params_under_csp
+    AuditManager::JobStore.new(@config).save(
+      {
+        "id" => "esc-job",
+        "name" => "Audit \"<b>bold</b>\"",
+        "enabled" => false,
+        "repo_dir" => @repo_dir,
+        "source_type" => "prompt",
+        "audit_prompt" => "Check the repository."
+      },
+      creating: true
+    )
+
+    get "/"
+    assert_equal 200, last_response.status
+    body = last_response.body
+    assert_includes body, 'id="confirm-dialog"'
+    assert_includes body, "data-confirm="
+    assert_includes body, "Audit &quot;&lt;b&gt;bold&lt;/b&gt;&quot;"
+    refute_includes body, 'data-confirm="Delete job \'Audit "<b>'
+    refute_match(/<script(?![^>]*\bsrc\s*=)/i, body)
+    refute_match(/\son\w+\s*=/i, body)
+    refute_match(/\sstyle\s*=/i, body)
+
+    AuditManager::HistoryStore.new(@config).append(
+      { "job_id" => "esc-job", "job_name" => "Esc Job", "status" => "ok",
+        "timestamp" => "2026-12-24T10:00:00Z", "duration_sec" => 12.4 }
+    )
+    get "/?sort=%22%3E%3Cimg%20src%3Dx%3E&sort_dir=asc"
+    assert_equal 200, last_response.status
+    refute_includes last_response.body, "<img src=x>"
+    assert_includes last_response.body, 'aria-sort="ascending"'
+  end
+
   private
 
   # Switches Rack::Test to an isolated Sinatra subclass so probe routes never

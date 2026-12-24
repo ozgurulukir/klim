@@ -8,6 +8,7 @@ module AuditManager
   module I18n
     DEFAULT_LOCALE = "en"
     SUPPORTED_LOCALES = %w[en tr].freeze
+    INTL_LOCALES = { "en" => "en-US", "tr" => "tr-TR" }.freeze
     LOCALES_DIR = File.expand_path("../../locales", __dir__)
 
     module_function
@@ -18,6 +19,12 @@ module AuditManager
 
       primary = raw.split(/[-_.]/).first
       SUPPORTED_LOCALES.include?(primary) ? primary : nil
+    end
+
+    # BCP 47 tag for browser Intl APIs; the <html> bridge carries this so
+    # client-side date formatting matches the server's active locale.
+    def intl_locale(value = nil)
+      INTL_LOCALES.fetch(normalize_locale(value) || locale, INTL_LOCALES[DEFAULT_LOCALE])
     end
 
     def detect_from_accept_language(header)

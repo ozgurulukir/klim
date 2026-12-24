@@ -67,7 +67,7 @@
   </div>
   <div class="metric-item">
     <div class="metric-label"><%= h(t("ui.dashboard.avg_duration")) %></div>
-    <div class="metric-value num"><%= @summary["avg_duration_sec"] %>&nbsp;<%= h(t("ui.common.seconds_short")) %></div>
+    <div class="metric-value num"><%= h(format_duration(@summary["avg_duration_sec"]) || "—") %></div>
   </div>
   <div class="metric-item">
     <div class="metric-label"><%= h(t("ui.dashboard.last_run")) %></div>
@@ -99,13 +99,13 @@
       <table>
         <thead>
           <tr>
-            <th><%= h(t("ui.dashboard.col_job")) %></th>
-            <th><%= h(t("ui.dashboard.col_status")) %></th>
-            <th><%= h(t("ui.dashboard.col_repo")) %></th>
-            <th><%= h(t("ui.dashboard.col_source")) %></th>
-            <th><%= h(t("ui.dashboard.col_schedule")) %></th>
-            <th><%= h(t("ui.dashboard.col_last_run")) %></th>
-            <th class="col-actions"><%= h(t("ui.dashboard.col_actions")) %></th>
+            <th scope="col"><%= h(t("ui.dashboard.col_job")) %></th>
+            <th scope="col"><%= h(t("ui.dashboard.col_status")) %></th>
+            <th scope="col"><%= h(t("ui.dashboard.col_repo")) %></th>
+            <th scope="col"><%= h(t("ui.dashboard.col_source")) %></th>
+            <th scope="col"><%= h(t("ui.dashboard.col_schedule")) %></th>
+            <th scope="col"><%= h(t("ui.dashboard.col_last_run")) %></th>
+            <th scope="col" class="col-actions"><%= h(t("ui.dashboard.col_actions")) %></th>
           </tr>
         </thead>
         <tbody>
@@ -221,6 +221,8 @@
           <option value="<%= n %>" <%= @per_page == n ? "selected" : "" %>><%= n %></option>
         <% end %>
       </select>
+      <% unless @sort == "time" %><input type="hidden" name="sort" value="<%= h(@sort) %>"><% end %>
+      <% unless @sort_dir == "desc" %><input type="hidden" name="sort_dir" value="<%= h(@sort_dir) %>"><% end %>
       <button type="submit" class="btn btn-secondary btn-sm"><%= h(t("ui.common.filter")) %></button>
       <% unless @filter_job_id.empty? && @filter_status.empty? %>
         <a class="btn btn-ghost btn-sm" href="/"><%= h(t("ui.dashboard.clear_filters")) %></a>
@@ -238,14 +240,14 @@
       <table>
         <thead>
           <tr>
-            <th><%= h(t("ui.dashboard.col_time")) %></th>
-            <th><%= h(t("ui.dashboard.col_job")) %></th>
-            <th><%= h(t("ui.dashboard.col_repo")) %></th>
-            <th class="num"><%= h(t("ui.dashboard.col_duration")) %></th>
-            <th class="num"><%= h(t("ui.dashboard.col_exit")) %></th>
-            <th><%= h(t("ui.dashboard.col_status")) %></th>
-            <th><%= h(t("ui.dashboard.col_commit")) %></th>
-            <th><%= h(t("ui.dashboard.col_report")) %></th>
+            <%= dashboard_sort_header("time", t("ui.dashboard.col_time")) %>
+            <th scope="col"><%= h(t("ui.dashboard.col_job")) %></th>
+            <th scope="col"><%= h(t("ui.dashboard.col_repo")) %></th>
+            <%= dashboard_sort_header("duration", t("ui.dashboard.col_duration"), extra_class: "num") %>
+            <th scope="col" class="num"><%= h(t("ui.dashboard.col_exit")) %></th>
+            <th scope="col"><%= h(t("ui.dashboard.col_status")) %></th>
+            <th scope="col"><%= h(t("ui.dashboard.col_commit")) %></th>
+            <th scope="col"><%= h(t("ui.dashboard.col_report")) %></th>
           </tr>
         </thead>
         <tbody>
@@ -268,7 +270,7 @@
                 <% run_repo_label = run["repo_dir"].to_s.empty? ? "—" : File.basename(run["repo_dir"].to_s) %>
                 <code class="path-code" translate="no" title="<%= h(run["repo_dir"]) %>"><%= h(run_repo_label) %></code>
               </td>
-              <td class="num nowrap"><%= h(run["duration_sec"]) %>&nbsp;<%= h(t("ui.common.seconds_short")) %></td>
+              <td class="num nowrap"><%= h(format_duration(run["duration_sec"]) || "—") %></td>
               <td class="num"><code translate="no"><%= run["exit_code"].nil? ? "—" : h(run["exit_code"]) %></code></td>
               <td>
                 <div class="status-stack">

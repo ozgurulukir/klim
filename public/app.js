@@ -31,6 +31,11 @@
       "ui.js.chain_move_down": "Move step %{step} down",
       "ui.js.chain_remove": "Remove step %{step}",
       "ui.js.chain_step_select": "Job for step %{step}",
+      "ui.js.confirm_title": "Please confirm",
+      "ui.js.time_just_now": "just now",
+      "ui.js.time_minutes_ago": "%{count}m ago",
+      "ui.js.time_hours_ago": "%{count}h ago",
+      "ui.js.time_days_ago": "%{count}d ago",
       "ui.js.suggested_mode_read_only": "Read-only",
       "ui.js.suggested_mode_worktree_write": "Worktree write",
       "ui.js.suggested_mode_worktree_autonomous": "Autonomous",
@@ -52,6 +57,11 @@
       "ui.js.chain_move_down": "%{step}. adımı aşağı taşı",
       "ui.js.chain_remove": "%{step}. adımı kaldır",
       "ui.js.chain_step_select": "%{step}. adım için iş",
+      "ui.js.confirm_title": "Lütfen onaylayın",
+      "ui.js.time_just_now": "az önce",
+      "ui.js.time_minutes_ago": "%{count} dk önce",
+      "ui.js.time_hours_ago": "%{count} saat önce",
+      "ui.js.time_days_ago": "%{count} gün önce",
       "ui.js.suggested_mode_read_only": "Salt-okunur",
       "ui.js.suggested_mode_worktree_write": "Worktree yazma",
       "ui.js.suggested_mode_worktree_autonomous": "Otonom",
@@ -99,11 +109,13 @@
   }
 
   // 1. Format <time data-iso="..."> using user's locale via Intl.DateTimeFormat
+  // with relative wording for recent timestamps; the full ISO date stays in title.
   function formatTimestamps() {
     var nodes = document.querySelectorAll("time[data-iso]");
     if (!nodes.length || typeof Intl === "undefined") return;
 
-    var locale = document.documentElement.lang === "tr" ? "tr-TR" : "en-US";
+    var root = document.documentElement;
+    var locale = root.getAttribute("data-intl-locale") || (root.lang === "tr" ? "tr-TR" : "en-US");
     var formatter = new Intl.DateTimeFormat(locale, {
       year: "numeric",
       month: "short",
@@ -113,14 +125,27 @@
       second: "2-digit",
       hour12: false
     });
+    var now = Date.now();
 
     nodes.forEach(function (el) {
       var iso = el.getAttribute("data-iso");
       if (!iso) return;
+      if (!el.getAttribute("title")) el.setAttribute("title", iso);
       var parsed = new Date(iso);
-      if (!isNaN(parsed.getTime())) {
-        el.textContent = formatter.format(parsed);
+      if (isNaN(parsed.getTime())) return;
+
+      var elapsed = now - parsed.getTime();
+      var relative = null;
+      if (elapsed >= 0 && elapsed < 7 * 24 * 60 * 60 * 1000) {
+        var minutes = Math.floor(elapsed / 60000);
+        var hours = Math.floor(elapsed / 3600000);
+        var days = Math.floor(elapsed / 86400000);
+        if (minutes < 1) relative = t("ui.js.time_just_now");
+        else if (minutes < 60) relative = t("ui.js.time_minutes_ago", { count: minutes });
+        else if (hours < 24) relative = t("ui.js.time_hours_ago", { count: hours });
+        else relative = t("ui.js.time_days_ago", { count: days });
       }
+      el.textContent = relative || formatter.format(parsed);
     });
   }
 
@@ -368,10 +393,61 @@
   // phase so a declined confirm marks the event prevented before the
   // per-form submit-feedback handler (section 5) sees it.
   function initConfirmForms() {
+    var dialog = document.getElementById("confirm-dialog");
+    var messageEl = document.getElementById("confirm-dialog-message");
+    var pendingForm = null;
+    var pendingTrigger = null;
+    var approvedForm = null;
+
+    function closeDialog() {
+      if (dialog && typeof dialog.close === "function" && dialog.open) dialog.close();
+      pendingForm = null;
+      if (pendingTrigger && typeof pendingTrigger.focus === "function") pendingTrigger.focus();
+      pendingTrigger = null;
+    }
+
+    if (dialog && typeof dialog.showModal === "function") {
+      var cancelBtn = dialog.querySelector("[data-confirm-cancel]");
+      var acceptBtn = dialog.querySelector("[data-confirm-accept]");
+
+      if (cancelBtn) cancelBtn.addEventListener("click", closeDialog);
+      if (acceptBtn) acceptBtn.addEventListener("click", function () {
+        var form = pendingForm;
+        closeDialog();
+        if (!form) return;
+        approvedForm = form;
+        var trigger = form.querySelector('button[type="submit"]');
+        if (typeof form.requestSubmit === "function") form.requestSubmit(trigger);
+        else form.submit();
+        setTimeout(function () { approvedForm = null; }, 0);
+      });
+      dialog.addEventListener("cancel", function (e) {
+        e.preventDefault();
+        closeDialog();
+      });
+      dialog.addEventListener("click", function (e) {
+        if (e.target === dialog) closeDialog();
+      });
+    }
+
     document.addEventListener("submit", function (e) {
       var form = e.target;
       if (!form || !form.hasAttribute || !form.hasAttribute("data-confirm")) return;
-      if (!window.confirm(form.getAttribute("data-confirm"))) {
+      if (approvedForm === form) {
+        approvedForm = null;
+        return;
+      }
+      var message = form.getAttribute("data-confirm") || "";
+      if (dialog && typeof dialog.showModal === "function") {
+        e.preventDefault();
+        if (dialog.open) return;
+        pendingForm = form;
+        pendingTrigger = e.submitter || form.querySelector('button[type="submit"]');
+        if (messageEl) messageEl.textContent = message;
+        dialog.showModal();
+        var cancelBtn = dialog.querySelector("[data-confirm-cancel]");
+        if (cancelBtn && typeof cancelBtn.focus === "function") cancelBtn.focus();
+      } else if (!window.confirm(message)) {
         e.preventDefault();
       }
     }, true);
@@ -1396,7 +1472,46 @@
     }, "/api/chains/draft");
   }
 
+  // 16. Accessible collapsed navigation below 960px. Without JS the toggle
+  // stays hidden and the full nav remains visible (progressive enhancement).
+  function initNavToggle() {
+    var toggle = document.getElementById("nav-toggle");
+    var nav = document.getElementById("main-nav");
+    if (!toggle || !nav) return;
+
+    var mq = window.matchMedia ? window.matchMedia("(max-width: 960px)") : null;
+
+    function setOpen(open, restoreFocus) {
+      nav.classList.toggle("is-open", open);
+      toggle.setAttribute("aria-expanded", open ? "true" : "false");
+      if (!open && restoreFocus && typeof toggle.focus === "function") toggle.focus();
+    }
+
+    toggle.addEventListener("click", function () {
+      setOpen(toggle.getAttribute("aria-expanded") !== "true");
+    });
+
+    nav.addEventListener("click", function (e) {
+      if (e.target && e.target.closest && e.target.closest("a")) setOpen(false);
+    });
+
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && toggle.getAttribute("aria-expanded") === "true") {
+        setOpen(false, true);
+      }
+    });
+
+    if (mq) {
+      var onChange = function (event) {
+        if (!event.matches) setOpen(false);
+      };
+      if (typeof mq.addEventListener === "function") mq.addEventListener("change", onChange);
+      else if (typeof mq.addListener === "function") mq.addListener(onChange);
+    }
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
+    document.documentElement.classList.add("js");
     formatTimestamps();
     initAlerts();
     initCopyButtons();
@@ -1412,5 +1527,7 @@
     initPromptForm();
     initScriptForm();
     initChainForm();
+    initNavToggle();
+    if (typeof setInterval === "function") setInterval(formatTimestamps, 60000);
   });
 })();

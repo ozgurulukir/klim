@@ -39,6 +39,8 @@ module AuditManager
             end
             @filter_job_id = params["job_id"].to_s.strip
             @filter_status = params["status"].to_s.strip
+            @sort = %w[time duration].include?(params["sort"].to_s) ? params["sort"].to_s : "time"
+            @sort_dir = %w[asc desc].include?(params["sort_dir"].to_s) ? params["sort_dir"].to_s : "desc"
 
             @per_page = [25, 50, 100].include?(params["per_page"].to_i) ? params["per_page"].to_i : 25
             requested_page = [params["page"].to_i, 1].max
@@ -49,7 +51,9 @@ module AuditManager
               limit: @per_page,
               offset: (requested_page - 1) * @per_page,
               job_id: @filter_job_id,
-              status: @filter_status
+              status: @filter_status,
+              sort: @sort,
+              sort_dir: @sort_dir
             ) { |summary| @summary = summary }
             @total_pages = [(@total_filtered_runs.to_f / @per_page).ceil, 1].max
             @page = requested_page.clamp(1, @total_pages)
