@@ -506,7 +506,7 @@ module AuditManager
       else
         { ok: false, content: "", error: stderr.strip, backend: :crontab, platform: :linux }
       end
-    rescue SystemCallError, ValidationError => e
+    rescue SystemCallError => e
       { ok: false, content: "", error: e.message, backend: :crontab, platform: :linux }
     end
 
@@ -519,7 +519,7 @@ module AuditManager
       return { ok: true, content: "" } if stderr.to_s.match?(/no crontab for/i)
 
       { ok: false, content: "", error: stderr.to_s.strip.empty? ? "crontab -l failed" : stderr.strip }
-    rescue Errno::ENOENT => e
+    rescue SystemCallError => e
       { ok: false, content: "", error: e.message }
     end
 
@@ -533,7 +533,7 @@ module AuditManager
         backend: :crontab,
         platform: :linux
       }
-    rescue Errno::ENOENT => e
+    rescue SystemCallError => e
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :crontab, platform: :linux }
     end
 
@@ -758,7 +758,7 @@ module AuditManager
       else
         { ok: false, content: "", error: stderr.strip, backend: :launchd, platform: :macos }
       end
-    rescue SystemCallError, ValidationError => e
+    rescue SystemCallError => e
       { ok: false, content: "", error: e.message, backend: :launchd, platform: :macos }
     end
 
@@ -790,7 +790,7 @@ module AuditManager
       slug = windows_task_slug({ "id" => id }, kind)
       raise ValidationError, "Cannot create a Windows scheduled task for #{kind} '#{id}' because its id is invalid." unless slug
 
-      quoted_launcher = windows_quote_arg(windows_launcher_path(slug).tr("/", "\\"))
+      quoted_launcher = windows_quote_arg(windows_launcher_path(slug).tr("/", "\\"), label: "launcher path")
       # /TR is a command line: always quote the launcher path even when it
       # contains no whitespace or metacharacters.
       tr = quoted_launcher.start_with?('"') ? quoted_launcher : "\"#{quoted_launcher}\""
@@ -883,8 +883,8 @@ module AuditManager
     # whitespace, a quote, backslash, or cmd.exe metacharacter; double
     # embedded quotes because cmd.exe has no backslash escape for a quote
     # inside a quoted argument.
-    def windows_quote_arg(raw, allow_bang: false)
-      text = reject_cmd_expansion_chars!(raw, "command argument", allow_bang: allow_bang).gsub(/[\r\n\p{Cc}]/, "")
+    def windows_quote_arg(raw, allow_bang: false, label: "command argument")
+      text = reject_cmd_expansion_chars!(raw, label, allow_bang: allow_bang).gsub(/[\r\n\p{Cc}]/, "")
       text = text.gsub('"', '""')
       text.match?(/[\s"^\\&|<>()]/) ? "\"#{text}\"" : text
     end
@@ -1005,7 +1005,7 @@ module AuditManager
       ok = warnings.empty?
       { ok: ok, exit_code: ok ? 0 : 1, stdout: out, stderr: warnings.join("\n"), backend: :task_scheduler, platform: :windows }
     rescue SystemCallError, ValidationError => e
-      { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :task_scheduler, platform: :windows }
+      { ok: false, exit_code: 1, stdout: "", stderr: LogSanitizer.sanitize_message(e.message), backend: :task_scheduler, platform: :windows }
     end
 
     def install_windows!
@@ -1139,6 +1139,7 @@ module AuditManager
           { ok: false, content: "", error: stderr.strip, backend: :task_scheduler, platform: :windows }
         end
       end
+    # scheduler_mutation_lock_path raises ValidationError when HOME is unset.
     rescue SystemCallError, ValidationError => e
       { ok: false, content: "", error: e.message, backend: :task_scheduler, platform: :windows }
     end

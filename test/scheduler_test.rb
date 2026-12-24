@@ -98,6 +98,7 @@ class SchedulerTest < AuditManagerTestCase
       win.send(:windows_quote_arg, "boom!VAR!")
     end
     assert_includes err.message, "exclamation"
+    assert_includes err.message, "command argument"
     assert_equal "boom!VAR!", win.send(:windows_quote_arg, "boom!VAR!", allow_bang: true)
     assert_equal "set \"DIR=C:\\data\\boom!VAR!\"",
                  win.send(:windows_env_assignment, "DIR", 'C:\data\boom!VAR!', allow_bang: true)
@@ -1011,6 +1012,7 @@ class SchedulerTest < AuditManagerTestCase
         scheduler.build_schtasks_create_args({ "id" => "bang-dir-job", "cron_expr" => "0 2 * * *" }, :job, write_launcher: true)
       end
       assert_includes err.message, "exclamation"
+      assert_includes err.message, "launcher path"
       refute_path_exists File.join(bang_data_dir, "launchers", "klim-job-bang-dir-job.cmd")
     end
   end
@@ -1525,6 +1527,39 @@ class SchedulerTest < AuditManagerTestCase
     end
   end
 
+  def test_scheduler_linux_crontab_io_rescues_system_call_errors
+    linux = AuditManager::Scheduler.new(@config, os: :linux)
+    Open3.stub(:capture3, ->(*_args, **_kwargs) { raise Errno::EACCES, "Permission denied" }) do
+      install_res = linux.install!
+      refute install_res[:ok]
+      assert_equal 1, install_res[:exit_code]
+      assert_includes install_res[:stderr], "Permission denied"
+      assert_equal :crontab, install_res[:backend]
+      assert_equal :linux, install_res[:platform]
+
+      read = linux.send(:read_user_crontab)
+      refute read[:ok]
+      assert_equal "", read[:content]
+      assert_includes read[:error], "Permission denied"
+
+      write = linux.send(:write_user_crontab, "")
+      refute write[:ok]
+      assert_equal 1, write[:exit_code]
+      assert_includes write[:stderr], "Permission denied"
+      assert_equal :crontab, write[:backend]
+      assert_equal :linux, write[:platform]
+    end
+
+    Open3.stub(:capture3, ->(*_args, **_kwargs) { raise Errno::ENOENT, "crontab missing" }) do
+      read = linux.send(:read_user_crontab)
+      refute read[:ok]
+      assert_includes read[:error], "crontab missing"
+      write = linux.send(:write_user_crontab, "")
+      refute write[:ok]
+      assert_includes write[:stderr], "crontab missing"
+    end
+  end
+
   def test_scheduler_previews_and_statuses_rescue_system_call_errors
     AuditManager::AtomicFile.stub(:load_records, ->(*) { raise Errno::EACCES, "Permission denied" }) do
       mac = AuditManager::Scheduler.new(@config, os: :macos)
@@ -1563,6 +1598,23 @@ class SchedulerTest < AuditManagerTestCase
         assert_equal backend, status[:backend]
         assert_equal platform, status[:platform]
       end
+    end
+  end
+
+  def test_scheduler_windows_preview_sanitizes_system_call_error_message
+    windows = AuditManager::Scheduler.new(@config, os: :windows)
+    raw = "Permission denied\r\n\x1b[31m\u200B"
+    AuditManager::AtomicFile.stub(:load_records, ->(*) { raise Errno::EACCES, raw }) do
+      preview = windows.preview
+      refute preview[:ok]
+      assert_equal "", preview[:stdout]
+      assert_includes preview[:stderr], "Permission denied"
+      refute_includes preview[:stderr], "\e"
+      refute_includes preview[:stderr], "\n"
+      refute_includes preview[:stderr], "\u200B"
+      assert_equal AuditManager::LogSanitizer.sanitize_message("Permission denied - #{raw}"), preview[:stderr]
+      assert_equal :task_scheduler, preview[:backend]
+      assert_equal :windows, preview[:platform]
     end
   end
 
