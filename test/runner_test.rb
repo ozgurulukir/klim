@@ -1,0 +1,679 @@
+# frozen_string_literal: true
+
+require_relative "test_helper"
+
+class RunnerTest < AuditManagerTestCase
+  def test_runner_executes_job_records_history_git_info_and_reports
+    store = AuditManager::JobStore.new(@config)
+    inline_script = if AuditManager::Platform.windows?
+                      "Write-Output '# Audit OK'\n[Console]::Error.WriteLine('minor warning')\n"
+                    else
+                      "#!/usr/bin/env bash\necho '# Audit OK'\necho 'minor warning' >&2\n"
+                    end
+    store.save(
+      {
+        "id" => "ok-job",
+        "name" => "OK Job",
+        "enabled" => true,
+        "repo_dir" => @repo_dir,
+        "source_type" => "inline",
+        "timeout_sec" => "30"
+      },
+      inline_script: inline_script,
+      creating: true
+    )
+
+    # Make repo dirty with an untracked file
+    File.write(File.join(@repo_dir, "untracked.txt"), "dirty\n")
+
+    runner = AuditManager::Runner.new(config: @config)
+    rec = runner.run_job("ok-job")
+
+    assert_equal "ok", rec["status"]
+    assert_equal 0, rec["exit_code"]
+    assert_equal true, rec["dirty_tree"]
+    refute_nil rec.dig("commit", "hash")
+    assert_equal "Initial commit", rec.dig("commit", "message")
+    assert File.file?(rec["report_file"])
+    assert_includes File.read(rec["report_file"]), "# Audit OK"
+
+    latest = File.join(@config.reports_dir, "latest-ok-job.md")
+    assert File.symlink?(latest) unless AuditManager::Platform.windows?
+
+    err_log = rec["report_file"].sub(/\.md\z/, ".err.log")
+    assert File.file?(err_log)
+    assert_includes File.read(err_log), "minor warning"
+
+    history = AuditManager::HistoryStore.new(@config).all
+    assert_equal 1, history.size
+    assert_equal rec["run_id"], history.first["run_id"]
+  end
+
+  def test_runner_handles_timeout_and_flock_skipped_locked
+    store = AuditManager::JobStore.new(@config)
+    store.save(
+      {
+        "id" => "slow-job",
+        "name" => "Slow Job",
+        "enabled" => true,
+        "repo_dir" => @repo_dir,
+        "source_type" => "inline",
+        "timeout_sec" => "1"
+      },
+      inline_script: "#!/usr/bin/env bash\nsleep 10\necho 'never'\n",
+      creating: true
+    )
+
+    runner = AuditManager::Runner.new(config: @config)
+    timeout_rec = runner.run_job("slow-job")
+    assert_equal "timeout", timeout_rec["status"]
+    assert_nil timeout_rec["exit_code"]
+
+    # Hold exclusive flock to simulate concurrent run
+    lock_path = File.join(@config.locks_dir, "slow-job.lock")
+    File.open(lock_path, File::RDWR | File::CREAT, 0o644) do |f|
+      assert f.flock(File::LOCK_EX | File::LOCK_NB)
+      skipped_rec = runner.run_job("slow-job")
+      assert_equal "skipped_locked", skipped_rec["status"]
+      assert_nil skipped_rec["report_file"]
+      f.flock(File::LOCK_UN)
+    end
+  end
+
+  def test_prompt_only_source_type_uses_default_runner_without_creating_script_file
+    post "/jobs", {
+      "id" => "prompt-only-job",
+      "name" => "Prompt Only Job",
+      "enabled" => "true",
+      "repo_dir" => @repo_dir,
+      "agent_type" => "agy",
+      "audit_prompt" => "Sadece prompt ile calis",
+      "source_type" => "prompt",
+      "timeout_sec" => "30"
+    }
+    assert_equal 302, last_response.status
+
+    job = AuditManager::JobStore.new(@config).find("prompt-only-job")
+    assert_equal "prompt", job["source_type"]
+    assert_nil job["script_path"]
+    refute_path_exists File.join(@config.scripts_dir, "prompt-only-job.sh")
+
+    prev_dry = ENV["AUDIT_DRY_RUN"]
+    ENV["AUDIT_DRY_RUN"] = "1"
+    begin
+      rec = AuditManager::Runner.new(config: @config).run_job("prompt-only-job")
+      assert_equal "ok", rec["status"]
+      assert_equal "prompt", rec["source_type"]
+      assert_includes File.read(rec["report_file"]), "Dry-Run Report"
+    ensure
+      prev_dry.nil? ? ENV.delete("AUDIT_DRY_RUN") : ENV["AUDIT_DRY_RUN"] = prev_dry
+    end
+  end
+
+  def test_dry_run_skips_side_effecting_custom_scripts_in_run_and_chains
+    marker = File.join(@tmp_dir, "script-ran")
+    script_path = File.join(@tmp_dir, "side-effect.sh")
+    File.write(script_path, "#!/usr/bin/env bash\nset -euo pipefail\ntouch '#{marker}'\n")
+    File.chmod(0o755, script_path)
+
+    store = AuditManager::JobStore.new(@config)
+    store.save({ "id" => "dry-run-file-job", "name" => "Dry Run File", "enabled" => true,
+                 "repo_dir" => @repo_dir, "source_type" => "file", "script_path" => script_path,
+                 "timeout_sec" => 30 }, creating: true)
+    store.save({ "id" => "dry-run-inline-job", "name" => "Dry Run Inline", "enabled" => true,
+                 "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 30 },
+               inline_script: "#!/usr/bin/env bash\ntouch '#{marker}'\n", creating: true)
+    AuditManager::ChainStore.new(@config).save(
+      { "id" => "dry-run-chain", "name" => "Dry Run Chain",
+        "steps" => %w[dry-run-file-job dry-run-inline-job], "handoff_mode" => "strict", "enabled" => true },
+      creating: true
+    )
+
+    code, out, err = run_cli(["run", "dry-run-file-job", "--dry-run", "--json"])
+    assert_equal 0, code, err
+    rec = JSON.parse(out)
+    assert_equal "ok", rec["status"]
+    assert_includes File.read(rec["report_file"]), "Dry-Run Report"
+    refute_path_exists marker
+
+    code, out, err = run_cli(["run", "dry-run-inline-job", "--dry-run", "--json"])
+    assert_equal 0, code, err
+    assert_equal "ok", JSON.parse(out)["status"]
+    refute_path_exists marker
+
+    code, out, err = run_cli(["chains", "run", "dry-run-chain", "--dry-run", "--json"])
+    assert_equal 0, code, err
+    manifest = JSON.parse(out)
+    assert_equal "ok", manifest["status"]
+    assert_equal 2, manifest["steps"].size
+    manifest["steps"].each do |step|
+      assert_equal "ok", step["status"]
+      assert_equal true, step["handoff_valid"]
+      assert_equal true, step["handoff"]["data"]["dry_run"]
+    end
+    refute_path_exists marker
+  end
+
+  def test_dry_run_file_job_missing_script_fails_before_synthetic_report
+    marker = File.join(@tmp_dir, "missing-script-marked")
+    missing_script = File.join(@tmp_dir, "does-not-exist.sh")
+    AuditManager::JobStore.new(@config).save(
+      { "id" => "dry-run-missing-script", "name" => "Dry Run Missing Script", "enabled" => true,
+        "repo_dir" => @repo_dir, "source_type" => "file", "script_path" => missing_script,
+        "timeout_sec" => 30 },
+      creating: true
+    )
+
+    code, out, err = run_cli(["run", "dry-run-missing-script", "--dry-run", "--json"])
+    assert_equal 1, code, err
+    rec = JSON.parse(out)
+    assert_equal "error", rec["status"]
+    assert_equal 127, rec["exit_code"]
+    assert_includes File.read(rec["report_file"]), "script_path does not exist"
+    refute_path_exists marker
+  end
+
+  def test_runner_chain_runner_and_inspector_reject_invalid_hand_edited_ids
+    # Hand-edit jobs.json with a valid job first and a path-traversal job id second.
+    outside_lock = File.expand_path(File.join(@config.locks_dir, "../../evil.lock"))
+    outside_report = File.expand_path(File.join(@config.reports_dir, "latest-../../evil.md"))
+    FileUtils.rm_f(outside_lock)
+
+    File.write(@config.jobs_file, JSON.pretty_generate([
+                                                         {
+                                                           "id" => "valid-job",
+                                                           "name" => "Valid Job",
+                                                           "enabled" => true,
+                                                           "repo_dir" => @repo_dir,
+                                                           "source_type" => "prompt",
+                                                           "agent_type" => "agy",
+                                                           "agent_bin" => "agy",
+                                                           "audit_prompt" => "Read-only check",
+                                                           "timeout_sec" => 60,
+                                                           "report_dir" => @config.reports_dir,
+                                                           "cron_expr" => "0 2 * * *"
+                                                         },
+                                                         {
+                                                           "id" => "../../evil",
+                                                           "name" => "Evil Job",
+                                                           "enabled" => true,
+                                                           "repo_dir" => @repo_dir,
+                                                           "source_type" => "prompt",
+                                                           "agent_type" => "agy",
+                                                           "agent_bin" => "agy",
+                                                           "audit_prompt" => "Read-only check",
+                                                           "timeout_sec" => 60,
+                                                           "report_dir" => @config.reports_dir,
+                                                           "cron_expr" => "0 2 * * *"
+                                                         }
+                                                       ]))
+
+    runner = AuditManager::Runner.new(config: @config)
+
+    # Direct run_job must fail fast before creating any lock or report outside locks/reports.
+    err = assert_raises(AuditManager::ValidationError) { runner.run_job("../../evil") }
+    assert_includes err.message, "ID is invalid"
+    refute_path_exists outside_lock, "run_job must not create lock files outside locks/"
+    assert_empty Dir.glob(File.join(@config.reports_dir, "*"))
+
+    # run_all must fail fast on any invalid enabled job before executing earlier jobs.
+    err_all = assert_raises(AuditManager::ValidationError) { runner.run_all }
+    assert_includes err_all.message, "ID is invalid"
+    refute_path_exists outside_lock, "run_all must not create lock files outside locks/"
+    assert_empty Dir.glob(File.join(@config.reports_dir, "*"))
+
+    # Hand-edit chains.json with a path-traversal chain id.
+    File.write(@config.chains_file, JSON.pretty_generate([
+                                                           {
+                                                             "id" => "../../evil-chain",
+                                                             "name" => "Evil Chain",
+                                                             "enabled" => true,
+                                                             "steps" => ["valid-job"],
+                                                             "handoff_mode" => "best_effort",
+                                                             "stop_on_error" => true
+                                                           }
+                                                         ]))
+
+    chain_runner = AuditManager::ChainRunner.new(config: @config)
+    err_chain = assert_raises(AuditManager::ValidationError) { chain_runner.run_chain("../../evil-chain") }
+    assert_includes err_chain.message, "ID is invalid"
+    assert_empty Dir.glob(File.join(@config.locks_dir, "chain-*"))
+
+    # SystemInspector must return false / nil early for invalid ids without probing outside files.
+    File.write(outside_lock, "")
+    inspector = AuditManager::SystemInspector.new(@config)
+    File.open(outside_lock, File::RDWR) do |f|
+      f.flock(File::LOCK_EX | File::LOCK_NB)
+      refute inspector.job_running?("../../evil")
+      f.flock(File::LOCK_UN)
+    end
+    assert_nil inspector.latest_report_path({ "id" => "../../evil", "report_dir" => @config.reports_dir })
+    refute_path_exists outside_report
+  ensure
+    File.delete(outside_lock) if outside_lock && File.exist?(outside_lock)
+  end
+
+  def test_retention_failure_after_successful_run_keeps_success_status_and_batch_continues
+    # Dry-run keeps the jobs hermetic: no real agent CLI or auth is needed,
+    # while report writing and history persistence still run normally.
+    ENV["AUDIT_DRY_RUN"] = "1"
+    jobs = [
+      { "id" => "retention-ok", "name" => "Retention OK", "enabled" => true,
+        "repo_dir" => @repo_dir, "source_type" => "prompt", "agent_type" => "agy",
+        "audit_prompt" => "hi", "timeout_sec" => 30 },
+      { "id" => "after-retention", "name" => "After Retention", "enabled" => true,
+        "repo_dir" => @repo_dir, "source_type" => "prompt", "agent_type" => "agy",
+        "audit_prompt" => "hi", "timeout_sec" => 30 }
+    ]
+    File.write(@config.jobs_file, JSON.pretty_generate(jobs))
+
+    # Pre-fill history past MAX_BYTES so every append triggers retention. Fail
+    # only the history temp-file rename so report writes still succeed.
+    padding = "x" * 1024
+    File.open(@config.history_file, "w") do |f|
+      (AuditManager::HistoryStore::KEEP_RECORDS + 1_000).times do |i|
+        f.puts(JSON.generate({ "job_id" => "old-#{i}", "status" => "ok", "pad" => padding }))
+      end
+    end
+
+    original_rename = File.method(:rename)
+    failing_rename = lambda do |src, dst|
+      raise Errno::ENOSPC, "no space" if src.to_s.include?("history.jsonl.tmp.")
+
+      original_rename.call(src, dst)
+    end
+
+    results = nil
+    warning = nil
+    File.stub(:rename, failing_rename) do
+      warning = capture_io { results = AuditManager::Runner.new(config: @config).run_all }.last
+    end
+
+    assert_equal 2, results.size, "a retention failure must not abort the batch"
+    assert_equal "ok", results[0]["status"], "a successful run must keep its success status"
+    assert_equal "ok", results[1]["status"], "later jobs must still run"
+    assert_includes warning, "retention", "the retention failure must still be surfaced as a warning"
+
+    reports = Dir.glob(File.join(@config.reports_dir, "audit-*.md"))
+    assert_equal 2, reports.size, "a retention failure must not write a duplicate error report"
+
+    new_records = AuditManager::HistoryStore.new(@config).all.select do |record|
+      %w[retention-ok after-retention].include?(record["job_id"])
+    end
+    assert_equal 2, new_records.size, "each run must write exactly one history record"
+    assert_equal ["ok", "ok"], new_records.map { |record| record["status"] }.sort
+  end
+
+  def test_runner_invalid_hand_edited_timeout_falls_back_to_default
+    begin
+      JSON.parse(File.read(@config.jobs_file))
+    rescue StandardError
+      []
+    end
+    store = AuditManager::JobStore.new(@config)
+    store.save({ "id" => "bad-timeout-job", "name" => "Bad Timeout", "enabled" => true,
+                 "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 30 },
+               inline_script: "#!/usr/bin/env bash\necho quick\n", creating: true)
+    records = JSON.parse(File.read(@config.jobs_file))
+    records.each { |r| r["timeout_sec"] = 0 if r["id"] == "bad-timeout-job" }
+    File.write(@config.jobs_file, JSON.pretty_generate(records))
+
+    rec = AuditManager::Runner.new(config: @config).run_job("bad-timeout-job")
+    assert_equal "ok", rec["status"]
+  end
+
+  def test_runner_sanitize_timeout_sec_preserves_fractional_values
+    runner = AuditManager::Runner.new(config: @config)
+    assert_in_delta(0.5, runner.send(:sanitize_timeout_sec, 0.5))
+    assert_in_delta(30.0, runner.send(:sanitize_timeout_sec, "30.0"))
+    assert_in_delta(86_400.0, runner.send(:sanitize_timeout_sec, "86400"))
+
+    fallback = AuditManager::Config::DEFAULT_TIMEOUT_SEC
+    ["abc", 0, -5, "NaN", "Infinity", "90000"].each do |raw|
+      assert_equal fallback, runner.send(:sanitize_timeout_sec, raw)
+    end
+  end
+
+  def test_runner_missing_git_worktree_records_error_history
+    store = AuditManager::JobStore.new(@config)
+    store.save({ "id" => "nogit-job", "name" => "NoGit", "enabled" => true,
+                 "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 60,
+                 "workspace_mode" => "worktree_write" },
+               inline_script: "#!/usr/bin/env bash\necho hi\n", creating: true)
+
+    empty_bin = File.join(@tmp_dir, "empty-bin")
+    FileUtils.mkdir_p(empty_bin)
+    prev_path = ENV["PATH"]
+    begin
+      ENV["PATH"] = empty_bin
+      rec = AuditManager::Runner.new(config: @config).run_job("nogit-job")
+    ensure
+      ENV["PATH"] = prev_path
+    end
+    assert_equal "error", rec["status"]
+    refute_nil rec["report_file"]
+    assert(AuditManager::HistoryStore.new(@config).all.any? { |r| r["job_id"] == "nogit-job" && r["status"] == "error" })
+  end
+
+  def test_dry_run_script_escapes_shell_metacharacters
+    ENV["AUDIT_DRY_RUN"] = "1"
+    drafter = AuditManager::ResourceDrafter.new(config: @config)
+    draft = drafter.draft_script(intent: 'audit $(touch MARKER) `touch MARKER2` "quote"')
+    script = draft.dig("draft", "content")
+    assert_includes script, "MARKER"
+    if AuditManager::Platform.windows?
+      assert_includes script, "$Intent = 'audit $(touch MARKER) `touch MARKER2` \"quote\"'"
+      assert_includes script, 'Write-Output "- Intent: $Intent"'
+    else
+      intent_line = script.lines.grep(/Intent:/).first
+      assert_includes intent_line, '\$'
+      assert_includes intent_line, '\`'
+      refute_match(/Intent: [^\\]*\$\(touch/, script)
+    end
+  end
+
+  def test_spawn_env_clears_inherited_dry_run_for_normal_runs
+    app = Object.new
+    app.extend(AuditManager::Web::Helpers)
+    def app.settings = Struct.new(:root).new("/tmp")
+    def app.config = @config ||= AuditManager::Config.new(data_dir: ENV["KLIM_DATA_DIR"])
+
+    ENV["AUDIT_DRY_RUN"] = "1"
+    orig_rubyopt = ENV["RUBYOPT"]
+    orig_bundler_orig = ENV["BUNDLER_ORIG_RUBYOPT"]
+    begin
+      ENV["RUBYOPT"] = "-rbundler/setup"
+      ENV["BUNDLER_ORIG_RUBYOPT"] = "BUNDLER_ENVIRONMENT_PRESERVER_INTENTIONALLY_NIL"
+      normal = app.build_spawn_env(dry_run: false)
+      assert_equal true, normal.key?("AUDIT_DRY_RUN")
+      assert_nil normal["AUDIT_DRY_RUN"]
+      assert_equal "1", app.build_spawn_env(dry_run: true)["AUDIT_DRY_RUN"]
+      AuditManager::ProcessRunner::UNSET_ENV_KEYS.each do |key|
+        assert_equal true, normal.key?(key), "expected build_spawn_env to unset #{key}"
+        assert_nil normal[key], "expected build_spawn_env[#{key}] to be nil"
+      end
+      assert_equal true, normal.key?("RUBYOPT")
+      assert_nil normal["RUBYOPT"]
+    ensure
+      ENV["RUBYOPT"] = orig_rubyopt
+      ENV["BUNDLER_ORIG_RUBYOPT"] = orig_bundler_orig
+    end
+  end
+
+  def test_runner_rejects_agent_args_overriding_isolation_flags
+    jobs = [{
+      "id" => "tampered-args-job", "name" => "Tampered Args", "enabled" => true,
+      "repo_dir" => @repo_dir, "source_type" => "prompt", "agent_type" => "codex",
+      "audit_prompt" => "hi", "timeout_sec" => 30,
+      "agent_args" => "-C/tmp/evil -sdanger-full-access"
+    }]
+    File.write(@config.jobs_file, JSON.pretty_generate(jobs))
+
+    rec = AuditManager::Runner.new(config: @config).run_job("tampered-args-job")
+    assert_equal "error", rec["status"]
+    report = File.read(rec["report_file"])
+    assert_includes report, "agent_args"
+    assert_includes report, "directory override flag"
+  end
+
+  def test_runner_rejects_agent_args_with_flags_embedded_in_combined_short_tokens
+    jobs = [{
+      "id" => "combined-args-job", "name" => "Combined Args", "enabled" => true,
+      "repo_dir" => @repo_dir, "source_type" => "prompt", "agent_type" => "codex",
+      "audit_prompt" => "hi", "timeout_sec" => 30,
+      "agent_args" => "-vC/tmp/evil"
+    }]
+    File.write(@config.jobs_file, JSON.pretty_generate(jobs))
+
+    rec = AuditManager::Runner.new(config: @config).run_job("combined-args-job")
+    assert_equal "error", rec["status"]
+    report = File.read(rec["report_file"])
+    assert_includes report, "agent_args"
+    assert_includes report, "directory override flag"
+  end
+
+  def test_runner_rejects_agent_args_with_cd_directory_override
+    jobs = [{
+      "id" => "cd-args-job", "name" => "CD Args", "enabled" => true,
+      "repo_dir" => @repo_dir, "source_type" => "prompt", "agent_type" => "codex",
+      "audit_prompt" => "hi", "timeout_sec" => 30,
+      "agent_args" => "--cd /tmp/evil"
+    }]
+    File.write(@config.jobs_file, JSON.pretty_generate(jobs))
+
+    rec = AuditManager::Runner.new(config: @config).run_job("cd-args-job")
+    assert_equal "error", rec["status"]
+    report = File.read(rec["report_file"])
+    assert_includes report, "agent_args"
+    assert_includes report, "directory override flag"
+  end
+
+  def test_runner_rejects_agent_args_with_bare_argument_separator
+    jobs = [{
+      "id" => "separator-args-job", "name" => "Separator Args", "enabled" => true,
+      "repo_dir" => @repo_dir, "source_type" => "prompt", "agent_type" => "agy",
+      "audit_prompt" => "hi", "timeout_sec" => 30,
+      "agent_args" => "--"
+    }]
+    File.write(@config.jobs_file, JSON.pretty_generate(jobs))
+
+    rec = AuditManager::Runner.new(config: @config).run_job("separator-args-job")
+    assert_equal "error", rec["status"]
+    report = File.read(rec["report_file"])
+    assert_includes report, "agent_args"
+    assert_includes report, "positional operands"
+  end
+
+  def test_runner_sanitizes_runner_error_message_in_report_and_err_log
+    jobs = [{
+      "id" => "unsafe-error-job", "name" => "Unsafe Error", "enabled" => true,
+      "repo_dir" => @repo_dir, "source_type" => "prompt", "agent_type" => "agy",
+      "audit_prompt" => "hi", "timeout_sec" => 30
+    }]
+    File.write(@config.jobs_file, JSON.pretty_generate(jobs))
+
+    # CR, ANSI escapes and bidi controls in an exception message must not
+    # reach the report body or the .err.log verbatim (the sibling rescues
+    # already sanitize; this one did not).
+    message = "attack\r\e[31mRED\e[0m\u202Epdf.exe\nsecond"
+    boom = StandardError.new(message)
+    rec = AuditManager::AgentRegistry.stub(:validate_agent_args!, ->(*) { raise boom }) do
+      AuditManager::Runner.new(config: @config).run_job("unsafe-error-job")
+    end
+
+    assert_equal "error", rec["status"]
+    report = File.read(rec["report_file"])
+    err_log = File.read(rec["report_file"].sub(/\.md\z/, ".err.log"))
+    sanitized = AuditManager::LogSanitizer.sanitize_message(message)
+    expected_line = "Runner error: StandardError: #{sanitized}"
+
+    [report, err_log].each do |text|
+      assert_includes text, expected_line
+      refute_includes text, "\e"
+      refute_includes text, "\r"
+      refute_includes text, "\u202E"
+    end
+  end
+
+  def test_runner_resolves_script_interpreters_and_reports_missing_ones_explicitly
+    runner = AuditManager::Runner.new(config: @config)
+
+    # Success paths resolve to an absolute interpreter path instead of a bare
+    # command name, on both the POSIX .ps1 and Windows non-.ps1 branches.
+    AuditManager::AgentRegistry.stub(:resolve_binary, "/opt/pwsh") do
+      assert_equal ["/opt/pwsh", "-NoProfile", "-NonInteractive", "-File", "/tmp/audit.ps1"],
+                   runner.send(:resolve_script_command, "/tmp/audit.ps1", windows: false)
+    end
+    AuditManager::AgentRegistry.stub(:resolve_binary, "/opt/bash") do
+      assert_equal ["/opt/bash", "/tmp/audit.sh"],
+                   runner.send(:resolve_script_command, "/tmp/audit.sh", windows: true)
+    end
+
+    # Missing interpreters raise an explicit, actionable diagnostic instead of
+    # letting Errno::ENOENT surface as an opaque "Runner error".
+    AuditManager::AgentRegistry.stub(:resolve_binary, nil) do
+      posix = assert_raises(AuditManager::MissingInterpreterError) do
+        runner.send(:resolve_script_command, "/tmp/audit.ps1", windows: false)
+      end
+      assert_includes posix.message, "pwsh"
+      assert_includes posix.message, "not found in PATH"
+      assert_includes posix.message, "To fix"
+
+      win = assert_raises(AuditManager::MissingInterpreterError) do
+        runner.send(:resolve_script_command, "/tmp/audit.sh", windows: true)
+      end
+      assert_includes win.message, "bash"
+      assert_includes win.message, "not found in PATH"
+      assert_includes win.message, "To fix"
+    end
+  end
+
+  def test_runner_reports_missing_posix_powershell_interpreter_in_job_report
+    skip "POSIX-only missing pwsh behavior" if AuditManager::Platform.windows?
+    script_path = File.join(@tmp_dir, "audit.ps1")
+    File.write(script_path, "Write-Output 'never'\n")
+    jobs = [{
+      "id" => "missing-ps-job", "name" => "Missing PowerShell", "enabled" => true,
+      "repo_dir" => @repo_dir, "source_type" => "file", "script_path" => script_path,
+      "timeout_sec" => 30
+    }]
+    File.write(@config.jobs_file, JSON.pretty_generate(jobs))
+
+    rec = AuditManager::AgentRegistry.stub(:resolve_binary, nil) do
+      AuditManager::Runner.new(config: @config).run_job("missing-ps-job")
+    end
+
+    assert_equal "error", rec["status"]
+    assert_equal 127, rec["exit_code"]
+    report = File.read(rec["report_file"])
+    assert_includes report, "interpreter 'pwsh' was not found in PATH"
+    assert_includes report, "To fix"
+    refute_includes report, "Runner error: Errno::ENOENT"
+  end
+
+  def test_runner_prompt_job_reports_missing_custom_agent_binary
+    store = AuditManager::JobStore.new(@config)
+    store.save({ "id" => "missing-agent-job", "name" => "Missing Agent", "enabled" => true,
+                 "repo_dir" => @repo_dir, "agent_type" => "custom", "agent_bin" => "klim-nonexistent-agent",
+                 "source_type" => "prompt", "audit_prompt" => "Inspect the repo", "timeout_sec" => 60 },
+               creating: true)
+
+    rec = AuditManager::AgentRegistry.stub(:resolve_binary, nil) do
+      AuditManager::Runner.new(config: @config).run_job("missing-agent-job")
+    end
+
+    assert_equal "error", rec["status"], rec.inspect
+    assert_equal 127, rec["exit_code"]
+    assert_path_exists rec["report_file"]
+    report = File.read(rec["report_file"])
+    assert_includes report, "Cannot run job because agent binary 'klim-nonexistent-agent' (custom) was not found in PATH."
+    assert(AuditManager::HistoryStore.new(@config).all.any? do |entry|
+      entry["job_id"] == "missing-agent-job" && entry["status"] == "error" && entry["exit_code"] == 127
+    end)
+  end
+
+  def test_runner_dry_run_lock_contention_does_not_inspect_repo
+    store = AuditManager::JobStore.new(@config)
+    store.save(
+      {
+        "id" => "dry-locked-job",
+        "name" => "Dry Locked Job",
+        "enabled" => true,
+        "repo_dir" => @repo_dir,
+        "source_type" => "inline",
+        "timeout_sec" => "30"
+      },
+      inline_script: "#!/usr/bin/env bash\necho 'never runs'\n",
+      creating: true
+    )
+
+    runner = AuditManager::Runner.new(config: @config)
+    lock_path = File.join(@config.locks_dir, "dry-locked-job.lock")
+    ENV["AUDIT_DRY_RUN"] = "1"
+    begin
+      File.open(lock_path, File::RDWR | File::CREAT, 0o644) do |f|
+        assert f.flock(File::LOCK_EX | File::LOCK_NB)
+        result = AuditManager::GitInspector.stub(:inspect_repo, ->(*) { raise "inspect_repo must be skipped in dry-run" }) do
+          runner.run_job("dry-locked-job")
+        end
+        assert_equal "skipped_locked", result["status"]
+        assert_nil result["report_file"]
+      end
+    ensure
+      ENV.delete("AUDIT_DRY_RUN")
+    end
+  end
+
+  def test_runner_persists_run_even_when_repo_inspection_raises
+    store = AuditManager::JobStore.new(@config)
+    store.save(
+      {
+        "id" => "bad-inspect-job", "name" => "Bad Inspect", "enabled" => true,
+        "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 30
+      },
+      inline_script: "#!/usr/bin/env bash\necho 'script ran'\n", creating: true
+    )
+
+    inspection_error = Encoding::CompatibilityError.new("invalid byte sequence in UTF-8")
+    AuditManager::GitInspector.stub(:inspect_repo, ->(*) { raise inspection_error }) do
+      rec = AuditManager::Runner.new(config: @config).run_job("bad-inspect-job")
+      assert_equal "ok", rec["status"]
+      refute_nil rec["report_file"]
+      assert_includes File.read(rec["report_file"]), "script ran"
+      err_log = rec["report_file"].sub(/\.md\z/, ".err.log")
+      assert_includes File.read(err_log), "Git inspection error"
+    end
+    history = AuditManager::HistoryStore.new(@config).all
+    assert_equal 1, history.size
+    assert_equal "bad-inspect-job", history.first["job_id"]
+    assert_equal "ok", history.first["status"]
+  end
+
+  def test_runner_persists_prompt_run_even_when_repo_inspection_raises
+    store = AuditManager::JobStore.new(@config)
+    store.save(
+      {
+        "id" => "bad-inspect-prompt-job", "name" => "Bad Inspect Prompt", "enabled" => true,
+        "repo_dir" => @repo_dir, "source_type" => "prompt", "agent_type" => "agy",
+        "agent_bin" => "/fake/agy", "audit_prompt" => "do work", "timeout_sec" => 30
+      },
+      creating: true
+    )
+
+    inspection_error = Encoding::CompatibilityError.new("invalid byte sequence in UTF-8")
+    runner = AuditManager::Runner.new(config: @config)
+    AuditManager::GitInspector.stub(:inspect_repo, ->(*) { raise inspection_error }) do
+      AuditManager::AgentRegistry.stub(:resolve_binary, "/fake/agy") do
+        runner.stub(:execute_with_timeout, ["prompt ran", "", 0, "ok"]) do
+          rec = runner.run_job("bad-inspect-prompt-job")
+          assert_equal "ok", rec["status"]
+          refute_nil rec["report_file"]
+          assert_includes File.read(rec["report_file"]), "prompt ran"
+          err_log = rec["report_file"].sub(/\.md\z/, ".err.log")
+          assert_includes File.read(err_log), "Git inspection error"
+        end
+      end
+    end
+    history = AuditManager::HistoryStore.new(@config).all
+    assert_equal 1, history.size
+    assert_equal "bad-inspect-prompt-job", history.first["job_id"]
+    assert_equal "ok", history.first["status"]
+  end
+
+  def test_runner_bootstrap_failure_is_one_sanitized_line_without_backtrace
+    blocker = File.join(@tmp_dir, "runner-blocker")
+    File.write(blocker, "data")
+    bad_data_dir = File.join(blocker, "data")
+    env = ISOLATED_ENV_KEYS.to_h { |key| [key, nil] }
+    env["KLIM_DATA_DIR"] = bad_data_dir
+    env["AUDIT_DATA_DIR"] = bad_data_dir
+
+    runner_rb = File.expand_path("../bin/runner.rb", __dir__)
+    _out, err, status = Open3.capture3(env, RbConfig.ruby, runner_rb, chdir: @tmp_dir)
+
+    refute_predicate status, :success?
+    assert_equal 1, err.lines.count, err
+    assert_includes err, "Error:"
+    refute_match(/:\d+:in /, err)
+  end
+end

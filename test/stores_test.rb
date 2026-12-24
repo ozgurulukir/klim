@@ -1,0 +1,636 @@
+# frozen_string_literal: true
+
+require_relative "test_helper"
+
+class StoresTest < AuditManagerTestCase
+  def test_bootstrap_initializes_empty_stores_and_requires_explicit_prompt
+    assert_path_exists @config.jobs_file
+    job_store = AuditManager::JobStore.new(@config)
+    assert_empty job_store.all
+
+    prompt_store = AuditManager::PromptStore.new(@config)
+    assert_path_exists @config.prompts_file
+    assert_empty prompt_store.all
+
+    err = assert_raises(AuditManager::ValidationError) do
+      job_store.save({
+                       "id" => "missing-prompt-job",
+                       "name" => "Missing Prompt Job",
+                       "repo_dir" => @repo_dir,
+                       "source_type" => "prompt",
+                       "audit_prompt" => "   ",
+                       "timeout_sec" => 60
+                     })
+    end
+    assert_includes err.message, "audit_prompt is empty"
+  end
+
+  def test_job_store_saves_inline_and_file_jobs_with_validation
+    store = AuditManager::JobStore.new(@config)
+
+    inline_job = store.save(
+      {
+        "id" => "proj-inline",
+        "name" => "Inline Test",
+        "enabled" => true,
+        "repo_dir" => @repo_dir,
+        "agy_bin" => "agy",
+        "audit_prompt" => "Check repo",
+        "source_type" => "inline",
+        "timeout_sec" => "60",
+        "cron_expr" => "*/30 * * * *"
+      },
+      inline_script: "#!/usr/bin/env bash\necho '# Inline OK'\n",
+      creating: true
+    )
+
+    assert_equal "inline", inline_job["source_type"]
+    assert_equal "agy", inline_job["agent_bin"]
+    refute inline_job.key?("agy_bin"), "saved jobs must not emit legacy agy_bin key"
+    assert_path_exists inline_job["script_path"]
+    assert File.executable?(inline_job["script_path"]) unless AuditManager::Platform.windows?
+    assert_includes store.read_inline_script("proj-inline"), "Inline OK"
+
+    ext_script = File.join(@tmp_dir, "ext.sh")
+    File.write(ext_script, "#!/usr/bin/env bash\necho '# File OK'\n")
+    File.chmod(0o755, ext_script)
+
+    file_job = store.save(
+      {
+        "id" => "proj-file",
+        "name" => "File Test",
+        "enabled" => true,
+        "repo_dir" => @repo_dir,
+        "source_type" => "file",
+        "script_path" => ext_script,
+        "timeout_sec" => "60"
+      },
+      creating: true
+    )
+
+    assert_equal "file", file_job["source_type"]
+    assert_equal ext_script, file_job["script_path"]
+
+    assert_raises(AuditManager::ValidationError) do
+      store.save({ "id" => "../bad", "name" => "Bad", "repo_dir" => @repo_dir, "source_type" => "file", "script_path" => ext_script, "timeout_sec" => "30" }, creating: true)
+    end
+  end
+
+  def test_job_store_script_validation_precedes_workspace_mode
+    store = AuditManager::JobStore.new(@config)
+    err = assert_raises(AuditManager::ValidationError) do
+      store.save(
+        {
+          "id" => "multi-fault",
+          "name" => "Multi Fault",
+          "repo_dir" => @repo_dir,
+          "source_type" => "inline",
+          "workspace_mode" => "bogus",
+          "timeout_sec" => "60"
+        },
+        inline_script: "",
+        creating: true
+      )
+    end
+    assert_includes err.message, "script content is empty"
+  end
+
+  def test_corrupt_store_files_raise_instead_of_being_wiped_on_save
+    File.write(@config.jobs_file, "{not json\n")
+    store = AuditManager::JobStore.new(@config)
+    assert_raises(AuditManager::ValidationError) { store.all }
+    assert_raises(AuditManager::ValidationError) do
+      store.save({ "id" => "survivor", "name" => "Survivor", "repo_dir" => @repo_dir,
+                   "source_type" => "prompt", "audit_prompt" => "hi", "timeout_sec" => 30 }, creating: true)
+    end
+    assert_equal "{not json\n", File.read(@config.jobs_file)
+
+    # Wrong top-level shape is corruption too, not an empty store.
+    File.write(@config.prompts_file, JSON.generate({ "id" => "x" }))
+    assert_raises(AuditManager::ValidationError) { AuditManager::PromptStore.new(@config).all }
+
+    File.write(@config.chains_file, JSON.generate([1, 2, 3]))
+    assert_raises(AuditManager::ValidationError) { AuditManager::ChainStore.new(@config).all }
+  end
+
+  def test_stores_use_private_file_modes_and_bootstrap_is_atomic_shape
+    skip "POSIX file mode bits are not enforced on Windows" if AuditManager::Platform.windows?
+    assert_equal 0o700, File.stat(@config.data_dir).mode & 0o777
+    assert_equal 0o600, File.stat(@config.jobs_file).mode & 0o777
+    prompt_store = AuditManager::PromptStore.new(@config)
+    prompt_store.save({ "id" => "mode-prompt", "title" => "Mode", "content" => "body" })
+    assert_equal 0o600, File.stat(@config.prompts_file).mode & 0o777
+  end
+
+  def test_inline_and_library_scripts_use_separate_namespaces
+    scripts = AuditManager::ScriptStore.new(@config)
+    scripts.save("shared", "#!/usr/bin/env bash\necho library\n")
+
+    jobs = AuditManager::JobStore.new(@config)
+    jobs.save({ "id" => "shared", "name" => "Shared Inline", "repo_dir" => @repo_dir,
+                "source_type" => "inline", "timeout_sec" => 30 },
+              inline_script: "#!/usr/bin/env bash\necho inline-job\n", creating: true)
+
+    inline_path = jobs.script_path_for("shared")
+    assert_includes File.read(inline_path), "inline-job"
+    assert_equal "#!/usr/bin/env bash\necho library\n", scripts.find("shared")["content"]
+    assert_equal(["shared"], scripts.all.map { |s| s["name"] })
+
+    # Switching away from inline removes the job script, not the library one.
+    jobs.save({ "id" => "shared", "name" => "Shared Inline", "repo_dir" => @repo_dir,
+                "source_type" => "prompt", "audit_prompt" => "now a prompt", "timeout_sec" => 30 })
+    refute_path_exists inline_path
+    assert_equal "#!/usr/bin/env bash\necho library\n", scripts.find("shared")["content"]
+  end
+
+  def test_legacy_inline_script_path_migrates_to_inline_namespace
+    jobs = AuditManager::JobStore.new(@config)
+    jobs.save({ "id" => "legacy-job", "name" => "Legacy", "repo_dir" => @repo_dir,
+                "source_type" => "inline", "timeout_sec" => 30 },
+              inline_script: "#!/usr/bin/env bash\necho legacy\n", creating: true)
+
+    legacy = jobs.legacy_script_path_for("legacy-job")
+    current = jobs.script_path_for("legacy-job")
+    FileUtils.mv(current, legacy)
+    records = JSON.parse(File.read(@config.jobs_file))
+    records.first["script_path"] = legacy
+    File.write(@config.jobs_file, JSON.pretty_generate(records))
+
+    jobs.migrate_legacy_inline_scripts!
+
+    migrated = jobs.all.first
+    assert_equal current, migrated["script_path"]
+    assert_path_exists migrated["script_path"]
+    refute_path_exists legacy
+    assert_includes jobs.read_inline_script("legacy-job"), "legacy"
+  end
+
+  def test_job_store_all_does_not_modify_legacy_inline_scripts
+    jobs = AuditManager::JobStore.new(@config)
+    jobs.save({ "id" => "pure-read", "name" => "Pure Read", "repo_dir" => @repo_dir,
+                "source_type" => "inline", "timeout_sec" => 30 },
+              inline_script: "#!/usr/bin/env bash\necho legacy\n", creating: true)
+
+    legacy = jobs.legacy_script_path_for("pure-read")
+    current = jobs.script_path_for("pure-read")
+    FileUtils.mv(current, legacy)
+    records = JSON.parse(File.read(@config.jobs_file))
+    records.first["script_path"] = legacy
+    File.write(@config.jobs_file, JSON.pretty_generate(records))
+
+    jobs.all
+    jobs.find("pure-read")
+    jobs.enabled_jobs
+
+    assert_path_exists legacy, "reads must not delete the legacy script"
+    refute_path_exists current, "reads must not create the inline namespace script"
+  end
+
+  def test_legacy_migration_cannot_clobber_concurrent_save
+    jobs = AuditManager::JobStore.new(@config)
+    jobs.save({ "id" => "migrate-race", "name" => "Migrate Race", "repo_dir" => @repo_dir,
+                "source_type" => "inline", "timeout_sec" => 30 },
+              inline_script: "#!/usr/bin/env bash\necho legacy\n", creating: true)
+
+    legacy = jobs.legacy_script_path_for("migrate-race")
+    FileUtils.mv(jobs.script_path_for("migrate-race"), legacy)
+    records = JSON.parse(File.read(@config.jobs_file))
+    records.first["script_path"] = legacy
+    File.write(@config.jobs_file, JSON.pretty_generate(records))
+
+    original_binread = File.method(:binread)
+    at_legacy_read = Queue.new
+    release_migration = Queue.new
+    first_read_lock = Mutex.new
+    first_read = true
+    # Pause only the first legacy read: if the lock were removed, a second
+    # blocked caller would deadlock instead of failing the assertion cleanly.
+    paused_binread = lambda do |path, *args|
+      pause = first_read_lock.synchronize do
+        if first_read && path == legacy
+          first_read = false
+          true
+        else
+          false
+        end
+      end
+      if pause
+        at_legacy_read << true
+        Timeout.timeout(5) { release_migration.pop }
+      end
+      result = original_binread.call(path, *args)
+      # Windows text-mode writes expand LF to CRLF; normalize the migrated
+      # copy so the content comparison behaves like POSIX binary writes.
+      if AuditManager::Platform.windows? && path == jobs.script_path_for("migrate-race")
+        result = result.gsub("\r\n".b, "\n".b)
+      end
+      result
+    end
+
+    saver_at_lock = Queue.new
+    original_with_lock = AuditManager::AtomicFile.method(:with_lock)
+    observed_with_lock = lambda do |lock_path, &block|
+      saver_at_lock << true if lock_path.end_with?("_jobs_store.lock")
+      original_with_lock.call(lock_path, &block)
+    end
+
+    # Windows does not preserve POSIX 0o755, so emulate the executable-mode
+    # check that lets migration remove the legacy copy.
+    original_stat = File.method(:stat)
+    stat_with_posix_mode = lambda do |path|
+      stat = original_stat.call(path)
+      AuditManager::Platform.windows? && path == jobs.script_path_for("migrate-race") ? Struct.new(:mode).new(0o755) : stat
+    end
+
+    errors = [nil, nil]
+    File.stub(:binread, paused_binread) do
+      File.stub(:stat, stat_with_posix_mode) do
+        AuditManager::AtomicFile.stub(:with_lock, observed_with_lock) do
+          migrator = Thread.new do
+            jobs.migrate_legacy_inline_scripts!
+          rescue StandardError => e
+            errors[0] = e
+          end
+          Timeout.timeout(5) { at_legacy_read.pop }
+
+          saver = Thread.new do
+            jobs.save({ "id" => "migrate-race", "name" => "Migrate Race", "repo_dir" => @repo_dir,
+                        "source_type" => "inline", "timeout_sec" => 30 },
+                      inline_script: "#!/usr/bin/env bash\necho NEWVERSION\n")
+          rescue StandardError => e
+            errors[1] = e
+          end
+
+          # Wait until the contender reaches lock acquisition before opening
+          # the gate, so the race is actually exercised.
+          Timeout.timeout(5) { saver_at_lock.pop }
+          release_migration << true
+          [migrator, saver].each { |thread| Timeout.timeout(10) { thread.join } }
+        end
+      end
+    end
+
+    assert_nil errors[0], errors[0]&.full_message.to_s
+    assert_nil errors[1], errors[1]&.full_message.to_s
+    assert_includes jobs.read_inline_script("migrate-race"), "NEWVERSION"
+    refute_path_exists legacy
+  end
+
+  def test_script_store_rejects_symlink_escape_and_survives_dangling_links
+    scripts = AuditManager::ScriptStore.new(@config)
+    outside = File.join(@tmp_dir, "outside-secret.sh")
+    File.write(outside, "secret\n")
+    File.symlink(outside, File.join(@config.scripts_dir, "leak.sh"))
+    File.symlink(File.join(@tmp_dir, "missing-target.sh"), File.join(@config.scripts_dir, "broken.sh"))
+
+    assert_nil scripts.find("leak")
+    assert_empty(scripts.all.select { |s| s["name"] == "leak" })
+    assert_empty(scripts.all.select { |s| s["name"] == "broken" })
+
+    assert scripts.delete("broken")
+    refute File.symlink?(File.join(@config.scripts_dir, "broken.sh"))
+  end
+
+  def test_script_store_concurrent_creates_with_same_name_allow_only_one
+    scripts = AuditManager::ScriptStore.new(@config)
+    body = "#!/usr/bin/env bash\necho racer\n"
+
+    original_write_text = AuditManager::AtomicFile.method(:write_text)
+    original_with_lock = AuditManager::AtomicFile.method(:with_lock)
+    first_at_write = Queue.new
+    second_at_lock = Queue.new
+    release_first = Queue.new
+    calls = 0
+    calls_lock = Mutex.new
+    lock_calls = 0
+
+    # Pause the first create inside the locked critical section. A second
+    # create must block on the store lock, re-check existence, and fail
+    # instead of overwriting the first writer's script.
+    blocking_write = lambda do |path, content, **kwargs|
+      is_first = calls_lock.synchronize do
+        calls += 1
+        calls == 1
+      end
+      if is_first
+        first_at_write << true
+        Timeout.timeout(5) { release_first.pop }
+      end
+      original_write_text.call(path, content, **kwargs)
+    end
+    observed_with_lock = lambda do |lock_path, &block|
+      is_second = calls_lock.synchronize do
+        lock_calls += 1
+        lock_calls == 2
+      end
+      second_at_lock << true if is_second
+      original_with_lock.call(lock_path, &block)
+    end
+
+    results = [nil, nil]
+    errors = [nil, nil]
+
+    scripts.stub(:check_syntax, { ok: true, error: nil }) do
+      AuditManager::AtomicFile.stub(:write_text, blocking_write) do
+        AuditManager::AtomicFile.stub(:with_lock, observed_with_lock) do
+          writer_one = Thread.new do
+            results[0] = scripts.save("racer", body, creating: true)
+          rescue StandardError => e
+            errors[0] = e
+          end
+
+          Timeout.timeout(5) { first_at_write.pop }
+
+          writer_two = Thread.new do
+            results[1] = scripts.save("racer", body, creating: true)
+          rescue StandardError => e
+            errors[1] = e
+          end
+
+          # Ensure the contender has entered the contended section before
+          # releasing the first writer.
+          Timeout.timeout(5) { second_at_lock.pop }
+          release_first << true
+          [writer_one, writer_two].each { |thread| Timeout.timeout(10) { thread.join } }
+        end
+      end
+    end
+
+    assert_nil errors[0], errors[0]&.full_message.to_s
+    assert_equal 1, results.compact.size, "exactly one concurrent create must succeed"
+    assert_kind_of AuditManager::ValidationError, errors[1]
+    assert_includes errors[1].message, "already exists"
+    assert_includes File.read(scripts.find("racer")["path"]), "echo racer"
+  end
+
+  def test_deleting_file_job_preserves_library_script_at_legacy_path
+    jobs = AuditManager::JobStore.new(@config)
+    legacy = jobs.legacy_script_path_for("file-lib")
+    File.write(legacy, "#!/usr/bin/env bash\necho library\n")
+
+    jobs.save({ "id" => "file-lib", "name" => "File Lib", "repo_dir" => @repo_dir,
+                "source_type" => "file", "script_path" => legacy, "timeout_sec" => 30 }, creating: true)
+    assert_path_exists legacy
+    assert jobs.delete("file-lib")
+    assert_path_exists legacy, "deleting a file job must not remove its library script"
+  end
+
+  def test_deleting_inline_job_removes_legacy_script
+    jobs = AuditManager::JobStore.new(@config)
+    legacy = jobs.legacy_script_path_for("inline-legacy")
+    File.write(legacy, "#!/usr/bin/env bash\necho inline\n")
+    record = { "id" => "inline-legacy", "source_type" => "inline", "script_path" => legacy }
+
+    jobs.stub(:all, [record]) do
+      assert jobs.delete("inline-legacy")
+    end
+    refute_path_exists legacy, "deleting an inline job must remove its legacy script"
+  end
+
+  def test_failed_job_write_rolls_back_inline_script
+    jobs = AuditManager::JobStore.new(@config)
+    inline_path = jobs.script_path_for("rollback-job")
+
+    AuditManager::AtomicFile.stub(:write_json, ->(*_args) { raise "disk full" }) do
+      err = assert_raises(RuntimeError) do
+        jobs.save({ "id" => "rollback-job", "name" => "Rollback", "repo_dir" => @repo_dir,
+                    "source_type" => "inline", "timeout_sec" => 30 },
+                  inline_script: "#!/usr/bin/env bash\necho rollback\n", creating: true)
+      end
+      assert_equal "disk full", err.message
+    end
+    refute_path_exists inline_path, "inline script must be rolled back when the job write fails"
+  end
+
+  def test_script_store_checks_powershell_syntax_with_valid_and_invalid_scripts
+    ps_bin = AuditManager::AgentRegistry.resolve_binary("pwsh") || AuditManager::AgentRegistry.resolve_binary("powershell")
+    skip "PowerShell is not installed" unless ps_bin
+
+    scripts = AuditManager::ScriptStore.new(@config)
+    valid = "$x = 1\nWrite-Output $x\n"
+    invalid = "if ($x -eq 1 { Write-Output $x\n"
+    assert_equal({ ok: true, error: nil }, scripts.check_syntax(valid, ext: ".ps1"))
+    invalid_result = scripts.check_syntax(invalid, ext: ".ps1")
+    refute invalid_result[:ok]
+    refute_includes invalid_result[:error].to_s, "The file could not be read"
+
+    # Force the .ps1 extension on every platform so save() exercises the
+    # PowerShell checker regardless of the platform's default script ext.
+    File.write(File.join(@config.scripts_dir, "ps-syntax.ps1"), "")
+    assert_includes scripts.save("ps-syntax", valid)["content"], "Write-Output $x"
+    err = assert_raises(AuditManager::ValidationError) { scripts.save("ps-syntax", invalid) }
+    assert_includes err.message, "syntax check failed"
+  end
+
+  def test_script_store_serializes_concurrent_delete_and_save
+    scripts = AuditManager::ScriptStore.new(@config)
+    scripts.save("racy", "#!/usr/bin/env bash\necho v1\n")
+    script_path = File.join(@config.scripts_dir, "racy#{@config.default_script_ext}")
+
+    original_write_text = AuditManager::AtomicFile.method(:write_text)
+    at_write = Queue.new
+    release_write = Queue.new
+    paused_write = lambda do |path, content, **kwargs|
+      if path == script_path
+        at_write << true
+        release_write.pop
+      end
+      original_write_text.call(path, content, **kwargs)
+    end
+
+    saver = nil
+    deleter = nil
+    AuditManager::AtomicFile.stub(:write_text, paused_write) do
+      saver = Thread.new { scripts.save("racy", "#!/usr/bin/env bash\necho v2\n") }
+      Timeout.timeout(5) { at_write.pop }
+      deleter_started = Queue.new
+      deleter = Thread.new do
+        deleter_started << true
+        scripts.delete("racy")
+      end
+      Timeout.timeout(5) { deleter_started.pop }
+      sleep 0.05
+      assert_predicate deleter, :alive?, "delete must block on the store lock while save holds it"
+      assert_path_exists script_path
+      release_write << true
+      Timeout.timeout(10) { [saver, deleter].each(&:join) }
+    end
+
+    assert_nil scripts.find("racy"), "the queued delete should remove the saved script cleanly"
+    refute_path_exists script_path
+  end
+
+  def test_job_store_unreadable_inline_script_raises_and_is_not_overwritten
+    jobs = AuditManager::JobStore.new(@config)
+    jobs.save({ "id" => "unreadable-inline", "name" => "Unreadable", "repo_dir" => @repo_dir,
+                "source_type" => "inline", "timeout_sec" => 30 },
+              inline_script: "#!/usr/bin/env bash\necho custom-script\n", creating: true)
+    script_path = jobs.script_path_for("unreadable-inline")
+    original_read = File.method(:read)
+    deny_read = lambda do |path, *args|
+      raise Errno::EACCES, "Permission denied" if File.basename(path) == File.basename(script_path)
+
+      original_read.call(path, *args)
+    end
+
+    err = assert_raises(AuditManager::ValidationError) do
+      File.stub(:read, deny_read) { jobs.read_inline_script("unreadable-inline") }
+    end
+    assert_includes err.message, "Cannot read inline script"
+
+    # A source-type change must fail loudly rather than silently rolling back
+    # to the default template or overwriting the custom script.
+    save_err = assert_raises(AuditManager::ValidationError) do
+      File.stub(:read, deny_read) do
+        jobs.save({ "id" => "unreadable-inline", "name" => "Unreadable", "repo_dir" => @repo_dir,
+                    "source_type" => "prompt", "audit_prompt" => "new prompt", "timeout_sec" => 30 })
+      end
+    end
+    assert_includes save_err.message, "Cannot read inline script"
+    assert_equal "inline", jobs.find("unreadable-inline")["source_type"]
+    assert_includes File.read(script_path), "custom-script"
+  end
+
+  def test_job_store_delete_toggle_and_source_change_refuse_while_job_is_running
+    jobs = AuditManager::JobStore.new(@config)
+    jobs.save({ "id" => "running-edit", "name" => "Running Edit", "repo_dir" => @repo_dir,
+                "source_type" => "inline", "enabled" => true, "timeout_sec" => 30 },
+              inline_script: "#!/usr/bin/env bash\necho original\n", creating: true)
+    lock_path = File.join(@config.locks_dir, "running-edit.lock")
+
+    File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |lock|
+      lock.flock(File::LOCK_EX)
+      [
+        -> { jobs.delete("running-edit") },
+        -> { jobs.toggle_enabled!("running-edit") },
+        lambda do
+          jobs.save({ "id" => "running-edit", "name" => "Running Edit", "repo_dir" => @repo_dir,
+                      "source_type" => "prompt", "audit_prompt" => "changed", "timeout_sec" => 30 })
+        end
+      ].each do |action|
+        err = assert_raises(AuditManager::ValidationError) { action.call }
+        assert_includes err.message, "currently running"
+      end
+      post "/jobs/running-edit/toggle"
+      assert_equal 409, last_response.status
+      assert_includes last_response.body, "run is in progress"
+      refute_includes last_response.body, "Job not found"
+
+      post "/jobs/running-edit/delete"
+      assert_equal 409, last_response.status
+      assert_includes last_response.body, "run is in progress"
+      refute_includes last_response.body, "Job not found"
+
+      assert_equal true, jobs.find("running-edit")["enabled"]
+      assert_includes jobs.read_inline_script("running-edit"), "original"
+      lock.flock(File::LOCK_UN)
+    end
+
+    post "/jobs/missing-job/toggle"
+    assert_equal 404, last_response.status
+    assert_includes last_response.body, "Job not found"
+    post "/jobs/missing-job/delete"
+    assert_equal 404, last_response.status
+    assert_includes last_response.body, "Job not found"
+
+    assert_equal false, jobs.toggle_enabled!("running-edit")["enabled"]
+    jobs.save({ "id" => "running-edit", "name" => "Running Edit", "repo_dir" => @repo_dir,
+                "source_type" => "prompt", "audit_prompt" => "changed", "timeout_sec" => 30 })
+    refute_path_exists jobs.script_path_for("running-edit")
+    assert jobs.delete("running-edit")
+  end
+
+  def test_read_text_file_rejects_non_utf8_with_empathetic_validation_error
+    cli = AuditManager::CLI.new([], config: @config)
+    binary_path = File.join(@tmp_dir, "binary.txt")
+    File.binwrite(binary_path, "bad\xff\xfe".b)
+
+    error = assert_raises(AuditManager::ValidationError) do
+      cli.send(:read_text_file!, binary_path, "prompt body")
+    end
+    assert_includes error.message, "prompt body"
+    assert_includes error.message, "UTF-8"
+    assert_includes error.message, "To fix"
+
+    valid_path = File.join(@tmp_dir, "valid.txt")
+    File.binwrite(valid_path, "hello\r\nworld\n".b)
+    assert_equal "hello\nworld\n", cli.send(:read_text_file!, valid_path, "prompt body")
+  end
+
+  def test_id_validators_reject_invalid_utf8_with_validation_error
+    bad = "bad\xFFid".dup.force_encoding(Encoding::UTF_8)
+    jobs = AuditManager::JobStore.new(@config)
+    prompts = AuditManager::PromptStore.new(@config)
+    scripts = AuditManager::ScriptStore.new(@config)
+    chains = AuditManager::ChainStore.new(@config)
+    runner = AuditManager::Runner.new(config: @config)
+    chain_runner = AuditManager::ChainRunner.new(config: @config)
+    scheduler = AuditManager::Scheduler.new(@config)
+    inspector = AuditManager::SystemInspector.new(config: @config)
+    reports = AuditManager::ReportStore.new(@config)
+    worktrees = AuditManager::WorktreeManager.new(config: @config)
+
+    assert_raises(AuditManager::ValidationError) { jobs.script_path_for(bad) }
+    assert_raises(AuditManager::ValidationError) { jobs.delete(bad) }
+    assert_raises(AuditManager::ValidationError) { jobs.save({ "id" => bad, "name" => "Bad" }) }
+    assert_raises(AuditManager::ValidationError) { prompts.delete(bad) }
+    assert_raises(AuditManager::ValidationError) { prompts.save({ "id" => bad, "title" => "Bad", "content" => "x" }) }
+    assert_raises(AuditManager::ValidationError) { scripts.find(bad) }
+    assert_raises(AuditManager::ValidationError) { scripts.save(bad, "echo hi\n") }
+    assert_raises(AuditManager::ValidationError) { scripts.delete(bad) }
+    assert_raises(AuditManager::ValidationError) { chains.delete(bad) }
+    assert_raises(AuditManager::ValidationError) { chains.chain_dir(bad) }
+    assert_raises(AuditManager::ValidationError) { chains.save({ "id" => bad, "name" => "Bad" }) }
+    assert_raises(AuditManager::ValidationError) { runner.send(:validate_job_id!, bad) }
+    assert_raises(AuditManager::ValidationError) { chain_runner.send(:validate_chain_id!, bad) }
+    assert_raises(AuditManager::ValidationError) do
+      worktrees.with_isolated_worktree(repo_dir: @repo_dir, job_id: bad, timestamp_tag: "20261223-120000")
+    end
+
+    refute scheduler.send(:valid_scheduled_id?, { "id" => bad }, :job, :linux)
+    assert_nil scheduler.send(:launchd_plist_path, { "id" => bad }, :job)
+    refute inspector.job_running?(bad)
+    assert_nil reports.latest_report_path({ "id" => bad })
+    assert_nil reports.send(:infer_job_id_from_filename, "audit-#{bad}-20261223-120000.md")
+  end
+
+  def test_case_insensitive_id_collisions_are_rejected
+    jobs = AuditManager::JobStore.new(@config)
+    job_attrs = { "id" => "Audit", "name" => "Audit", "repo_dir" => @repo_dir,
+                  "source_type" => "prompt", "audit_prompt" => "check", "timeout_sec" => 30 }
+    jobs.save(job_attrs, creating: true)
+    err = assert_raises(AuditManager::ValidationError) { jobs.save(job_attrs.merge("id" => "audit"), creating: true) }
+    assert_includes err.message, "conflicts"
+    assert_raises(AuditManager::ValidationError) { jobs.save(job_attrs.merge("id" => "audit")) }
+    assert_equal 1, jobs.all.size
+
+    prompts = AuditManager::PromptStore.new(@config)
+    prompts.save({ "id" => "PromptOne", "title" => "One", "content" => "one" }, creating: true)
+    err = assert_raises(AuditManager::ValidationError) do
+      prompts.save({ "id" => "promptone", "title" => "Another", "content" => "two" })
+    end
+    assert_includes err.message, "conflicts"
+    assert_equal 1, prompts.all.size
+
+    scripts = AuditManager::ScriptStore.new(@config)
+    scripts.stub(:check_syntax, { ok: true, error: nil }) do
+      scripts.save("MyScript", "echo hi\n", creating: true)
+      err = assert_raises(AuditManager::ValidationError) { scripts.save("myscript", "echo hi\n", creating: true) }
+      assert_match(/conflicts|already exists/, err.message)
+      assert_raises(AuditManager::ValidationError) { scripts.save("myscript", "echo hi\n") }
+    end
+    assert_equal(["MyScript"], scripts.all.map { |s| s["name"] })
+
+    create_sample_job("sample-local-audit")
+    chains = AuditManager::ChainStore.new(@config)
+    chains.save({ "id" => "ChainOne", "name" => "One", "steps" => ["sample-local-audit"] }, creating: true)
+    err = assert_raises(AuditManager::ValidationError) do
+      chains.save({ "id" => "chainone", "name" => "Two", "steps" => ["sample-local-audit"] }, creating: true)
+    end
+    assert_includes err.message, "conflicts"
+    assert_raises(AuditManager::ValidationError) do
+      chains.save({ "id" => "chainone", "name" => "Two", "steps" => ["sample-local-audit"] })
+    end
+    assert_equal(["ChainOne"], chains.all.map { |c| c["id"] })
+  end
+end

@@ -1,0 +1,232 @@
+# frozen_string_literal: true
+
+require_relative "test_helper"
+
+class ProcessRunnerTest < AuditManagerTestCase
+  def test_process_runner_handles_ok_error_and_timeout
+    ok = AuditManager::ProcessRunner.run(
+      [RbConfig.ruby, "-e", 'puts ENV["KLIM_TEST_VAL"]'],
+      env: { "KLIM_TEST_VAL" => "hello-seam" },
+      chdir: @repo_dir,
+      timeout_sec: 5
+    )
+    assert_equal "ok", ok[:status]
+    assert_equal 0, ok[:exit_code]
+    refute ok[:timed_out]
+    assert_equal "hello-seam", ok[:stdout].strip
+
+    fail_res = AuditManager::ProcessRunner.run(
+      [RbConfig.ruby, "-e", 'warn "boom"; exit 3'],
+      chdir: @repo_dir,
+      timeout_sec: 5
+    )
+    assert_equal "error", fail_res[:status]
+    assert_equal 3, fail_res[:exit_code]
+    assert_includes fail_res[:stderr], "boom"
+
+    timed = AuditManager::ProcessRunner.run(
+      [RbConfig.ruby, "-e", "sleep 10"],
+      chdir: @repo_dir,
+      timeout_sec: 0.3
+    )
+    assert_equal "timeout", timed[:status]
+    assert timed[:timed_out]
+    assert_nil timed[:exit_code]
+  end
+
+  def test_process_runner_sanitizes_pwd_git_and_bundler_env_for_child
+    target_dir = File.join(@tmp_dir, "isolated-target")
+    FileUtils.mkdir_p(target_dir)
+
+    saved = {}
+    poisoned = {
+      "PWD" => "/some/leaked/parent/repo",
+      "OLDPWD" => "/some/leaked/oldpwd",
+      "INIT_CWD" => "/some/leaked/init-cwd",
+      "GIT_DIR" => "/some/leaked/.git",
+      "GIT_WORK_TREE" => "/some/leaked",
+      "BUNDLE_GEMFILE" => "/some/leaked/Gemfile"
+    }
+
+    poisoned.each do |k, v|
+      saved[k] = ENV.key?(k) ? ENV[k] : :__missing__
+      ENV[k] = v
+    end
+
+    begin
+      ruby_probe = <<~RUBY
+        require "json"
+        puts JSON.generate(
+          pwd: ENV["PWD"],
+          dir_pwd: Dir.pwd,
+          oldpwd: ENV["OLDPWD"],
+          init_cwd: ENV["INIT_CWD"],
+          git_dir: ENV["GIT_DIR"],
+          git_work_tree: ENV["GIT_WORK_TREE"],
+          bundle_gemfile: ENV["BUNDLE_GEMFILE"],
+          custom: ENV["KLIM_TEST_CUSTOM"]
+        )
+      RUBY
+
+      res = AuditManager::ProcessRunner.run(
+        [RbConfig.ruby, "-e", ruby_probe],
+        chdir: target_dir,
+        timeout_sec: 10,
+        env: { "KLIM_TEST_CUSTOM" => "kept" }
+      )
+
+      assert_equal "ok", res[:status], "stderr: #{res[:stderr]}"
+      observed = JSON.parse(res[:stdout])
+      expected_pwd = AuditManager::Platform.windows? ? File.expand_path(target_dir).tr("/", "\\") : File.expand_path(target_dir)
+      assert_equal expected_pwd, observed["pwd"]
+      assert_equal File.realpath(target_dir), File.realpath(observed["dir_pwd"])
+      assert_nil observed["oldpwd"]
+      assert_nil observed["init_cwd"]
+      assert_nil observed["git_dir"]
+      assert_nil observed["git_work_tree"]
+      assert_nil observed["bundle_gemfile"]
+      assert_equal "kept", observed["custom"]
+
+      win_env = AuditManager::ProcessRunner.build_child_env(target_dir, {}, windows: true)
+      refute_includes win_env["PWD"], "/"
+      assert_equal File.expand_path(target_dir).tr("/", "\\"), win_env["PWD"]
+    ensure
+      saved.each do |k, v|
+        if v == :__missing__
+          ENV.delete(k)
+        else
+          ENV[k] = v
+        end
+      end
+    end
+  end
+
+  def test_process_runner_rejects_nonpositive_timeout
+    assert_raises(ArgumentError) do
+      AuditManager::ProcessRunner.run(["true"], chdir: @repo_dir, timeout_sec: 0)
+    end
+    assert_raises(ArgumentError) do
+      AuditManager::ProcessRunner.run(["true"], chdir: @repo_dir, timeout_sec: "abc")
+    end
+  end
+
+  def test_process_runner_singleton_path_with_space_and_semicolon_runs_literally_without_shell
+    skip "executable sh scripts are not applicable on Windows" if AuditManager::Platform.windows?
+
+    Dir.mktmpdir do |dir|
+      script = File.join(dir, "run me;touch pwned.sh")
+      File.write(script, "#!/bin/sh\necho singleton-ok\nprintf 'ARG<%s>\\n' \"$@\"\n")
+      File.chmod(0o755, script)
+
+      res = AuditManager::ProcessRunner.run([script], chdir: dir, timeout_sec: 5)
+      assert_equal "ok", res[:status], res.inspect
+      assert_includes res[:stdout], "singleton-ok"
+      refute_path_exists File.join(dir, "pwned.sh")
+
+      res2 = AuditManager::ProcessRunner.run([script, "a b; touch pwned2.sh", "$HOME", "*"], chdir: dir, timeout_sec: 5)
+      assert_equal "ok", res2[:status], res2.inspect
+      assert_includes res2[:stdout], "ARG<a b; touch pwned2.sh>"
+      assert_includes res2[:stdout], "ARG<$HOME>"
+      assert_includes res2[:stdout], "ARG<*>"
+      refute_path_exists File.join(dir, "pwned2.sh")
+    end
+  end
+
+  def test_process_runner_two_arg_command_passes_second_argument
+    res = AuditManager::ProcessRunner.run([RbConfig.ruby, "--version"], chdir: @repo_dir, timeout_sec: 5)
+    assert_equal "ok", res[:status], res.inspect
+    assert_includes res[:stdout], "ruby"
+  end
+
+  def test_process_runner_rejects_empty_and_non_string_commands
+    assert_raises(ArgumentError) do
+      AuditManager::ProcessRunner.run([], chdir: @repo_dir, timeout_sec: 5)
+    end
+    assert_raises(ArgumentError) do
+      AuditManager::ProcessRunner.run([nil], chdir: @repo_dir, timeout_sec: 5)
+    end
+    assert_raises(ArgumentError) do
+      AuditManager::ProcessRunner.run([[["true"]]], chdir: @repo_dir, timeout_sec: 5)
+    end
+    assert_raises(ArgumentError) do
+      AuditManager::ProcessRunner.run(["true", 42], chdir: @repo_dir, timeout_sec: 5)
+    end
+  end
+
+  def test_process_runner_flattens_nested_argv
+    res = AuditManager::ProcessRunner.run([[RbConfig.ruby, "-e", "puts ARGV[0]"], "nested-arg"],
+                                          chdir: @repo_dir, timeout_sec: 5)
+    assert_equal "nested-arg", res[:stdout].strip
+
+    res2 = AuditManager::ProcessRunner.run([RbConfig.ruby, ["-e", "puts ARGV[0]"], "mixed-arg"],
+                                           chdir: @repo_dir, timeout_sec: 5)
+    assert_equal "mixed-arg", res2[:stdout].strip
+  end
+
+  def test_process_runner_resolved_relative_path_binary_runs_from_other_chdir
+    skip "executable sh scripts are not applicable on Windows" if AuditManager::Platform.windows?
+
+    bin_dir = File.join(@tmp_dir, "bin-rel")
+    FileUtils.mkdir_p(bin_dir)
+    script = File.join(bin_dir, "myagent")
+    File.write(script, "#!/bin/sh\necho relative-path-ok\n")
+    File.chmod(0o755, script)
+
+    prev_path = ENV["PATH"]
+    begin
+      ENV["PATH"] = "bin-rel#{File::PATH_SEPARATOR}#{prev_path}"
+      resolved = Dir.chdir(@tmp_dir) { AuditManager::AgentRegistry.resolve_binary("myagent") }
+      assert_equal File.realpath(script), File.realpath(resolved)
+      assert resolved.start_with?(File::SEPARATOR)
+
+      res = AuditManager::ProcessRunner.run([resolved], chdir: @repo_dir, timeout_sec: 5)
+      assert_equal "ok", res[:status], res.inspect
+      assert_equal "relative-path-ok", res[:stdout].strip
+    ensure
+      ENV["PATH"] = prev_path
+    end
+  end
+
+  def test_process_runner_timeout_with_detached_descendant_returns_promptly
+    skip "setsid not available" unless system("command -v setsid >/dev/null 2>&1")
+
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    # setsid child inherits the stdout pipe and keeps it open after the
+    # parent is killed, so .value on the reader thread would block forever.
+    res = AuditManager::ProcessRunner.run(
+      ["bash", "-c", "setsid sh -c 'sleep 30' & wait"],
+      chdir: @repo_dir, timeout_sec: 1
+    )
+    elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+    assert_equal "timeout", res[:status]
+    assert_operator elapsed, :<, 8, "timeout must not wait for detached descendants (took #{elapsed.round(1)}s)"
+  end
+
+  def test_process_runner_timeout_kills_detached_descendants_and_reaps
+    skip "setsid not available" unless system("command -v setsid >/dev/null 2>&1")
+
+    marker = File.join(@tmp_dir, "detached-survivor.marker")
+    FileUtils.rm_f(marker)
+    script = "setsid sh -c 'sleep 2; touch #{Shellwords.escape(marker)}' >/dev/null 2>&1 & wait"
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    res = AuditManager::ProcessRunner.run(["bash", "-c", script], chdir: @repo_dir, timeout_sec: 0.5)
+    elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+    assert_equal "timeout", res[:status]
+    assert_operator elapsed, :<, 6, "timeout must not wait for detached descendants (took #{elapsed.round(1)}s)"
+
+    sleep 2.5
+    refute_path_exists marker, "detached descendant survived timeout"
+  end
+
+  def test_process_runner_scrubs_invalid_utf8_from_subprocess_output
+    res = AuditManager::ProcessRunner.run(
+      [RbConfig.ruby, "-e", "STDOUT.write(\"x\\xFFy\".b); STDERR.write(\"e\\xFFe\".b); exit 2"],
+      chdir: @repo_dir, timeout_sec: 10
+    )
+    assert_predicate res[:stdout], :valid_encoding?
+    assert_predicate res[:stderr], :valid_encoding?
+    assert_includes res[:stdout], "x"
+    assert_includes res[:stderr], "e"
+    assert_equal 2, res[:exit_code]
+  end
+end

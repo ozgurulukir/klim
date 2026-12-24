@@ -1,0 +1,601 @@
+# frozen_string_literal: true
+
+require_relative "test_helper"
+
+class ChainRunnerTest < AuditManagerTestCase
+  def test_chain_runner_handoff_passing_early_stop_and_strict_mode
+    job_store = AuditManager::JobStore.new(@config)
+    chain_store = AuditManager::ChainStore.new(@config)
+    chain_runner = AuditManager::ChainRunner.new(config: @config)
+
+    # Step 1 emits markdown + klim-handoff JSON
+    step1_script = <<~SH
+      #!/usr/bin/env bash
+      set -euo pipefail
+      echo "# Step 1 Audit"
+      echo '```json klim-handoff'
+      echo '{"continue": true, "severity": "high", "summary": "Found issue X", "next_focus": ["Verify X"], "data": {"findings": 1}}'
+      echo '```'
+    SH
+    job_store.save(
+      { "id" => "chain-step-1", "name" => "Step 1", "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 30, "enabled" => false },
+      inline_script: step1_script,
+      creating: true
+    )
+
+    # Step 2 reads KLIM_CHAIN_INPUT_FILE and echoes prev_handoff summary
+    step2_script = <<~SH
+      #!/usr/bin/env bash
+      set -euo pipefail
+      echo "# Step 2 Verification"
+      echo "INPUT_FILE=${KLIM_CHAIN_INPUT_FILE}"
+      echo "PREV_JOB=${KLIM_PREV_JOB_ID}"
+      grep -q "Found issue X" "${KLIM_CHAIN_INPUT_FILE}"
+      echo '```json klim-handoff'
+      echo '{"continue": false, "severity": "info", "summary": "Verified issue X", "next_focus": [], "data": {"verified": true}}'
+      echo '```'
+    SH
+    job_store.save(
+      { "id" => "chain-step-2", "name" => "Step 2", "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 30, "enabled" => false },
+      inline_script: step2_script,
+      creating: true
+    )
+
+    chain_store.save(
+      {
+        "id" => "two-step-audit",
+        "name" => "Two Step Audit",
+        "steps" => %w[chain-step-1 chain-step-2],
+        "cron_expr" => "0 3 * * *",
+        "handoff_mode" => "strict",
+        "stop_on_error" => true,
+        "enabled" => true
+      },
+      creating: true
+    )
+
+    manifest = chain_runner.run_chain("two-step-audit")
+    assert_equal "ok", manifest["status"]
+    assert_equal 2, manifest["steps"].size
+    assert_equal "ok", manifest["steps"][0]["status"]
+    assert_equal "ok", manifest["steps"][1]["status"]
+    assert_equal "Found issue X", manifest["steps"][0]["handoff"]["summary"]
+    assert_equal "Verified issue X", manifest["steps"][1]["handoff"]["summary"]
+    assert File.file?(manifest["steps"][1]["input_file"])
+    assert File.file?(manifest["steps"][1]["handoff_file"])
+
+    input2 = JSON.parse(File.read(manifest["steps"][1]["input_file"]))
+    assert_equal "chain-step-1", input2["prev_job_id"]
+    assert_equal "Found issue X", input2["prev_handoff"]["summary"]
+
+    latest = chain_store.latest_run("two-step-audit")
+    assert_equal manifest["chain_run_id"], latest["chain_run_id"]
+
+    # History entries carry chain metadata
+    history = AuditManager::HistoryStore.new(@config).all(limit: 5)
+    assert(history.any? { |r| r["chain_id"] == "two-step-audit" && r["step_index"] == 2 })
+
+    # Early stop via continue: false
+    early_stop_script = <<~SH
+      #!/usr/bin/env bash
+      echo "# Clean repo"
+      echo '```json klim-handoff'
+      echo '{"continue": false, "severity": "info", "summary": "Nothing to review"}'
+      echo '```'
+    SH
+    job_store.save(
+      { "id" => "chain-early", "name" => "Early Stop", "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 30, "enabled" => false },
+      inline_script: early_stop_script,
+      creating: true
+    )
+    chain_store.save(
+      { "id" => "early-chain", "name" => "Early Chain", "steps" => %w[chain-early chain-step-2], "enabled" => false },
+      creating: true
+    )
+    early_manifest = chain_runner.run_chain("early-chain")
+    assert_equal "ok", early_manifest["status"]
+    assert_equal "stopped_by_handoff", early_manifest["stop_reason"]
+    assert_equal "skipped_by_handoff", early_manifest["steps"][1]["status"]
+
+    # Strict mode fails if handoff block is missing
+    no_handoff_script = "#!/usr/bin/env bash\necho '# Plain markdown only'\n"
+    job_store.save(
+      { "id" => "chain-plain", "name" => "Plain", "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 30, "enabled" => false },
+      inline_script: no_handoff_script,
+      creating: true
+    )
+    chain_store.save(
+      { "id" => "strict-chain", "name" => "Strict", "steps" => %w[chain-plain chain-step-2], "handoff_mode" => "strict", "enabled" => false },
+      creating: true
+    )
+    strict_manifest = chain_runner.run_chain("strict-chain")
+    assert_equal "error", strict_manifest["status"]
+    assert_equal "invalid_handoff", strict_manifest["stop_reason"]
+    assert_equal "invalid_output", strict_manifest["steps"][0]["status"]
+    assert_equal "skipped", strict_manifest["steps"][1]["status"]
+
+    # Scheduler includes enabled chain with cron_expr across Linux, macOS, Windows
+    linux_sched = AuditManager::Scheduler.new(@config, os: :linux)
+    assert_includes linux_sched.preview[:stdout], "'chains' 'run' 'two-step-audit'"
+
+    mac_sched = AuditManager::Scheduler.new(@config, os: :macos)
+    assert_includes mac_sched.preview[:stdout], "io.klim.chain.two-step-audit"
+
+    win_sched = AuditManager::Scheduler.new(@config, os: :windows)
+    assert_includes win_sched.preview[:stdout], "\\Klim\\klim-chain-two-step-audit"
+  end
+
+  def test_chain_runner_handles_deleted_step_job_gracefully
+    job_store = AuditManager::JobStore.new(@config)
+    chain_store = AuditManager::ChainStore.new(@config)
+
+    ok_script = <<~SH
+      #!/usr/bin/env bash
+      set -euo pipefail
+      echo "# Step 2 OK"
+    SH
+
+    job_store.save({
+                     "id" => "step-del",
+                     "name" => "To Be Deleted",
+                     "enabled" => true,
+                     "repo_dir" => @repo_dir,
+                     "source_type" => "inline",
+                     "timeout_sec" => 15
+                   }, inline_script: ok_script, creating: true)
+
+    job_store.save({
+                     "id" => "step-keep",
+                     "name" => "Keep Running",
+                     "enabled" => true,
+                     "repo_dir" => @repo_dir,
+                     "source_type" => "inline",
+                     "timeout_sec" => 15
+                   }, inline_script: ok_script, creating: true)
+
+    chain_store.save({
+                       "id" => "resilient-chain",
+                       "name" => "Resilient Chain",
+                       "enabled" => true,
+                       "steps" => ["step-del", "step-keep"],
+                       "handoff_mode" => "best_effort",
+                       "stop_on_error" => false
+                     }, creating: true)
+
+    assert job_store.delete("step-del")
+
+    manifest = AuditManager::ChainRunner.new(config: @config).run_chain("resilient-chain")
+    assert_equal "error", manifest["status"]
+    assert_equal 2, manifest["steps"].size
+    assert_equal "error", manifest["steps"][0]["status"]
+    assert_includes manifest["steps"][0]["handoff_error"], "not found"
+    assert_equal "ok", manifest["steps"][1]["status"]
+    assert File.file?(File.join(manifest["run_dir"], "manifest.json"))
+    assert_equal manifest["chain_run_id"], chain_store.latest_run("resilient-chain")["chain_run_id"]
+  end
+
+  def test_chain_step_outcomes_honor_stop_on_error
+    runner = AuditManager::ChainRunner.new(config: @config)
+
+    # outcome => [overall_status, stop_reason used only when the chain stops]
+    expectations = {
+      "error" => ["error", "step_failed"],
+      "timeout" => ["timeout", "step_failed"],
+      "invalid_output" => ["error", "invalid_handoff"],
+      "ok" => ["ok", nil]
+    }
+
+    expectations.each do |outcome, (expected_overall, expected_stop_reason)|
+      [false, true].each do |stop_on_error|
+        state = {
+          step_records: [],
+          prev_step: nil,
+          latest_worktree_by_repo: {},
+          overall_status: "ok",
+          stop_reason: nil,
+          stopped: false
+        }
+        chain = { "stop_on_error" => stop_on_error }
+        step_entry = { "status" => outcome, "step_index" => 1 }
+        extracted = { valid: true, data: { "continue" => true } }
+
+        runner.send(
+          :apply_step_outcome!,
+          state,
+          chain: chain,
+          step_entry: step_entry,
+          extracted: extracted,
+          total_steps: 2
+        )
+
+        label = "#{outcome}/stop_on_error=#{stop_on_error}"
+        should_stop = stop_on_error && outcome != "ok"
+        assert_equal expected_overall, state[:overall_status], "#{label}: overall_status"
+        assert_equal should_stop, state[:stopped], "#{label}: stopped"
+        if should_stop
+          assert_equal expected_stop_reason, state[:stop_reason], "#{label}: stop_reason"
+        else
+          assert_nil state[:stop_reason], "#{label}: stop_reason"
+        end
+      end
+    end
+  end
+
+  def test_chain_continues_after_invalid_output_when_stop_on_error_false
+    job_store = AuditManager::JobStore.new(@config)
+    chain_store = AuditManager::ChainStore.new(@config)
+
+    plain_script = "#!/usr/bin/env bash\necho '# plain markdown, no handoff'\n"
+    ok_script = <<~SH
+      #!/usr/bin/env bash
+      echo "# Continued OK"
+      echo '```json klim-handoff'
+      echo '{"continue": true, "severity": "info", "summary": "continued", "next_focus": [], "data": {}}'
+      echo '```'
+    SH
+
+    job_store.save(
+      { "id" => "bad-handoff", "name" => "Bad Handoff", "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 15 },
+      inline_script: plain_script,
+      creating: true
+    )
+    job_store.save(
+      { "id" => "after-bad", "name" => "After Bad", "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 15 },
+      inline_script: ok_script,
+      creating: true
+    )
+    chain_store.save(
+      {
+        "id" => "lenient-strict-chain",
+        "name" => "Lenient Strict Chain",
+        "enabled" => true,
+        "steps" => %w[bad-handoff after-bad],
+        "handoff_mode" => "strict",
+        "stop_on_error" => false
+      },
+      creating: true
+    )
+
+    manifest = AuditManager::ChainRunner.new(config: @config).run_chain("lenient-strict-chain")
+    assert_equal "invalid_output", manifest["steps"][0]["status"]
+    assert_equal "ok", manifest["steps"][1]["status"]
+    assert_equal "error", manifest["status"]
+    assert_nil manifest["stop_reason"]
+  end
+
+  def test_chain_runner_preserves_worktree_branch_across_intermediate_read_only_step
+    job_store = AuditManager::JobStore.new(@config)
+    chain_store = AuditManager::ChainStore.new(@config)
+
+    step1_script, step2_script, step3_script = if AuditManager::Platform.windows?
+                                                 [
+                                                   "Set-Content -Path step1.txt -Value 'from-step-1'\nWrite-Output '# Step 1 Wrote File'\n",
+                                                   "Write-Output '# Step 2 Read-Only Review'\nWrite-Output \"prev_branch=$($env:KLIM_PREV_WORKTREE_BRANCH)\"\n",
+                                                   "if (-not (Test-Path step1.txt)) { exit 1 }\nSet-Content -Path step3.txt -Value 'from-step-3'\nWrite-Output '# Step 3 Continued Branch'\n"
+                                                 ]
+                                               else
+                                                 [
+                                                   <<~SH,
+                                                     #!/usr/bin/env bash
+                                                     set -euo pipefail
+                                                     echo "from-step-1" > step1.txt
+                                                     echo "# Step 1 Wrote File"
+                                                   SH
+                                                   <<~SH,
+                                                     #!/usr/bin/env bash
+                                                     set -euo pipefail
+                                                     echo "# Step 2 Read-Only Review"
+                                                     echo "prev_branch=${KLIM_PREV_WORKTREE_BRANCH:-}"
+                                                   SH
+                                                   <<~SH
+                                                     #!/usr/bin/env bash
+                                                     set -euo pipefail
+                                                     test -f step1.txt
+                                                     echo "from-step-3" > step3.txt
+                                                     echo "# Step 3 Continued Branch"
+                                                   SH
+                                                 ]
+                                               end
+
+    job_store.save({
+                     "id" => "wt-step-1",
+                     "name" => "WT Step 1",
+                     "enabled" => true,
+                     "repo_dir" => @repo_dir,
+                     "workspace_mode" => "worktree_write",
+                     "source_type" => "inline",
+                     "timeout_sec" => 30
+                   }, inline_script: step1_script, creating: true)
+
+    job_store.save({
+                     "id" => "ro-step-2",
+                     "name" => "RO Step 2",
+                     "enabled" => true,
+                     "repo_dir" => @repo_dir,
+                     "workspace_mode" => "read_only",
+                     "source_type" => "inline",
+                     "timeout_sec" => 30
+                   }, inline_script: step2_script, creating: true)
+
+    job_store.save({
+                     "id" => "wt-step-3",
+                     "name" => "WT Step 3",
+                     "enabled" => true,
+                     "repo_dir" => @repo_dir,
+                     "workspace_mode" => "worktree_write",
+                     "source_type" => "inline",
+                     "timeout_sec" => 30
+                   }, inline_script: step3_script, creating: true)
+
+    chain_store.save({
+                       "id" => "wt-ro-wt-chain",
+                       "name" => "WT -> RO -> WT",
+                       "enabled" => true,
+                       "steps" => ["wt-step-1", "ro-step-2", "wt-step-3"],
+                       "handoff_mode" => "best_effort",
+                       "stop_on_error" => true
+                     }, creating: true)
+
+    manifest = AuditManager::ChainRunner.new(config: @config).run_chain("wt-ro-wt-chain")
+    assert_equal "ok", manifest["status"]
+    branch1 = manifest["steps"][0]["worktree_branch"]
+    branch3 = manifest["steps"][2]["worktree_branch"]
+    assert branch1 && !branch1.empty?
+    assert_nil manifest["steps"][1]["worktree_branch"]
+    assert branch3 && !branch3.empty?
+    assert_includes File.read(manifest["steps"][1]["report_file"]), "prev_branch=#{branch1}"
+
+    # Main working tree stays untouched
+    refute_path_exists File.join(@repo_dir, "step1.txt")
+    refute_path_exists File.join(@repo_dir, "step3.txt")
+
+    # Final worktree branch contains both step1.txt and step3.txt
+    files_out, _err, st = Open3.capture3("git", "ls-tree", "-r", "--name-only", branch3, chdir: @repo_dir)
+    assert_predicate st, :success?
+    assert_includes files_out.lines.map(&:strip), "step1.txt"
+    assert_includes files_out.lines.map(&:strip), "step3.txt"
+  end
+
+  def test_chain_worktree_autonomous_continues_same_branch_across_review_and_fix
+    skip "executable sh scripts are not applicable on Windows" if AuditManager::Platform.windows?
+    job_store = AuditManager::JobStore.new(@config)
+    chain_store = AuditManager::ChainStore.new(@config)
+
+    step1_script = File.join(@config.scripts_dir, "auto_step1.sh")
+    FileUtils.mkdir_p(@config.scripts_dir)
+    File.write(step1_script, <<~SH)
+      #!/usr/bin/env bash
+      set -euo pipefail
+      echo "resolved issue" > resolved.txt
+      echo "Step 1 resolved on $AUDIT_WORKTREE_BRANCH"
+    SH
+    File.chmod(0o755, step1_script)
+
+    step2_script = File.join(@config.scripts_dir, "auto_step2_review.sh")
+    File.write(step2_script, <<~SH)
+      #!/usr/bin/env bash
+      set -euo pipefail
+      echo "Reviewed branch: $KLIM_PREV_WORKTREE_BRANCH"
+      cat <<'JSON'
+      ```json klim-handoff
+      {"continue": true, "severity": "medium", "summary": "Add unit test file", "next_focus": ["add fix.txt"], "data": {"branch": "'"$KLIM_PREV_WORKTREE_BRANCH"'"}}
+      ```
+      JSON
+    SH
+    File.chmod(0o755, step2_script)
+
+    step3_script = File.join(@config.scripts_dir, "auto_step3_fix.sh")
+    File.write(step3_script, <<~SH)
+      #!/usr/bin/env bash
+      set -euo pipefail
+      test -f resolved.txt
+      echo "fixed finding" > fix.txt
+      echo "Step 3 fixed on $AUDIT_WORKTREE_BRANCH"
+    SH
+    File.chmod(0o755, step3_script)
+
+    job_store.save({ "id" => "auto-resolve", "name" => "Auto Resolve", "enabled" => true, "repo_dir" => @repo_dir, "source_type" => "file", "script_path" => step1_script, "workspace_mode" => "worktree_autonomous", "timeout_sec" => 60, "cron_expr" => "0 2 * * *" })
+    job_store.save({ "id" => "auto-review", "name" => "Auto Review", "enabled" => true, "repo_dir" => @repo_dir, "source_type" => "file", "script_path" => step2_script, "workspace_mode" => "read_only", "timeout_sec" => 60, "cron_expr" => "0 2 * * *" })
+    job_store.save({ "id" => "auto-fix", "name" => "Auto Fix", "enabled" => true, "repo_dir" => @repo_dir, "source_type" => "file", "script_path" => step3_script, "workspace_mode" => "worktree_autonomous", "timeout_sec" => 60, "cron_expr" => "0 2 * * *" })
+
+    chain_store.save({
+                       "id" => "auto-pr-flow",
+                       "name" => "Auto PR Flow",
+                       "enabled" => true,
+                       "steps" => %w[auto-resolve auto-review auto-fix],
+                       "handoff_mode" => "best_effort",
+                       "stop_on_error" => true
+                     })
+
+    manifest = AuditManager::ChainRunner.new(config: @config).run_chain("auto-pr-flow")
+    assert_equal "ok", manifest["status"]
+    step1, step2, step3 = manifest["steps"]
+    assert_equal "ok", step1["status"]
+    assert_equal "ok", step2["status"]
+    assert_equal "ok", step3["status"]
+    refute_nil step1["worktree_branch"]
+    assert_equal step1["worktree_branch"], step3["worktree_branch"], "subsequent worktree_autonomous step must continue the exact same klim/... branch"
+
+    # Both files must be committed on the single shared branch, while main working tree stays clean
+    files_out, _err, st = Open3.capture3("git", "ls-tree", "--name-only", step1["worktree_branch"], chdir: @repo_dir)
+    assert_predicate st, :success?
+    assert_includes files_out, "resolved.txt"
+    assert_includes files_out, "fix.txt"
+    refute_path_exists File.join(@repo_dir, "resolved.txt")
+    refute_path_exists File.join(@repo_dir, "fix.txt")
+  end
+
+  def test_chain_store_tolerates_malformed_run_artifacts_and_delete_cleans_runs
+    create_sample_job("sample-local-audit")
+    chain_store = AuditManager::ChainStore.new(@config)
+    chain_store.save({ "id" => "artifact-chain", "name" => "Artifact", "steps" => ["sample-local-audit"] }, creating: true)
+
+    run_dir = File.join(chain_store.runs_dir("artifact-chain"), "run-1")
+    FileUtils.mkdir_p(run_dir)
+    File.write(File.join(run_dir, "manifest.json"), JSON.generate({ "started_at" => "2026-01-01", "status" => "ok" }))
+    File.write(File.join(chain_store.chain_dir("artifact-chain"), "latest.json"), "null")
+    assert_nil chain_store.latest_run("artifact-chain")
+
+    File.write(File.join(run_dir, "manifest.json"), JSON.generate([1, 2]))
+    assert_nil chain_store.read_run("artifact-chain", "run-1")
+
+    assert_raises(AuditManager::ValidationError) { chain_store.chain_dir(123) }
+
+    File.write(File.join(run_dir, "manifest.json"), JSON.generate({ "started_at" => "2026-01-01" }))
+    assert chain_store.delete("artifact-chain")
+    refute Dir.exist?(chain_store.chain_dir("artifact-chain"))
+    assert_empty chain_store.list_runs("artifact-chain")
+  end
+
+  def test_chain_delete_refuses_while_chain_run_holds_lock
+    create_sample_job("sample-local-audit")
+    chain_store = AuditManager::ChainStore.new(@config)
+    chain_store.save({ "id" => "locked-chain", "name" => "Locked", "steps" => ["sample-local-audit"] }, creating: true)
+
+    run_dir = File.join(chain_store.runs_dir("locked-chain"), "run-1")
+    FileUtils.mkdir_p(run_dir)
+    File.write(File.join(run_dir, "input.json"), "in-flight")
+    lock_path = File.join(@config.locks_dir, "chain-locked-chain.lock")
+
+    File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |lock|
+      lock.flock(File::LOCK_EX)
+      assert_equal :locked, chain_store.delete("locked-chain"), "delete must report lock contention distinctly from not-found"
+      assert chain_store.find("locked-chain"), "chain definition must survive a refused delete"
+      assert_path_exists File.join(run_dir, "input.json"), "run artifacts must survive a refused delete"
+    end
+
+    assert chain_store.delete("locked-chain")
+    refute chain_store.find("locked-chain")
+    refute Dir.exist?(chain_store.chain_dir("locked-chain"))
+  end
+
+  def test_strict_inline_chain_with_default_runner_template
+    skip "default_agent_runner.sh inline chain test requires POSIX" if AuditManager::Platform.windows?
+    fake_bin = File.join(@tmp_dir, "fake-chain-agent")
+    File.write(fake_bin, <<~BASH)
+      #!/usr/bin/env bash
+      printf '%s\\n' "$@"
+      printf '\\n```json klim-handoff\\n{"continue": true, "severity": "info", "summary": "ok", "next_focus": [], "data": {}}\\n```\\n'
+    BASH
+    File.chmod(0o755, fake_bin)
+
+    template = File.read(File.join(@config.root_dir, "bin", "default_agent_runner.sh"))
+    store = AuditManager::JobStore.new(@config)
+    %w[chain-step-one chain-step-two].each do |id|
+      store.save({ "id" => id, "name" => id, "enabled" => true, "repo_dir" => @repo_dir,
+                   "source_type" => "inline", "agent_type" => "custom", "agent_bin" => fake_bin,
+                   "audit_prompt" => "do the thing", "timeout_sec" => 60 },
+                 inline_script: template, creating: true)
+    end
+    AuditManager::ChainStore.new(@config).save({
+                                                 "id" => "strict-template-chain", "name" => "Strict Template",
+                                                 "steps" => %w[chain-step-one chain-step-two], "enabled" => true, "handoff_mode" => "strict"
+                                               }, creating: true)
+
+    manifest = AuditManager::ChainRunner.new(config: @config).run_chain("strict-template-chain")
+    assert_equal "ok", manifest["status"], manifest.inspect
+    assert(manifest["steps"].all? { |s| s["handoff_valid"] })
+  end
+
+  def test_multi_repo_chain_does_not_leak_worktree_branch
+    repo_b = File.join(@tmp_dir, "other_repo")
+    FileUtils.mkdir_p(repo_b)
+    init_temp_git_repo(repo_b)
+    job_store = AuditManager::JobStore.new(@config)
+    chain_store = AuditManager::ChainStore.new(@config)
+    [["cross-repo-a", @repo_dir], ["cross-repo-b", repo_b]].each do |id, repo|
+      job_store.save(
+        { "id" => id, "name" => id, "repo_dir" => repo, "source_type" => "prompt",
+          "audit_prompt" => "audit", "timeout_sec" => 30 },
+        creating: true
+      )
+    end
+    chain_store.save(
+      { "id" => "cross-repo-chain", "name" => "Cross Repo", "steps" => %w[cross-repo-a cross-repo-b],
+        "handoff_mode" => "best_effort", "stop_on_error" => true },
+      creating: true
+    )
+
+    branch_a = "klim/cross-repo-a/20261223-120000-abcd"
+    contexts = []
+    fake_run = lambda do |job_id, options = {}|
+      chain_context = options[:chain_context]
+      contexts << [job_id, chain_context]
+      {
+        "run_id" => "run-#{job_id}", "status" => "ok", "duration_sec" => 0.0,
+        "exit_code" => 0, "report_file" => nil,
+        "repo_dir" => job_id == "cross-repo-a" ? @repo_dir : repo_b,
+        "worktree_branch" => job_id == "cross-repo-a" ? branch_a : nil
+      }
+    end
+
+    chain_runner = AuditManager::ChainRunner.new(config: @config)
+    inner_runner = chain_runner.instance_variable_get(:@runner)
+    manifest = inner_runner.stub(:run_job, fake_run) do
+      chain_runner.run_chain("cross-repo-chain")
+    end
+    assert_equal "ok", manifest["status"]
+    step2 = manifest["steps"][1]
+    input_payload = JSON.parse(File.read(step2["input_file"]))
+    assert_nil input_payload["prev_worktree_branch"]
+    assert_equal "cross-repo-a", input_payload["prev_job_id"]
+
+    _job_id, ctx = contexts.last
+    assert_nil ctx[:prev_worktree_branch]
+    assert_nil ctx[:prev_repo_dir]
+    refute_includes ctx[:prompt_suffix], "Previous Worktree Branch"
+    refute_includes ctx[:prompt_suffix], branch_a
+  end
+
+  def test_chain_runner_resolve_prev_worktree_guards_cross_repo_branch
+    repo_b = File.join(@tmp_dir, "other_repo")
+    FileUtils.mkdir_p(repo_b)
+    init_temp_git_repo(repo_b)
+    chain_runner = AuditManager::ChainRunner.new(config: @config)
+    branch = "klim/step-a/20261223-120000-abcd"
+    prev_step = { "repo_dir" => @repo_dir, "worktree_branch" => branch }
+
+    same_branch, same_repo = chain_runner.send(:resolve_prev_worktree, { "repo_dir" => @repo_dir }, prev_step, {})
+    assert_equal branch, same_branch
+    assert_equal @repo_dir, same_repo
+
+    no_repo_branch, no_repo = chain_runner.send(:resolve_prev_worktree, { "repo_dir" => nil }, prev_step, {})
+    assert_equal branch, no_repo_branch
+    assert_equal @repo_dir, no_repo
+
+    cross_branch, cross_repo = chain_runner.send(:resolve_prev_worktree, { "repo_dir" => repo_b }, prev_step, {})
+    assert_nil cross_branch
+    assert_nil cross_repo
+  end
+
+  def test_chain_delete_lock_contention_cli_and_web_report_active_run
+    create_sample_job("sample-local-audit")
+    chain_store = AuditManager::ChainStore.new(@config)
+    chain_store.save({ "id" => "active-chain", "name" => "Active", "steps" => ["sample-local-audit"] }, creating: true)
+    lock_path = File.join(@config.locks_dir, "chain-active-chain.lock")
+
+    File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |lock|
+      lock.flock(File::LOCK_EX)
+      assert_equal :locked, chain_store.delete("active-chain")
+
+      post "/chains/active-chain/delete"
+      assert_equal 409, last_response.status
+      assert_includes last_response.body, "run is in progress"
+      refute_includes last_response.body, "Chain not found"
+
+      code, _out, err = run_cli(["chains", "delete", "active-chain"])
+      assert_equal 2, code
+      assert_includes err, "a run is in progress"
+      refute_includes err, "was not found"
+    end
+
+    post "/chains/missing-chain/delete"
+    assert_equal 404, last_response.status
+    assert_includes last_response.body, "Chain not found"
+    code, _out, err = run_cli(["chains", "delete", "missing-chain"])
+    assert_equal 2, code
+    assert_includes err, "was not found"
+
+    assert chain_store.delete("active-chain")
+  end
+end

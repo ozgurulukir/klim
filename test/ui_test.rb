@@ -1,0 +1,1164 @@
+# frozen_string_literal: true
+
+require_relative "test_helper"
+
+class UiTest < AuditManagerTestCase
+  def test_ui_dashboard_crud_reports_and_path_traversal_protection
+    get "/"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "Klim · Multi-Repo Jobs"
+    assert_includes last_response.body, 'class="skip-link"'
+    assert_includes last_response.body, 'aria-current="page"'
+    assert_includes last_response.body, "<h1>Multi-Repo Job Dashboard</h1>"
+
+    get "/health"
+    assert_equal 200, last_response.status
+
+    get "/api/status"
+    assert_equal 200, last_response.status
+    status_json = JSON.parse(last_response.body)
+    assert_equal [], status_json["running_job_ids"]
+    assert_equal 0, status_json["total_runs"]
+
+    # Create inline job via form
+    post "/jobs", {
+      "id" => "ui-inline",
+      "name" => "UI Inline Job",
+      "enabled" => "true",
+      "repo_dir" => @repo_dir,
+      "agy_bin" => "agy",
+      "audit_prompt" => "Prompt",
+      "source_type" => "inline",
+      "inline_script" => "#!/usr/bin/env bash\necho '# UI Report'\n",
+      "timeout_sec" => "30",
+      "cron_expr" => "0 3 * * *"
+    }
+    assert_equal 302, last_response.status
+
+    # Edit form reloads inline script
+    get "/jobs/ui-inline/edit"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "# UI Report"
+
+    # Run job via runner and view report HTML & raw
+    rec = AuditManager::Runner.new(config: @config).run_job("ui-inline")
+    get "/reports", { "file" => rec["report_file"] }
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "<h1"
+
+    get "/reports", { "file" => rec["report_file"], "view" => "raw" }
+    assert_equal 200, last_response.status
+    assert_equal "text/plain; charset=utf-8", last_response.content_type
+    assert_includes last_response.body, "# UI Report"
+
+    # Path traversal blocked
+    get "/reports", { "file" => "../../../../etc/passwd" }
+    assert_equal 403, last_response.status
+
+    # Delete job
+    post "/jobs/ui-inline/delete"
+    assert_equal 302, last_response.status
+  end
+
+  def test_ui_toggle_run_all_filters_cron_preview_and_logs
+    create_sample_job("sample-local-audit")
+
+    # Toggle sample-local-audit off -> run-all should redirect with error
+    post "/jobs/sample-local-audit/toggle"
+    assert_equal 302, last_response.status
+    refute AuditManager::JobStore.new(@config).find("sample-local-audit")["enabled"]
+
+    post "/jobs/run-all"
+    assert_equal 302, last_response.status
+    assert_includes last_response.location, "error="
+
+    # Add a fast inline job with stderr and run it
+    store = AuditManager::JobStore.new(@config)
+    inline_script = if AuditManager::Platform.windows?
+                      "Write-Output '# Filter OK'\n[Console]::Error.WriteLine('warn line')\n"
+                    else
+                      "#!/usr/bin/env bash\necho '# Filter OK'\necho 'warn line' >&2\n"
+                    end
+    store.save(
+      {
+        "id" => "filter-job",
+        "name" => "Filter Test Job",
+        "enabled" => true,
+        "repo_dir" => @repo_dir,
+        "source_type" => "inline",
+        "timeout_sec" => "30"
+      },
+      inline_script: inline_script,
+      creating: true
+    )
+
+    AuditManager::Runner.new(config: @config).run_job("filter-job")
+
+    # Dashboard shows latest report link, stderr link, and filters work
+    get "/", { "job_id" => "filter-job", "status" => "ok" }
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "Latest Report"
+    assert_includes last_response.body, "stderr"
+    assert_includes last_response.body, "Filter Test Job"
+
+    get "/", { "job_id" => "filter-job", "status" => "timeout" }
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "No matching runs found"
+
+    # Running indicator when lock is held + /api/status reports running job
+    lock_path = File.join(@config.locks_dir, "filter-job.lock")
+    File.open(lock_path, File::RDWR | File::CREAT, 0o644) do |f|
+      assert f.flock(File::LOCK_EX | File::LOCK_NB)
+      get "/"
+      assert_equal 200, last_response.status
+      assert_includes last_response.body, "Running"
+      assert_includes last_response.body, "live-poll-banner"
+
+      get "/api/status"
+      assert_equal 200, last_response.status
+      assert_includes JSON.parse(last_response.body)["running_job_ids"], "filter-job"
+      f.flock(File::LOCK_UN)
+    end
+
+    # Cron preview page renders without touching user's scheduler
+    get "/cron"
+    assert_equal 200, last_response.status
+    expected_preview = AuditManager::Platform.windows? ? "schtasks /Create" : "BEGIN KLIM MANAGED BLOCK"
+    assert_includes last_response.body, expected_preview
+
+    # Logs page, clear allowed log, reject unknown/traversal key
+    File.write(File.join(@config.logs_dir, "ui-spawn.log"), "sample spawn output\n")
+    get "/logs"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "sample spawn output"
+
+    post "/logs/ui-spawn/clear"
+    assert_equal 302, last_response.status
+    assert_equal "", File.read(File.join(@config.logs_dir, "ui-spawn.log"))
+
+    post "/logs/..%2Fjobs.json/clear"
+    assert_equal 404, last_response.status
+  end
+
+  def test_ui_script_library_crud_syntax_check_and_repo_inspector
+    # List scripts page (empty initially because default job is prompt-only)
+    get "/scripts"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "Script Library"
+
+    # Reject broken bash syntax on create
+    post "/scripts", {
+      "name" => "broken-script",
+      "content" => "#!/usr/bin/env bash\nif true; then\n  echo missing fi\n"
+    }
+    assert_equal 422, last_response.status
+    assert_includes last_response.body, "syntax check failed"
+
+    # Create valid script via Web UI
+    post "/scripts", {
+      "name" => "my-custom-audit",
+      "content" => "#!/usr/bin/env bash\necho '# Custom Script v1'\n"
+    }
+    assert_equal 302, last_response.status
+    ext = @config.default_script_ext
+    created_path = File.join(@config.scripts_dir, "my-custom-audit#{ext}")
+    assert_path_exists created_path
+    assert File.executable?(created_path) unless AuditManager::Platform.windows?
+
+    # Edit script via Web UI
+    get "/scripts/my-custom-audit/edit"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "Custom Script v1"
+
+    post "/scripts/my-custom-audit", {
+      "content" => "#!/usr/bin/env bash\necho '# Custom Script v2'\n"
+    }
+    assert_equal 302, last_response.status
+    assert_includes File.read(created_path), "Custom Script v2"
+
+    # Job form lists saved scripts for file-mode selection
+    get "/jobs/new"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "my-custom-audit#{ext}"
+
+    # Syntax check API
+    post "/api/script-check", { "content" => "#!/usr/bin/env bash\necho ok\n" }
+    assert_equal 200, last_response.status
+    assert_equal true, JSON.parse(last_response.body)["ok"]
+
+    post "/api/script-check", { "content" => "#!/usr/bin/env bash\nif [ 1 = 1 ]; then\n" }
+    assert_equal 200, last_response.status
+    assert_equal false, JSON.parse(last_response.body)["ok"]
+
+    # Repo inspector API (configured git repo vs non-existent path)
+    create_sample_job
+    post "/api/repo-inspect", { "path" => @repo_dir }
+    assert_equal 200, last_response.status
+    repo_json = JSON.parse(last_response.body)
+    assert_equal true, repo_json["exists"]
+    assert_equal true, repo_json["is_git_repo"]
+    refute_nil repo_json["branch"]
+
+    post "/api/repo-inspect", { "path" => File.join(@tmp_dir, "does-not-exist") }
+    assert_equal 200, last_response.status
+    missing_json = JSON.parse(last_response.body)
+    assert_equal false, missing_json["exists"]
+
+    # Delete script via Web UI
+    post "/scripts/my-custom-audit/delete"
+    assert_equal 302, last_response.status
+    refute_path_exists created_path
+  end
+
+  def test_ui_prompt_library_crud_and_job_form_integration
+    # Prompt library starts empty (no built-in prompts seeded)
+    get "/prompts"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "No prompts saved yet"
+
+    # Reject empty content
+    post "/prompts", { "id" => "empty-p", "title" => "Empty", "content" => "   " }
+    assert_equal 422, last_response.status
+
+    # Create a custom prompt
+    post "/prompts", {
+      "id" => "pr-review-checklist",
+      "title" => "PR İnceleme Listesi",
+      "description" => "Değişiklikleri test ve güvenlik açısından gözden geçirir.",
+      "content" => "# PR İnceleme\nSon değişiklikleri salt-okunur incele.\n"
+    }
+    assert_equal 302, last_response.status
+
+    # Edit prompt
+    get "/prompts/pr-review-checklist/edit"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "PR İnceleme Listesi"
+
+    post "/prompts/pr-review-checklist", {
+      "title" => "PR İnceleme Listesi v2",
+      "description" => "Güncellenmiş açıklama",
+      "content" => "# PR İnceleme v2\nDetaylı kontrol yap.\n"
+    }
+    assert_equal 302, last_response.status
+
+    # API returns created prompt
+    get "/api/prompts"
+    assert_equal 200, last_response.status
+    api_ids = JSON.parse(last_response.body).map { |p| p["id"] }
+    assert_includes api_ids, "pr-review-checklist"
+
+    # Job form lists the new prompt and pre-fills via ?prompt_id=
+    get "/jobs/new", { "prompt_id" => "pr-review-checklist" }
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "PR İnceleme Listesi v2"
+    assert_includes last_response.body, "# PR İnceleme v2"
+
+    # Delete prompt
+    post "/prompts/pr-review-checklist/delete"
+    assert_equal 302, last_response.status
+    assert_nil AuditManager::PromptStore.new(@config).find("pr-review-checklist")
+  end
+
+  def test_api_jobs_accept_write_mode_suggestions_with_explicit_consent
+    suggested = {
+      "jobs" => [{
+        "id" => "suggested-write",
+        "name" => "Suggested Write Job",
+        "repo_dir" => @repo_dir,
+        "workspace_mode" => "worktree_write",
+        "source_type" => "prompt",
+        "audit_prompt" => "Review and fix",
+        "timeout_sec" => 60
+      }]
+    }
+
+    post_json = lambda do |payload|
+      post "/api/jobs", JSON.generate(payload), { "CONTENT_TYPE" => "application/json" }
+    end
+
+    post_json.call(suggested)
+    assert_equal 422, last_response.status
+    assert_includes JSON.parse(last_response.body)["errors"].first, "confirm_workspace_mode=1"
+
+    post_json.call(suggested.merge("confirm_workspace_mode" => "1"))
+    assert_equal 201, last_response.status
+    created = JSON.parse(last_response.body)["created"]
+    created_ids = created.map { |job| job["id"] }
+    assert_equal ["suggested-write"], created_ids
+    assert_equal "worktree_write", AuditManager::JobStore.new(@config).find("suggested-write")["workspace_mode"]
+  end
+
+  def test_ui_reports_archive_download_delete_and_traversal_guard
+    create_sample_job("sample-local-audit")
+    ENV["AUDIT_DRY_RUN"] = "1"
+    runner = AuditManager::Runner.new(config: @config)
+    result = runner.run_job("sample-local-audit")
+    report_file = result["report_file"]
+    assert File.file?(report_file)
+
+    err_file = report_file.sub(/\.md\z/, ".err.log")
+    File.write(err_file, "sample stderr warning\n")
+
+    # Archive listing (no file param)
+    get "/reports"
+    assert_predicate last_response, :ok?
+    assert_includes last_response.body, "Report Archive"
+    assert_includes last_response.body, File.basename(report_file)
+    assert_includes last_response.body, "Latest"
+
+    # Filter by job_id and search query
+    get "/reports?job_id=sample-local-audit&q=sample-local"
+    assert_predicate last_response, :ok?
+    assert_includes last_response.body, File.basename(report_file)
+
+    get "/reports?q=nonexistent-needle-xyz"
+    assert_predicate last_response, :ok?
+    assert_includes last_response.body, "No reports match these filters"
+
+    # Download endpoint
+    get "/reports?file=#{URI.encode_www_form_component(report_file)}&download=1"
+    assert_predicate last_response, :ok?
+    assert_includes last_response.headers["Content-Disposition"].to_s, "attachment"
+    assert_includes last_response.headers["Content-Disposition"].to_s, File.basename(report_file)
+
+    # Path traversal blocked on delete
+    post "/reports/delete", { "file" => "/etc/passwd" }
+    assert_equal 403, last_response.status
+
+    # Delete allowed report (also cleans up .err.log and broken latest symlink)
+    post "/reports/delete", { "file" => report_file }
+    assert_equal 302, last_response.status
+    refute_path_exists report_file
+    refute_path_exists err_file
+  end
+
+  def test_post_jobs_ignores_caller_report_dir_and_reports_cannot_escape_configured_roots
+    external = File.join(@tmp_dir, "external-reports")
+    FileUtils.mkdir_p(external)
+    secret = File.join(external, "secret.md")
+    File.write(secret, "# External secret\n")
+
+    post "/jobs", {
+      "id" => "external-report-job",
+      "name" => "External Report Job",
+      "repo_dir" => @repo_dir,
+      "source_type" => "prompt",
+      "agent_type" => "agy",
+      "audit_prompt" => "Check",
+      "timeout_sec" => "60",
+      "report_dir" => external
+    }
+    assert_equal 302, last_response.status
+    job = AuditManager::JobStore.new(@config).find("external-report-job")
+    assert_equal File.expand_path(@config.reports_dir), job["report_dir"]
+
+    # The edit path must strip it too.
+    post "/jobs/external-report-job", {
+      "id" => "external-report-job",
+      "name" => "External Report Job Updated",
+      "repo_dir" => @repo_dir,
+      "source_type" => "prompt",
+      "agent_type" => "agy",
+      "audit_prompt" => "Check",
+      "timeout_sec" => "60",
+      "report_dir" => external
+    }
+    assert_equal 302, last_response.status
+    job = AuditManager::JobStore.new(@config).find("external-report-job")
+    assert_equal "External Report Job Updated", job["name"]
+    assert_equal File.expand_path(@config.reports_dir), job["report_dir"]
+
+    # A job that does store an external report_dir (e.g. created via CLI)
+    # must not widen the web report-access allowlist either.
+    AuditManager::JobStore.new(@config).save({
+                                               "id" => "cli-external-report",
+                                               "name" => "CLI External Report",
+                                               "repo_dir" => @repo_dir,
+                                               "source_type" => "prompt",
+                                               "agent_type" => "agy",
+                                               "audit_prompt" => "Check",
+                                               "timeout_sec" => "60",
+                                               "report_dir" => external
+                                             })
+
+    get "/reports", { "file" => secret, "view" => "raw" }
+    assert_equal 403, last_response.status
+
+    post "/reports/delete", { "file" => secret }
+    assert_equal 403, last_response.status
+    assert_path_exists secret
+  end
+
+  def test_ui_system_page_clone_job_pagination_and_localized_errors
+    # System / Doctor & Agents page
+    get "/system"
+    assert_predicate last_response, :ok?
+    assert_includes last_response.body, "System Diagnostics &amp; Agents"
+    assert_includes last_response.body, AuditManager::VERSION
+    assert_includes last_response.body, RUBY_VERSION
+    assert_includes last_response.body, "claude"
+    assert_includes last_response.body, "codex"
+    assert_includes last_response.body, "codex exec -s read-only"
+    assert_includes last_response.body, "opencode run"
+    assert_includes last_response.body, 'href="/jobs/new?agent_type=custom"'
+    if AuditManager::AgentRegistry.all_with_status.any? { |a| !a["installed"] && a["id"] != "custom" }
+      assert_includes last_response.body, 'disabled aria-disabled="true"'
+    end
+
+    # Clone job form prefill
+    create_sample_job("sample-local-audit")
+    get "/jobs/new?clone_from=sample-local-audit"
+    assert_predicate last_response, :ok?
+    assert_includes last_response.body, "(Copy)"
+
+    # Agent preselection from System page
+    get "/jobs/new?agent_type=claude"
+    assert_predicate last_response, :ok?
+    assert_includes last_response.body, 'value="claude" selected'
+
+    # Dashboard Dry-Run All, Duplicate, and pagination controls
+    get "/?per_page=25&page=1"
+    assert_predicate last_response, :ok?
+    assert_includes last_response.body, "Dry-Run All"
+    assert_includes last_response.body, "Duplicate"
+
+    # Localized 404 errors (EN default vs TR)
+    get "/jobs/does-not-exist/edit"
+    assert_equal 404, last_response.status
+    assert_equal "Job not found.", last_response.body
+
+    get "/jobs/does-not-exist/edit?lang=tr"
+    assert_equal 404, last_response.status
+    assert_equal "İş bulunamadı.", last_response.body
+  end
+
+  def test_ui_flags_chain_steps_whose_jobs_were_deleted
+    job_store = AuditManager::JobStore.new(@config)
+    %w[ui-step-a ui-step-b].each do |id|
+      job_store.save({ "id" => id, "name" => id, "enabled" => true, "repo_dir" => @repo_dir,
+                       "source_type" => "inline", "timeout_sec" => 15 },
+                     inline_script: "#!/usr/bin/env bash\necho ok\n", creating: true)
+    end
+    AuditManager::ChainStore.new(@config).save({ "id" => "ui-broken", "name" => "UI Broken", "enabled" => true,
+                                                 "steps" => %w[ui-step-a ui-step-b], "handoff_mode" => "best_effort",
+                                                 "stop_on_error" => true }, creating: true)
+
+    get "/"
+    assert_includes last_response.body, "It is used by these chains, which will stop running until edited: UI Broken."
+    assert job_store.delete("ui-step-a")
+
+    get "/chains"
+    assert_predicate last_response, :ok?
+    assert_includes last_response.body, "chain-step-pill is-missing"
+    assert_equal 2, last_response.body.scan('disabled title="Cannot run: one or more steps reference deleted jobs. Edit the chain to fix the steps."').length
+
+    post "/chains/ui-broken/run"
+    assert_predicate last_response, :redirect?
+    assert_includes URI.decode_www_form_component(last_response.location), "no longer exist: ui-step-a"
+  end
+
+  def test_dashboard_disables_bulk_run_without_enabled_jobs
+    job_store = AuditManager::JobStore.new(@config)
+
+    get "/"
+    assert_match(/<button type="submit" class="btn btn-ghost" disabled title=/, last_response.body)
+    assert_match(/<button type="submit" class="btn btn-secondary" disabled title=/, last_response.body)
+
+    job_store.save({ "id" => "disabled-job", "name" => "Disabled Job", "enabled" => false, "repo_dir" => @repo_dir,
+                     "source_type" => "inline", "timeout_sec" => 15 },
+                   inline_script: "#!/usr/bin/env bash\necho ok\n", creating: true)
+    get "/"
+    assert_match(/<button type="submit" class="btn btn-ghost" disabled title=/, last_response.body)
+    assert_match(/<button type="submit" class="btn btn-secondary" disabled title=/, last_response.body)
+
+    job_store.save({ "id" => "enabled-job", "name" => "Enabled Job", "enabled" => true, "repo_dir" => @repo_dir,
+                     "source_type" => "inline", "timeout_sec" => 15 },
+                   inline_script: "#!/usr/bin/env bash\necho ok\n", creating: true)
+    get "/"
+    refute_match(/disabled title="No enabled jobs to run\./, last_response.body)
+    assert_match(/<button type="submit" class="btn btn-secondary">/, last_response.body)
+  end
+
+  def test_ui_job_form_hides_inactive_source_panels_by_default
+    # New-job default (source_type "prompt") hides both panels server-side,
+    # so there is no flash before app.js toggleSourceType() runs.
+    get "/jobs/new"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, 'class="source-panel is-hidden" id="inline-script-group"'
+    assert_includes last_response.body, 'class="source-panel is-hidden" id="file-script-group"'
+
+    store = AuditManager::JobStore.new(@config)
+    store.save(
+      {
+        "id" => "panel-inline-job",
+        "name" => "Panel Inline",
+        "enabled" => true,
+        "repo_dir" => @repo_dir,
+        "audit_prompt" => "Check repo",
+        "source_type" => "inline",
+        "timeout_sec" => "60",
+        "cron_expr" => "*/30 * * * *"
+      },
+      inline_script: "#!/usr/bin/env bash\necho ok\n",
+      creating: true
+    )
+    get "/jobs/panel-inline-job/edit"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, 'class="source-panel" id="inline-script-group"'
+    assert_includes last_response.body, 'class="source-panel is-hidden" id="file-script-group"'
+
+    store.save(
+      {
+        "id" => "panel-file-job",
+        "name" => "Panel File",
+        "enabled" => true,
+        "repo_dir" => @repo_dir,
+        "audit_prompt" => "Check repo",
+        "source_type" => "file",
+        "script_path" => File.join(@repo_dir, "audit.sh"),
+        "timeout_sec" => "60",
+        "cron_expr" => "*/30 * * * *"
+      },
+      creating: true
+    )
+    get "/jobs/panel-file-job/edit"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, 'class="source-panel is-hidden" id="inline-script-group"'
+    assert_includes last_response.body, 'class="source-panel" id="file-script-group"'
+
+    # Cloning carries the source job's source_type into the new-job form:
+    # panel visibility follows the cloned job, not the prompt default.
+    get "/jobs/new?clone_from=panel-inline-job"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, 'class="source-panel" id="inline-script-group"'
+    assert_includes last_response.body, 'class="source-panel is-hidden" id="file-script-group"'
+
+    get "/jobs/new?clone_from=panel-file-job"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, 'class="source-panel is-hidden" id="inline-script-group"'
+    assert_includes last_response.body, 'class="source-panel" id="file-script-group"'
+  end
+
+  def test_dashboard_app_resolves_blank_ui_env_to_loopback_default
+    # DashboardApp resolves bind/port once at load time (set :bind/:port),
+    # so blank-env wiring can only be proven in a fresh subprocess.
+    # A nil env value unsets the variable in the child.
+    ui_rb = File.expand_path("../bin/ui", __dir__)
+    script = "require #{ui_rb.inspect}; " \
+             'puts [AuditManager::DashboardApp.bind, AuditManager::DashboardApp.port].join(":")'
+
+    blank_env = {
+      "KLIM_UI_HOST" => "", "KLIM_UI_PORT" => "   ",
+      "AUDIT_UI_HOST" => nil, "AUDIT_UI_PORT" => nil,
+      "KLIM_DATA_DIR" => @data_dir, "AUDIT_DATA_DIR" => @data_dir
+    }
+    out, err, status = Open3.capture3(blank_env, RbConfig.ruby, "-e", script)
+    assert_predicate status, :success?, err
+    assert_equal "127.0.0.1:4567", out.strip
+
+    # Alias-only wiring: AUDIT_* reaches the bind when KLIM_* is unset.
+    alias_env = {
+      "KLIM_UI_HOST" => nil, "KLIM_UI_PORT" => nil,
+      "AUDIT_UI_HOST" => "192.168.1.5", "AUDIT_UI_PORT" => "4568",
+      "KLIM_DATA_DIR" => @data_dir, "AUDIT_DATA_DIR" => @data_dir
+    }
+    out, err, status = Open3.capture3(alias_env, RbConfig.ruby, "-e", script)
+    assert_predicate status, :success?, err
+    assert_equal "192.168.1.5:4568", out.strip
+  end
+
+  def test_ui_report_views_and_download_strip_terminal_escape_sequences
+    store = AuditManager::ReportStore.new(@config)
+    body = "# Audit\n\e[31mRED\e[0m\n\e]8;;https://evil.example\e\\link\e]8;;\e\\"
+    written = store.write_report(
+      job: { "id" => "ui-esc-job", "report_dir" => @config.reports_dir },
+      timestamp_tag: "20261215-150100",
+      report_body: body
+    )
+    path = written[:report_path]
+
+    [{ "view" => "raw" }, { "download" => "1" }, {}].each do |params|
+      get "/reports", { "file" => path }.merge(params)
+      assert_equal 200, last_response.status
+      refute_includes last_response.body, "\e"
+      refute_includes last_response.body, "https://evil.example"
+      assert_includes last_response.body, "RED"
+      assert_includes last_response.body, "link"
+    end
+  end
+
+  def test_ui_logs_workbench_renders_structured_jsonl_and_source_tabs
+    report_path = File.join(@config.reports_dir, "audit-sample-20261215-160000.md")
+    File.write(report_path, "# Sample Report\n")
+    json_line = JSON.generate(
+      "timestamp" => "2026-12-15T16:00:00+03:00",
+      "job_id" => "repo-audit-demo",
+      "job_name" => "Repo Audit Demo",
+      "agent_type" => "opencode",
+      "workspace_mode" => "worktree_write",
+      "duration_sec" => 12.4,
+      "exit_code" => 0,
+      "status" => "ok",
+      "report_file" => report_path
+    )
+    File.write(File.join(@config.logs_dir, "ui-spawn.log"), "#{json_line}\nplain error line\n")
+
+    get "/logs"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "Repo Audit Demo"
+    assert_includes last_response.body, "repo-audit-demo"
+    assert_includes last_response.body, "worktree_write"
+    assert_includes last_response.body, "12.4s"
+    assert_includes last_response.body, "/reports?file=#{URI.encode_www_form_component(report_path)}"
+    assert_includes last_response.body, "plain error line"
+    assert_includes last_response.body, "log-level-error"
+    assert_includes last_response.body, "/logs/ui-spawn/clear"
+
+    # Switching to empty cron.log hides Clear action and shows actionable CTA
+    get "/logs?source=cron"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "Log file is empty"
+    assert_includes last_response.body, "href=\"/cron\""
+    refute_includes last_response.body, "/logs/cron/clear"
+  end
+
+  def test_ui_renders_worktree_autonomous_option_and_warning_badge
+    store = AuditManager::JobStore.new(@config)
+    store.save({
+                 "id" => "auto-ui-job",
+                 "name" => "Autonomous UI Job",
+                 "enabled" => true,
+                 "repo_dir" => @repo_dir,
+                 "source_type" => "prompt",
+                 "workspace_mode" => "worktree_autonomous",
+                 "agent_type" => "claude",
+                 "audit_prompt" => "Autonomous PR task",
+                 "timeout_sec" => 120,
+                 "cron_expr" => "0 2 * * *"
+               })
+
+    get "/jobs/new"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, 'value="worktree_autonomous"'
+
+    get "/"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, 'class="badge badge-warn" translate="no">worktree_autonomous</span>'
+  end
+
+  def test_ui_workspace_mode_escalation_requires_explicit_consent
+    base_params = {
+      "id" => "consent-job",
+      "name" => "Consent Job",
+      "enabled" => "1",
+      "repo_dir" => @repo_dir,
+      "source_type" => "prompt",
+      "agent_type" => "claude",
+      "audit_prompt" => "Fix issue and open PR",
+      "timeout_sec" => "120",
+      "cron_expr" => "0 2 * * *"
+    }
+
+    # Creating a worktree_autonomous job without consent returns 422
+    post "/jobs", base_params.merge("workspace_mode" => "worktree_autonomous")
+    assert_equal 422, last_response.status
+    assert_includes last_response.body, "confirm the workspace safety acknowledgment"
+
+    # Creating with confirm_workspace_mode=1 succeeds
+    post "/jobs", base_params.merge("workspace_mode" => "worktree_autonomous", "confirm_workspace_mode" => "1")
+    assert_equal 302, last_response.status
+
+    # Editing an existing worktree_autonomous job without changing mode renders pre-checked and succeeds without re-escalating
+    get "/jobs/consent-job/edit"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, 'data-initial-mode="worktree_autonomous"'
+
+    post "/jobs/consent-job", base_params.merge("name" => "Consent Job Updated", "workspace_mode" => "worktree_autonomous")
+    assert_equal 302, last_response.status
+
+    # Downgrading to read_only requires no consent, then escalating back to worktree_write requires consent
+    post "/jobs/consent-job", base_params.merge("workspace_mode" => "read_only")
+    assert_equal 302, last_response.status
+
+    post "/jobs/consent-job", base_params.merge("workspace_mode" => "worktree_write")
+    assert_equal 422, last_response.status
+    assert_includes last_response.body, "confirm the workspace safety acknowledgment"
+
+    post "/jobs/consent-job", base_params.merge("workspace_mode" => "worktree_write", "confirm_workspace_mode" => "1")
+    assert_equal 302, last_response.status
+  end
+
+  def test_ui_chains_renders_resolved_i18n_and_interactive_status_toggle
+    job_store = AuditManager::JobStore.new(@config)
+    job_store.save({
+                     "id" => "chain-ui-step",
+                     "name" => "Chain UI Step",
+                     "repo_dir" => @repo_dir,
+                     "source_type" => "prompt",
+                     "agent_type" => "agy",
+                     "audit_prompt" => "Check repo",
+                     "timeout_sec" => 120,
+                     "cron_expr" => "0 2 * * *",
+                     "enabled" => false
+                   })
+
+    chain_store = AuditManager::ChainStore.new(@config)
+    chain_store.save({
+                       "id" => "paused-ui-chain",
+                       "name" => "Paused UI Chain",
+                       "steps" => ["chain-ui-step"],
+                       "enabled" => false
+                     })
+
+    get "/chains"
+    assert_equal 200, last_response.status
+    refute_includes last_response.body, "ui.dashboard.not_run_yet"
+    assert_includes last_response.body, "No runs yet"
+    assert_includes last_response.body, 'class="is-paused"'
+    assert_includes last_response.body, 'action="/chains/paused-ui-chain/toggle"'
+    assert_includes last_response.body, 'aria-pressed="false"'
+    assert_includes last_response.body, 'class="status-dot"'
+  end
+
+  def test_logs_parses_chain_summary_and_step_lines_as_structured_entries
+    report_path = File.join(@config.reports_dir, "audit-chain-step-20261215-120000.md")
+    File.write(report_path, "# Step Report\n")
+
+    entries = AuditManager::Web::Routes::Dashboard.parse_log_entries(
+      total_lines: 2,
+      lines: [
+        "Chain demo-chain run=20261215-120000-abc123 status=ok         duration=42.50s",
+        "  [1] step-one         status=ok         duration=12.34s handoff=ok report=#{report_path}"
+      ]
+    )
+
+    assert_equal 2, entries.size
+    step_entry = entries[0]
+    summary_entry = entries[1]
+
+    assert_equal :json, step_entry[:kind]
+    assert_equal "[1] step-one", step_entry[:title]
+    assert_equal "handoff=ok", step_entry[:subtitle]
+    assert_equal "chain step", step_entry[:agent]
+    assert_equal "ok", step_entry[:status]
+    assert_equal report_path, step_entry[:report_file]
+
+    assert_equal :json, summary_entry[:kind]
+    assert_equal "demo-chain", summary_entry[:title]
+    assert_equal "20261215-120000-abc123", summary_entry[:subtitle]
+    assert_equal "chain", summary_entry[:agent]
+    assert_equal "ok", summary_entry[:status]
+    assert_in_delta 42.5, summary_entry[:duration_sec], 0.01
+  end
+
+  def test_ui_chain_create_and_update_persist_flags_and_validation_rerenders
+    create_sample_job("sample-local-audit")
+
+    post "/chains", {
+      "id" => "ui-chain", "name" => "UI Chain", "description" => "created via UI",
+      "enabled" => "on", "steps" => ["sample-local-audit"],
+      "cron_expr" => "0 5 * * *", "stop_on_error" => "on", "handoff_mode" => "strict"
+    }
+    assert_equal 302, last_response.status
+    chain = AuditManager::ChainStore.new(@config).find("ui-chain")
+    assert_equal true, chain["enabled"]
+    assert_equal true, chain["stop_on_error"]
+    assert_equal "strict", chain["handoff_mode"]
+    assert_equal ["sample-local-audit"], chain["steps"]
+
+    # Invalid create (no steps) re-renders the form with 422 and persists nothing.
+    post "/chains", { "id" => "ui-chain-invalid", "name" => "No Steps", "steps" => [""] }
+    assert_equal 422, last_response.status
+    assert_includes last_response.body, "steps are empty"
+    assert_nil AuditManager::ChainStore.new(@config).find("ui-chain-invalid")
+
+    # Update without checkboxes persists false flags.
+    post "/chains/ui-chain", {
+      "name" => "UI Chain Renamed", "steps" => ["sample-local-audit"],
+      "cron_expr" => "", "handoff_mode" => "best_effort"
+    }
+    assert_equal 302, last_response.status
+    updated = AuditManager::ChainStore.new(@config).find("ui-chain")
+    assert_equal "UI Chain Renamed", updated["name"]
+    assert_equal false, updated["enabled"]
+    assert_equal false, updated["stop_on_error"]
+
+    # Invalid update (unknown step job) re-renders with 422 and keeps prior state.
+    post "/chains/ui-chain", { "name" => "Broken", "steps" => ["no-such-job"] }
+    assert_equal 422, last_response.status
+    assert_includes last_response.body, "do not exist"
+    assert_equal "UI Chain Renamed", AuditManager::ChainStore.new(@config).find("ui-chain")["name"]
+  end
+
+  def test_api_status_total_runs_counts_only_valid_history_records
+    history = AuditManager::HistoryStore.new(@config)
+    history.append({ "job_id" => "a", "status" => "ok", "timestamp" => "t1" })
+    history.append({ "job_id" => "b", "status" => "error", "timestamp" => "t2" })
+    File.open(@config.history_file, "a") { |f| f.write("123\n\"str\"\nnot json\n") }
+
+    get "/api/status"
+    assert_predicate last_response, :ok?
+    status = JSON.parse(last_response.body)
+    assert_equal 2, status["total_runs"]
+    assert_equal "t2", status["last_run_at"]
+  end
+
+  def test_api_jobs_requires_workspace_consent_and_validates_payload_shape
+    post "/api/jobs", JSON.generate([]), "CONTENT_TYPE" => "application/json"
+    assert_equal 400, last_response.status
+    assert_equal false, JSON.parse(last_response.body)["ok"]
+
+    post "/api/jobs", JSON.generate({ "jobs" => [1, "x"] }), "CONTENT_TYPE" => "application/json"
+    assert_equal 422, last_response.status
+    body = JSON.parse(last_response.body)
+    assert_empty body["created"]
+    assert_equal 2, body["errors"].size
+
+    payload = {
+      "jobs" => [{
+        "id" => "api-autonomous", "name" => "API Autonomous", "repo_dir" => @repo_dir,
+        "workspace_mode" => "worktree_autonomous", "source_type" => "prompt",
+        "audit_prompt" => "do work", "agent_type" => "agy"
+      }]
+    }
+    post "/api/jobs", JSON.generate(payload), "CONTENT_TYPE" => "application/json"
+    assert_equal 422, last_response.status
+    assert_includes JSON.parse(last_response.body)["errors"].first, "confirm_workspace_mode"
+    assert_nil AuditManager::JobStore.new(@config).find("api-autonomous")
+
+    post "/api/jobs", JSON.generate(payload.merge("confirm_workspace_mode" => "1")), "CONTENT_TYPE" => "application/json"
+    assert_equal 201, last_response.status
+    assert_equal "worktree_autonomous", AuditManager::JobStore.new(@config).find("api-autonomous")["workspace_mode"]
+  end
+
+  def test_ui_new_job_default_repo_dir_prefers_configured_job_then_cwd
+    get "/jobs/new"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "value=\"#{Dir.pwd}\""
+
+    create_sample_job("repo-default-source")
+    get "/jobs/new"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "value=\"#{@repo_dir}\""
+  end
+
+  def test_ui_displays_cached_update_badge_and_system_panel
+    ENV.delete("KLIM_NO_UPDATE_CHECK")
+    AuditManager::AtomicFile.write_json(
+      @config.update_check_file,
+      { "latest_version" => "99.0.0", "checked_at" => Time.now.utc.iso8601 }
+    )
+
+    get "/"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "nav-update-dot"
+    assert_includes last_response.body, "99.0.0"
+
+    get "/system"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "v99.0.0 available"
+    assert_includes last_response.body, "gem update klim"
+    assert_includes last_response.body, "/system/check-updates"
+
+    # Disabled state skips network and redirects cleanly on POST
+    ENV["KLIM_NO_UPDATE_CHECK"] = "1"
+    post "/system/check-updates"
+    assert_equal 302, last_response.status
+    assert_includes last_response.headers["Location"], "/system?notice="
+  end
+
+  def test_api_jobs_returns_400_for_invalid_json_bodies
+    ["{not json", "\u0000\u0000\u0000", "\xff\xfe".dup.force_encoding("UTF-8"),
+     "{\"id\":\"\xFF\",\"name\":\"x\"}".b].each do |body|
+      post "/api/jobs", body, { "CONTENT_TYPE" => "application/json" }
+      assert_equal 400, last_response.status, "body=#{body.inspect}"
+      assert_equal false, JSON.parse(last_response.body)["ok"]
+    end
+
+    post "/api/jobs/draft", "{not json", { "CONTENT_TYPE" => "application/json" }
+    assert_equal 400, last_response.status
+    assert_equal false, JSON.parse(last_response.body)["ok"]
+  end
+
+  def test_job_toggle_and_delete_with_malformed_ids_render_404_not_500
+    post "/jobs/invalid%00id/toggle"
+    assert_equal 404, last_response.status
+    post "/jobs/invalid%00id/delete"
+    assert_equal 404, last_response.status
+    post "/chains/invalid%00id/toggle"
+    assert_equal 404, last_response.status
+  end
+
+  def test_logs_page_survives_non_scalar_duration_and_exit_code
+    # /logs only reads the allowlisted ui-spawn log via SystemInspector.
+    log_file = File.join(@config.logs_dir, "ui-spawn.log")
+    FileUtils.mkdir_p(File.dirname(log_file))
+    File.write(log_file, [
+      JSON.generate("timestamp" => "2026-01-01T00:00:00Z", "status" => "ok",
+                    "job_id" => "weird", "duration_sec" => { "nested" => 1 }, "exit_code" => true),
+      JSON.generate("timestamp" => "2026-01-01T00:00:01Z", "status" => "failed",
+                    "job_id" => "weird2", "duration_sec" => "12.5", "exit_code" => 127)
+    ].join("\n"))
+
+    get "/logs"
+
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "weird2"
+
+    get "/logs?report_file=%00evil"
+    assert_equal 200, last_response.status
+  end
+
+  def test_library_forms_render_agents_on_validation_error
+    # A rejected create re-renders the form; the AI-draft card needs @agents
+    # and would previously render with agents: nil.
+    post "/prompts", { "title" => "", "content" => "" }
+    assert_equal 422, last_response.status
+    assert_includes last_response.body, "<option"
+    assert_includes last_response.body, 'value="agy"'
+
+    post "/scripts", { "name" => "broken-form", "content" => "#!/usr/bin/env bash\nif true; then\n" }
+    assert_equal 422, last_response.status
+    assert_includes last_response.body, "<option"
+    assert_includes last_response.body, 'value="agy"'
+  end
+
+  def test_report_url_only_links_paths_that_reports_page_can_serve
+    test_config = @config
+    harness = Object.new
+    harness.extend(AuditManager::Web::Helpers)
+    harness.define_singleton_method(:app) { AuditManager::DashboardApp }
+    harness.define_singleton_method(:config) { test_config }
+
+    custom_dir = File.join(@tmp_dir, "custom-reports")
+    FileUtils.mkdir_p(custom_dir)
+    custom_report = File.join(custom_dir, "audit-custom.md")
+    File.write(custom_report, "# Custom\n")
+
+    # A file outside every allowed root must not produce a (always-403) link.
+    assert_nil harness.report_url(custom_report)
+
+    # A report inside reports_dir still links.
+    inside = File.join(@config.reports_dir, "audit-inside.md")
+    File.write(inside, "# Inside\n")
+    assert_equal "/reports?file=#{URI.encode_www_form_component(inside)}", harness.report_url(inside)
+    assert_nil harness.report_url(nil)
+    assert_nil harness.report_url("")
+  end
+
+  def test_dashboard_poll_state_is_unconditional_and_job_form_has_no_report_dir_input
+    get "/"
+    assert_equal 200, last_response.status
+    assert_match(/<div id="dashboard-poll-state"[^>]*data-total-runs="0"[^>]*data-running-ids=""[^>]*data-last-run-at=""/, last_response.body)
+
+    create_sample_job
+    lock_path = File.join(@config.locks_dir, "sample-local-audit.lock")
+    File.open(lock_path, File::RDWR | File::CREAT, 0o644) do |f|
+      assert f.flock(File::LOCK_EX | File::LOCK_NB)
+      get "/"
+      assert_match(/data-running-ids="sample-local-audit"/, last_response.body)
+      assert_includes last_response.body, "live-poll-banner"
+      f.flock(File::LOCK_UN)
+    end
+
+    # report_dir is server-controlled; the form must not offer a misleading
+    # editable field whose value is discarded on submit.
+    get "/jobs/new"
+    assert_equal 200, last_response.status
+    refute_match(/name="report_dir"/, last_response.body)
+  end
+
+  def test_script_views_match_jobs_through_symlinked_data_dir
+    real_data = File.join(@tmp_dir, "real-data")
+    linked_data = File.join(@tmp_dir, "linked-data")
+    FileUtils.mkdir_p(File.join(real_data, "scripts"))
+    begin
+      File.symlink(real_data, linked_data)
+    rescue NotImplementedError, Errno::EPERM, Errno::EACCES
+      skip "symlinks are not permitted on this platform"
+    end
+
+    ENV["KLIM_DATA_DIR"] = linked_data
+    ENV["AUDIT_DATA_DIR"] = linked_data
+    config = AuditManager::Config.new(data_dir: linked_data)
+    config.bootstrap!
+    real_script = File.join(real_data, "scripts", "view-match.sh")
+    File.write(real_script, "#!/usr/bin/env bash\necho ok\n")
+    File.chmod(0o755, real_script)
+
+    job_attrs = {
+      "id" => "uses-view-match",
+      "name" => "Uses View Match",
+      "repo_dir" => @repo_dir,
+      "source_type" => "file",
+      "script_path" => File.join(linked_data, "scripts", "view-match.sh"),
+      "timeout_sec" => 60
+    }
+    AuditManager::JobStore.new(config).save(job_attrs, creating: true)
+
+    get "/scripts"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "uses-view-match", "scripts page must resolve symlinked script paths"
+
+    get "/jobs/uses-view-match/edit"
+    assert_equal 200, last_response.status
+    assert_match(/<option value="[^"]*" data-script-name="view-match" selected>/, last_response.body)
+  end
+
+  def test_chain_run_view_escapes_manifest_step_index
+    create_sample_job
+    chain_store = AuditManager::ChainStore.new(@config)
+    chain_store.save({
+                       "id" => "escape-chain",
+                       "name" => "Escape Chain",
+                       "steps" => ["sample-local-audit"],
+                       "enabled" => true
+                     }, creating: true)
+    manifest_dir = File.join(@config.chains_dir, "escape-chain", "runs", "run-1")
+    FileUtils.mkdir_p(manifest_dir)
+    manifest = {
+      "chain_run_id" => "run-1",
+      "chain_id" => "escape-chain",
+      "status" => "ok",
+      "started_at" => "2026-01-01T00:00:00Z",
+      "duration_sec" => 1.0,
+      "steps" => [{
+        "step_index" => "<img src=x onerror=alert(1)>",
+        "job_id" => "sample-local-audit",
+        "status" => "ok",
+        "duration_sec" => 1.0
+      }]
+    }
+    File.write(File.join(manifest_dir, "manifest.json"), JSON.generate(manifest))
+
+    get "/chains/escape-chain/runs", { "run_id" => "run-1" }
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "&lt;img src=x onerror=alert(1)&gt;"
+    refute_includes last_response.body, "<img src=x onerror=alert(1)>"
+  end
+
+  def test_api_jobs_preserves_inline_file_and_context_report_fields
+    store = AuditManager::JobStore.new(@config)
+    evil_reports = File.join(@tmp_dir, "evil-reports")
+    inline_script = "#!/usr/bin/env bash\necho 'API inline report'\n"
+
+    post "/api/jobs", JSON.generate({ "id" => "api-inline", "name" => "API Inline",
+                                      "repo_dir" => @repo_dir, "source_type" => "inline",
+                                      "inline_script" => inline_script, "report_dir" => evil_reports }),
+         "CONTENT_TYPE" => "application/json"
+    assert_equal 201, last_response.status, last_response.body
+    inline = JSON.parse(last_response.body)["created"].first
+    assert_equal "inline", inline["source_type"]
+    assert_equal store.script_path_for("api-inline"), inline["script_path"]
+    assert_includes File.read(inline["script_path"]), "API inline report"
+    assert_equal @config.reports_dir, store.find("api-inline")["report_dir"]
+
+    script_file = File.join(@tmp_dir, "library-audit.sh")
+    File.write(script_file, "#!/usr/bin/env bash\necho 'library'\n")
+    post "/api/jobs", JSON.generate({ "id" => "api-file", "name" => "API File",
+                                      "repo_dir" => @repo_dir, "source_type" => "file",
+                                      "script_path" => script_file, "report_dir" => evil_reports }),
+         "CONTENT_TYPE" => "application/json"
+    assert_equal 201, last_response.status, last_response.body
+    assert_equal File.expand_path(script_file), store.find("api-file")["script_path"]
+    assert_equal @config.reports_dir, store.find("api-file")["report_dir"]
+
+    context_report = "audit-context.md"
+    File.write(File.join(@config.reports_dir, context_report), "# Context\n")
+    post "/api/jobs", JSON.generate({ "id" => "api-context", "name" => "API Context",
+                                      "repo_dir" => @repo_dir, "source_type" => "prompt",
+                                      "audit_prompt" => "do work", "context_report_path" => context_report,
+                                      "report_dir" => evil_reports }),
+         "CONTENT_TYPE" => "application/json"
+    assert_equal 201, last_response.status, last_response.body
+    assert_equal context_report, store.find("api-context")["context_report_path"]
+    assert_equal @config.reports_dir, store.find("api-context")["report_dir"]
+
+    # Validation still applies to the fields newly preserved by the whitelist.
+    invalid_jobs = [
+      { "id" => "api-inline-empty", "name" => "Empty Inline", "repo_dir" => @repo_dir,
+        "source_type" => "inline", "inline_script" => "  " },
+      { "id" => "api-file-empty", "name" => "Empty File", "repo_dir" => @repo_dir,
+        "source_type" => "file" },
+      { "id" => "api-bad-context", "name" => "Bad Context", "repo_dir" => @repo_dir,
+        "source_type" => "prompt", "audit_prompt" => "do work", "context_report_path" => "not-a-report.txt" }
+    ]
+    post "/api/jobs", JSON.generate({ "jobs" => invalid_jobs }), "CONTENT_TYPE" => "application/json"
+    assert_equal 422, last_response.status
+    errors = JSON.parse(last_response.body)["errors"]
+    assert_equal 3, errors.size
+    assert_includes errors[0], "script content is empty"
+    assert_includes errors[1], "script_path is empty"
+    assert_includes errors[2], "context_report_path must be a .md file"
+  end
+
+  def test_job_forms_reject_forbidden_agent_args_on_create_and_update
+    base = {
+      "id" => "form-args-job", "name" => "Form Args Job", "enabled" => "true",
+      "repo_dir" => @repo_dir, "source_type" => "prompt", "audit_prompt" => "do work",
+      "agent_type" => "agy", "agent_args" => "--model gpt-5"
+    }
+    store = AuditManager::JobStore.new(@config)
+
+    post "/jobs", base.merge("agent_args" => "--dangerously-skip-permissions -C /tmp/evil")
+    assert_equal 422, last_response.status
+    assert_includes last_response.body, "sandbox/approval override flag"
+    assert_nil store.find("form-args-job")
+
+    post "/jobs", base.merge("agent_args" => "-C /tmp/evil")
+    assert_equal 422, last_response.status
+    assert_includes last_response.body, "directory override flag"
+    assert_nil store.find("form-args-job")
+
+    post "/jobs", base
+    assert_equal 302, last_response.status
+    assert_equal "--model gpt-5", store.find("form-args-job")["agent_args"]
+
+    post "/jobs/form-args-job", base.merge("agent_args" => "--dangerously-skip-permissions -C /tmp/evil")
+    assert_equal 422, last_response.status
+    assert_includes last_response.body, "sandbox/approval override flag"
+    assert_equal "--model gpt-5", store.find("form-args-job")["agent_args"]
+
+    post "/jobs/form-args-job", base.merge("agent_args" => "--model claude-sonnet")
+    assert_equal 302, last_response.status
+    assert_equal "--model claude-sonnet", store.find("form-args-job")["agent_args"]
+  end
+
+  def test_chains_runs_rejects_invalid_encoding_run_id_without_500
+    create_sample_job("runs-boundary-job")
+    chain_store = AuditManager::ChainStore.new(@config)
+    chain_store.save({ "id" => "runs-boundary-chain", "name" => "Runs Boundary", "steps" => ["runs-boundary-job"] }, creating: true)
+
+    assert_nil chain_store.read_run("runs-boundary-chain", "\xFFbad".dup.force_encoding("UTF-8"))
+
+    ["%FF", "run-%FF"].each do |encoded|
+      get "/chains/runs-boundary-chain/runs?run_id=#{encoded}"
+      assert_includes 400..499, last_response.status, "run_id=#{encoded}"
+      refute_equal 500, last_response.status
+    end
+
+    get "/?lang=%FF"
+    assert_equal 400, last_response.status
+  end
+
+  def test_ui_run_bootstrap_failure_is_sanitized_without_backtrace
+    server = TCPServer.new("127.0.0.1", 0)
+    port = server.addr[1]
+    env = ISOLATED_ENV_KEYS.to_h { |key| [key, nil] }
+    env["KLIM_DATA_DIR"] = @data_dir
+    env["AUDIT_DATA_DIR"] = @data_dir
+    env["KLIM_UI_HOST"] = "127.0.0.1"
+    env["KLIM_UI_PORT"] = port.to_s
+    env["AUDIT_UI_HOST"] = nil
+    env["AUDIT_UI_PORT"] = nil
+
+    ui_rb = File.expand_path("../bin/ui.rb", __dir__)
+    _out, err, status = Open3.capture3(env, RbConfig.ruby, ui_rb, chdir: @tmp_dir)
+
+    refute_predicate status, :success?
+    assert_includes err.lines.last, "Error:"
+    refute_match(/:\d+:in /, err)
+  ensure
+    server&.close
+  end
+end

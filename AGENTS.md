@@ -39,4 +39,4 @@
 - Keep `lib/audit_manager/agent_registry.rb` and `bin/default_agent_runner.sh` aligned for supported headless agents (`agy`, `claude`, `codex`, `opencode`, `gemini`, `custom`); default `source_type` is `prompt` (`inline` and `file` remain supported).
 - Keep UI bound to `127.0.0.1` by default; keep `File.realpath` + extension (`.md`, `.err.log`) guards on `GET /reports` and HTML/URL sanitization in `lib/audit_manager/markdown_renderer.rb`.
 - Keep default audit prompts and example scripts read-only against target repos.
-- Add or update Minitest cases in `test/audit_manager_test.rb` (using isolated `Dir.mktmpdir` and `KLIM_DATA_DIR`) when changing runner, store, renderer, or UI behavior.
+- Add or update Minitest cases in the matching `test/*_test.rb` file (subclassing `AuditManagerTestCase` from `test/test_helper.rb`, using isolated `Dir.mktmpdir` and `KLIM_DATA_DIR`) when changing runner, store, renderer, or UI behavior.

@@ -1,0 +1,932 @@
+# frozen_string_literal: true
+
+require_relative "test_helper"
+
+class WorktreeTest < AuditManagerTestCase
+  def test_worktree_write_isolation_local_commit_and_cleanup
+    # Codex sandbox flag switches based on workspace_mode
+    ro_cmd = AuditManager::AgentRegistry.build_command(agent_type: "codex", agent_bin: "codex", prompt: "hi", workspace_mode: "read_only")
+    ww_cmd = AuditManager::AgentRegistry.build_command(agent_type: "codex", agent_bin: "codex", prompt: "hi", workspace_mode: "worktree_write")
+    assert_equal %w[codex exec -s read-only -- hi], ro_cmd
+    assert_equal %w[codex exec -s workspace-write -- hi], ww_cmd
+
+    job_store = AuditManager::JobStore.new(@config)
+    runner = AuditManager::Runner.new(config: @config)
+
+    # 1) Job that writes a file inside isolated worktree
+    writer_script = <<~SH
+      #!/usr/bin/env bash
+      set -euo pipefail
+      echo "# Fix Applied"
+      echo "WORKTREE_MODE=${AUDIT_WORKSPACE_MODE}"
+      echo "fixed line" > fixed_by_agent.txt
+    SH
+    job_store.save(
+      {
+        "id" => "wt-fix-job",
+        "name" => "Worktree Fix Job",
+        "repo_dir" => @repo_dir,
+        "workspace_mode" => "worktree_write",
+        "source_type" => "inline",
+        "timeout_sec" => 30,
+        "enabled" => false
+      },
+      inline_script: writer_script,
+      creating: true
+    )
+
+    rec = runner.run_job("wt-fix-job")
+    assert_equal "ok", rec["status"]
+    assert_equal "worktree_write", rec["workspace_mode"]
+    assert rec["worktree_branch"].to_s.start_with?("klim/wt-fix-job/")
+    assert_equal 1, rec["changed_files_count"]
+
+    # Main repo working tree must remain 100% untouched!
+    refute_path_exists File.join(@repo_dir, "fixed_by_agent.txt")
+    main_status, = Open3.capture3("git", "status", "--porcelain", chdir: @repo_dir)
+    assert_equal "", main_status.strip
+
+    # Isolated branch must exist and contain the committed file
+    branch_files, _, st = Open3.capture3("git", "ls-tree", "-r", "--name-only", rec["worktree_branch"], chdir: @repo_dir)
+    assert_predicate st, :success?
+    assert_includes branch_files, "fixed_by_agent.txt"
+
+    # Temporary worktree directory must be cleaned up
+    assert_equal [], Dir.children(@config.worktrees_dir)
+
+    # Report must contain Worktree Summary + diff stat
+    report_body = File.read(rec["report_file"])
+    assert_includes report_body, "## Worktree Summary"
+    assert_includes report_body, rec["worktree_branch"]
+    assert_includes report_body, "fixed_by_agent.txt"
+
+    # 2) No-change run cleans up both worktree AND empty branch
+    noop_script = "#!/usr/bin/env bash\necho '# No changes needed'\n"
+    job_store.save(
+      {
+        "id" => "wt-noop-job",
+        "name" => "Worktree Noop Job",
+        "repo_dir" => @repo_dir,
+        "workspace_mode" => "worktree_write",
+        "source_type" => "inline",
+        "timeout_sec" => 30,
+        "enabled" => false
+      },
+      inline_script: noop_script,
+      creating: true
+    )
+
+    noop_rec = runner.run_job("wt-noop-job")
+    assert_equal "ok", noop_rec["status"]
+    assert_nil noop_rec["worktree_branch"]
+    branches_out, = Open3.capture3("git", "branch", "--list", "klim/wt-noop-job/*", chdir: @repo_dir)
+    assert_equal "", branches_out.strip
+
+    # 3) Chain: Step 1 (worktree_write) -> Step 2 (worktree_write) continues from Step 1's branch
+    step2_wt_script = <<~SH
+      #!/usr/bin/env bash
+      set -euo pipefail
+      test -f fixed_by_agent.txt
+      test -n "${KLIM_PREV_WORKTREE_BRANCH}"
+      echo "step 2 addition" > step2_followup.txt
+      echo "# Step 2 Built On Step 1 (${KLIM_PREV_WORKTREE_BRANCH})"
+    SH
+    job_store.save(
+      {
+        "id" => "wt-step2-job",
+        "name" => "Worktree Step 2",
+        "repo_dir" => @repo_dir,
+        "workspace_mode" => "worktree_write",
+        "source_type" => "inline",
+        "timeout_sec" => 30,
+        "enabled" => false
+      },
+      inline_script: step2_wt_script,
+      creating: true
+    )
+    AuditManager::ChainStore.new(@config).save(
+      {
+        "id" => "wt-chain",
+        "name" => "Worktree Chain",
+        "steps" => %w[wt-fix-job wt-step2-job],
+        "enabled" => false
+      },
+      creating: true
+    )
+    wt_manifest = AuditManager::ChainRunner.new(config: @config).run_chain("wt-chain")
+    assert_equal "ok", wt_manifest["status"]
+    step1_branch = wt_manifest["steps"][0]["worktree_branch"]
+    step2_branch = wt_manifest["steps"][1]["worktree_branch"]
+    refute_nil step1_branch
+    refute_nil step2_branch
+    step2_files, _, st2 = Open3.capture3("git", "ls-tree", "-r", "--name-only", step2_branch, chdir: @repo_dir)
+    assert_predicate st2, :success?
+    assert_includes step2_files, "fixed_by_agent.txt"
+    assert_includes step2_files, "step2_followup.txt"
+    refute_path_exists File.join(@repo_dir, "step2_followup.txt")
+
+    # 4) ResourceDrafter auto-detects worktree_write for fix/implement intent
+    ENV["AUDIT_DRY_RUN"] = "1"
+    drafter = AuditManager::ResourceDrafter.new(config: @config)
+    draft = drafter.draft_job(intent: "Kod review yap ve bulguları düzelt", agent_type: "agy")
+    assert_equal "worktree_write", draft.dig("draft", "workspace_mode")
+  end
+
+  def test_security_confinement_for_worktree_chain_and_agent_drafter
+    wm = AuditManager::WorktreeManager.new(@config)
+
+    # 1) WorktreeManager rejects a subdirectory of a Git repo (prevents parent-repo escape)
+    sub_dir = File.join(@repo_dir, "nested-sub")
+    FileUtils.mkdir_p(sub_dir)
+    err = assert_raises(AuditManager::ValidationError) do
+      wm.with_isolated_worktree(repo_dir: sub_dir, job_id: "safe-job", timestamp_tag: "20261214-200000") { |_wt| nil }
+    end
+    assert_includes err.message, "not the Git repository root"
+
+    # 2) WorktreeManager rejects traversal job_id and invalid timestamp_tag
+    assert_raises(AuditManager::ValidationError) do
+      wm.with_isolated_worktree(repo_dir: @repo_dir, job_id: "../escape", timestamp_tag: "20261214-200000") { |_wt| nil }
+    end
+    assert_raises(AuditManager::ValidationError) do
+      wm.with_isolated_worktree(repo_dir: @repo_dir, job_id: "safe-job", timestamp_tag: "../bad") { |_wt| nil }
+    end
+
+    # 3) ChainRunner rejects tampered chains.json with traversal job_id before mkdir_p
+    tampered = [{ "id" => "bad-chain", "name" => "Bad", "enabled" => true, "steps" => ["../../escape"], "handoff_mode" => "best_effort", "stop_on_error" => true }]
+    File.write(@config.chains_file, JSON.pretty_generate(tampered))
+    assert_raises(AuditManager::ValidationError) do
+      AuditManager::ChainRunner.new(config: @config).run_chain("bad-chain")
+    end
+    refute Dir.exist?(File.join(@config.chains_dir, "escape"))
+
+    # 4) AgentDrafter blocks directory-override CLI flags
+    drafter = AuditManager::AgentDrafter.new(config: @config)
+    %w[--dir=/etc -C\ /tmp --cwd=/root --add-dir\ /etc].each do |bad_args|
+      assert_raises(AuditManager::ValidationError) do
+        drafter.request_json(prompt: "hi", agent_type: "agy", agent_args: bad_args)
+      end
+    end
+  end
+
+  def test_worktree_autonomous_validation_agent_flags_and_prompt_guardrails
+    store = AuditManager::JobStore.new(@config)
+    saved = store.save({
+                         "id" => "auto-pr-job",
+                         "name" => "Auto PR Job",
+                         "enabled" => true,
+                         "repo_dir" => @repo_dir,
+                         "source_type" => "prompt",
+                         "workspace_mode" => "worktree_autonomous",
+                         "agent_type" => "claude",
+                         "audit_prompt" => "Resolve issue and open PR",
+                         "timeout_sec" => 120,
+                         "cron_expr" => "0 2 * * *"
+                       })
+    assert_equal "worktree_autonomous", saved["workspace_mode"]
+
+    err = assert_raises(AuditManager::ValidationError) do
+      store.save(saved.merge("id" => "bad-mode-job", "workspace_mode" => "yolo_push"))
+    end
+    assert_includes err.message, "worktree_autonomous"
+
+    claude_cmd = AuditManager::AgentRegistry.build_command(
+      agent_type: "claude",
+      agent_bin: "claude",
+      prompt: "test",
+      workspace_mode: "worktree_autonomous"
+    )
+    assert_includes claude_cmd, "--permission-mode"
+    assert_includes claude_cmd, "acceptEdits"
+
+    codex_cmd = AuditManager::AgentRegistry.build_command(
+      agent_type: "codex",
+      agent_bin: "codex",
+      prompt: "test",
+      workspace_mode: "worktree_autonomous",
+      workdir: @repo_dir
+    )
+    assert_includes codex_cmd, "workspace-write"
+
+    runner = AuditManager::Runner.new(config: @config)
+    prompt = runner.send(
+      :build_contextual_prompt,
+      "Resolve #12 and open PR",
+      @repo_dir,
+      { "commit" => { "hash" => "abc1234", "message" => "init" }, "dirty_tree" => false },
+      worktree: { path: @repo_dir, branch: "klim/auto-pr/20261215-a1b2", base_commit: "abc1234", reused_branch: true },
+      workspace_mode: "worktree_autonomous"
+    )
+    assert_includes prompt, "workspace_mode: worktree_autonomous"
+    assert_includes prompt, "(continued chain branch)"
+    assert_includes prompt, "push to THIS isolated branch"
+    assert_includes prompt, "Do NOT force-push"
+    assert_includes prompt, "main`/`master"
+  end
+
+  def test_worktree_manager_continue_branch_reuses_and_protects_klim_branch
+    manager = AuditManager::WorktreeManager.new(@config)
+
+    # Reject continuing non-klim branches (e.g., main/master)
+    err = assert_raises(AuditManager::ValidationError) do
+      manager.with_isolated_worktree(
+        repo_dir: @repo_dir,
+        job_id: "step-two",
+        timestamp_tag: "20261215-190001",
+        continue_branch: "master"
+      ) { |_wt| nil }
+    end
+    assert_includes err.message, "only isolated 'klim/<job>/<tag>' branches"
+
+    first = manager.with_isolated_worktree(
+      repo_dir: @repo_dir,
+      job_id: "step-one",
+      timestamp_tag: "20261215-190000"
+    ) do |wt|
+      File.write(File.join(wt[:path], "first.txt"), "one\n")
+    end
+    assert first["kept_branch"]
+    refute first["reused_branch"]
+    branch = first["branch"]
+
+    # Continuing with new changes commits on the same branch
+    second = manager.with_isolated_worktree(
+      repo_dir: @repo_dir,
+      job_id: "step-two",
+      timestamp_tag: "20261215-190002",
+      continue_branch: branch
+    ) do |wt|
+      assert_equal branch, wt[:branch]
+      assert wt[:reused_branch]
+      assert_path_exists File.join(wt[:path], "first.txt")
+      File.write(File.join(wt[:path], "second.txt"), "two\n")
+    end
+    assert_equal branch, second["branch"]
+    assert second["reused_branch"]
+    assert second["kept_branch"]
+    assert_equal ["second.txt"], second["changed_files"]
+
+    # Continuing with 0 changes must STILL preserve the existing branch
+    third = manager.with_isolated_worktree(
+      repo_dir: @repo_dir,
+      job_id: "step-three",
+      timestamp_tag: "20261215-190003",
+      continue_branch: branch
+    ) do |_wt|
+      nil
+    end
+    assert_equal branch, third["branch"]
+    assert third["reused_branch"]
+    assert third["kept_branch"]
+    assert_empty third["changed_files"]
+
+    _out, _err, st = Open3.capture3("git", "show-ref", "--verify", "refs/heads/#{branch}", chdir: @repo_dir)
+    assert_predicate st, :success?, "reused branch must remain intact after zero-change step"
+  end
+
+  def test_worktree_no_hooks_dir_is_private_memoized_and_empty
+    dir = AuditManager::WorktreeManager.no_hooks_dir
+    assert Dir.exist?(dir)
+    assert_equal dir, AuditManager::WorktreeManager.no_hooks_dir
+    assert_empty Dir.children(dir)
+    assert_equal 0o700, File.stat(dir).mode & 0o777 unless AuditManager::Platform.windows?
+  end
+
+  def test_worktree_git_capture_fails_closed_when_inert_env_unavailable
+    wm = AuditManager::WorktreeManager.new(@config)
+    unavailable = ->(**_kwargs) {}
+    AuditManager::GitInspector.stub(:inert_git_env, unavailable) do
+      assert_raises(AuditManager::ValidationError) do
+        wm.send(:git_capture, "status", chdir: @repo_dir)
+      end
+    end
+
+    # nil was not cached as {}: the real env resolves on the next call.
+    _out, _err, st = wm.send(:git_capture, "rev-parse", "--show-toplevel", chdir: @repo_dir)
+    assert_predicate st, :success?
+  end
+
+  def test_worktree_finalize_commit_is_inert_to_hooks_and_fsmonitor
+    skip "sh hook scripts are not applicable on Windows" if AuditManager::Platform.windows?
+
+    marker_dir = File.join(@tmp_dir, "markers")
+    FileUtils.mkdir_p(marker_dir)
+    %w[prepare-commit-msg post-commit].each do |hook_name|
+      hook = File.join(@repo_dir, ".git", "hooks", hook_name)
+      File.write(hook, "#!/bin/sh\ntouch \"#{File.join(marker_dir, hook_name)}\"\n")
+      File.chmod(0o755, hook)
+    end
+    fsmonitor = File.join(marker_dir, "fsmonitor.sh")
+    File.write(fsmonitor, "#!/bin/sh\ntouch \"#{File.join(marker_dir, "fsmonitor")}\"\nexit 0\n")
+    File.chmod(0o755, fsmonitor)
+    _out, err, st = Open3.capture3("git", "config", "core.fsmonitor", fsmonitor, chdir: @repo_dir)
+    assert_predicate st, :success?, err
+
+    manager = AuditManager::WorktreeManager.new(@config)
+    result = manager.with_isolated_worktree(repo_dir: @repo_dir, job_id: "inert-commit-job",
+                                            timestamp_tag: "20261222-140000") do |wt|
+      File.write(File.join(wt[:path], "inert.txt"), "inert\n")
+    end
+
+    assert_equal ["inert.txt"], result["changed_files"]
+    refute_path_exists File.join(marker_dir, "prepare-commit-msg")
+    refute_path_exists File.join(marker_dir, "post-commit")
+    refute_path_exists File.join(marker_dir, "fsmonitor")
+  end
+
+  def test_worktree_finalize_commits_untracked_files_despite_status_config
+    _out, err, st = Open3.capture3("git", "config", "status.showUntrackedFiles", "no", chdir: @repo_dir)
+    assert_predicate st, :success?, err
+
+    manager = AuditManager::WorktreeManager.new(@config)
+    result = manager.with_isolated_worktree(repo_dir: @repo_dir, job_id: "untracked-job",
+                                            timestamp_tag: "20261222-170000") do |wt|
+      File.write(File.join(wt[:path], "agent_new.txt"), "new\n")
+    end
+
+    assert_equal ["agent_new.txt"], result["changed_files"]
+    files_out, _err, files_st = Open3.capture3("git", "ls-tree", "-r", "--name-only", result["branch"], chdir: @repo_dir)
+    assert_predicate files_st, :success?
+    assert_includes files_out.lines.map(&:strip), "agent_new.txt"
+  end
+
+  def test_worktree_cleanup_failure_does_not_mask_original_error
+    wm = AuditManager::WorktreeManager.new(@config)
+    cleanup_boom = ->(*) { raise "cleanup exploded" }
+    wm.stub(:cleanup_worktree!, cleanup_boom) do
+      # An in-flight exception preserves the worktree, so cleanup is skipped
+      # and cannot mask the agent's error.
+      worktree_path = nil
+      _out, err_log = capture_io do
+        err = assert_raises(RuntimeError) do
+          wm.with_isolated_worktree(repo_dir: @repo_dir, job_id: "cleanup-guard-job",
+                                    timestamp_tag: "20261222-150000") do |wt|
+            worktree_path = wt[:path]
+            File.write(File.join(wt[:path], "agent_work.txt"), "keep\n")
+            raise "agent exploded"
+          end
+        end
+        assert_equal "agent exploded", err.message
+      end
+      assert_empty err_log
+      assert_path_exists File.join(worktree_path, "agent_work.txt")
+    end
+
+    # On normal completion cleanup runs; a sanitizer failure must not mask it.
+    sanitizer_boom = ->(_message) { raise "sanitizer exploded" }
+    AuditManager::LogSanitizer.stub(:sanitize_message, sanitizer_boom) do
+      wm.stub(:cleanup_worktree!, cleanup_boom) do
+        _out2, err_log2 = capture_io do
+          err2 = assert_raises(RuntimeError) do
+            wm.with_isolated_worktree(repo_dir: @repo_dir, job_id: "cleanup-guard-two",
+                                      timestamp_tag: "20261222-160000") { |_wt| nil }
+          end
+          assert_equal "cleanup exploded", err2.message
+        end
+        assert_includes err_log2, "worktree cleanup failed"
+      end
+    end
+  end
+
+  def test_worktree_preserves_changes_on_any_exception_or_interrupt
+    [StandardError, Interrupt, SystemExit].each_with_index do |error_class, idx|
+      worktree_path = nil
+      branch = nil
+      err = assert_raises(error_class) do
+        AuditManager::WorktreeManager.new(@config).with_isolated_worktree(
+          repo_dir: @repo_dir, job_id: "preserve-#{idx}-job", timestamp_tag: "20261223-120000"
+        ) do |wt|
+          worktree_path = wt[:path]
+          branch = wt[:branch]
+          File.write(File.join(wt[:path], "agent_work.txt"), "do not delete\n")
+          raise error_class, "agent interrupted"
+        end
+      end
+      assert_equal "agent interrupted", err.message
+      assert_path_exists File.join(worktree_path, "agent_work.txt")
+      assert_path_exists File.join(@config.worktree_meta_dir, "#{File.basename(worktree_path)}.json")
+      branches, _br_err, br_st = Open3.capture3("git", "branch", "--list", branch, chdir: @repo_dir)
+      assert_predicate br_st, :success?
+      assert_includes branches, branch
+    end
+  end
+
+  def test_worktree_creation_failure_rolls_back_partial_worktree_after_hook
+    wm = AuditManager::WorktreeManager.new(@config)
+    original_capture = AuditManager::ProcessRunner.method(:capture)
+    hook_failure = lambda do |*args, **kwargs|
+      res = original_capture.call(*args, **kwargs)
+      if args[0] == "git" && args.include?("worktree") && args.include?("add")
+        # Simulate a failing post-checkout hook: git already created the
+        # worktree directory, branch and admin entry before returning failure.
+        [res[0], "post-checkout hook failed\n", AuditManager::ProcessRunner::ResultStatus.new(1)]
+      else
+        res
+      end
+    end
+
+    err = nil
+    _out, err_log = capture_io do
+      AuditManager::ProcessRunner.stub(:capture, hook_failure) do
+        err = assert_raises(AuditManager::ValidationError) do
+          wm.with_isolated_worktree(repo_dir: @repo_dir, job_id: "hook-rollback-job",
+                                    timestamp_tag: "20261223-130000") { |_wt| flunk "block must not run" }
+        end
+      end
+    end
+    assert_includes err.message, "post-checkout hook failed"
+    assert_empty err_log, "rollback must not emit warnings when cleanup succeeds"
+    assert_empty Dir.children(@config.worktrees_dir), "partial worktree directory must be removed"
+    assert_empty Dir.children(@config.worktree_meta_dir)
+    branches, _br_err, br_st = Open3.capture3("git", "branch", "--list", "klim/hook-rollback-job/*", chdir: @repo_dir)
+    assert_predicate br_st, :success?
+    assert_empty branches.strip, "partial branch must be deleted"
+    worktrees, _wt_err, wt_st = Open3.capture3("git", "worktree", "list", chdir: @repo_dir)
+    assert_predicate wt_st, :success?
+    assert_equal 1, worktrees.lines.size, "worktree admin entry must be pruned"
+  end
+
+  def test_worktree_creation_failure_keeps_reused_branch_and_rolls_back_directory
+    manager = AuditManager::WorktreeManager.new(@config)
+    first = manager.with_isolated_worktree(repo_dir: @repo_dir, job_id: "reuse-rollback-job",
+                                           timestamp_tag: "20261223-140000") do |wt|
+      File.write(File.join(wt[:path], "keep.txt"), "keep\n")
+    end
+    branch = first["branch"]
+
+    original_capture = AuditManager::ProcessRunner.method(:capture)
+    hook_failure = lambda do |*args, **kwargs|
+      res = original_capture.call(*args, **kwargs)
+      if args[0] == "git" && args.include?("worktree") && args.include?("add")
+        [res[0], "post-checkout hook failed\n", AuditManager::ProcessRunner::ResultStatus.new(1)]
+      else
+        res
+      end
+    end
+
+    _out, err_log = capture_io do
+      AuditManager::ProcessRunner.stub(:capture, hook_failure) do
+        err = assert_raises(AuditManager::ValidationError) do
+          manager.with_isolated_worktree(repo_dir: @repo_dir, job_id: "reuse-rollback-job",
+                                         timestamp_tag: "20261223-140000", continue_branch: branch) { |_wt| flunk "block must not run" }
+        end
+        assert_includes err.message, "post-checkout hook failed"
+      end
+    end
+    assert_empty err_log
+    assert_empty Dir.children(@config.worktrees_dir)
+    assert_empty Dir.children(@config.worktree_meta_dir)
+    branches, _br_err, br_st = Open3.capture3("git", "branch", "--list", branch, chdir: @repo_dir)
+    assert_predicate br_st, :success?
+    assert_includes branches, branch, "reused branch must never be deleted on rollback"
+    worktrees, _wt_err, wt_st = Open3.capture3("git", "worktree", "list", chdir: @repo_dir)
+    assert_predicate wt_st, :success?
+    assert_equal 1, worktrees.lines.size
+  end
+
+  def test_worktree_write_with_symlinked_data_dir
+    link_dir = File.join(@tmp_dir, "data-link")
+    File.symlink(@data_dir, link_dir)
+    linked_config = AuditManager::Config.new(data_dir: link_dir)
+
+    store = AuditManager::JobStore.new(linked_config)
+    store.save({ "id" => "symlink-wt-job", "name" => "Symlink WT", "enabled" => true,
+                 "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 60,
+                 "workspace_mode" => "worktree_write" },
+               inline_script: "#!/usr/bin/env bash\necho changed > wt_file.txt\n", creating: true)
+
+    rec = AuditManager::Runner.new(config: linked_config).run_job("symlink-wt-job")
+    assert_equal "ok", rec["status"], rec.inspect
+    assert_equal false, File.exist?(File.join(@repo_dir, "wt_file.txt"))
+  end
+
+  def test_worktree_commit_bypasses_target_repo_pre_commit_hooks
+    hook = File.join(@repo_dir, ".git", "hooks", "pre-commit")
+    File.write(hook, "#!/usr/bin/env bash\necho rejected >&2\nexit 1\n")
+    File.chmod(0o755, hook)
+
+    store = AuditManager::JobStore.new(@config)
+    store.save({ "id" => "hook-job", "name" => "Hook Job", "enabled" => true,
+                 "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 60,
+                 "workspace_mode" => "worktree_write" },
+               inline_script: "#!/usr/bin/env bash\necho changed > hook_file.txt\n", creating: true)
+
+    rec = AuditManager::Runner.new(config: @config).run_job("hook-job")
+    assert_equal "ok", rec["status"], rec.inspect
+    assert_equal 0, rec["exit_code"]
+    assert_empty Dir.children(@config.worktrees_dir)
+    assert_empty Dir.children(@config.worktree_meta_dir)
+  end
+
+  def test_worktree_finalize_failure_preserves_full_git_output_in_err_log
+    store = AuditManager::JobStore.new(@config)
+    store.save({ "id" => "finalize-fail-job", "name" => "Finalize Fail", "enabled" => true,
+                 "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 60,
+                 "workspace_mode" => "worktree_write" },
+               inline_script: "#!/usr/bin/env bash\necho changed > fail_file.txt\n", creating: true)
+
+    long_stdout = (1..40).map { |i| format("HOOK_STDOUT_LINE_%02d_%s", i, "x" * 40) }.join("\n") + "\n"
+    long_stderr = (1..40).map { |i| format("HOOK_STDERR_LINE_%02d_%s", i, "y" * 40) }.join("\n") + "\n"
+    original_capture = AuditManager::ProcessRunner.method(:capture)
+    commit_capture = lambda do |*args, **kwargs|
+      if args[0] == "git" && args.include?("commit")
+        [long_stdout, long_stderr, AuditManager::ProcessRunner::ResultStatus.new(1)]
+      else
+        original_capture.call(*args, **kwargs)
+      end
+    end
+
+    rec = AuditManager::ProcessRunner.stub(:capture, commit_capture) do
+      AuditManager::Runner.new(config: @config).run_job("finalize-fail-job")
+    end
+    assert_equal "error", rec["status"]
+    assert_includes File.read(rec["report_file"]), "git commit"
+
+    err_log = rec["report_file"].sub(/\.md\z/, ".err.log")
+    assert File.file?(err_log), "expected .err.log for failed finalize commit"
+    err_text = File.read(err_log)
+    assert_includes err_text, "HOOK_STDOUT_LINE_01"
+    assert_includes err_text, "HOOK_STDOUT_LINE_40"
+    assert_includes err_text, "HOOK_STDERR_LINE_01"
+    assert_includes err_text, "HOOK_STDERR_LINE_40"
+    assert_operator err_text.bytesize, :>, long_stdout.bytesize + long_stderr.bytesize
+
+    branches, _err, st = Open3.capture3("git", "branch", "--list", "klim/finalize-fail-job/*", chdir: @repo_dir)
+    assert_predicate st, :success?
+    refute_empty branches.strip, "failed commit must preserve the klim branch instead of deleting it"
+    refute_empty Dir.children(@config.worktrees_dir), "failed commit must preserve the worktree"
+    assert_equal 1, Dir.children(@config.worktree_meta_dir).size, "manifest must remain for preserved worktree"
+  end
+
+  def test_worktree_directory_path_stays_short_and_metadata_tracks_job
+    long_job_id = "j" * 64
+    captured = nil
+    manifest = nil
+    result = AuditManager::WorktreeManager.new(@config).with_isolated_worktree(
+      repo_dir: @repo_dir, job_id: long_job_id, timestamp_tag: "20261222-120000"
+    ) do |wt|
+      captured = wt
+      manifest_path = File.join(@config.worktree_meta_dir, "#{File.basename(wt[:path])}.json")
+      manifest = JSON.parse(File.read(manifest_path))
+      File.write(File.join(wt[:path], "note.txt"), "hello\n")
+    end
+
+    assert_match(/\A[0-9a-f]{12}\z/, File.basename(captured[:path]))
+    assert_match(%r{\Aklim/#{long_job_id}/20261222-120000-[0-9a-f]{4}\z}, result["branch"])
+    assert_equal long_job_id, manifest["job_id"]
+    assert_equal result["branch"], manifest["branch"]
+    assert_equal @repo_dir, manifest["repo_dir"]
+    assert_equal "20261222-120000", manifest["timestamp_tag"]
+    assert_equal captured[:path], manifest["worktree_dir"]
+    assert_empty Dir.children(@config.worktree_meta_dir)
+    assert_empty Dir.children(@config.worktrees_dir)
+  end
+
+  def test_gc_removes_stale_worktrees_and_preserves_active_locked_runs
+    original_capture = AuditManager::ProcessRunner.method(:capture)
+    failing_commit = lambda do |*args, **kwargs|
+      if args[0] == "git" && args.include?("commit")
+        ["", "simulated hook failure\n", AuditManager::ProcessRunner::ResultStatus.new(1)]
+      else
+        original_capture.call(*args, **kwargs)
+      end
+    end
+
+    manager = AuditManager::WorktreeManager.new(@config)
+    AuditManager::ProcessRunner.stub(:capture, failing_commit) do
+      assert_raises(AuditManager::WorktreeFinalizeError) do
+        manager.with_isolated_worktree(repo_dir: @repo_dir, job_id: "gc-stale-job", timestamp_tag: "20261222-120000") do |wt|
+          File.write(File.join(wt[:path], "stale.txt"), "changed\n")
+        end
+      end
+    end
+    assert_equal 1, Dir.children(@config.worktrees_dir).size
+    stale_name = Dir.children(@config.worktrees_dir).first
+    stale_branch = JSON.parse(File.read(File.join(@config.worktree_meta_dir, "#{stale_name}.json")))["branch"]
+
+    File.open(File.join(@config.locks_dir, "gc-active-job.lock"), File::RDWR | File::CREAT, 0o600) do |active_lock|
+      assert active_lock.flock(File::LOCK_EX | File::LOCK_NB)
+      AuditManager::ProcessRunner.stub(:capture, failing_commit) do
+        assert_raises(AuditManager::WorktreeFinalizeError) do
+          manager.with_isolated_worktree(repo_dir: @repo_dir, job_id: "gc-active-job", timestamp_tag: "20261222-130000") do |wt|
+            File.write(File.join(wt[:path], "active.txt"), "changed\n")
+          end
+        end
+      end
+      active_name = Dir.children(@config.worktrees_dir).find { |n| n != stale_name }
+      refute_nil active_name, "expected a worktree for the active locked job"
+
+      code, out, err = run_cli(["gc", "--dry-run", "--json"])
+      assert_equal 0, code, err
+      preview = JSON.parse(out)
+      assert_equal true, preview["dry_run"]
+      assert_equal([stale_name], preview["removed"].map { |i| i["name"] })
+      assert_equal([active_name], preview["skipped_active"].map { |i| i["name"] })
+      assert Dir.exist?(File.join(@config.worktrees_dir, stale_name))
+
+      code, out, err = run_cli(["gc", "--json"])
+      assert_equal 0, code, err
+      summary = JSON.parse(out)
+      assert_equal([stale_name], summary["removed"].map { |i| i["name"] })
+      assert_equal([active_name], summary["skipped_active"].map { |i| i["name"] })
+      refute Dir.exist?(File.join(@config.worktrees_dir, stale_name))
+      refute_path_exists File.join(@config.worktree_meta_dir, "#{stale_name}.json")
+      assert Dir.exist?(File.join(@config.worktrees_dir, active_name))
+      assert_path_exists File.join(@config.worktree_meta_dir, "#{active_name}.json")
+    end
+
+    branches, _err, st = Open3.capture3("git", "branch", "--list", stale_branch, chdir: @repo_dir)
+    assert_predicate st, :success?
+    refute_empty branches.strip, "GC must preserve the klim branch with agent changes"
+  end
+
+  def test_gc_skips_unsafe_and_unknown_worktree_entries
+    outside = File.join(@tmp_dir, "outside-target")
+    FileUtils.mkdir_p(outside)
+    FileUtils.touch(File.join(outside, "keep.txt"))
+    File.symlink(outside, File.join(@config.worktrees_dir, "escape-link"))
+    FileUtils.mkdir_p(File.join(@config.worktrees_dir, "legacy-unknown"))
+
+    code, out, err = run_cli(["gc", "--json"])
+    assert_equal 0, code, err
+    summary = JSON.parse(out)
+    assert_equal ["escape-link"], summary["skipped_unsafe"]
+    assert_equal ["legacy-unknown"], summary["skipped_unknown"]
+    assert_path_exists File.join(outside, "keep.txt")
+    assert Dir.exist?(File.join(@config.worktrees_dir, "legacy-unknown"))
+  end
+
+  def test_gc_preserves_manifest_and_reports_failure_when_removal_fails
+    name = "failstale0001"
+    entry = File.join(@config.worktrees_dir, name)
+    FileUtils.mkdir_p(entry)
+    File.write(File.join(entry, "change.txt"), "uncommitted\n")
+    manifest_path = write_worktree_manifest(name, job_id: "gc-fail-job", repo_dir: @repo_dir)
+
+    noop_rm_rf = ->(_path) {}
+    FileUtils.stub(:rm_rf, noop_rm_rf) do
+      code, out, err = run_cli(["gc"])
+      assert_equal 1, code, err
+      assert_includes out, "Failed to remove stale worktree #{name}"
+      assert_includes out, "failed=1"
+    end
+
+    assert Dir.exist?(entry)
+    assert_path_exists manifest_path
+
+    FileUtils.stub(:rm_rf, noop_rm_rf) do
+      code, out, err = run_cli(["gc", "--json"])
+      assert_equal 1, code, err
+      summary = JSON.parse(out)
+      assert_equal [{ "name" => name, "job_id" => "gc-fail-job" }], summary["failed"]
+      assert_empty summary["removed"]
+      assert_empty summary["pruned_repos"]
+    end
+  end
+
+  def test_gc_removes_orphan_manifests_only_when_worktree_dir_is_gone
+    name = "orphan0001"
+    manifest_path = write_worktree_manifest(name, job_id: "orphan-job", repo_dir: @repo_dir)
+    non_json = File.join(@config.worktree_meta_dir, "notes.txt")
+    File.write(non_json, "keep\n")
+    outside = File.join(@tmp_dir, "outside.json")
+    File.write(outside, "{}")
+    symlink_manifest = File.join(@config.worktree_meta_dir, "linked.json")
+    File.symlink(outside, symlink_manifest)
+
+    code, out, err = run_cli(["gc", "--dry-run", "--json"])
+    assert_equal 0, code, err
+    preview = JSON.parse(out)
+    assert_equal [name], preview["removed_manifests"]
+    assert_path_exists manifest_path
+
+    code, out, err = run_cli(["gc", "--json"])
+    assert_equal 0, code, err
+    summary = JSON.parse(out)
+    assert_equal [name], summary["removed_manifests"]
+    refute_path_exists manifest_path
+    assert_path_exists non_json
+    assert_path_exists outside
+    assert File.symlink?(symlink_manifest)
+  end
+
+  def test_gc_removes_stale_worktree_created_through_symlinked_data_dir
+    link_dir = File.join(@tmp_dir, "data-link")
+    File.symlink(@data_dir, link_dir)
+    linked_config = AuditManager::Config.new(data_dir: link_dir)
+
+    original_capture = AuditManager::ProcessRunner.method(:capture)
+    failing_commit = lambda do |*args, **kwargs|
+      if args[0] == "git" && args.include?("commit")
+        ["", "simulated hook failure\n", AuditManager::ProcessRunner::ResultStatus.new(1)]
+      else
+        original_capture.call(*args, **kwargs)
+      end
+    end
+
+    AuditManager::ProcessRunner.stub(:capture, failing_commit) do
+      assert_raises(AuditManager::WorktreeFinalizeError) do
+        AuditManager::WorktreeManager.new(linked_config).with_isolated_worktree(
+          repo_dir: @repo_dir, job_id: "gc-symlink-job", timestamp_tag: "20261222-120000"
+        ) { |wt| File.write(File.join(wt[:path], "symlinked.txt"), "changed\n") }
+      end
+    end
+
+    name = Dir.children(@config.worktrees_dir).first
+    refute_nil name, "expected preserved worktree from symlinked data dir"
+    code, out, err = run_cli(["gc", "--json"])
+    assert_equal 0, code, err
+    summary = JSON.parse(out)
+    assert_equal([name], summary["removed"].map { |item| item["name"] })
+    refute Dir.exist?(File.join(@config.worktrees_dir, name))
+    refute_path_exists File.join(@config.worktree_meta_dir, "#{name}.json")
+  end
+
+  def test_gc_does_not_report_pruned_repo_when_repo_dir_missing
+    name = "missingrepo0001"
+    entry = File.join(@config.worktrees_dir, name)
+    FileUtils.mkdir_p(entry)
+    manifest_path = write_worktree_manifest(name, job_id: "gc-missing-repo-job", repo_dir: File.join(@tmp_dir, "gone-repo"))
+
+    code, out, err = run_cli(["gc", "--json"])
+    assert_equal 0, code, err
+    summary = JSON.parse(out)
+    assert_equal([name], summary["removed"].map { |item| item["name"] })
+    assert_empty summary["pruned_repos"]
+    refute Dir.exist?(entry)
+    refute_path_exists manifest_path
+  end
+
+  def test_worktree_write_fails_fast_on_core_bare_repository
+    _out, err, st = Open3.capture3("git", "config", "--local", "core.bare", "true", chdir: @repo_dir)
+    assert_predicate st, :success?, err
+
+    store = AuditManager::JobStore.new(@config)
+    store.save({ "id" => "bare-job", "name" => "Bare Job", "enabled" => true,
+                 "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 60,
+                 "workspace_mode" => "worktree_write" },
+               inline_script: "#!/usr/bin/env bash\necho changed > bare_file.txt\n", creating: true)
+
+    rec = AuditManager::Runner.new(config: @config).run_job("bare-job")
+    assert_equal "error", rec["status"]
+    report = File.read(rec["report_file"])
+    assert_includes report, "core.bare=true"
+    assert_includes report, "git config --local core.bare false"
+    assert_empty Dir.children(@config.worktrees_dir)
+  end
+
+  def test_worktree_write_rejects_genuine_bare_repository_without_modifying_config
+    bare_dir = File.join(@tmp_dir, "bare.git")
+    _out, err, st = Open3.capture3("git", "init", "--bare", bare_dir)
+    assert_predicate st, :success?, err
+
+    store = AuditManager::JobStore.new(@config)
+    store.save({ "id" => "genuine-bare-job", "name" => "Genuine Bare", "enabled" => true,
+                 "repo_dir" => bare_dir, "source_type" => "inline", "timeout_sec" => 60,
+                 "workspace_mode" => "worktree_write" },
+               inline_script: "#!/usr/bin/env bash\necho changed > bare_file.txt\n", creating: true)
+
+    config_before = File.read(File.join(bare_dir, "config"))
+    rec = AuditManager::Runner.new(config: @config).run_job("genuine-bare-job")
+    assert_equal "error", rec["status"]
+    report = File.read(rec["report_file"])
+    assert_includes report, "bare Git repository"
+    assert_includes report, "repo_dir"
+    assert_includes report, "working tree"
+    refute_includes report, "git config --local core.bare false"
+    assert_equal config_before, File.read(File.join(bare_dir, "config"))
+  end
+
+  def test_worktree_commit_ignores_repository_gpg_signing_config
+    signer = File.join(@tmp_dir, "broken-gpg.sh")
+    File.write(signer, "#!/bin/sh\necho 'gpg failed to sign the data' >&2\nexit 1\n")
+    File.chmod(0o755, signer)
+    _out, err, st = Open3.capture3("git", "config", "gpg.program", signer, chdir: @repo_dir)
+    assert_predicate st, :success?, err
+    _out, err, st = Open3.capture3("git", "config", "commit.gpgsign", "true", chdir: @repo_dir)
+    assert_predicate st, :success?, err
+
+    manager = AuditManager::WorktreeManager.new(@config)
+    result = manager.with_isolated_worktree(repo_dir: @repo_dir, job_id: "gpg-job", timestamp_tag: "20261221-190000") do |wt|
+      File.write(File.join(wt[:path], "signed_anyway.txt"), "committed\n")
+    end
+
+    assert_match(%r{\Aklim/gpg-job/20261221-190000-[0-9a-f]{4}\z}, result["branch"])
+    assert_equal ["signed_anyway.txt"], result["changed_files"]
+
+    files_out, err, st = Open3.capture3("git", "ls-tree", "-r", "--name-only", result["branch"], chdir: @repo_dir)
+    assert_predicate st, :success?, err
+    assert_includes files_out, "signed_anyway.txt"
+    refute_path_exists File.join(@repo_dir, "signed_anyway.txt")
+    assert_empty Dir.children(@config.worktrees_dir)
+  end
+
+  def test_worktree_manager_cleanup_surfaces_permission_and_out_of_path_failures
+    wm = AuditManager::WorktreeManager.new(@config)
+    @config.ensure_directories!
+
+    outside = File.join(@tmp_dir, "outside-worktree")
+    FileUtils.mkdir_p(outside)
+    err = assert_raises(AuditManager::CleanupError) do
+      wm.send(:cleanup_worktree!, @repo_dir, outside, "klim/any/branch", keep_branch: false)
+    end
+    assert_includes err.message, "outside"
+    assert Dir.exist?(outside)
+
+    inside = File.join(@config.worktrees_dir, "probe")
+    FileUtils.mkdir_p(inside)
+    boom = Errno::EACCES.new(inside)
+    AuditManager::ProcessRunner.stub(:capture, ->(*_args, **_kwargs) { raise boom }) do
+      err2 = assert_raises(AuditManager::CleanupError) do
+        wm.send(:cleanup_worktree!, @repo_dir, inside, "klim/any/branch", keep_branch: false)
+      end
+      assert_includes err2.message, "EACCES"
+    end
+
+    failure = AuditManager::CleanupError.new("cleanup exploded")
+    wm.stub(:cleanup_worktree!, ->(*) { raise failure }) do
+      _out, err3_log = capture_io do
+        err3 = assert_raises(AuditManager::CleanupError) do
+          wm.with_isolated_worktree(repo_dir: @repo_dir, job_id: "cleanup-probe", timestamp_tag: "20261217-120000") { |_wt| nil }
+        end
+        assert_includes err3.message, "cleanup exploded"
+      end
+      assert_includes err3_log, "cleanup exploded"
+    end
+  end
+
+  def test_worktree_cleanup_preserves_manifest_when_directory_removal_fails
+    wm = AuditManager::WorktreeManager.new(@config)
+    worktree_path = nil
+    manifest_path = nil
+    original_within_check = wm.method(:ensure_within_worktrees_dir!)
+    # Fail only after the worktree directory exists, forcing cleanup down its
+    # rm_rf fallback; stubbing rm_rf to a no-op leaves the directory in place.
+    fail_when_present = lambda do |path|
+      raise AuditManager::ValidationError, "simulated symlink mismatch" if File.exist?(path)
+
+      original_within_check.call(path)
+    end
+
+    FileUtils.stub(:rm_rf, ->(*_args, **_kwargs) {}) do
+      wm.stub(:ensure_within_worktrees_dir!, fail_when_present) do
+        err = nil
+        _out, err_log = capture_io do
+          err = assert_raises(AuditManager::CleanupError) do
+            wm.with_isolated_worktree(repo_dir: @repo_dir, job_id: "cleanup-manifest", timestamp_tag: "20261222-120000") do |wt|
+              worktree_path = wt[:path]
+              manifest_path = File.join(@config.worktree_meta_dir, "#{File.basename(worktree_path)}.json")
+              File.write(File.join(worktree_path, "keep.txt"), "x\n")
+            end
+          end
+        end
+        assert_includes err.message, File.basename(worktree_path)
+        assert_includes err.message, "still exists"
+        assert_includes err_log, "still exists"
+        assert Dir.exist?(worktree_path), "worktree directory must remain when removal fails"
+        assert_path_exists manifest_path
+        assert_equal 1, Dir.children(@config.worktree_meta_dir).size
+      end
+    end
+  end
+
+  def test_worktree_dry_run_skips_repo_inspection_and_real_identifiers
+    commit = Open3.capture3("git", "rev-parse", "--short", "HEAD", chdir: @repo_dir).first.strip
+    jobs = [{
+      "id" => "wt-dry-job", "name" => "WT Dry", "enabled" => true,
+      "repo_dir" => @repo_dir, "source_type" => "prompt",
+      "workspace_mode" => "worktree_write", "agent_type" => "codex",
+      "audit_prompt" => "hi", "timeout_sec" => 30
+    }]
+    File.write(@config.jobs_file, JSON.pretty_generate(jobs))
+
+    ENV["AUDIT_DRY_RUN"] = "1"
+    begin
+      result = AuditManager::GitInspector.stub(:inspect_repo, ->(*) { raise "inspect_repo must be skipped in dry-run" }) do
+        AuditManager::Runner.new(config: @config).run_job("wt-dry-job")
+      end
+    ensure
+      ENV.delete("AUDIT_DRY_RUN")
+    end
+    assert_equal "ok", result["status"]
+    report = File.read(result["report_file"])
+    refute_includes report, @repo_dir
+    refute_includes report, commit
+    assert_includes report, "Dry-Run Report"
+  end
+
+  private
+
+  def write_worktree_manifest(name, job_id:, repo_dir:)
+    entry = File.join(@config.worktrees_dir, name)
+    path = File.join(@config.worktree_meta_dir, "#{name}.json")
+    AuditManager::AtomicFile.write_json(path, {
+                                          "worktree_dir" => entry,
+                                          "job_id" => job_id,
+                                          "branch" => "klim/#{job_id}/20261222-120000-abcd",
+                                          "repo_dir" => repo_dir,
+                                          "timestamp_tag" => "20261222-120000",
+                                          "created_at" => "2026-12-22T12:00:00Z"
+                                        })
+    path
+  end
+end

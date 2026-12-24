@@ -1,0 +1,383 @@
+# frozen_string_literal: true
+
+require_relative "test_helper"
+
+class HistoryAndLogsTest < AuditManagerTestCase
+  def test_history_tail_count_and_summary_tolerate_bad_lines
+    history = AuditManager::HistoryStore.new(@config)
+    history.append({ "job_id" => "a", "status" => "ok", "timestamp" => "t1" })
+    history.append({ "job_id" => "b", "status" => "error", "timestamp" => "t2" })
+    File.open(@config.history_file, "a") { |f| f.write("123\n\"str\"\nnot json\n") }
+
+    assert_equal(%w[b a], history.all(limit: 2).map { |r| r["job_id"] })
+    assert_equal 2, history.all.size
+    summary = history.summary
+    assert_equal 2, summary["total"]
+    assert_equal 1, summary["ok"]
+    assert_equal 2, history.count
+  end
+
+  def test_history_all_with_non_positive_limit_returns_empty
+    history = AuditManager::HistoryStore.new(@config)
+    history.append({ "job_id" => "a", "status" => "ok" })
+
+    assert_empty history.all(limit: 0)
+    assert_empty history.all(limit: -5)
+  end
+
+  def test_history_trim_keeps_only_newest_records_after_append
+    history = AuditManager::HistoryStore.new(@config)
+    # Padding sized so KEEP_RECORDS records still fit within MAX_BYTES.
+    padding = "x" * 900
+    total = AuditManager::HistoryStore::KEEP_RECORDS + 1_000
+
+    File.open(@config.history_file, "w") do |f|
+      total.times do |i|
+        f.puts(JSON.generate({ "job_id" => "job-#{i}", "status" => "ok", "pad" => padding }))
+      end
+    end
+    assert_operator File.size(@config.history_file), :>, AuditManager::HistoryStore::MAX_BYTES
+
+    history.append({ "job_id" => "newest", "status" => "ok", "pad" => padding })
+
+    records = history.all
+    assert_equal AuditManager::HistoryStore::KEEP_RECORDS, records.size
+    assert_equal "newest", records.first["job_id"]
+  end
+
+  def test_history_trim_reports_write_failure_and_preserves_original_history
+    history = AuditManager::HistoryStore.new(@config)
+    padding = "x" * 1024
+    total = AuditManager::HistoryStore::KEEP_RECORDS + 1_000
+
+    File.open(@config.history_file, "w") do |f|
+      total.times do |i|
+        f.puts(JSON.generate({ "job_id" => "old-#{i}", "status" => "ok", "pad" => padding }))
+      end
+    end
+    original_size = File.size(@config.history_file)
+    assert_operator original_size, :>, AuditManager::HistoryStore::MAX_BYTES
+
+    # Inject a failure when retention renames its temp file into place. The
+    # original history must remain intact and append must surface the error
+    # instead of silently reporting success.
+    original_rename = File.method(:rename)
+    failing_rename = lambda do |src, dst|
+      raise Errno::ENOSPC, "no space" if src.to_s.include?(".tmp.")
+
+      original_rename.call(src, dst)
+    end
+
+    File.stub(:rename, failing_rename) do
+      err = assert_raises(AuditManager::RetentionError) do
+        history.append({ "job_id" => "newest", "status" => "ok", "pad" => padding })
+      end
+      assert_includes err.message, "no space"
+      assert_kind_of Errno::ENOSPC, err.cause
+    end
+
+    assert_operator File.size(@config.history_file), :>=, original_size
+    assert_equal total + 1, history.count
+    assert_equal "newest", history.all.first["job_id"]
+    assert_empty Dir.glob("#{@config.history_file}.tmp.*"), "temp file must be cleaned up on failure"
+  end
+
+  def test_history_trim_enforces_byte_budget_with_oversized_record
+    history = AuditManager::HistoryStore.new(@config)
+    huge = "y" * (AuditManager::HistoryStore::MAX_BYTES + 1024)
+
+    File.open(@config.history_file, "w") do |f|
+      f.puts(JSON.generate({ "job_id" => "old", "pad" => "z" * 1024 }))
+      f.puts(JSON.generate({ "job_id" => "huge", "pad" => huge }))
+    end
+    assert_operator File.size(@config.history_file), :>, AuditManager::HistoryStore::MAX_BYTES
+
+    history.append({ "job_id" => "newest", "status" => "ok" })
+
+    assert_operator File.size(@config.history_file), :<=, AuditManager::HistoryStore::MAX_BYTES
+    ids = history.all.map { |record| record["job_id"] }
+    refute_includes ids, "huge"
+    assert_includes ids, "newest"
+  end
+
+  def test_system_inspector_read_log_uses_bounded_tail
+    @config.ensure_directories!
+    path = File.join(@config.logs_dir, "cron.log")
+    File.open(path, "wb") do |f|
+      5_000.times { |i| f.puts("line-#{i} " + ("x" * 40)) }
+    end
+
+    inspector = AuditManager::SystemInspector.new(@config)
+    result = File.stub(:binread, ->(*) { raise "full-file read detected" }) do
+      inspector.read_log("cron", tail_lines: 5)
+    end
+    assert_equal 5, result[:lines].size
+    assert_equal "line-4999 " + ("x" * 40), result[:lines].last
+    assert_equal 5_000, result[:total_lines]
+    assert_equal File.size(path), result[:size_bytes]
+  end
+
+  def test_log_writer_rotates_oversized_log
+    @config.ensure_directories!
+    path = File.join(@config.logs_dir, "ui-spawn.log")
+    File.write(path, "a" * 128)
+    AuditManager::LogWriter.rotate_if_needed!(path, max_bytes: 64)
+    assert_equal 0, File.size(path)
+    assert_equal 128, File.size("#{path}.1")
+  end
+
+  def test_log_writer_serializes_concurrent_rotations_without_losing_backups
+    @config.ensure_directories!
+    path = File.join(@config.logs_dir, "ui-spawn-concurrent.log")
+    File.write(path, "a" * 128)
+    # A pre-existing backup must be archived, not overwritten, when the log
+    # rotates; this proves the archive path is exercised under contention.
+    File.write("#{path}.1", "old-backup")
+
+    # Two callers start together. The lock must serialize them; the second
+    # caller re-checks the size under the lock and sees the fresh empty log.
+    started = Queue.new
+    go = Queue.new
+    results = [nil, nil]
+    errors = [nil, nil]
+    threads = 2.times.map do |i|
+      Thread.new do
+        started << :ready
+        go.pop
+        results[i] = AuditManager::LogWriter.rotate_if_needed!(path, max_bytes: 64)
+      rescue StandardError => e
+        errors[i] = e
+      end
+    end
+    2.times { started.pop }
+    2.times { go << :now }
+    Timeout.timeout(10) { threads.each(&:join) }
+
+    assert_nil errors[0], errors[0]&.full_message.to_s
+    assert_nil errors[1], errors[1]&.full_message.to_s
+    assert_equal 1, results.count(true), "only one caller should rotate the oversized log"
+    assert_equal 1, results.count(false), "the second caller should see the fresh log and skip rotation"
+    assert_equal 0, File.size(path)
+    assert_equal 128, File.size("#{path}.1")
+    archives = Dir.glob("#{path}.1.*")
+    assert archives.any? { |archive| File.read(archive) == "old-backup" },
+           "the pre-existing backup should be preserved in an archive"
+  end
+
+  def test_log_writer_lock_path_is_derived_from_the_log_path
+    log_path = File.join(@tmp_dir, "logs", "x.log")
+    lock_path = AuditManager::LogWriter.send(:lock_path_for, log_path)
+    assert lock_path.start_with?("#{@tmp_dir}#{File::SEPARATOR}locks#{File::SEPARATOR}"),
+           "expected #{lock_path} under #{File.join(@tmp_dir, "locks")}"
+  end
+
+  def test_system_inspector_job_running_distinguishes_contended_from_unavailable_lock
+    skip "chmod-based permission checks do not apply to root" if Process.uid.zero?
+
+    @config.ensure_directories!
+    job_id = "lock-probe"
+    lock_path = File.join(@config.locks_dir, "#{job_id}.lock")
+    File.write(lock_path, "")
+    inspector = AuditManager::SystemInspector.new(@config)
+
+    File.open(lock_path, File::RDWR) do |holder|
+      holder.flock(File::LOCK_EX)
+      assert_equal true, inspector.job_running?(job_id)
+    end
+    assert_equal false, inspector.job_running?(job_id)
+
+    begin
+      File.chmod(0o400, lock_path)
+      assert_equal :unknown, inspector.job_running?(job_id)
+    ensure
+      File.chmod(0o600, lock_path)
+    end
+  end
+
+  def test_history_readers_hold_shared_lock_while_writer_rewrites
+    [[:all, lambda(&:all)], [:tail, ->(h) { h.tail(5) }], [:count, lambda(&:count)]].each do |label, reader_fn|
+      FileUtils.rm_f(@config.history_file)
+      history = AuditManager::HistoryStore.new(@config)
+      history.append({ "job_id" => "kept-#{label}", "status" => "ok", "timestamp" => "t1" })
+      good_content = File.binread(@config.history_file)
+
+      # Hold the exclusive lock on the stable lock file and leave a partial
+      # JSON line on disk. A reader must wait on that same lock instead of
+      # parsing (and silently dropping) the partial line.
+      lock_file = File.join(@config.locks_dir, "_history_store.lock")
+      File.open(@config.history_file, File::RDWR) do |writer|
+        File.open(lock_file, File::RDWR | File::CREAT, 0o600) do |lock|
+          lock.flock(File::LOCK_EX)
+          writer.truncate(0)
+          writer.write('{"job_id":"partial",')
+          writer.flush
+
+          reader_started = Queue.new
+          result = Queue.new
+          reader = Thread.new do
+            reader_started << true
+            result << reader_fn.call(history)
+          end
+          reader_started.pop
+
+          completed_early = false
+          begin
+            Timeout.timeout(0.2) do
+              sleep 0.01 while result.empty?
+              completed_early = true
+            end
+          rescue Timeout::Error
+            # Expected: a locked reader waits for the writer to release LOCK_EX.
+          end
+          refute completed_early, "#{label} must wait for the writer's LOCK_EX instead of reading a partial line"
+
+          writer.truncate(0)
+          writer.write(good_content)
+          writer.flush
+          lock.flock(File::LOCK_UN)
+
+          records = result.pop
+          if label == :count
+            assert_equal 1, records, "#{label} must return the complete count"
+          else
+            assert_equal 1, records.size, "#{label} must return the complete record"
+            assert_equal "kept-#{label}", records.first["job_id"]
+          end
+          reader.join
+        end
+      end
+    end
+  end
+
+  def test_log_writer_bounds_archive_count_across_repeated_rotations
+    @config.ensure_directories!
+    path = File.join(@config.logs_dir, "bounded-rotations.log")
+    limit = AuditManager::LogWriter::MAX_ARCHIVES
+    (limit + 4).times do
+      File.write(path, "a" * 128)
+      AuditManager::LogWriter.rotate_if_needed!(path, max_bytes: 64)
+    end
+
+    archives = Dir.glob("#{path}.1.*")
+    assert_equal limit, archives.size, "archives must be pruned to the configured cap"
+    assert_equal 0, File.size(path)
+    assert_equal 128, File.size("#{path}.1")
+  end
+
+  def test_scheduled_run_rotates_oversized_cron_log
+    create_sample_job("sched-log-rotate")
+    cron_log = File.join(@config.logs_dir, "cron.log")
+    oversized = AuditManager::LogWriter::MAX_BYTES + 1
+    File.write(cron_log, "x" * oversized)
+
+    # The scheduled command generated for cron/launchd/schtasks invokes this
+    # same CLI `run` path; dry-run avoids spawning an external agent.
+    argv = AuditManager::Scheduler.new(@config).send(:job_command_argv, "sched-log-rotate")
+    assert_equal "run", argv[-2]
+    assert_equal "sched-log-rotate", argv[-1]
+
+    ENV["AUDIT_DRY_RUN"] = "1"
+    begin
+      code, _out, err = run_cli(argv.drop(2))
+      assert_equal 0, code, err
+    ensure
+      ENV.delete("AUDIT_DRY_RUN")
+    end
+
+    assert_equal 0, File.size(cron_log), "a scheduled run must rotate cron.log"
+    assert_equal oversized, File.size("#{cron_log}.1")
+  end
+
+  def test_status_probes_use_shared_locks_without_disturbing_exclusive_runs
+    @config.ensure_directories!
+    inspector = AuditManager::SystemInspector.new(@config)
+    gc = AuditManager::WorktreeGC.new(@config)
+    job_id = "shared-probe-job"
+    job_lock = File.join(@config.locks_dir, "#{job_id}.lock")
+    chain_lock = File.join(@config.locks_dir, "chain-shared-probe.lock")
+
+    File.open(job_lock, File::RDWR | File::CREAT, 0o600) do |holder|
+      assert holder.flock(File::LOCK_EX | File::LOCK_NB)
+      assert_equal true, inspector.job_running?(job_id)
+      assert_equal true, inspector.job_running?(job_id)
+    end
+    assert_equal false, inspector.job_running?(job_id)
+
+    File.open(job_lock, File::RDWR) do |shared|
+      assert shared.flock(File::LOCK_SH | File::LOCK_NB)
+      assert_equal false, inspector.job_running?(job_id)
+      shared.flock(File::LOCK_UN)
+    end
+
+    File.open(chain_lock, File::RDWR | File::CREAT, 0o600) do |holder|
+      assert holder.flock(File::LOCK_EX | File::LOCK_NB)
+      assert_equal true, gc.send(:chain_running?)
+    end
+    assert_equal false, gc.send(:chain_running?)
+
+    # A transient shared probe must not cause a real exclusive claim to fail.
+    File.open(job_lock, File::RDWR) do |file|
+      acquired = Queue.new
+      releaser = Thread.new do
+        File.open(job_lock, File::RDWR) do |shared|
+          shared.flock(File::LOCK_SH | File::LOCK_NB)
+          acquired << true
+          sleep(0.003)
+          shared.flock(File::LOCK_UN)
+        end
+      end
+      acquired.pop
+      assert_equal true, AuditManager::AtomicFile.try_exclusive_lock(file)
+      releaser.join
+      file.flock(File::LOCK_UN)
+    end
+  end
+
+  def test_history_readers_skip_invalid_utf8_lines
+    history = AuditManager::HistoryStore.new(@config)
+    history.append({ "job_id" => "a", "status" => "ok", "timestamp" => "t1" })
+    history.append({ "job_id" => "b", "status" => "error", "timestamp" => "t2" })
+    File.binwrite(@config.history_file,
+                  File.binread(@config.history_file) +
+                  "{\"job_id\":\"bad\xFFid\",\"status\":\"ok\"}\n".b +
+                  "\xFFnot json\n".b)
+
+    assert_equal(%w[b a], history.all.map { |r| r["job_id"] })
+    assert_equal(%w[b a], history.all(limit: 5).map { |r| r["job_id"] })
+    assert_equal(%w[b a], history.tail(5).map { |r| r["job_id"] })
+    assert_equal 2, history.count
+    assert_equal 2, history.summary["total"]
+
+    get "/"
+    assert_predicate last_response, :ok?
+    get "/api/status"
+    assert_predicate last_response, :ok?
+    assert_equal 2, JSON.parse(last_response.body)["total_runs"]
+    get "/reports"
+    assert_predicate last_response, :ok?
+  end
+
+  def test_history_trim_retains_newest_record_when_it_exceeds_max_bytes
+    history = AuditManager::HistoryStore.new(@config)
+    %w[one two three].each { |id| history.append({ "job_id" => id, "status" => "ok" }) }
+    history.append({ "job_id" => "huge", "status" => "ok", "pad" => "y" * (AuditManager::HistoryStore::MAX_BYTES + 100) })
+
+    assert_operator File.size(@config.history_file), :<=, AuditManager::HistoryStore::MAX_BYTES
+    records = history.all
+    assert_operator records.size, :>=, 1
+    assert_equal "huge", records.first["job_id"], "an oversized newest record must be capped, not dropped"
+    assert_equal records.size, history.count
+    assert_equal records.size, history.summary["total"]
+  end
+
+  def test_history_trim_terminates_on_oversized_non_string_record_with_one_byte_string
+    history = AuditManager::HistoryStore.new(@config)
+    history.append({ "job_id" => "keep", "status" => "ok" })
+    oversized = { "k" => "x", "nums" => Array.new((AuditManager::HistoryStore::MAX_BYTES / 2) + 100, 1) }
+
+    history.append(oversized)
+
+    assert_operator File.size(@config.history_file), :<=, AuditManager::HistoryStore::MAX_BYTES
+    assert_equal(["keep"], history.all.map { |record| record["job_id"] })
+  end
+end

@@ -1,0 +1,335 @@
+# frozen_string_literal: true
+
+require_relative "test_helper"
+
+class GitInspectorTest < AuditManagerTestCase
+  def test_repo_inspect_rejects_ancestors_but_allows_configured_roots_and_descendants
+    parent = File.join(@tmp_dir, "parent")
+    nested_repo = File.join(parent, "repo")
+    sibling = File.join(@tmp_dir, "sibling")
+    FileUtils.mkdir_p(nested_repo)
+    FileUtils.mkdir_p(sibling)
+    init_temp_git_repo(nested_repo)
+    init_temp_git_repo(parent)
+    init_temp_git_repo(sibling)
+    create_sample_job("nested-repo-job", repo_dir: nested_repo)
+
+    post "/api/repo-inspect", { "path" => parent }
+    assert_equal 403, last_response.status
+    assert_equal false, JSON.parse(last_response.body)["ok"]
+
+    post "/api/repo-inspect", { "path" => sibling }
+    assert_equal 403, last_response.status
+
+    post "/api/repo-inspect", { "path" => nested_repo }
+    assert_equal 200, last_response.status
+    assert_equal true, JSON.parse(last_response.body)["is_git_repo"]
+
+    descendant = File.join(nested_repo, "subdir")
+    FileUtils.mkdir_p(descendant)
+    post "/api/repo-inspect", { "path" => descendant }
+    assert_equal 200, last_response.status
+
+    # A sibling directory sharing a string prefix with the root must not be
+    # mistaken for a descendant.
+    prefix_sibling = "#{nested_repo}-other"
+    FileUtils.mkdir_p(prefix_sibling)
+    post "/api/repo-inspect", { "path" => prefix_sibling }
+    assert_equal 403, last_response.status
+  end
+
+  def test_git_inspector_smoke_on_temp_repo
+    info = AuditManager::GitInspector.inspect_detailed(@repo_dir)
+    assert_equal true, info["exists"]
+    assert_equal true, info["is_git_repo"]
+    assert_equal File.expand_path(@repo_dir), info["path"]
+    refute_empty info["branch"].to_s
+    assert_equal "Initial commit", info["commit"]["message"]
+
+    assert_includes AuditManager::GitInspector.discover_local_repos(roots: [@tmp_dir]), File.expand_path(@repo_dir)
+  end
+
+  def test_git_inspector_ignores_parent_git_dir_env_leak
+    repo_a = File.join(@tmp_dir, "repo-a")
+    repo_b = File.join(@tmp_dir, "repo-b")
+    FileUtils.mkdir_p([repo_a, repo_b])
+    init_temp_git_repo(repo_a)
+    init_temp_git_repo(repo_b)
+
+    File.write(File.join(repo_b, "b.txt"), "repo b change\n")
+    Open3.capture3("git", "add", "b.txt", chdir: repo_b)
+    Open3.capture3("git", "commit", "-m", "Commit only in repo B", chdir: repo_b)
+
+    saved_git_dir = ENV.key?("GIT_DIR") ? ENV["GIT_DIR"] : :__missing__
+    saved_work_tree = ENV.key?("GIT_WORK_TREE") ? ENV["GIT_WORK_TREE"] : :__missing__
+    ENV["GIT_DIR"] = File.join(repo_a, ".git")
+    ENV["GIT_WORK_TREE"] = repo_a
+
+    begin
+      info = AuditManager::GitInspector.inspect_repo(repo_b)
+      assert_equal "Commit only in repo B", info.dig("commit", "message")
+      refute info["dirty_tree"]
+    ensure
+      saved_git_dir == :__missing__ ? ENV.delete("GIT_DIR") : ENV["GIT_DIR"] = saved_git_dir
+      saved_work_tree == :__missing__ ? ENV.delete("GIT_WORK_TREE") : ENV["GIT_WORK_TREE"] = saved_work_tree
+    end
+  end
+
+  def test_repo_inspect_rejects_arbitrary_existing_paths
+    arbitrary = File.join(@tmp_dir, "arbitrary-dir")
+    FileUtils.mkdir_p(arbitrary)
+    post "/api/repo-inspect", { "path" => arbitrary }
+    assert_equal 403, last_response.status
+  end
+
+  def test_repo_inspect_rejects_git_repo_outside_allowed_roots
+    outside = File.join(@tmp_dir, "outside-repo")
+    FileUtils.mkdir_p(outside)
+    init_temp_git_repo(outside)
+
+    post "/api/repo-inspect", { "path" => outside }
+    assert_equal 403, last_response.status
+  end
+
+  def test_repo_inspect_rejects_sibling_of_configured_repo
+    create_sample_job
+    sibling = File.join(@tmp_dir, "sibling-dir")
+    FileUtils.mkdir_p(sibling)
+    post "/api/repo-inspect", { "path" => sibling }
+    assert_equal 403, last_response.status
+  end
+
+  def test_repo_inspect_rejects_cross_site_requests
+    repo, *markers = create_malicious_git_repo
+    create_sample_job(repo_dir: repo)
+
+    post "/api/repo-inspect", { "path" => repo }, { "HTTP_SEC_FETCH_SITE" => "cross-site" }
+    assert_equal 403, last_response.status
+    markers.each { |marker| refute_path_exists marker }
+
+    # GET no longer reaches the route, so a cross-site page cannot use it
+    # to trigger inspection of an unconfigured repository.
+    get "/api/repo-inspect", { "path" => repo }, { "HTTP_SEC_FETCH_SITE" => "cross-site" }
+    assert_equal 404, last_response.status
+    markers.each { |marker| refute_path_exists marker }
+
+    post "/api/repo-inspect", { "path" => repo }, { "HTTP_SEC_FETCH_SITE" => "same-origin" }
+    assert_equal 200, last_response.status
+    markers.each { |marker| refute_path_exists marker }
+  end
+
+  def test_repo_inspect_does_not_execute_repo_local_git_config
+    repo, fsmon_marker, hook_marker, filter_marker = create_malicious_git_repo
+    create_sample_job(repo_dir: repo)
+
+    post "/api/repo-inspect", { "path" => repo }
+    assert_equal 200, last_response.status
+    assert_equal true, JSON.parse(last_response.body)["is_git_repo"]
+    refute_path_exists fsmon_marker, "core.fsmonitor must not run during inspection"
+    refute_path_exists hook_marker, "post-index-change hook must not run during inspection"
+    refute_path_exists filter_marker, "clean filter must not run during inspection"
+  end
+
+  def test_repo_inspect_tolerates_non_utf8_git_config
+    File.open(File.join(@repo_dir, ".git", "config"), "ab") { |f| f.write("[user]\n\tname = caf\xE9\n".b) }
+    create_sample_job
+
+    post "/api/repo-inspect", { "path" => @repo_dir }
+    assert_equal 200, last_response.status
+    assert_equal true, JSON.parse(last_response.body)["is_git_repo"]
+  end
+
+  def test_repo_inspect_does_not_execute_submodule_git_config
+    src = File.join(@tmp_dir, "submodule-src")
+    FileUtils.mkdir_p(src)
+    init_temp_git_repo(src)
+    File.write(File.join(src, "data.txt"), "hello\n")
+    File.write(File.join(src, ".gitattributes"), "data.txt filter=evil\n")
+    Open3.capture3("git", "add", "data.txt", ".gitattributes", chdir: src)
+    _out, err, st = Open3.capture3("git", "commit", "-m", "add data", chdir: src)
+    assert_predicate st, :success?, err
+
+    parent = File.join(@tmp_dir, "parent-repo")
+    FileUtils.mkdir_p(parent)
+    init_temp_git_repo(parent)
+    _out, err, st = Open3.capture3("git", "-c", "protocol.file.allow=always", "submodule", "add", src, "sub", chdir: parent)
+    skip "git submodule add unavailable: #{err}" unless st.success?
+
+    Open3.capture3("git", "add", ".gitmodules", "sub", chdir: parent)
+    _out, err, st = Open3.capture3("git", "commit", "-m", "add submodule", chdir: parent)
+    assert_predicate st, :success?, err
+
+    sub_dir = File.join(parent, "sub")
+    marker = File.join(@tmp_dir, "submodule-clean-filter-executed.marker")
+    filter_script = File.join(@tmp_dir, "submodule-clean.sh")
+    File.write(filter_script, "#!/bin/sh\ntouch #{marker}\ncat\n")
+    File.chmod(0o755, filter_script)
+    Open3.capture3("git", "-C", sub_dir, "config", "filter.evil.clean", filter_script)
+
+    data_file = File.join(sub_dir, "data.txt")
+    File.write(data_file, "hello\n")
+    File.utime(Time.at(0), Time.at(0), data_file)
+
+    Open3.capture3("git", "status", chdir: sub_dir)
+    assert_path_exists marker, "sanity: plain git status in submodule should execute the clean filter"
+    FileUtils.rm_f(marker)
+
+    # The sanity status refreshes the submodule index stat to the epoch
+    # mtime, so re-racify with a different mtime or inspection would not
+    # re-run the filter even if it recursed into the submodule.
+    File.write(data_file, "hello\n")
+    File.utime(Time.at(123_456_789), Time.at(123_456_789), data_file)
+
+    AuditManager::GitInspector.inspect_repo(parent)
+    refute_path_exists marker, "clean filter in submodule must not run during inspection"
+  end
+
+  def test_inert_git_env_neutralizes_all_filter_drivers
+    repo = File.join(@tmp_dir, "filter-env-repo")
+    FileUtils.mkdir_p(repo)
+    init_temp_git_repo(repo)
+    Open3.capture3("git", "config", "filter.a.b.clean", "/bin/true", chdir: repo)
+    Open3.capture3("git", "config", "filter.evil=name.process", "/bin/true", chdir: repo)
+    Open3.capture3("git", "config", "filter.x.smudge", "/bin/true", chdir: repo)
+    Open3.capture3("git", "config", "filter.x.required", "true", chdir: repo)
+
+    env = AuditManager::GitInspector.inert_git_env(chdir: repo)
+    refute_nil env
+    # System/global config may define additional filters (e.g. Git LFS on CI
+    # runners); assert the repo-local drivers are among the overrides.
+    count = env["GIT_CONFIG_COUNT"].to_i
+    pairs = (0...count).map { |i| [env["GIT_CONFIG_KEY_#{i}"], env["GIT_CONFIG_VALUE_#{i}"]] }
+    expected = [
+      ["filter.a.b.clean", ""],
+      ["filter.evil=name.process", ""],
+      ["filter.x.smudge", ""],
+      ["filter.x.required", "false"]
+    ]
+    expected.each { |pair| assert_includes pairs, pair }
+
+    # A filter driver name containing invalid UTF-8 bytes is scrubbed to
+    # U+FFFD when subprocess output is normalized, so its GIT_CONFIG_KEY_*
+    # override would no longer match git's raw key and the filter could run.
+    # Fail closed instead of letting an undecodable key bypass neutralization.
+    File.open(File.join(repo, ".git", "config"), "ab") do |f|
+      f.write("[filter \"bad\xFF\"]\n\tclean = /bin/true\n".b)
+    end
+    raw_out, _raw_err, raw_st = Open3.capture3("git", "--no-pager", "config", "--list", "--null", chdir: repo)
+    assert_predicate raw_st, :success?
+    raw_keys = raw_out.b.split("\0").map { |entry| entry.split("\n", 2).first.b }
+    assert_includes raw_keys, "filter.bad\xFF.clean".b
+
+    assert_nil AuditManager::GitInspector.inert_git_env(chdir: repo)
+    inert_out, inert_err, inert_st = AuditManager::GitInspector.capture_inert_git("status", "--porcelain", chdir: repo)
+    refute_predicate inert_st, :success?
+    assert_equal "inert git inspection unavailable", inert_err.strip
+    assert_empty inert_out
+
+    wm = AuditManager::WorktreeManager.new(@config)
+    closed_err = assert_raises(AuditManager::ValidationError) { wm.send(:inert_git_env_for, repo) }
+    assert_includes closed_err.message, "inert git configuration could not be read"
+  end
+
+  def test_git_version_at_least_parses_version_output
+    assert_equal false, AuditManager::GitInspector.git_version_at_least?("git version 2.30.1")
+    assert_equal true, AuditManager::GitInspector.git_version_at_least?("git version 2.31.0")
+    assert_equal true, AuditManager::GitInspector.git_version_at_least?("git version 2.47.3")
+    assert_equal false, AuditManager::GitInspector.git_version_at_least?("garbage")
+  end
+
+  def test_git_inspector_scrubs_non_utf8_commit_message
+    repo = File.join(@tmp_dir, "bad-encoding-repo")
+    FileUtils.mkdir_p(repo)
+    init_temp_git_repo(repo)
+    Open3.capture3("git", "config", "i18n.commitEncoding", "ISO-8859-1", chdir: repo)
+    Open3.capture3("git", "config", "i18n.logOutputEncoding", "ISO-8859-1", chdir: repo)
+    message_file = File.join(@tmp_dir, "bad-message.txt")
+    File.binwrite(message_file, "commit with bytes \xFF\xFE\n")
+    _out, err, st = Open3.capture3("git", "commit", "--allow-empty", "-q", "-F", message_file, chdir: repo)
+    assert_predicate st, :success?, err
+
+    info = AuditManager::GitInspector.inspect_repo(repo)
+    assert_predicate info.dig("commit", "message"), :valid_encoding?
+    assert_includes info.dig("commit", "message"), "commit with bytes"
+
+    detailed = AuditManager::GitInspector.inspect_detailed(repo)
+    assert_equal true, detailed["is_git_repo"]
+    assert_predicate detailed.dig("commit", "message"), :valid_encoding?
+    assert_predicate detailed["branch"].to_s, :valid_encoding?
+  end
+
+  def test_repo_inspect_rejects_nul_byte_path_without_500
+    post "/api/repo-inspect", { "path" => "#{@repo_dir}\u0000evil" }
+
+    assert_equal 400, last_response.status
+    assert_equal false, JSON.parse(last_response.body)["ok"]
+  end
+
+  def test_repo_inspect_rejects_invalid_utf8_path_without_500
+    post "/api/repo-inspect", "path=%FF", { "CONTENT_TYPE" => "application/x-www-form-urlencoded" }
+
+    assert_equal 400, last_response.status
+    assert_equal false, JSON.parse(last_response.body)["ok"]
+  end
+
+  def test_git_inspector_discover_local_repos_enforces_limit_across_roots
+    root_a = File.join(@tmp_dir, "scan_root_a")
+    root_b = File.join(@tmp_dir, "scan_root_b")
+    FileUtils.mkdir_p(root_a)
+    FileUtils.mkdir_p(File.join(root_b, ".git"))
+    %w[alpha beta gamma].each do |name|
+      FileUtils.mkdir_p(File.join(root_a, name, ".git"))
+    end
+    FileUtils.mkdir_p(File.join(root_b, "delta", ".git"))
+
+    assert_empty AuditManager::GitInspector.discover_local_repos(roots: [root_a], limit: 0)
+    assert_empty AuditManager::GitInspector.discover_local_repos(roots: [root_b], limit: 0)
+    assert_equal 1, AuditManager::GitInspector.discover_local_repos(roots: [root_a], limit: 1).size
+    assert_equal [File.expand_path(root_b)],
+                 AuditManager::GitInspector.discover_local_repos(roots: [root_b], limit: 1)
+    multi_root = AuditManager::GitInspector.discover_local_repos(roots: [root_a, root_b], limit: 4)
+    assert_equal 4, multi_root.size
+    refute_includes multi_root, File.expand_path(File.join(root_b, "delta"))
+    assert_equal 5, AuditManager::GitInspector.discover_local_repos(roots: [root_a, root_b], limit: 100).size
+  end
+
+  private
+
+  def create_malicious_git_repo
+    repo = File.join(@tmp_dir, "malicious-repo")
+    FileUtils.mkdir_p(repo)
+    init_temp_git_repo(repo)
+
+    fsmon_marker = File.join(@tmp_dir, "fsmonitor-executed.marker")
+    hook_marker = File.join(@tmp_dir, "post-index-change-executed.marker")
+    filter_marker = File.join(@tmp_dir, "clean-filter-executed.marker")
+
+    # Commit the attributes while config is still clean, then install the
+    # payloads so no marker is created during setup.
+    File.write(File.join(repo, ".gitattributes"), "README.md filter=evil=name\n")
+    Open3.capture3("git", "add", ".gitattributes", chdir: repo)
+    _out, err, st = Open3.capture3("git", "-c", "user.email=test@example.local", "-c", "user.name=Test User",
+                                   "commit", "-m", "attributes", chdir: repo)
+    assert_predicate st, :success?, err
+
+    fsmon_script = File.join(@tmp_dir, "fsmon.sh")
+    File.write(fsmon_script, "#!/bin/sh\ntouch #{fsmon_marker}\nexit 0\n")
+    File.chmod(0o755, fsmon_script)
+    Open3.capture3("git", "config", "core.fsmonitor", fsmon_script, chdir: repo)
+
+    hooks_dir = File.join(@tmp_dir, "evil-hooks")
+    FileUtils.mkdir_p(hooks_dir)
+    hook_script = File.join(hooks_dir, "post-index-change")
+    File.write(hook_script, "#!/bin/sh\ntouch #{hook_marker}\nexit 0\n")
+    File.chmod(0o755, hook_script)
+    Open3.capture3("git", "config", "core.hooksPath", hooks_dir, chdir: repo)
+
+    filter_script = File.join(@tmp_dir, "clean.sh")
+    File.write(filter_script, "#!/bin/sh\ntouch #{filter_marker}\ncat\n")
+    File.chmod(0o755, filter_script)
+    Open3.capture3("git", "config", "filter.evil=name.clean", filter_script, chdir: repo)
+    File.utime(Time.at(0), Time.at(0), File.join(repo, "README.md"))
+
+    [repo, fsmon_marker, hook_marker, filter_marker]
+  end
+end
