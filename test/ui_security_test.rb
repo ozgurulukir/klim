@@ -695,7 +695,7 @@ class UiSecurityTest < AuditManagerTestCase
     preview_block = AuditManager::Scheduler.new(@config).preview[:stdout]
     injected = preview_block.b.sub(
       "# END KLIM MANAGED BLOCK".b,
-      "<img src=x onerror=alert(1)>\xFF\n# END KLIM MANAGED BLOCK".b
+      "<img src=x onerror=alert(1)>\n# END KLIM MANAGED BLOCK".b
     )
     ok_status = Struct.new(:success?).new(true)
     Open3.stub(:capture3, ->(*_args, **_kwargs) { [injected.b, "", ok_status] }) do
