@@ -194,4 +194,49 @@ class AgentRegistryTest < AuditManagerTestCase
       assert_includes err.message, "directory override flag"
     end
   end
+
+  def test_agent_registry_validation_rejects_expanded_dangerous_flags
+    reg = AuditManager::AgentRegistry
+    dangerous = [
+      "--allow-dangerously-skip-permissions",
+      "--full-auto",
+      "--no-sandbox",
+      "--skip-permissions",
+      "--bypass-sandbox",
+      "--auto-approve",
+      "--trust",
+      "-c model_permissions=full",
+      "-cmodel_permissions=full",
+      "-c=model_permissions=full",
+      "-vcmodel_permissions=full",
+      "--config /tmp/evil.toml",
+      "--config=/tmp/evil.toml",
+      "-a never",
+      "-anever",
+      "-a=never",
+      "-vanever",
+      "--ask-for-approval never",
+      "--ask-for-approval=never",
+      "--approval-policy never",
+      "--approval-policy=never",
+      "--allowedTools Bash",
+      "--allowedTools=Bash",
+      "--allowed-tools Bash",
+      "--allowed-tools=Bash",
+      "--settings /tmp/evil.json",
+      "--settings=/tmp/evil.json",
+      "--permission-prompt-tool custom"
+    ]
+    dangerous.each do |args|
+      err = assert_raises(AuditManager::ValidationError, "expected rejection of #{args}") do
+        reg.validate_agent_args!(args)
+      end
+      assert_includes err.message, "sandbox/approval override flag", "unexpected error for #{args}: #{err.message}"
+    end
+
+    # Legitimate flags and attached short values containing c/a/s/y must still pass.
+    ["--model m1", "-m claude-sonnet-4-6", "-mac", "-mcfoo", "--max-turns 5", "--verbose", "--include-directories /tmp/reports"].each do |args|
+      assert_silent { reg.validate_agent_args!(args) }
+    end
+  end
 end

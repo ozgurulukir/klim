@@ -47,14 +47,14 @@ Klim tasarım gereği agent yapılandırma dosyalarınıza asla dokunmaz. **En a
 
 | Agent | CLI bayrağı (`Extra CLI Args` / `--args`) | Kalıcı yapılandırma / ortam değişkeni |
 | --- | --- | --- |
-| `agy` | *(yok — aşağıdaki yapılandırmayı kullanın)* | `--settings <json-veya-dosya>` (oturum bazlı; `<reports_dir>` için okuma izni) |
+| `agy` | *(yok — aşağıdaki yapılandırmayı kullanın)* | `--settings <json-veya-dosya>` (oturum bazlı; `<reports_dir>` için okuma izni) (agent_args dışında) |
 | `claude` | *(yok — aşağıdaki yapılandırmayı kullanın)* | `~/.claude/settings.json` içinde `permissions.additionalDirectories` |
 | `opencode` | *(`opencode.json` üzerinden yapılandırılır)* | `~/.config/opencode/opencode.json` içinde `<reports_dir>/*` için `external_directory` izni (yazma/`edit` kapalı tutularak) |
 | `gemini` | `--include-directories <reports_dir>` | `GEMINI_CLI_TRUST_WORKSPACE=true` veya `~/.gemini/trustedFolders.json` |
 | `codex` | *(yok — aşağıdaki yapılandırmayı kullanın)* | Codex sandbox/profil yapılandırması |
 
 > [!IMPORTANT]
-> Klim, bir agent'ın çalışma dizinini veya sandbox'ını genişletebileceği için `agent_args` içinde dizin geçersiz kılma bayraklarını (`--add-dir`, `--dir`, `-C`, `--cd`, `--cwd`, `--workdir`, `--project-dir`) reddeder. Rapor dizinine erişimi `--add-dir` ile değil, yukarıdaki kalıcı yapılandırma (veya `agy` için oturum bazlı `--settings`) ile verin.
+> Klim, bir agent'ın çalışma dizinini, izinlerini veya sandbox'ını genişletebileceği için `agent_args` içinde dizin geçersiz kılma bayraklarını (`--add-dir`, `--dir`, `-C`, `--cd`, `--cwd`, `--workdir`, `--project-dir`) ve izin/yapılandırma geçersiz kılma bayraklarını (`--settings`, `--allowedTools`, `-c`/`--config`, `-a`/`--approval-policy`, `--full-auto`, `--no-sandbox` dahil) reddeder. Rapor dizinine erişimi `--add-dir` ile değil, yukarıdaki kalıcı yapılandırma ile (veya `agy`'yi `agent_args` dışında doğrudan çalıştırırken oturum bazlı `--settings` ile) verin.
 
 > [!NOTE]
 > Agent CLI bayrakları, izin adları ve yapılandırma şemaları sürümler arasında sık değişir. Değişiklik yapmadan önce mutlaka `<agent> --help` çıktısını ve ilgili agent'ın güncel resmi dokümantasyonunu doğrulayın.

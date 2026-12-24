@@ -139,47 +139,78 @@ function Invoke-InertGit {
 }
 
 try {
-  # Use NUL-delimited output (matching Bash/Ruby) so filter names or values
-  # containing literal newlines cannot split across entries.
-  $configRes = Invoke-InertGit @("config", "--list", "--null")
-  $seenFilterKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-  $filterIdx = 0
-  $InertFilterEnv["GIT_CONFIG_COUNT"] = "0"
-  if ($configRes.ExitCode -eq 0 -and $configRes.RawOutput) {
-    foreach ($entry in ($configRes.RawOutput -split "`0")) {
-      if ($entry -eq "") { continue }
-      $cfgKey = ($entry -split "`n", 2)[0]
-      if ($cfgKey -imatch '^filter\.(.+)\.(clean|smudge|process|required)$') {
-        $setting = $Matches[2].ToLowerInvariant()
-        $normalizedKey = "filter.$($Matches[1]).$setting"
-        if ($seenFilterKeys.Add($normalizedKey)) {
-          $value = if ($setting -eq "required") { "false" } else { "" }
-          $InertFilterEnv["GIT_CONFIG_KEY_$filterIdx"] = $normalizedKey
-          $InertFilterEnv["GIT_CONFIG_VALUE_$filterIdx"] = $value
-          $InertFilterEnv["GIT_CONFIG_COUNT"] = "$($filterIdx + 1)"
-          $filterIdx++
-        }
-      }
+  # GIT_CONFIG_* overrides (highest precedence) require git >= 2.31.
+  $versionRes = Invoke-InertGit @("--version")
+  $versionLine = if ($versionRes.Output.Count -gt 0) { $versionRes.Output[0].Trim() } else { "" }
+  $gitVersionOk = $false
+  if ($versionRes.ExitCode -eq 0 -and $versionLine -match '^git version (\d+)\.(\d+)') {
+    $gitMajor = 0
+    $gitMinor = 0
+    if ([int]::TryParse($Matches[1], [ref]$gitMajor) -and [int]::TryParse($Matches[2], [ref]$gitMinor)) {
+      $gitVersionOk = ($gitMajor -gt 2) -or ($gitMajor -eq 2 -and $gitMinor -ge 31)
     }
   }
 
-  $GitBranch = "(not a git repository)"
-  $GitStatus = "(not a git repository)"
-  $GitLastCommit = "(none)"
+  $InertGitReady = $false
+  $GitSkipReason = ""
+  if (-not $gitVersionOk) {
+    [Console]::Error.WriteLine("Warning: skipping repository git probes because git >= 2.31 is required for GIT_CONFIG_* overrides.")
+    $GitSkipReason = "skipped: git < 2.31"
+  } else {
+    # Use NUL-delimited output (matching Bash/Ruby) so filter names or values
+    # containing literal newlines cannot split across entries.
+    $configRes = Invoke-InertGit @("config", "--list", "--null")
+    if ($configRes.ExitCode -ne 0) {
+      [Console]::Error.WriteLine("Warning: skipping repository git probes because git config --list --null failed.")
+      $GitSkipReason = "skipped: git config unavailable"
+    } else {
+      $seenFilterKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+      $filterIdx = 0
+      $InertFilterEnv["GIT_CONFIG_COUNT"] = "0"
+      if ($configRes.RawOutput) {
+        foreach ($entry in ($configRes.RawOutput -split "`0")) {
+          if ($entry -eq "") { continue }
+          $cfgKey = ($entry -split "`n", 2)[0]
+          if ($cfgKey -imatch '^filter\.(.+)\.(clean|smudge|process|required)$') {
+            $setting = $Matches[2].ToLowerInvariant()
+            $normalizedKey = "filter.$($Matches[1]).$setting"
+            if ($seenFilterKeys.Add($normalizedKey)) {
+              $value = if ($setting -eq "required") { "false" } else { "" }
+              $InertFilterEnv["GIT_CONFIG_KEY_$filterIdx"] = $normalizedKey
+              $InertFilterEnv["GIT_CONFIG_VALUE_$filterIdx"] = $value
+              $InertFilterEnv["GIT_CONFIG_COUNT"] = "$($filterIdx + 1)"
+              $filterIdx++
+            }
+          }
+        }
+      }
+      $InertGitReady = $true
+    }
+  }
 
-  $insideRes = Invoke-InertGit @("rev-parse", "--is-inside-work-tree")
-  if ($insideRes.ExitCode -eq 0 -and ($insideRes.Output | Out-String).Trim() -eq "true") {
-    $branchRes = Invoke-InertGit @("symbolic-ref", "--quiet", "--short", "HEAD")
-    $branchOut = ($branchRes.Output | Out-String).Trim()
-    $GitBranch = if ($branchRes.ExitCode -eq 0 -and $branchOut) { $branchOut } else { "detached" }
+  if ($InertGitReady) {
+    $GitBranch = "(not a git repository)"
+    $GitStatus = "(not a git repository)"
+    $GitLastCommit = "(none)"
 
-    $statusRes = Invoke-InertGit @("status", "--short")
-    $statusOut = ($statusRes.Output | Select-Object -First 50 | Out-String).Trim()
-    $GitStatus = if ($statusOut) { $statusOut } else { "(clean)" }
+    $insideRes = Invoke-InertGit @("rev-parse", "--is-inside-work-tree")
+    if ($insideRes.ExitCode -eq 0 -and ($insideRes.Output | Out-String).Trim() -eq "true") {
+      $branchRes = Invoke-InertGit @("symbolic-ref", "--quiet", "--short", "HEAD")
+      $branchOut = ($branchRes.Output | Out-String).Trim()
+      $GitBranch = if ($branchRes.ExitCode -eq 0 -and $branchOut) { $branchOut } else { "detached" }
 
-    $commitRes = Invoke-InertGit @("log", "-1", "--pretty=%h %s")
-    $commitOut = ($commitRes.Output | Out-String).Trim()
-    $GitLastCommit = if ($commitRes.ExitCode -eq 0 -and $commitOut) { $commitOut } else { "(no commits)" }
+      $statusRes = Invoke-InertGit @("status", "--short")
+      $statusOut = ($statusRes.Output | Select-Object -First 50 | Out-String).Trim()
+      $GitStatus = if ($statusOut) { $statusOut } else { "(clean)" }
+
+      $commitRes = Invoke-InertGit @("log", "-1", "--pretty=%h %s")
+      $commitOut = ($commitRes.Output | Out-String).Trim()
+      $GitLastCommit = if ($commitRes.ExitCode -eq 0 -and $commitOut) { $commitOut } else { "(no commits)" }
+    }
+  } else {
+    $GitBranch = "unknown"
+    $GitStatus = "($GitSkipReason)"
+    $GitLastCommit = "unknown"
   }
 
   $LargeFiles = "(none over 1MB)"
@@ -446,6 +477,7 @@ switch ($AgentType) {
 # the exact argv.
 $agentFileName = $AgentBin
 $agentPrefixArgs = @()
+$isPs1Shim = $false
 if (-not [string]::IsNullOrWhiteSpace($AgentBin)) {
   try {
     $literalAgent = [System.Management.Automation.WildcardPattern]::Escape($AgentBin)
@@ -453,6 +485,7 @@ if (-not [string]::IsNullOrWhiteSpace($AgentBin)) {
     if ($agentLookup.CommandType -eq "ExternalScript") {
       $agentFileName = Resolve-PowerShellHost
       $agentPrefixArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $agentLookup.Source)
+      $isPs1Shim = $true
     } elseif ($agentLookup.Source) {
       $agentFileName = $agentLookup.Source
     }
@@ -461,17 +494,32 @@ if (-not [string]::IsNullOrWhiteSpace($AgentBin)) {
     # (quote breakout, %VAR% expansion, newline truncation) entirely. A
     # bare .cmd/.bat without a sibling falls through to
     # ConvertTo-CmdArgument, which fails closed for the multi-line prompt.
-    if ($agentFileName -imatch '\.(cmd|bat)$') {
-      $siblingPs1 = [System.IO.Path]::ChangeExtension([System.IO.Path]::GetFullPath($agentFileName), "ps1")
+    # Match trailing dots/spaces because Win32 strips them when resolving paths.
+    if ($agentFileName -imatch '\.(cmd|bat)[\s.]*$') {
+      $normalizedAgentPath = $agentFileName -replace '[\s.]+$', ''
+      $siblingPs1 = [System.IO.Path]::ChangeExtension([System.IO.Path]::GetFullPath($normalizedAgentPath), "ps1")
       if (Test-Path -LiteralPath $siblingPs1 -PathType Leaf) {
         $agentFileName = Resolve-PowerShellHost
         $agentPrefixArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $siblingPs1)
+        $isPs1Shim = $true
       }
     }
   } catch { }
 }
 
-$isCmdShim = $agentFileName -imatch '\.(cmd|bat)$'
+# Under Windows PowerShell 5.1 (or Legacy native argument passing), forwarding
+# $args from a .ps1 shim to a native executable re-parses double quotes inside
+# the prompt. Fail closed for agents that do not place '--' before the prompt.
+if ($isPs1Shim -and $AgentType -in @("agy", "gemini", "custom")) {
+  $hostExeName = [System.IO.Path]::GetFileName($agentFileName)
+  $usesLegacyNativeArgs = ($PSVersionTable.PSVersion.Major -lt 6) -or ($null -eq $PSNativeCommandArgumentPassing) -or ($PSNativeCommandArgumentPassing -eq "Legacy") -or ($hostExeName -imatch '^powershell(\.exe)?$')
+  if ($usesLegacyNativeArgs) {
+    [Console]::Error.WriteLine("Cannot safely invoke .ps1 agent shim for '$AgentType' under Windows PowerShell 5.1 / Legacy native argument passing because '$AgentType' does not place '--' before the prompt. To fix, run under PowerShell 7.3+ (pwsh) or point AUDIT_AGENT_BIN at a native executable.")
+    exit 2
+  }
+}
+
+$isCmdShim = $agentFileName -imatch '\.(cmd|bat)[\s.]*$'
 $psi = [System.Diagnostics.ProcessStartInfo]::new()
 $psi.FileName = $agentFileName
 $formattedArgs = ($agentPrefixArgs + $CmdArgs) | ForEach-Object {
