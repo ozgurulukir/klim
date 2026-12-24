@@ -594,9 +594,14 @@ module AuditManager
           label = opts[:dry_run] ? "Would remove orphan manifest" : "Removed orphan manifest"
           @stdout.puts "#{label} #{LogSanitizer.sanitize_message(name)}"
         end
+        summary["removed_no_hooks"].each do |name|
+          label = opts[:dry_run] ? "Would remove orphan hooks dir" : "Removed orphan hooks dir"
+          @stdout.puts "#{label} #{LogSanitizer.sanitize_message(name)}"
+        end
         summary["skipped_active"].each do |item|
           @stdout.puts "Skipped active worktree #{LogSanitizer.sanitize_message(item["name"])} (job #{LogSanitizer.sanitize_message(item["job_id"].to_s)})"
         end
+        summary["skipped_active_no_hooks"].each { |name| @stdout.puts "Skipped active hooks dir #{LogSanitizer.sanitize_message(name)}" }
         summary["skipped_unknown"].each { |name| @stdout.puts "Skipped worktree with no metadata #{LogSanitizer.sanitize_message(name)}" }
         summary["skipped_unsafe"].each { |name| @stdout.puts "Skipped unsafe worktree path #{LogSanitizer.sanitize_message(name)}" }
         @stdout.puts format(

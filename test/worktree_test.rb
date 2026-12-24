@@ -916,6 +916,120 @@ class WorktreeTest < AuditManagerTestCase
     end
   end
 
+  def test_gc_no_hooks_reaps_orphan_dir_with_released_owner_lock
+    @config.ensure_directories!
+    dir = Dir.mktmpdir("klim-no-hooks-", @config.data_dir)
+    # A released lock (owner crashed/SIGKILLed) marks the dir as orphaned.
+    File.open("#{dir}.lock", File::RDWR | File::CREAT, 0o600) { |f| f.flock(File::LOCK_EX) }
+
+    summary = AuditManager::WorktreeGC.new(@config).run
+
+    assert_includes summary["removed_no_hooks"], File.basename(dir)
+    refute_path_exists dir
+    refute_path_exists "#{dir}.lock"
+  end
+
+  def test_gc_no_hooks_keeps_dir_with_held_owner_lock
+    @config.ensure_directories!
+    dir = Dir.mktmpdir("klim-no-hooks-", @config.data_dir)
+    File.open("#{dir}.lock", File::RDWR | File::CREAT, 0o600) do |f|
+      assert f.flock(File::LOCK_EX | File::LOCK_NB)
+      summary = AuditManager::WorktreeGC.new(@config).run
+      assert_includes summary["skipped_active_no_hooks"], File.basename(dir)
+      assert_empty summary["removed_no_hooks"]
+      assert_path_exists dir
+    end
+  ensure
+    FileUtils.rm_f("#{dir}.lock") if dir
+    FileUtils.rm_rf(dir) if dir
+  end
+
+  def test_gc_no_hooks_reaps_legacy_dir_only_after_grace_period
+    @config.ensure_directories!
+    aged = Dir.mktmpdir("klim-no-hooks-", @config.data_dir)
+    fresh = Dir.mktmpdir("klim-no-hooks-", @config.data_dir)
+    old = Time.now - (AuditManager::WorktreeGC::NO_HOOKS_ORPHAN_GRACE_SECONDS + 60)
+    File.utime(old, old, aged)
+
+    summary = AuditManager::WorktreeGC.new(@config).run
+
+    assert_includes summary["removed_no_hooks"], File.basename(aged)
+    refute_path_exists aged
+    assert_includes summary["skipped_active_no_hooks"], File.basename(fresh)
+    assert_path_exists fresh
+  ensure
+    FileUtils.rm_rf(aged) if aged
+    FileUtils.rm_rf(fresh) if fresh
+  end
+
+  def test_gc_no_hooks_dry_run_reports_without_deleting
+    @config.ensure_directories!
+    dir = Dir.mktmpdir("klim-no-hooks-", @config.data_dir)
+    File.open("#{dir}.lock", File::RDWR | File::CREAT, 0o600) { |f| f.flock(File::LOCK_EX) }
+
+    summary = AuditManager::WorktreeGC.new(@config).run(dry_run: true)
+
+    assert summary["dry_run"]
+    assert_includes summary["removed_no_hooks"], File.basename(dir)
+    assert_path_exists dir
+    assert_path_exists "#{dir}.lock"
+  ensure
+    FileUtils.rm_f("#{dir}.lock") if dir
+    FileUtils.rm_rf(dir) if dir
+  end
+
+  def test_gc_no_hooks_skips_symlinked_entry
+    @config.ensure_directories!
+    target = File.join(@tmp_dir, "no-hooks-target")
+    FileUtils.mkdir_p(target)
+    link = File.join(@config.data_dir, "klim-no-hooks-linked")
+    File.symlink(target, link)
+
+    summary = AuditManager::WorktreeGC.new(@config).run
+
+    assert_includes summary["skipped_unsafe"], File.basename(link)
+    assert File.symlink?(link), "symlink must be left in place"
+    assert_path_exists target
+  ensure
+    FileUtils.rm_f(link) if link
+  end
+
+  def test_gc_no_hooks_keeps_live_manager_dir
+    @config.ensure_directories!
+    live = AuditManager::WorktreeManager.no_hooks_dir(@config.data_dir)
+    assert Dir.exist?(live)
+
+    summary = AuditManager::WorktreeGC.new(@config).run
+
+    assert_includes summary["skipped_active_no_hooks"], File.basename(live)
+    assert_empty summary["removed_no_hooks"]
+    assert Dir.exist?(live), "the live hooks dir must survive GC"
+  end
+
+  def test_gc_no_hooks_removes_stray_owner_lock_without_dir
+    @config.ensure_directories!
+    stray = File.join(@config.data_dir, "klim-no-hooks-stranded.lock")
+    File.open(stray, File::RDWR | File::CREAT, 0o600) { |f| f.flock(File::LOCK_EX) }
+
+    summary = AuditManager::WorktreeGC.new(@config).run
+
+    assert_includes summary["removed_no_hooks"], File.basename(stray)
+    refute_path_exists stray
+  end
+
+  def test_gc_no_hooks_keeps_held_stray_owner_lock
+    @config.ensure_directories!
+    stray = File.join(@config.data_dir, "klim-no-hooks-held.lock")
+    File.open(stray, File::RDWR | File::CREAT, 0o600) do |f|
+      assert f.flock(File::LOCK_EX | File::LOCK_NB)
+      summary = AuditManager::WorktreeGC.new(@config).run
+      refute_includes summary["removed_no_hooks"], File.basename(stray)
+      assert_path_exists stray
+    end
+  ensure
+    FileUtils.rm_f(stray) if stray
+  end
+
   def test_gc_rejects_symlink_manifest_and_symlink_job_lock
     @config.ensure_directories!
     name = "symlinkmeta0001"
