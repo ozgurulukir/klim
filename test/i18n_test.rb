@@ -164,6 +164,20 @@ class I18nTest < AuditManagerTestCase
                  AuditManager::I18n.t("ui.jobs.notice_created", locale: "en", name: "Fix a\\&b")
   end
 
+  def test_shared_foundation_strings_and_intl_locale_are_localized
+    assert_equal "en-US", AuditManager::I18n.intl_locale("en")
+    assert_equal "tr-TR", AuditManager::I18n.intl_locale("tr-TR")
+    assert_equal "en-US", AuditManager::I18n.intl_locale("de")
+
+    assert_equal "2h ago", AuditManager::I18n.t("ui.js.time_hours_ago", locale: "en", count: 2)
+    assert_equal "2 saat önce", AuditManager::I18n.t("ui.js.time_hours_ago", locale: "tr", count: 2)
+    assert_equal "Please confirm", AuditManager::I18n.t("ui.js.confirm_title", locale: "en")
+    assert_equal "Lütfen onaylayın", AuditManager::I18n.t("ui.js.confirm_title", locale: "tr")
+    assert_equal "Sort by Duration", AuditManager::I18n.t("ui.dashboard.sort_by", locale: "en", column: "Duration")
+    assert_equal "Toggle Menu", AuditManager::I18n.t("nav.toggle_menu", locale: "en")
+    assert_equal "Menü aç / kapat", AuditManager::I18n.t("nav.toggle_menu", locale: "tr")
+  end
+
   private
 
   # Points I18n at a throwaway locales dir so reload-path tests can inject

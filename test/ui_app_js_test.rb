@@ -286,6 +286,7 @@ class UiAppJsTest < AuditManagerTestCase
           hidden: false,
           activeElement: null,
           querySelector: function (sel) {
+            if (mode === "poll-dialog-open" && sel === "dialog[open]") return {};
             return mode === "poll-report-page" && sel === 'form[action="/jobs/run-all"]' ? {} : null;
           },
           getElementById: function (id) {
@@ -354,6 +355,10 @@ class UiAppJsTest < AuditManagerTestCase
     report_page = run_node_harness(harness, poll_code, inspect_code, "poll-report-page", JSON.generate(changed_state))
     assert_equal false, report_page["reloaded"], "report pages must not poll even if spoofed DOM elements exist"
     assert_empty report_page["delays"]
+
+    dialog_open = run_node_harness(harness, poll_code, inspect_code, "poll-dialog-open", JSON.generate(changed_state))
+    assert_equal false, dialog_open["reloaded"], "an open dialog must not be reloaded away by live polling"
+    assert_equal [3000, 3000], dialog_open["delays"]
 
     forbidden_state = { "api" => { "ok" => false, "error" => "Path is not a configured local repository." } }
     forbidden = run_node_harness(harness, poll_code, inspect_code, "forbidden", JSON.generate(forbidden_state))
@@ -474,6 +479,338 @@ class UiAppJsTest < AuditManagerTestCase
     app_js = File.read(File.expand_path("../public/app.js", __dir__))
     refute_match(/indexOf\("__INDEX__"\)/, app_js, "renumber must not guard id assignment on the template placeholder")
     assert_includes app_js, 'sel.id = "chain-step-select-" + idx;'
+  end
+
+  def test_relative_timestamps_use_localized_strings_and_keep_iso_title
+    app_js = File.read(File.expand_path("../public/app.js", __dir__))
+    t_code = app_js[/  var i18nBridgeCache = .*?\n  function t\(key, vars\) \{.*?\n  \}\n/m]
+    format_code = app_js[%r{  // 1\. Format <time data-iso=.*?\n  \}\n}m]
+    assert t_code && format_code, "timestamp formatting snippets not found"
+
+    bridge = AuditManager::I18n.translations.transform_values { |v| v.dig("ui", "js") || {} }
+    harness = <<~JS
+      var tCode = process.argv[2];
+      var formatCode = process.argv[3];
+      var locale = process.argv[4];
+      var bridge = process.argv[5];
+      var RealDate = Date;
+      var nowMs = RealDate.parse("2026-12-24T12:00:00Z");
+      global.Date = function (value) { return arguments.length ? new RealDate(value) : new RealDate(nowMs); };
+      global.Date.now = function () { return nowMs; };
+      global.Date.parse = RealDate.parse;
+      global.document = {
+        documentElement: {
+          lang: locale,
+          getAttribute: function (name) {
+            if (name === "data-locale") return locale;
+            if (name === "data-intl-locale") return locale === "tr" ? "tr-TR" : "en-US";
+            if (name === "data-i18n") return bridge;
+            return null;
+          }
+        },
+        querySelectorAll: function () { return nodes; }
+      };
+      function makeTime(iso, title) {
+        return { attrs: { "data-iso": iso, title: title || iso }, textContent: iso,
+          getAttribute: function (k) { return this.attrs[k] || null; },
+          setAttribute: function (k, v) { this.attrs[k] = v; } };
+      }
+      var nodes = [
+        makeTime("2026-12-24T12:00:00Z"),
+        makeTime("2026-12-24T11:58:00Z"),
+        makeTime("2026-12-24T10:00:00Z"),
+        makeTime("2026-12-22T12:00:00Z"),
+        makeTime("2020-01-01T00:00:00Z"),
+        makeTime("2026-12-24T12:00:30Z"),
+        makeTime("2026-12-24T12:02:00Z")
+      ];
+      eval(tCode);
+      eval(formatCode);
+      formatTimestamps();
+      process.stdout.write(JSON.stringify({
+        texts: nodes.map(function (n) { return n.textContent; }),
+        titles: nodes.map(function (n) { return n.getAttribute("title"); })
+      }));
+    JS
+    en = run_node_harness(harness, t_code, format_code, "en", JSON.generate(bridge))
+    assert_equal ["just now", "2m ago", "2h ago", "2d ago"], en["texts"][0, 4]
+    refute_match(/ago/, en["texts"][4], "older timestamps must fall back to absolute formatting")
+    assert_equal ["2026-12-24T12:00:00Z", "2026-12-24T11:58:00Z", "2026-12-24T10:00:00Z"], en["titles"][0, 3]
+    assert_equal "just now", en["texts"][5], "small future timestamps (clock skew) must read as just now"
+    refute_match(/ago|just now/, en["texts"][6], "large future timestamps must fall back to absolute formatting")
+
+    tr = run_node_harness(harness, t_code, format_code, "tr", JSON.generate(bridge))
+    assert_equal ["az önce", "2 dk önce", "2 saat önce", "2 gün önce"], tr["texts"][0, 4]
+    assert_equal "2020-01-01T00:00:00Z", tr["titles"][4]
+    assert_equal "az önce", tr["texts"][5]
+  end
+
+  def test_confirm_dialog_handles_cancel_escape_accept_and_fallback
+    app_js = File.read(File.expand_path("../public/app.js", __dir__))
+    confirm_start = app_js.index("  // 9. Confirm dialogs:")
+    confirm_end = app_js.index("  // 10. Print buttons", confirm_start)
+    confirm_code = confirm_start && confirm_end ? app_js[confirm_start...confirm_end] : nil
+    assert confirm_code, "confirm dialog snippet not found"
+
+    harness = <<~JS
+      var confirmCode = process.argv[2];
+      var mode = process.argv[3];
+      var listeners = {};
+      var dialogListeners = {};
+      var captured = { prevented: [], submitted: 0, message: null, focused: [], dialogOpen: false, confirms: 0 };
+      var trigger = { focus: function () { captured.focused.push("trigger"); } };
+      var btnListeners = {};
+      var cancelBtn = { focus: function () { captured.focused.push("cancel"); },
+        addEventListener: function (type, fn) { btnListeners["cancel-" + type] = fn; },
+        click: function () { btnListeners["cancel-click"](); } };
+      var acceptBtn = { addEventListener: function (type, fn) { btnListeners["accept-" + type] = fn; },
+        click: function () { btnListeners["accept-click"](); } };
+      var dialog = mode === "no-dialog" ? null : {
+        open: false,
+        showModal: function () { this.open = true; captured.dialogOpen = true; },
+        close: function () { this.open = false; },
+        addEventListener: function (type, fn) { dialogListeners[type] = fn; },
+        querySelector: function (sel) { return sel.indexOf("cancel") >= 0 ? cancelBtn : acceptBtn; },
+        getBoundingClientRect: function () { return { left: 100, right: 540, top: 80, bottom: 400 }; }
+      };
+      var messageEl = { textContent: "" };
+      var form = {
+        hasAttribute: function (name) { return name === "data-confirm"; },
+        getAttribute: function () { return "Delete job 'Demo'?"; },
+        querySelector: function () { return trigger; },
+        requestSubmit: function () { captured.submitted += 1; submit(); }
+      };
+      global.document = {
+        getElementById: function (id) {
+          if (id === "confirm-dialog") return dialog;
+          if (id === "confirm-dialog-message") return messageEl;
+          return null;
+        },
+        addEventListener: function (type, fn) { listeners[type] = fn; }
+      };
+      global.window = { confirm: function () { captured.confirms += 1; return mode === "fallback-accept"; } };
+      global.setTimeout = function (fn) { fn(); };
+      eval(confirmCode);
+      initConfirmForms();
+
+      function submit() {
+        var e = { target: form, submitter: trigger, prevented: false,
+          preventDefault: function () { this.prevented = true; } };
+        listeners.submit(e);
+        captured.prevented.push(e.prevented);
+      }
+      submit();
+      captured.message = messageEl.textContent;
+      if (mode === "cancel" && dialog) cancelBtn.click();
+      if (mode === "escape" && dialog) dialogListeners.cancel({ preventDefault: function () {} });
+      if (mode === "accept" && dialog) {
+        captured.openAfterShow = dialog.open;
+        acceptBtn.click();
+        captured.openAfterAccept = dialog.open;
+      }
+      if (mode === "backdrop" && dialog) dialogListeners.click({ target: dialog, clientX: 10, clientY: 10 });
+      if (mode === "padding" && dialog) dialogListeners.click({ target: dialog, clientX: 110, clientY: 90 });
+      captured.openAfterMode = dialog ? dialog.open : null;
+      process.stdout.write(JSON.stringify(captured));
+    JS
+    cancel = run_node_harness(harness, confirm_code, "cancel")
+    assert_equal [true], cancel["prevented"]
+    assert_equal "Delete job 'Demo'?", cancel["message"]
+    assert_equal true, cancel["dialogOpen"]
+    assert_equal %w[cancel trigger], cancel["focused"], "cancel must focus cancel button then restore trigger focus"
+    assert_equal 0, cancel["submitted"]
+
+    escape = run_node_harness(harness, confirm_code, "escape")
+    assert_equal [true], escape["prevented"]
+    assert_equal %w[cancel trigger], escape["focused"]
+    assert_equal 0, escape["submitted"]
+
+    accept = run_node_harness(harness, confirm_code, "accept")
+    assert_equal [true, false], accept["prevented"], "approved submit must pass through to submit feedback"
+    assert_equal 1, accept["submitted"]
+
+    fallback = run_node_harness(harness, confirm_code, "no-dialog")
+    assert_equal [true], fallback["prevented"]
+    assert_equal 1, fallback["confirms"]
+    assert_equal 0, fallback["submitted"]
+
+    backdrop = run_node_harness(harness, confirm_code, "backdrop")
+    assert_equal false, backdrop["openAfterMode"], "clicking the backdrop must close the dialog"
+
+    padding = run_node_harness(harness, confirm_code, "padding")
+    assert_equal true, padding["openAfterMode"], "clicking dialog padding must not close the dialog"
+  end
+
+  def test_nav_toggle_updates_aria_expanded_and_closes_on_escape_or_link
+    app_js = File.read(File.expand_path("../public/app.js", __dir__))
+    nav_code = app_js[%r{  // 16\. Accessible collapsed navigation.*?\n  \}\n}m]
+    assert nav_code, "nav toggle snippet not found"
+
+    harness = <<~JS
+      var navCode = process.argv[2];
+      var listeners = {};
+      var docListeners = {};
+      var toggleAttrs = { "aria-expanded": "false" };
+      var captured = { expanded: [], classes: [], focused: 0, mediaChange: null };
+      var toggle = {
+        getAttribute: function (k) { return toggleAttrs[k]; },
+        setAttribute: function (k, v) { toggleAttrs[k] = v; captured.expanded.push(v); },
+        addEventListener: function (type, fn) { listeners[type] = fn; },
+        focus: function () { captured.focused += 1; }
+      };
+      var nav = {
+        classList: { toggle: function (name, on) { captured.classes.push(on); } },
+        addEventListener: function (type, fn) { listeners["nav-" + type] = fn; }
+      };
+      global.document = {
+        getElementById: function (id) { return id === "nav-toggle" ? toggle : id === "main-nav" ? nav : null; },
+        addEventListener: function (type, fn) { docListeners[type] = fn; }
+      };
+      var mqListeners = [];
+      global.window = { matchMedia: function () { return {
+        addEventListener: function (type, fn) { mqListeners.push(fn); }
+      }; } };
+      eval(navCode);
+      initNavToggle();
+      listeners.click();
+      listeners["nav-click"]({ target: { closest: function () { return { tag: "A" }; } } });
+      listeners.click();
+      docListeners.keydown({ key: "Escape" });
+      captured.finalExpanded = toggleAttrs["aria-expanded"];
+      process.stdout.write(JSON.stringify(captured));
+    JS
+    result = run_node_harness(harness, nav_code)
+    assert_equal %w[true false true false], result["expanded"]
+    assert_equal [true, false, true, false], result["classes"]
+    assert_equal "false", result["finalExpanded"]
+    assert_equal 1, result["focused"], "Escape must restore focus to the toggle"
+  end
+
+  def test_nav_toggle_respects_open_dialog_and_restores_focus_on_desktop_resize
+    app_js = File.read(File.expand_path("../public/app.js", __dir__))
+    nav_code = app_js[%r{  // 16\. Accessible collapsed navigation.*?\n  \}\n}m]
+    assert nav_code, "nav toggle snippet not found"
+
+    harness = <<~JS
+      var navCode = process.argv[2];
+      var scenario = process.argv[3];
+      var listeners = {};
+      var docListeners = {};
+      var mqListeners = [];
+      var toggleAttrs = { "aria-expanded": "false" };
+      var captured = { focused: [] };
+      var toggle = {
+        getAttribute: function (k) { return toggleAttrs[k]; },
+        setAttribute: function (k, v) { toggleAttrs[k] = v; },
+        addEventListener: function (type, fn) { listeners[type] = fn; },
+        focus: function () { captured.focused.push("toggle"); }
+      };
+      var firstLink = { focus: function () { captured.focused.push("first-link"); } };
+      var navLink = { focus: function () { captured.focused.push("nav-link"); } };
+      var nav = {
+        classList: { toggle: function () {} },
+        addEventListener: function (type, fn) { listeners["nav-" + type] = fn; },
+        contains: function (el) { return el === nav || el === navLink; },
+        querySelector: function () { return firstLink; }
+      };
+      var doc = {
+        activeElement: null,
+        getElementById: function (id) { return id === "nav-toggle" ? toggle : id === "main-nav" ? nav : null; },
+        addEventListener: function (type, fn) { docListeners[type] = fn; },
+        querySelector: function (sel) {
+          return scenario === "dialog-open" && sel === "dialog[open]" ? { open: true } : null;
+        }
+      };
+      global.document = doc;
+      global.window = { matchMedia: function () { return {
+        addEventListener: function (type, fn) { mqListeners.push(fn); }
+      }; } };
+      eval(navCode);
+      initNavToggle();
+      listeners.click();
+      if (scenario === "dialog-open") {
+        docListeners.keydown({ key: "Escape" });
+        captured.expanded = toggleAttrs["aria-expanded"];
+      } else if (scenario === "resize-from-link") {
+        doc.activeElement = navLink;
+        mqListeners[0]({ matches: false });
+        captured.expanded = toggleAttrs["aria-expanded"];
+      } else if (scenario === "resize-from-toggle") {
+        doc.activeElement = toggle;
+        mqListeners[0]({ matches: false });
+        captured.expanded = toggleAttrs["aria-expanded"];
+      }
+      process.stdout.write(JSON.stringify(captured));
+    JS
+    dialog_open = run_node_harness(harness, nav_code, "dialog-open")
+    assert_equal "true", dialog_open["expanded"], "Escape must not collapse nav while a dialog is open"
+    assert_equal [], dialog_open["focused"]
+
+    from_link = run_node_harness(harness, nav_code, "resize-from-link")
+    assert_equal "false", from_link["expanded"]
+    assert_equal ["nav-link"], from_link["focused"], "desktop resize must keep focus on the focused nav link"
+
+    from_toggle = run_node_harness(harness, nav_code, "resize-from-toggle")
+    assert_equal "false", from_toggle["expanded"]
+    assert_equal ["first-link"], from_toggle["focused"], "desktop resize must move focus off the hidden toggle"
+  end
+
+  def test_timestamp_interval_skips_hidden_documents_and_caches_i18n_bridge
+    app_path = File.expand_path("../public/app.js", __dir__)
+
+    harness = <<~JS
+      var appPath = process.argv[2];
+      var bridge = JSON.stringify({ en: { time_just_now: "just now" } });
+      var calls = { parse: 0 };
+      var originalParse = JSON.parse;
+      JSON.parse = function () { calls.parse += 1; return originalParse.apply(JSON, arguments); };
+      var node = {
+        attrs: { "data-iso": new Date().toISOString() },
+        textContent: "",
+        getAttribute: function (k) { return this.attrs[k] || null; },
+        setAttribute: function (k, v) { this.attrs[k] = v; }
+      };
+      var intervalFn = null;
+      var domReady = null;
+      global.document = {
+        hidden: true,
+        documentElement: {
+          classList: { add: function () {} },
+          getAttribute: function (name) {
+            if (name === "data-i18n") return bridge;
+            if (name === "data-intl-locale") return "en-US";
+            return null;
+          },
+          lang: "en"
+        },
+        addEventListener: function (type, fn) { if (type === "DOMContentLoaded") domReady = fn; },
+        getElementById: function () { return null; },
+        querySelector: function () { return null; },
+        querySelectorAll: function (sel) { return sel === "time[data-iso]" ? [node, node, node] : []; }
+      };
+      global.window = global;
+      global.addEventListener = function () {};
+      global.setInterval = function (fn) { intervalFn = fn; };
+      require(appPath);
+      domReady();
+      var parseAfterFirst = calls.parse;
+      document.hidden = true;
+      intervalFn();
+      var parseWhileHidden = calls.parse;
+      document.hidden = false;
+      intervalFn();
+      process.stdout.write(JSON.stringify({
+        parseAfterFirst: parseAfterFirst,
+        parseWhileHidden: parseWhileHidden,
+        parseAfterVisible: calls.parse,
+        text: node.textContent
+      }));
+    JS
+    result = run_node_harness(harness, app_path)
+    assert_equal 1, result["parseAfterFirst"], "data-i18n bridge must be parsed once, not per <time>"
+    assert_equal result["parseAfterFirst"], result["parseWhileHidden"], "hidden ticks must skip formatting"
+    assert_equal result["parseAfterFirst"], result["parseAfterVisible"], "visible ticks must reuse cached bridge"
+    assert_equal "just now", result["text"]
   end
 
   private

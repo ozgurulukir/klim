@@ -31,6 +31,11 @@
       "ui.js.chain_move_down": "Move step %{step} down",
       "ui.js.chain_remove": "Remove step %{step}",
       "ui.js.chain_step_select": "Job for step %{step}",
+      "ui.js.confirm_title": "Please confirm",
+      "ui.js.time_just_now": "just now",
+      "ui.js.time_minutes_ago": "%{count}m ago",
+      "ui.js.time_hours_ago": "%{count}h ago",
+      "ui.js.time_days_ago": "%{count}d ago",
       "ui.js.suggested_mode_read_only": "Read-only",
       "ui.js.suggested_mode_worktree_write": "Worktree write",
       "ui.js.suggested_mode_worktree_autonomous": "Autonomous",
@@ -52,6 +57,11 @@
       "ui.js.chain_move_down": "%{step}. adımı aşağı taşı",
       "ui.js.chain_remove": "%{step}. adımı kaldır",
       "ui.js.chain_step_select": "%{step}. adım için iş",
+      "ui.js.confirm_title": "Lütfen onaylayın",
+      "ui.js.time_just_now": "az önce",
+      "ui.js.time_minutes_ago": "%{count} dk önce",
+      "ui.js.time_hours_ago": "%{count} saat önce",
+      "ui.js.time_days_ago": "%{count} gün önce",
       "ui.js.suggested_mode_read_only": "Salt-okunur",
       "ui.js.suggested_mode_worktree_write": "Worktree yazma",
       "ui.js.suggested_mode_worktree_autonomous": "Otonom",
@@ -60,16 +70,27 @@
     }
   };
 
+  var i18nBridgeCache = { raw: null, parsed: {} };
+
+  function serverI18nStrings() {
+    var root = document.documentElement;
+    var encoded = root && root.getAttribute("data-i18n");
+    if (!encoded) return {};
+    if (i18nBridgeCache.raw === encoded) return i18nBridgeCache.parsed;
+    var parsed = {};
+    try {
+      parsed = JSON.parse(encoded) || {};
+    } catch (e) {
+      parsed = {};
+    }
+    i18nBridgeCache = { raw: encoded, parsed: parsed };
+    return parsed;
+  }
+
   function t(key, vars) {
     var root = document.documentElement;
     var locale = ((root && (root.getAttribute("data-locale") || root.lang)) || "en").split("-")[0];
-    var serverStrings = {};
-    try {
-      var encoded = root && root.getAttribute("data-i18n");
-      if (encoded) serverStrings = JSON.parse(encoded) || {};
-    } catch (e) {
-      serverStrings = {};
-    }
+    var serverStrings = serverI18nStrings();
     // The bridge carries per-locale leaf keys (e.g. poll_pause) while the
     // built-in dict is keyed by full names (ui.js.poll_pause); resolve both.
     var shortKey = key.replace(/^ui\.js\./, "");
@@ -99,11 +120,13 @@
   }
 
   // 1. Format <time data-iso="..."> using user's locale via Intl.DateTimeFormat
+  // with relative wording for recent timestamps; the full ISO date stays in title.
   function formatTimestamps() {
     var nodes = document.querySelectorAll("time[data-iso]");
     if (!nodes.length || typeof Intl === "undefined") return;
 
-    var locale = document.documentElement.lang === "tr" ? "tr-TR" : "en-US";
+    var root = document.documentElement;
+    var locale = root.getAttribute("data-intl-locale") || (root.lang === "tr" ? "tr-TR" : "en-US");
     var formatter = new Intl.DateTimeFormat(locale, {
       year: "numeric",
       month: "short",
@@ -113,14 +136,29 @@
       second: "2-digit",
       hour12: false
     });
+    var now = Date.now();
 
     nodes.forEach(function (el) {
       var iso = el.getAttribute("data-iso");
       if (!iso) return;
+      if (!el.getAttribute("title")) el.setAttribute("title", iso);
       var parsed = new Date(iso);
-      if (!isNaN(parsed.getTime())) {
-        el.textContent = formatter.format(parsed);
+      if (isNaN(parsed.getTime())) return;
+
+      var elapsed = now - parsed.getTime();
+      var relative = null;
+      // Clamp small negative elapsed (clock skew) to "just now"; large
+      // future stamps keep the absolute date below.
+      if (elapsed >= -60000 && elapsed < 7 * 24 * 60 * 60 * 1000) {
+        var minutes = Math.floor(elapsed / 60000);
+        var hours = Math.floor(elapsed / 3600000);
+        var days = Math.floor(elapsed / 86400000);
+        if (minutes < 1) relative = t("ui.js.time_just_now");
+        else if (minutes < 60) relative = t("ui.js.time_minutes_ago", { count: minutes });
+        else if (hours < 24) relative = t("ui.js.time_hours_ago", { count: hours });
+        else relative = t("ui.js.time_days_ago", { count: days });
       }
+      el.textContent = relative || formatter.format(parsed);
     });
   }
 
@@ -305,7 +343,7 @@
     }
 
     function poll() {
-      if (paused || document.hidden || focusInField()) {
+      if (paused || document.hidden || focusInField() || (document.querySelector && document.querySelector("dialog[open]"))) {
         schedule(3000);
         return;
       }
@@ -368,10 +406,67 @@
   // phase so a declined confirm marks the event prevented before the
   // per-form submit-feedback handler (section 5) sees it.
   function initConfirmForms() {
+    var dialog = document.getElementById("confirm-dialog");
+    var messageEl = document.getElementById("confirm-dialog-message");
+    var pendingForm = null;
+    var pendingTrigger = null;
+    var approvedForm = null;
+
+    function closeDialog() {
+      if (dialog && typeof dialog.close === "function" && dialog.open) dialog.close();
+      pendingForm = null;
+      if (pendingTrigger && typeof pendingTrigger.focus === "function") pendingTrigger.focus();
+      pendingTrigger = null;
+    }
+
+    if (dialog && typeof dialog.showModal === "function") {
+      var cancelBtn = dialog.querySelector("[data-confirm-cancel]");
+      var acceptBtn = dialog.querySelector("[data-confirm-accept]");
+
+      if (cancelBtn) cancelBtn.addEventListener("click", closeDialog);
+      if (acceptBtn) acceptBtn.addEventListener("click", function () {
+        var form = pendingForm;
+        closeDialog();
+        if (!form) return;
+        approvedForm = form;
+        var trigger = form.querySelector('button[type="submit"]');
+        if (typeof form.requestSubmit === "function") form.requestSubmit(trigger);
+        else form.submit();
+        setTimeout(function () { approvedForm = null; }, 0);
+      });
+      dialog.addEventListener("cancel", function (e) {
+        e.preventDefault();
+        closeDialog();
+      });
+      dialog.addEventListener("click", function (e) {
+        if (e.target !== dialog || typeof dialog.getBoundingClientRect !== "function") return;
+        var rect = dialog.getBoundingClientRect();
+        // A click on the dialog's own padding also has e.target === dialog;
+        // only coordinates outside the box mean the user hit the backdrop.
+        var outside = e.clientX < rect.left || e.clientX > rect.right ||
+          e.clientY < rect.top || e.clientY > rect.bottom;
+        if (outside) closeDialog();
+      });
+    }
+
     document.addEventListener("submit", function (e) {
       var form = e.target;
       if (!form || !form.hasAttribute || !form.hasAttribute("data-confirm")) return;
-      if (!window.confirm(form.getAttribute("data-confirm"))) {
+      if (approvedForm === form) {
+        approvedForm = null;
+        return;
+      }
+      var message = form.getAttribute("data-confirm") || "";
+      if (dialog && typeof dialog.showModal === "function") {
+        e.preventDefault();
+        if (dialog.open) return;
+        pendingForm = form;
+        pendingTrigger = e.submitter || form.querySelector('button[type="submit"]');
+        if (messageEl) messageEl.textContent = message;
+        dialog.showModal();
+        var cancelBtn = dialog.querySelector("[data-confirm-cancel]");
+        if (cancelBtn && typeof cancelBtn.focus === "function") cancelBtn.focus();
+      } else if (!window.confirm(message)) {
         e.preventDefault();
       }
     }, true);
@@ -1396,7 +1491,59 @@
     }, "/api/chains/draft");
   }
 
+  // 16. Accessible collapsed navigation below 960px. Without JS the toggle
+  // stays hidden and the full nav remains visible (progressive enhancement).
+  function initNavToggle() {
+    var toggle = document.getElementById("nav-toggle");
+    var nav = document.getElementById("main-nav");
+    if (!toggle || !nav) return;
+
+    var mq = window.matchMedia ? window.matchMedia("(max-width: 960px)") : null;
+
+    function setOpen(open, restoreFocus) {
+      nav.classList.toggle("is-open", open);
+      toggle.setAttribute("aria-expanded", open ? "true" : "false");
+      if (!open && restoreFocus && typeof toggle.focus === "function") toggle.focus();
+    }
+
+    toggle.addEventListener("click", function () {
+      setOpen(toggle.getAttribute("aria-expanded") !== "true");
+    });
+
+    nav.addEventListener("click", function (e) {
+      if (e.target && e.target.closest && e.target.closest("a")) setOpen(false);
+    });
+
+    document.addEventListener("keydown", function (e) {
+      if (e.key !== "Escape" || toggle.getAttribute("aria-expanded") !== "true") return;
+      // A native <dialog> handles Escape itself; don't also collapse the nav.
+      if (document.querySelector && document.querySelector("dialog[open]")) return;
+      setOpen(false, true);
+    });
+
+    if (mq) {
+      var onChange = function (event) {
+        if (event.matches) return;
+        var active = document.activeElement;
+        var focusInNav = active && typeof nav.contains === "function" && nav.contains(active);
+        var toggleFocused = active === toggle;
+        setOpen(false, false);
+        if (focusInNav || toggleFocused) {
+          var target = focusInNav && active !== nav && typeof active.focus === "function"
+            ? active
+            : (nav.querySelector && nav.querySelector("a"));
+          if (target && typeof target.focus === "function") target.focus();
+          else if (typeof toggle.focus === "function") toggle.focus();
+        }
+      };
+      if (typeof mq.addEventListener === "function") mq.addEventListener("change", onChange);
+      else if (typeof mq.addListener === "function") mq.addListener(onChange);
+    }
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
+    document.documentElement.classList.add("js");
+    initNavToggle();
     formatTimestamps();
     initAlerts();
     initCopyButtons();
@@ -1412,5 +1559,15 @@
     initPromptForm();
     initScriptForm();
     initChainForm();
+    if (typeof setInterval === "function") {
+      setInterval(function () {
+        if (!document.hidden) formatTimestamps();
+      }, 60000);
+    }
+    if (typeof document.addEventListener === "function") {
+      document.addEventListener("visibilitychange", function () {
+        if (!document.hidden) formatTimestamps();
+      });
+    }
   });
 })();

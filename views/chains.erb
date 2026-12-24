@@ -40,12 +40,12 @@
       <table>
         <thead>
           <tr>
-            <th><%= h(t("ui.chains.col_chain")) %></th>
-            <th><%= h(t("ui.chains.col_status")) %></th>
-            <th><%= h(t("ui.chains.col_steps")) %></th>
-            <th><%= h(t("ui.chains.col_policy")) %></th>
-            <th><%= h(t("ui.chains.col_last_run")) %></th>
-            <th class="col-actions"><%= h(t("ui.chains.col_actions")) %></th>
+            <th scope="col"><%= h(t("ui.chains.col_chain")) %></th>
+            <th scope="col"><%= h(t("ui.chains.col_status")) %></th>
+            <th scope="col"><%= h(t("ui.chains.col_steps")) %></th>
+            <th scope="col"><%= h(t("ui.chains.col_policy")) %></th>
+            <th scope="col"><%= h(t("ui.chains.col_last_run")) %></th>
+            <th scope="col" class="col-actions"><%= h(t("ui.chains.col_actions")) %></th>
           </tr>
         </thead>
         <tbody>
@@ -100,7 +100,7 @@
                 <% if latest %>
                   <div>
                     <span class="badge <%= status_badge_class(latest["status"]) %>"><%= h(status_label(latest["status"])) %></span>
-                    <span class="subtle-sm num"><%= h("#{latest["duration_sec"]}s") %></span>
+                    <span class="subtle-sm num"><%= h(format_duration(latest["duration_sec"]) || "—") %></span>
                   </div>
                   <div class="subtle-sm"><time data-iso="<%= h(latest["started_at"]) %>" title="<%= h(latest["started_at"]) %>"><%= h(latest["started_at"]) %></time></div>
                   <div class="report-links">

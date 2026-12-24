@@ -111,7 +111,7 @@
         <% if entry[:kind] == :json %>
           <%
             short_time = entry[:timestamp].to_s.sub(/\A\d{4}-(\d{2}-\d{2})T(\d{2}:\d{2}:\d{2}).*\z/, '\1 \2')
-            duration_str = entry[:duration_sec] ? format("%.1fs", entry[:duration_sec].to_f) : nil
+            duration_str = entry[:duration_sec] ? format_duration(entry[:duration_sec]) : nil
           %>
           <details class="log-entry log-entry-json" data-log-item data-search-text="<%= h(entry[:raw].downcase) %>">
             <summary class="log-entry-summary">

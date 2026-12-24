@@ -1,10 +1,12 @@
 <!DOCTYPE html>
 <html lang="<%= h(current_locale) %>" data-locale="<%= h(current_locale) %>"
+      data-intl-locale="<%= h(AuditManager::I18n.intl_locale) %>"
       data-i18n="<%= h(JSON.generate(AuditManager::I18n.translations.transform_values { |v| v.dig("ui", "js") || {} })) %>">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#F6F7F9">
+  <meta name="theme-color" content="#F6F7F9" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0F1520" media="(prefers-color-scheme: dark)">
   <title><%= h(page_title) %></title>
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
@@ -23,7 +25,12 @@
         <span><span translate="no">Klim</span> · <%= h(t("brand.subtitle")) %></span>
       </a>
 
-      <nav class="nav" aria-label="<%= h(t("nav.aria_label")) %>">
+      <button type="button" id="nav-toggle" class="nav-toggle" aria-expanded="false" aria-controls="main-nav" aria-label="<%= h(t("nav.toggle_menu")) %>">
+        <span class="nav-toggle-icon" aria-hidden="true">☰</span>
+        <span class="nav-toggle-label"><%= h(t("nav.menu")) %></span>
+      </button>
+
+      <nav id="main-nav" class="nav" aria-label="<%= h(t("nav.aria_label")) %>">
         <a href="/" class="nav-link<%= nav_active?("/") ? " is-active" : "" %>"<%= nav_active?("/") ? ' aria-current="page"' : "" %>><%= h(t("nav.dashboard")) %></a>
         <a href="/chains" class="nav-link<%= nav_active?("/chains") ? " is-active" : "" %>"<%= nav_active?("/chains") ? ' aria-current="page"' : "" %>><%= h(t("nav.chains")) %></a>
         <a href="/reports" class="nav-link<%= nav_active?("/reports") ? " is-active" : "" %>"<%= nav_active?("/reports") ? ' aria-current="page"' : "" %>><%= h(t("nav.reports")) %></a>
@@ -46,6 +53,15 @@
   <main id="main-content" class="container" tabindex="-1">
     <%= yield %>
   </main>
+
+  <dialog id="confirm-dialog" class="confirm-dialog" aria-labelledby="confirm-dialog-title" aria-describedby="confirm-dialog-message">
+    <h2 id="confirm-dialog-title" class="confirm-dialog-title"><%= h(t("ui.js.confirm_title")) %></h2>
+    <p id="confirm-dialog-message" class="confirm-dialog-message"></p>
+    <div class="actions confirm-dialog-actions">
+      <button type="button" class="btn btn-secondary" data-confirm-cancel><%= h(t("ui.common.cancel")) %></button>
+      <button type="button" class="btn btn-danger" data-confirm-accept><%= h(t("ui.common.confirm")) %></button>
+    </div>
+  </dialog>
 
 </body>
 </html>

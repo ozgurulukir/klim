@@ -1416,4 +1416,203 @@ class UiTest < AuditManagerTestCase
   ensure
     AuditManager::JobStore.define_method(:find, orig_find) if orig_find
   end
+
+  def test_shared_duration_formatting_across_dashboard_chains_and_logs
+    create_sample_job("a")
+    history = AuditManager::HistoryStore.new(@config)
+    [
+      { "job_id" => "a", "status" => "ok", "timestamp" => "2026-12-24T10:00:00Z", "duration_sec" => 811.49 },
+      { "job_id" => "a", "status" => "ok", "timestamp" => "2026-12-24T11:00:00Z", "duration_sec" => 1016.06 },
+      { "job_id" => "a", "status" => "ok", "timestamp" => "2026-12-24T12:00:00Z", "duration_sec" => 2107.76 },
+      { "job_id" => "a", "status" => "ok", "timestamp" => "2026-12-24T13:00:00Z", "duration_sec" => 12.4 }
+    ].each { |record| history.append(record) }
+
+    get "/"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "13m 31s"
+    assert_includes last_response.body, "16m 56s"
+    assert_includes last_response.body, "35m 8s"
+    assert_includes last_response.body, "12.4s"
+    assert_includes last_response.body, "16m 27s", "average duration must use the same compact format"
+    refute_match(%r{\d+(?:\.\d+)?&nbsp;<span[^>]*>s</span>}, last_response.body)
+
+    chain_store = AuditManager::ChainStore.new(@config)
+    chain_store.save({ "id" => "dur-chain", "name" => "Duration Chain", "steps" => ["a"], "enabled" => false })
+    run_dir = File.join(chain_store.runs_dir("dur-chain"), "20261224-120000-abcd")
+    FileUtils.mkdir_p(run_dir)
+    manifest = {
+      "chain_run_id" => "20261224-120000-abcd", "started_at" => "2026-12-24T12:00:00Z",
+      "status" => "ok", "duration_sec" => 811.49, "steps" => []
+    }
+    File.write(File.join(run_dir, "manifest.json"), JSON.generate(manifest))
+    File.write(File.join(chain_store.chain_dir("dur-chain"), "latest.json"),
+               JSON.generate("chain_run_id" => "20261224-120000-abcd"))
+
+    get "/chains"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "13m 31s"
+
+    get "/chains/dur-chain/runs?run_id=20261224-120000-abcd"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "13m 31s"
+
+    log_line = JSON.generate("timestamp" => "2026-12-24T12:00:00Z", "status" => "ok",
+                             "job_id" => "a", "duration_sec" => 811.49)
+    File.write(File.join(@config.logs_dir, "ui-spawn.log"), "#{log_line}\n")
+    get "/logs"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "13m 31s"
+  end
+
+  def test_dashboard_sortable_recent_runs_columns
+    history = AuditManager::HistoryStore.new(@config)
+    [
+      { "job_id" => "job-a", "job_name" => "job-a", "status" => "ok", "timestamp" => "2026-12-20T10:00:00Z", "duration_sec" => 30.0 },
+      { "job_id" => "job-b", "job_name" => "job-b", "status" => "ok", "timestamp" => "2026-12-22T10:00:00Z", "duration_sec" => 900.0 },
+      { "job_id" => "job-c", "job_name" => "job-c", "status" => "ok", "timestamp" => "2026-12-21T10:00:00Z", "duration_sec" => 120.0 }
+    ].each { |record| history.append(record) }
+
+    row_ids = lambda do
+      last_response.body.scan(/class="cell-title">([^<]+)</).flatten
+    end
+
+    get "/"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, 'aria-sort="descending"'
+    assert_equal %w[job-c job-b job-a], row_ids.call, "default sort must be newest first"
+
+    get "/?sort=duration"
+    assert_equal 200, last_response.status
+    assert_equal %w[job-b job-c job-a], row_ids.call, "duration desc must put the longest run first"
+    assert_match(/<th scope="col" class="sortable-col num" aria-sort="descending">/, last_response.body)
+    assert_includes last_response.body, "/?sort=duration&amp;sort_dir=asc"
+
+    get "/?sort=duration&sort_dir=asc"
+    assert_equal 200, last_response.status
+    assert_equal %w[job-a job-c job-b], row_ids.call, "duration asc must put the shortest run first"
+    assert_match(/<th scope="col" class="sortable-col num" aria-sort="ascending">/, last_response.body)
+
+    get "/?sort=time&sort_dir=asc"
+    assert_equal 200, last_response.status
+    assert_equal %w[job-a job-b job-c], row_ids.call, "time asc must put the oldest run first"
+
+    get "/?job_id=job-b&sort=duration&sort_dir=asc"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, 'href="/?job_id=job-b&amp;sort=duration"'
+
+    get "/?sort=unknown&sort_dir=unknown"
+    assert_equal 200, last_response.status
+    assert_equal %w[job-c job-b job-a], row_ids.call, "invalid sort params must fall back to newest first"
+  end
+
+  def test_all_table_headers_declare_column_scope
+    create_sample_job("scope-job")
+    AuditManager::PromptStore.new(@config).save(
+      { "id" => "scope-prompt", "title" => "Scope Prompt", "content" => "Check things.\n" }, creating: true
+    )
+    AuditManager::ScriptStore.new(@config).save("scope-script", "#!/usr/bin/env bash\necho ok\n", creating: true)
+    chain_store = AuditManager::ChainStore.new(@config)
+    chain_store.save(
+      { "id" => "scope-chain", "name" => "Scope Chain", "steps" => ["scope-job"], "enabled" => false },
+      creating: true
+    )
+    run_dir = File.join(chain_store.runs_dir("scope-chain"), "20261224-120000-abcd")
+    FileUtils.mkdir_p(run_dir)
+    manifest = {
+      "chain_run_id" => "20261224-120000-abcd", "started_at" => "2026-12-24T12:00:00Z",
+      "status" => "ok", "duration_sec" => 12.4, "steps" => []
+    }
+    File.write(File.join(run_dir, "manifest.json"), JSON.generate(manifest))
+    report_path = File.join(@config.reports_dir, "scope-20261224-120000.md")
+    File.write(report_path, "# Scope Report\n")
+
+    ["/", "/chains", "/chains/scope-chain/runs", "/prompts", "/scripts", "/reports", "/system"].each do |path|
+      get path
+      assert_equal 200, last_response.status, "expected #{path} to render"
+      headers = last_response.body.scan(/<th\b[^>]*>/)
+      refute_empty headers, "expected at least one table header on #{path}"
+      headers.each do |tag|
+        assert_includes tag, 'scope="col"', "missing scope on #{path}: #{tag}"
+      end
+    end
+  end
+
+  def test_layout_exposes_nav_toggle_confirm_dialog_and_adaptive_theme_color
+    get "/"
+    assert_equal 200, last_response.status
+    body = last_response.body
+    assert_includes body, 'id="nav-toggle"'
+    assert_includes body, 'aria-controls="main-nav"'
+    assert_includes body, 'aria-expanded="false"'
+    assert_includes body, 'id="main-nav"'
+    assert_includes body, 'id="confirm-dialog"'
+    assert_includes body, "data-confirm-cancel"
+    assert_includes body, "data-confirm-accept"
+    assert_includes body, 'data-intl-locale="en-US"'
+    assert_includes body, '<meta name="theme-color" content="#F6F7F9" media="(prefers-color-scheme: light)">'
+    assert_includes body, '<meta name="theme-color" content="#0F1520" media="(prefers-color-scheme: dark)">'
+
+    get "/?lang=tr"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, 'data-intl-locale="tr-TR"'
+  end
+
+  def test_dark_theme_component_overrides_follow_base_rules_in_cascade
+    css = File.read(File.expand_path("../public/style.css", __dir__))
+    dark_blocks = []
+    offset = 0
+    while (start = css.index("@media (prefers-color-scheme: dark)", offset))
+      body_start = css.index("{", start)
+      depth = 0
+      pos = body_start
+      while pos
+        depth += 1 if css[pos] == "{"
+        depth -= 1 if css[pos] == "}"
+        break if depth.zero?
+
+        pos += 1
+      end
+      dark_blocks << css[(body_start + 1)...pos]
+      offset = pos + 1
+    end
+
+    assert_operator dark_blocks.size, :>=, 2, "expected token and component dark blocks"
+    assert_match(/\A\s*:root\s*\{/, dark_blocks.first, "first dark block should only override :root tokens")
+
+    override_start = css.rindex("@media (prefers-color-scheme: dark)")
+    component_overrides = dark_blocks.last
+    base_selectors = [".alert-success", ".alert-error", ".alert-warn", ".alert-close:hover",
+                      ".log-tab:hover", ".log-toolbar", ".chain-handoff-box"]
+    base_selectors.each do |selector|
+      assert_includes component_overrides, selector, "dark override missing #{selector}"
+      base_pos = css.index(/^\s*#{Regexp.escape(selector)}\s*\{/)
+      assert base_pos && base_pos < override_start,
+             "dark override block must come after base #{selector} rule so it wins the cascade"
+      dark_blocks[0...-1].each do |block|
+        refute_includes block, selector, "dark override for #{selector} must not precede base rules"
+      end
+    end
+
+    narrow_css = css[/@media \(max-width: 768px\)\s*\{.*?\n\}/m]
+    assert_match(/\.js \.nav-toggle\s*\{\s*margin-left:\s*0;\s*align-self:\s*flex-end;/,
+                 narrow_css, "narrow nav toggle must align right in a column topbar")
+  end
+
+  def test_format_duration_normalizes_rounding_zero_and_unsafe_numerics
+    formatter = Object.new.extend(AuditManager::Web::Helpers)
+    assert_equal "0.0s", formatter.format_duration(0)
+    assert_equal "0.0s", formatter.format_duration(-0.0)
+    assert_equal "0.0s", formatter.format_duration(0.04)
+    assert_equal "12.4s", formatter.format_duration(12.4)
+    assert_equal "59.4s", formatter.format_duration(59.4)
+    assert_equal "1m", formatter.format_duration(59.96)
+    assert_equal "1m", formatter.format_duration(60)
+    assert_equal "13m 31s", formatter.format_duration(811.49)
+    assert_equal "1h 5m 3s", formatter.format_duration(3903.2)
+    assert_equal "24h", formatter.format_duration(Float::MAX)
+
+    [nil, "", "abc", "12.5", "0x10", -1, -0.1, Float::NAN, Float::INFINITY, -Float::INFINITY, 10**400, { "a" => 1 }].each do |bad|
+      assert_nil formatter.format_duration(bad), "expected nil for #{bad.inspect}"
+    end
+  end
 end

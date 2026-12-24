@@ -207,13 +207,14 @@ module AuditManager
     # page are read from the same file handle. Yields the dashboard summary
     # derived from that snapshot so callers see one consistent view even when
     # a run appends concurrently.
-    def dashboard_page(limit:, offset: 0, job_id: nil, status: nil)
+    def dashboard_page(limit:, offset: 0, job_id: nil, status: nil, sort: nil, sort_dir: nil)
       return [0, []] if limit <= 0
 
       job_filter = blank_filter?(job_id) ? nil : job_id
       status_filter = blank_filter?(status) ? nil : status
       unfiltered = job_filter.nil? && status_filter.nil?
       requested_offset = [offset.to_i, 0].max
+      sorted = sort == "duration" || (sort == "time" && sort_dir == "asc")
       total = 0
       entries = []
 
@@ -232,8 +233,12 @@ module AuditManager
                   else
                     count_matching_in_file(file, job_filter, status_filter)
                   end
-          skip = total.positive? && requested_offset >= total ? ((total - 1) / limit) * limit : requested_offset
-          entries = collect_page(file, limit, skip, job_filter, status_filter)
+          page_offset = total.positive? && requested_offset >= total ? ((total - 1) / limit) * limit : requested_offset
+          entries = if sorted
+                      collect_sorted_page(file, limit, page_offset, job_filter, status_filter, sort, sort_dir)
+                    else
+                      collect_page(file, limit, page_offset, job_filter, status_filter)
+                    end
         end
       end
       [total, entries]
@@ -454,6 +459,48 @@ module AuditManager
         break if entries.size >= limit
       end
       entries
+    end
+
+    # Sorting needs the full filtered set (bounded by the store's 5 MB /
+    # 5000-record retention) before slicing a page. Ties keep newest-first
+    # order via the original line index.
+    def collect_sorted_page(file, limit, offset, job_filter, status_filter, sort, sort_dir)
+      matching = []
+      each_line_reverse(file) do |line|
+        parsed = parse_record_line(line)
+        next unless parsed
+        next unless record_matches_filters?(parsed, job_filter, status_filter)
+
+        matching << parsed
+      end
+
+      sorted = if sort == "duration"
+                 descending = sort_dir != "asc"
+                 matching.each_with_index.sort do |(a, ai), (b, bi)|
+                   va = valid_duration(a["duration_sec"])
+                   vb = valid_duration(b["duration_sec"])
+                   cmp = if va && vb
+                           descending ? vb <=> va : va <=> vb
+                         elsif va
+                           -1
+                         elsif vb
+                           1
+                         else
+                           0
+                         end
+                   cmp.zero? ? ai <=> bi : cmp
+                 end.map(&:first)
+               else
+                 sort_dir == "asc" ? matching.reverse : matching
+               end
+      sorted[offset, limit] || []
+    end
+
+    def valid_duration(value)
+      return nil unless value.is_a?(Numeric)
+
+      seconds = value.to_f
+      seconds.finite? && seconds >= 0 ? seconds : nil
     end
 
     def blank_filter?(value)

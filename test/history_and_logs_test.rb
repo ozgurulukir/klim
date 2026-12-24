@@ -681,8 +681,8 @@ class HistoryAndLogsTest < AuditManagerTestCase
     history.append({ "job_id" => "job-b", "status" => "error", "timestamp" => "t2" })
 
     fake_history = Object.new
-    fake_history.define_singleton_method(:dashboard_page) do |limit:, offset: 0, job_id: nil, status: nil, &blk|
-      history.dashboard_page(limit: limit, offset: offset, job_id: job_id, status: status, &blk)
+    fake_history.define_singleton_method(:dashboard_page) do |limit:, offset: 0, job_id: nil, status: nil, sort: nil, sort_dir: nil, &blk|
+      history.dashboard_page(limit: limit, offset: offset, job_id: job_id, status: status, sort: sort, sort_dir: sort_dir, &blk)
     end
     %i[dashboard_summary count_matching filtered_page].each do |method_name|
       fake_history.define_singleton_method(method_name) do |*|
@@ -760,5 +760,24 @@ class HistoryAndLogsTest < AuditManagerTestCase
     assert_includes last_response.body, '<span class="count-pill num">1</span>'
     assert_includes last_response.body, "job-a"
     refute_includes last_response.body, "job-b"
+  end
+
+  def test_duration_sort_places_invalid_durations_last_in_both_directions
+    history = AuditManager::HistoryStore.new(@config)
+    [
+      { "job_id" => "no-duration", "status" => "ok", "timestamp" => "t1" },
+      { "job_id" => "string-duration", "status" => "ok", "timestamp" => "t2", "duration_sec" => "12.5" },
+      { "job_id" => "short", "status" => "ok", "timestamp" => "t3", "duration_sec" => 1.2 },
+      { "job_id" => "long", "status" => "ok", "timestamp" => "t4", "duration_sec" => 42.0 },
+      { "job_id" => "negative", "status" => "ok", "timestamp" => "t5", "duration_sec" => -3.0 }
+    ].each { |record| history.append(record) }
+
+    ids = lambda do |dir|
+      _, entries = history.dashboard_page(limit: 10, sort: "duration", sort_dir: dir)
+      entries.map { |entry| entry["job_id"] }
+    end
+
+    assert_equal %w[long short negative string-duration no-duration], ids.call("desc")
+    assert_equal %w[short long negative string-duration no-duration], ids.call("asc")
   end
 end
