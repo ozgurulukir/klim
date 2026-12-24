@@ -94,9 +94,9 @@ module AuditManager
     # Extracts the managed block(s) (markers included) from crontab text. Both
     # the current and legacy AGY-AUDIT-MANAGER markers are recognized so an
     # older install is not reported as "not installed". Unbalanced,
-    # out-of-order or mismatched markers return nil so callers treat the
-    # crontab as not installed (and install! raises the actionable marker
-    # error) instead of crashing or showing a misleading diff.
+    # out-of-order or mismatched markers return nil instead of crashing or
+    # showing a misleading diff; install_state distinguishes that malformed
+    # case (markers present but no valid block) from a marker-less crontab.
     def managed_block(text)
       lines = self.class.send(:normalize_diff_lines, text)
       ranges = managed_block_ranges(lines)
@@ -107,19 +107,36 @@ module AuditManager
       nil
     end
 
+    # Marker predicates shared with callers that probe raw crontab lines:
+    # match after strip, and never raise on invalid-UTF-8 input.
+    def managed_begin?(line)
+      !!managed_begin_family(line)
+    end
+
+    def managed_end?(line)
+      !!managed_end_family(line)
+    end
+
     # Compares the generated preview with the current scheduler status and
     # returns the state rendered on the schedule page plus the unified diff.
-    def install_state(preview: self.preview, current: status)
+    def install_state(preview: self.preview, current: status, truncated_note: nil)
       return { state: :error, diff: nil } unless current[:ok] && preview[:ok]
 
       if backend == :crontab
         current_block = managed_block(current[:content])
-        return { state: :not_installed, diff: nil } unless current_block
+        unless current_block
+          # A begin marker without its end (hand edit) must not read as
+          # "not installed": markers are present, so report the malformed
+          # block as unavailable instead of claiming no block exists.
+          return { state: :error, diff: nil, malformed_block: true } if managed_marker_present?(current[:content])
+
+          return { state: :not_installed, diff: nil }
+        end
 
         preview_block = managed_block(preview[:stdout])
         return { state: :error, diff: nil } unless preview_block
 
-        diff = self.class.unified_diff(current_block, preview_block)
+        diff = self.class.unified_diff(current_block, preview_block, truncated_note: truncated_note)
         state = diff.empty? ? :up_to_date : :differs
         { state: state, diff: diff }
       else
@@ -133,8 +150,10 @@ module AuditManager
     end
 
     # Minimal unified line diff (LCS) with 3 lines of context, no external gem.
-    # Returns [] when the two texts are identical.
-    def self.unified_diff(old_text, new_text, context: 3)
+    # Returns [] when the two texts are identical. truncated_note is an
+    # optional %{shown}/%{total} template for the truncation line; the
+    # English default applies when it is nil.
+    def self.unified_diff(old_text, new_text, context: 3, truncated_note: nil)
       old_lines = normalize_diff_lines(old_text)
       new_lines = normalize_diff_lines(new_text)
       return [] if old_lines == new_lines
@@ -146,7 +165,7 @@ module AuditManager
           lcs_ops(old_lines, new_lines)
         end
 
-      build_unified_hunks(ops, context: context)
+      build_unified_hunks(ops, context: context, truncated_note: truncated_note)
     end
 
     def self.normalize_diff_lines(text)
@@ -188,7 +207,7 @@ module AuditManager
     end
     private_class_method :lcs_ops
 
-    def self.build_unified_hunks(ops, context:)
+    def self.build_unified_hunks(ops, context:, truncated_note: nil)
       changed = ops.each_index.reject { |idx| ops[idx][0] == :equal }
       return [] if changed.empty?
 
@@ -216,12 +235,20 @@ module AuditManager
       ranges.each do |from, to|
         old_count = old_before[to + 1] - old_before[from]
         new_count = new_before[to + 1] - new_before[from]
-        lines << "@@ -#{old_before[from] + 1},#{old_count} +#{new_before[from] + 1},#{new_count} @@"
+        # Unified-diff headers name the line before an empty range, so a
+        # zero count keeps the 0-based position instead of adding one.
+        old_start = old_count.zero? ? old_before[from] : old_before[from] + 1
+        new_start = new_count.zero? ? new_before[from] : new_before[from] + 1
+        lines << "@@ -#{old_start},#{old_count} +#{new_start},#{new_count} @@"
         ops[from..to].each { |entry| lines << "#{prefixes[entry[0]]}#{entry[1]}" }
       end
       return lines if lines.size <= DIFF_MAX_LINES
 
-      lines.first(DIFF_MAX_LINES - 1) + ["... diff truncated (showing #{DIFF_MAX_LINES - 1} of #{lines.size} lines) ..."]
+      shown = DIFF_MAX_LINES - 1
+      template = truncated_note || "... diff truncated (showing %{shown} of %{total} lines) ..."
+      values = { "shown" => shown.to_s, "total" => lines.size.to_s }
+      note = template.gsub(/%\{(\w+)\}/) { |match| values.fetch(match[2...-1], match) }
+      lines.first(shown) + [note]
     end
     private_class_method :build_unified_hunks
 
@@ -732,6 +759,8 @@ module AuditManager
     end
 
     def managed_begin_family(line)
+      return nil unless line.valid_encoding?
+
       case line.strip
       when CRON_BEGIN then :klim
       when LEGACY_CRON_BEGIN then :legacy
@@ -739,9 +768,17 @@ module AuditManager
     end
 
     def managed_end_family(line)
+      return nil unless line.valid_encoding?
+
       case line.strip
       when CRON_END then :klim
       when LEGACY_CRON_END then :legacy
+      end
+    end
+
+    def managed_marker_present?(text)
+      self.class.send(:normalize_diff_lines, text).any? do |line|
+        managed_begin_family(line) || managed_end_family(line)
       end
     end
 

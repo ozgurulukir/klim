@@ -16,7 +16,13 @@ module AuditManager
     alias status current_user_crontab
 
     def managed_block(text) = @scheduler.managed_block(text)
-    def install_state(preview: self.preview, current: status) = @scheduler.install_state(preview: preview, current: current)
-    def self.unified_diff(old_text, new_text, context: 3) = Scheduler.unified_diff(old_text, new_text, context: context)
+
+    def install_state(preview: self.preview, current: status, truncated_note: nil)
+      @scheduler.install_state(preview: preview, current: current, truncated_note: truncated_note)
+    end
+
+    def self.unified_diff(old_text, new_text, context: 3, truncated_note: nil)
+      Scheduler.unified_diff(old_text, new_text, context: context, truncated_note: truncated_note)
+    end
   end
 end
