@@ -112,7 +112,7 @@ module AuditManager
     end
 
     def resolve_safe_path(requested_path, allowed_roots:)
-      return nil if requested_path.to_s.strip.empty?
+      return nil unless requested_path.is_a?(String) && !requested_path.strip.empty?
 
       candidate =
         if Pathname.new(requested_path).absolute?
@@ -127,7 +127,7 @@ module AuditManager
       return nil unless real.end_with?(*ALLOWED_EXTENSIONS)
 
       allowed_roots.any? { |root| inside_root?(real, root) } ? real : nil
-    rescue SystemCallError, ArgumentError, EncodingError
+    rescue SystemCallError, ArgumentError, EncodingError, TypeError
       nil
     end
 

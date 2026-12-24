@@ -150,6 +150,10 @@ class ReportStoreTest < AuditManagerTestCase
 
     get "/reports?file=#{URI.encode_www_form_component(txt)}"
     assert_equal 403, last_response.status
+
+    [nil, { "foo" => "bar" }, ["escape-link.md"], 42].each do |bad|
+      assert_nil store.resolve_safe_path(bad, allowed_roots: roots), "expected nil for #{bad.inspect}"
+    end
   end
 
   def test_report_latest_copy_fallback_resolves_to_newest_report

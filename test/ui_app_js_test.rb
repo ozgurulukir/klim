@@ -926,6 +926,93 @@ class UiAppJsTest < AuditManagerTestCase
     assert_empty dashboard["delays"], "logs poller must not run on the dashboard"
   end
 
+  def test_log_auto_refresh_in_flight_disable_does_not_reload_or_reschedule
+    app_js = File.read(File.expand_path("../public/app.js", __dir__))
+    from = app_js.index("  // 18. Optional auto-refresh for the log workbench.")
+    to = app_js.index('  document.addEventListener("DOMContentLoaded"', from)
+    assert from && to && from < to, "log auto-refresh snippet not found"
+    log_code = app_js[from...to]
+
+    harness = <<~JS
+      var code = process.argv[2];
+      var mode = process.argv[3];
+      var api = JSON.parse(process.argv[4]);
+      function t(key) { return key === "ui.js.log_auto_refresh_on" ? "Auto-refresh on" : "Auto-refresh off"; }
+      var attrs = {
+        "data-total-runs": "2", "data-running-ids": "", "data-last-run-at": "2026-01-01T00:00:00Z"
+      };
+      var origSetTimeout = global.setTimeout;
+      var captured = { reloaded: false, delays: [], pressed: [], classes: [] };
+      var clickFn = null;
+      var btn = {
+        attrs: { "aria-pressed": "false" },
+        classList: { toggle: function (name, on) { captured.classes.push([name, on]); } },
+        setAttribute: function (k, v) {
+          this.attrs[k] = v;
+          if (k === "aria-pressed") captured.pressed.push(v);
+        },
+        addEventListener: function (type, fn) { if (type === "click") clickFn = fn; }
+      };
+      global.document = {
+        body: { dataset: { page: "logs" } },
+        hidden: false,
+        activeElement: { tagName: "BODY" },
+        querySelector: function (sel) { return sel === "[data-log-auto-refresh]" ? btn : null; },
+        getElementById: function (id) {
+          if (id !== "log-poll-state") return null;
+          return { getAttribute: function (k) { return attrs[k] || null; } };
+        }
+      };
+      global.window = { location: { reload: function () { captured.reloaded = true; } } };
+      var resolveFetch = null;
+      var rejectFetch = null;
+      global.fetch = function () {
+        return new Promise(function (resolve, reject) { resolveFetch = resolve; rejectFetch = reject; });
+      };
+      global.setTimeout = function (fn, delay) {
+        captured.delays.push(delay);
+        captured.next = fn;
+        return 1;
+      };
+      global.clearTimeout = function () {};
+      eval(code);
+      initLogAutoRefresh();
+      captured.delays = [];
+      clickFn();
+      if (captured.next) captured.next();
+      captured.delays = [];
+      if (mode.indexOf("race-") === 0) clickFn();
+      captured.delays = [];
+      if (mode === "race-changed" || mode === "enabled-changed") {
+        resolveFetch({ ok: true, json: function () { return Promise.resolve(api); } });
+      } else {
+        rejectFetch(new Error("offline"));
+      }
+      origSetTimeout(function () {
+        origSetTimeout(function () {
+          process.stdout.write(JSON.stringify(captured));
+        }, 0);
+      }, 0);
+    JS
+    changed = { "total_runs" => 3, "running_job_ids" => [], "last_run_at" => "2026-01-01T00:00:03Z" }
+
+    race_changed = run_node_harness(harness, log_code, "race-changed", JSON.generate(changed))
+    assert_equal %w[true false], race_changed["pressed"]
+    assert_equal [["is-active", true], ["is-active", false]], race_changed["classes"]
+    assert_equal false, race_changed["reloaded"], "disabling during an in-flight fetch must cancel the reload"
+    assert_empty race_changed["delays"], "disabling during an in-flight fetch must not schedule a stray timer"
+
+    race_error = run_node_harness(harness, log_code, "race-error", JSON.generate(changed))
+    assert_equal false, race_error["reloaded"]
+    assert_empty race_error["delays"], "a rejected in-flight fetch must not reschedule after disable"
+
+    enabled_error = run_node_harness(harness, log_code, "enabled-error", JSON.generate(changed))
+    assert_equal [3000], enabled_error["delays"], "a failed fetch must still retry while enabled"
+
+    enabled_changed = run_node_harness(harness, log_code, "enabled-changed", JSON.generate(changed))
+    assert_equal true, enabled_changed["reloaded"], "an in-flight fetch must reload when still enabled"
+  end
+
   private
 
   # True when `name` can be spawned from PATH on this host. On Windows,

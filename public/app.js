@@ -1608,6 +1608,7 @@
       fetch("/api/status", { cache: "no-store" })
         .then(function (r) { return r.json(); })
         .then(function (data) {
+          if (!enabled) return;
           var running = (data.running_job_ids || []).slice().sort().join(",");
           var current = { total: data.total_runs, running: running, lastRunAt: data.last_run_at || null };
           if (baseline === null) {
@@ -1619,6 +1620,7 @@
           schedule(3000);
         })
         .catch(function () {
+          if (!enabled) return;
           schedule(3000);
         });
     }

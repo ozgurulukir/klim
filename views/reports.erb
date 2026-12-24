@@ -52,10 +52,14 @@
 <section class="panel" aria-labelledby="reports-heading">
   <div class="panel-header">
     <div>
-      <h2 id="reports-heading"><%= h(t("ui.reports.archive_heading")) %> <span class="count-pill num"><%= @reports.size %></span></h2>
+      <h2 id="reports-heading"><%= h(t("ui.reports.archive_heading")) %> <span class="count-pill num"><%= @total_filtered_reports %></span></h2>
     </div>
     <div class="actions">
       <form id="reports-bulk-delete-form" action="/reports/bulk_delete" method="post" class="inline-form" data-confirm="<%= h(t("ui.reports.confirm_bulk_delete")) %>">
+        <input type="hidden" name="q" value="<%= h(@filter_query) %>">
+        <input type="hidden" name="job_id" value="<%= h(@filter_job_id) %>">
+        <input type="hidden" name="per_page" value="<%= @per_page %>">
+        <input type="hidden" name="page" value="<%= @page %>">
         <button type="submit" class="btn btn-danger-ghost btn-sm" disabled data-bulk-delete-btn><%= h(t("ui.reports.bulk_delete")) %></button>
       </form>
       <form action="/reports" method="get" class="filter-form">

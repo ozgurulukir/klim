@@ -54,7 +54,10 @@ module AuditManager
               status: @filter_status,
               sort: @sort,
               sort_dir: @sort_dir
-            ) { |summary| @summary = summary }
+            ) do |summary, status_counts|
+              @summary = summary
+              @status_counts = status_counts
+            end
             @total_pages = [(@total_filtered_runs.to_f / @per_page).ceil, 1].max
             @page = requested_page.clamp(1, @total_pages)
 
@@ -159,9 +162,12 @@ module AuditManager
 
           app.post "/reports/bulk_delete" do
             # Validate every path before deleting anything so a traversal
-            # attempt cannot cause a partial deletion.
+            # attempt cannot cause a partial deletion. Nested hashes/arrays in
+            # report_files[] are rejected instead of reaching Pathname.new.
             files = params["report_files"]
-            halt 400, t("ui.errors.report_delete_failed") unless files.is_a?(Array) && !files.empty?
+            unless files.is_a?(Array) && !files.empty? && files.all?(String)
+              halt 400, t("ui.errors.report_delete_failed")
+            end
 
             safe_paths = files.map do |requested|
               path = resolve_safe_report_path(requested)
@@ -170,12 +176,21 @@ module AuditManager
               path
             end.uniq
 
+            @filter_query = params["q"].to_s.strip
+            @filter_job_id = params["job_id"].to_s.strip
+            @per_page = [25, 50, 100].include?(params["per_page"].to_i) ? params["per_page"].to_i : 25
+            @page = [params["page"].to_i, 1].max
+            return_path = reports_url(page: @page)
+            separator = return_path.include?("?") ? "&" : "?"
+
             deleted = safe_paths.count { |path| inspector.delete_report!(path) }
-            if deleted == safe_paths.size
-              redirect "/reports?notice=#{URI.encode_www_form_component(t("ui.reports.notice_bulk_deleted", count: deleted))}"
-            else
-              redirect "/reports?error=#{URI.encode_www_form_component(t("ui.errors.report_delete_failed"))}"
-            end
+            message =
+              if deleted == safe_paths.size
+                t("ui.reports.notice_bulk_deleted", count: deleted)
+              else
+                t("ui.reports.notice_bulk_deleted_partial", deleted: deleted, total: safe_paths.size)
+              end
+            redirect "#{return_path}#{separator}notice=#{URI.encode_www_form_component(message)}"
           end
 
           app.get "/system" do

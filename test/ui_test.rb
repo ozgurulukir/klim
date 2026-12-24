@@ -1542,6 +1542,14 @@ class UiTest < AuditManagerTestCase
       end
     end
 
+    active_start = css.index(".btn-secondary.is-active")
+    assert active_start && active_start > css.index(".btn-secondary {"),
+           "active secondary button rule must follow the base .btn-secondary rule"
+    assert_match(/\.btn-secondary\.is-active[^{]*\{[^}]*background:\s*var\(--accent-soft\);[^}]*border-color:\s*var\(--accent\);[^}]*color:\s*var\(--accent\);/m, css)
+    assert_includes css, "summary:focus-visible", "disclosure summaries need a focus-visible ring"
+    assert_match(/\.table-wrap\s*\{[^}]*padding:\s*[1-9]\d*px 20px;/m, css,
+                 "table wrap needs vertical padding so the row menu focus ring is not clipped")
+
     narrow_css = css[/@media \(max-width: 768px\)\s*\{.*?\n\}/m]
     assert_match(/\.js \.nav-toggle\s*\{\s*margin-left:\s*0;\s*align-self:\s*flex-end;/,
                  narrow_css, "narrow nav toggle must align right in a column topbar")
@@ -1575,25 +1583,44 @@ class UiTest < AuditManagerTestCase
     assert_includes last_response.body, "data-reports-select-all"
     assert_includes last_response.body, 'form="reports-bulk-delete-form"'
     assert_includes last_response.body, "Showing 1–25 of 26"
+    assert_match(%r{id="reports-heading">Generated Reports <span class="count-pill num">26</span>}, last_response.body)
 
-    # Pagination preserves filter params in links.
+    # Pagination preserves filter params in links and the bulk-delete form.
     get "/reports", { "q" => "audit-bulk", "page" => "2" }
     assert_equal 200, last_response.status
     assert_includes last_response.body, "Showing 26–26 of 26"
     assert_includes last_response.body, 'href="/reports?q=audit-bulk">Previous'
+    assert_match(%r{id="reports-heading">Generated Reports <span class="count-pill num">26</span>}, last_response.body)
+    assert_includes last_response.body, '<input type="hidden" name="q" value="audit-bulk">'
+    assert_includes last_response.body, '<input type="hidden" name="page" value="2">'
 
     # Bulk delete validates all paths before deleting anything.
     post "/reports/bulk_delete", { "report_files" => [created.last, "/etc/passwd"] }
     assert_equal 403, last_response.status
     assert_path_exists created.last
 
-    post "/reports/bulk_delete", { "report_files" => [created.last, created[0]] }
+    post "/reports/bulk_delete", { "report_files" => [created.last, created[0]], "q" => "audit-bulk", "page" => "2" }
     assert_equal 302, last_response.status
     refute_path_exists created.last
     refute_path_exists created.last.sub(/\.md\z/, ".err.log")
     refute_path_exists created[0]
     assert_path_exists created[1]
+    assert_includes last_response.location, "/reports?q=audit-bulk&page=2&notice="
     assert_includes URI.decode_www_form_component(last_response.location), "Deleted 2 reports."
+
+    # A file vanishing between validation and deletion reports the actual count.
+    original_file_delete = File.method(:delete)
+    missing_delete = lambda do |path|
+      raise Errno::ENOENT, path if path == created[2]
+
+      original_file_delete.call(path)
+    end
+    File.stub(:delete, missing_delete) do
+      post "/reports/bulk_delete", { "report_files" => [created[2], created[3]] }
+    end
+    assert_equal 302, last_response.status
+    refute_path_exists created[3]
+    assert_includes URI.decode_www_form_component(last_response.location), "Deleted 1 of 2 reports"
 
     post "/reports/bulk_delete", {}
     assert_equal 400, last_response.status
@@ -1606,7 +1633,8 @@ class UiTest < AuditManagerTestCase
       { "job_id" => "chip-job", "job_name" => "Chip Job", "status" => "error", "timestamp" => "2026-12-20T10:00:00Z",
         "dirty_tree" => true, "worktree_branch" => "klim/chip-job/1", "changed_files_count" => 5 },
       { "job_id" => "chip-job", "job_name" => "Chip Job", "status" => "timeout", "timestamp" => "2026-12-21T10:00:00Z" },
-      { "job_id" => "chip-job", "job_name" => "Chip Job", "status" => "skipped_locked", "timestamp" => "2026-12-22T10:00:00Z" }
+      { "job_id" => "chip-job", "job_name" => "Chip Job", "status" => "skipped_locked", "timestamp" => "2026-12-22T10:00:00Z" },
+      { "job_id" => "other-job", "job_name" => "Other Job", "status" => "error", "timestamp" => "2026-12-23T10:00:00Z" }
     ].each { |record| history.append(record) }
 
     get "/"
@@ -1614,6 +1642,8 @@ class UiTest < AuditManagerTestCase
     assert_includes last_response.body, 'href="/?status=error"'
     assert_includes last_response.body, 'href="/?status=timeout"'
     assert_includes last_response.body, 'href="/?status=skipped_locked"'
+    assert_match(%r{<a class="chip text-err"\s+href="/\?status=error".*?<span class="num">2</span>}m,
+                 last_response.body, "unfiltered chip counts must include other jobs")
     assert_includes last_response.body, 'class="status-note">dirty tree</span>'
     assert_includes last_response.body, 'class="status-note" translate="no"'
     assert_includes last_response.body, "worktree: 5f"
@@ -1622,10 +1652,21 @@ class UiTest < AuditManagerTestCase
     assert_includes last_response.body, 'aria-label="More actions for Sample Local Repo Audit"'
     assert_includes last_response.body, 'data-confirm="Delete job &#39;Sample Local Repo Audit&#39;?"'
 
+    get "/?job_id=chip-job"
+    assert_equal 200, last_response.status
+    assert_match(%r{<a class="chip text-err"\s+href="/\?job_id=chip-job&amp;status=error".*?<span class="num">1</span>}m,
+                 last_response.body, "chip counts must respect the active job filter")
+
     get "/?status=error"
     assert_equal 200, last_response.status
-    assert_match(%r{<a class="chip text-err is-active"\s+href="/\?status=error"\s+aria-current="true"}, last_response.body)
+    assert_match(%r{<a class="chip text-err is-active"\s+href="/"\s+aria-current="true"}, last_response.body,
+                 "active status chip must toggle the status filter off")
     assert_includes last_response.body, "dirty tree"
+
+    get "/?job_id=chip-job&status=error"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, 'href="/?job_id=chip-job"',
+                    "clearing the status filter must keep the job filter"
 
     get "/?status=timeout"
     assert_equal 200, last_response.status

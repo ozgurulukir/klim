@@ -334,6 +334,12 @@ module AuditManager
         q.empty? ? "/" : "/?#{q.join("&")}"
       end
 
+      # Clicking the active status chip clears the status filter while keeping
+      # the job/sort/pagination parameters intact.
+      def status_chip_url(status)
+        dashboard_url(status: @filter_status == status ? nil : status, page: 1)
+      end
+
       def dashboard_sort_header(column, label, extra_class: "")
         active = @sort == column
         direction = @sort_dir == "asc" ? "ascending" : "descending"
