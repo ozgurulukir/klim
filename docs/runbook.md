@@ -54,7 +54,7 @@ Klim intentionally never modifies your agent configuration files. Grant **least-
 | `codex` | *(none — use config)* | Codex sandbox/profile config |
 
 > [!IMPORTANT]
-> Klim rejects directory-override flags (`--add-dir`, `--dir`, `-C`, `--cd`, `--cwd`, `--workdir`, `--project-dir`) in `agent_args` because they can widen an agent's working directory or sandbox. Grant report access via the persistent configuration above (or `agy`'s session-only `--settings`), not with `--add-dir`.
+> Klim rejects directory-override flags (`--add-dir`, `--dir`, `-C`, `--cd`, `--cwd`, `--workdir`, `--project-dir`) and permission/config-override flags (including `--settings`, `--allowedTools`, `-c`/`--config`, `-a`/`--approval-policy`, `--full-auto`, `--no-sandbox`) in `agent_args` because they can widen an agent's working directory, permissions, or sandbox. Grant report access via the persistent configuration above (or pass `--settings` when invoking `agy` directly outside `agent_args`), not with `--add-dir`.
 
 > [!NOTE]
 > Agent CLI flags, permission names, and config schemas change frequently across releases. Always verify the exact syntax against `<agent> --help` and each agent's current official documentation before applying changes.
