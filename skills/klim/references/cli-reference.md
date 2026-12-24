@@ -21,7 +21,7 @@
 | `klim history` | `--job`, `--status`, `--limit`, `--json` | Filtered `history.jsonl` entries |
 | `klim reports [JOB_ID]` | `--path` | Latest Markdown report body or resolved file path |
 | `klim schedule <preview\|install\|remove\|status>` | — | OS-native user scheduler (`crontab`, `launchd`, `schtasks`) |
-| `klim gc` | `--dry-run`, `--json` | GC summary (`removed`, `removed_manifests`, `skipped_active`, `skipped_unknown`, `skipped_unsafe`, `pruned_repos`, `failed`) |
+| `klim gc` | `--dry-run`, `--json` | GC summary (`removed`, `removed_no_hooks`, `removed_manifests`, `skipped_active`, `skipped_active_no_hooks`, `skipped_unknown`, `skipped_unsafe`, `pruned_repos`, `failed`, `failed_no_hooks`) |
 | `klim ui` | `--host`, `--port` | Starts local Web UI (default `127.0.0.1:4567`) |
 | `klim completion <bash\|zsh\|fish\|pwsh>` | — | Shell completion script |
 | `klim version` | `--check`, `--json` | Version string; with `--check`, RubyGems update-check result |

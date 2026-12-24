@@ -42,7 +42,8 @@ module AuditManager
         "skipped_unknown" => [],
         "skipped_unsafe" => [],
         "pruned_repos" => [],
-        "failed" => []
+        "failed" => [],
+        "failed_no_hooks" => []
       }
       process_worktrees(summary, dry_run: dry_run)
       sweep_orphan_manifests(summary, dry_run: dry_run)
@@ -207,7 +208,7 @@ module AuditManager
 
       FileUtils.rm_rf(dir)
       if File.exist?(dir) || File.symlink?(dir)
-        summary["failed"] << name
+        summary["failed_no_hooks"] << name
       else
         summary["removed_no_hooks"] << name
       end
@@ -236,7 +237,7 @@ module AuditManager
       FileUtils.rm_rf(dir)
       FileUtils.rm_f(lock_path)
       if File.exist?(dir) || File.symlink?(dir)
-        summary["failed"] << name
+        summary["failed_no_hooks"] << name
       else
         summary["removed_no_hooks"] << name
       end

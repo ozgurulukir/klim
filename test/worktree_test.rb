@@ -1030,6 +1030,52 @@ class WorktreeTest < AuditManagerTestCase
     FileUtils.rm_f(stray) if stray
   end
 
+  def test_gc_no_hooks_records_failed_no_hooks_when_removal_fails
+    @config.ensure_directories!
+    dir = Dir.mktmpdir("klim-no-hooks-", @config.data_dir)
+    old = Time.now - (AuditManager::WorktreeGC::NO_HOOKS_ORPHAN_GRACE_SECONDS + 60)
+    File.utime(old, old, dir)
+    name = File.basename(dir)
+
+    # A failed removal must land in the dedicated failed_no_hooks key (strings),
+    # never in the worktree-shaped failed key (name/job_id hashes).
+    FileUtils.stub(:rm_rf, ->(*) {}) do
+      summary = AuditManager::WorktreeGC.new(@config).run
+      assert_equal [name], summary["failed_no_hooks"]
+      assert_empty summary["failed"]
+      assert_empty summary["removed_no_hooks"]
+    end
+
+    assert_path_exists dir
+  ensure
+    FileUtils.rm_rf(dir) if dir
+  end
+
+  def test_gc_cli_reports_no_hooks_removal_failure_with_exit_one
+    @config.ensure_directories!
+    dir = Dir.mktmpdir("klim-no-hooks-", @config.data_dir)
+    old = Time.now - (AuditManager::WorktreeGC::NO_HOOKS_ORPHAN_GRACE_SECONDS + 60)
+    File.utime(old, old, dir)
+    name = File.basename(dir)
+
+    FileUtils.stub(:rm_rf, ->(*) {}) do
+      code, out, err = run_cli(["gc", "--json"])
+      assert_equal 1, code, err
+      summary = JSON.parse(out)
+      assert_equal [name], summary["failed_no_hooks"]
+      assert_empty summary["failed"]
+
+      code, out, err = run_cli(["gc"])
+      assert_equal 1, code, err
+      assert_includes out, "Failed to remove orphan hooks dir #{name}"
+      assert_includes out, "failed_no_hooks=1"
+    end
+
+    assert_path_exists dir
+  ensure
+    FileUtils.rm_rf(dir) if dir
+  end
+
   def test_gc_rejects_symlink_manifest_and_symlink_job_lock
     @config.ensure_directories!
     name = "symlinkmeta0001"
