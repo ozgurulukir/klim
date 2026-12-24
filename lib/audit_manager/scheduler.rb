@@ -431,7 +431,7 @@ module AuditManager
       stderr = (schedule_warnings + cron_warnings).join("\n")
       ok = schedule_warnings.empty?
       { ok: ok, exit_code: ok ? 0 : 1, stdout: block, stderr: stderr, backend: :crontab, platform: :linux }
-    rescue ValidationError => e
+    rescue SystemCallError, ValidationError => e
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :crontab, platform: :linux }
     end
 
@@ -480,7 +480,7 @@ module AuditManager
         end
         result
       end
-    rescue ValidationError => e
+    rescue SystemCallError, ValidationError => e
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :crontab, platform: :linux }
     end
 
@@ -491,7 +491,7 @@ module AuditManager
 
         write_user_crontab(strip_managed_block(crontab[:content]))
       end
-    rescue ValidationError => e
+    rescue SystemCallError, ValidationError => e
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :crontab, platform: :linux }
     end
 
@@ -506,7 +506,7 @@ module AuditManager
       else
         { ok: false, content: "", error: stderr.strip, backend: :crontab, platform: :linux }
       end
-    rescue Errno::ENOENT => e
+    rescue SystemCallError => e
       { ok: false, content: "", error: e.message, backend: :crontab, platform: :linux }
     end
 
@@ -519,7 +519,7 @@ module AuditManager
       return { ok: true, content: "" } if stderr.to_s.match?(/no crontab for/i)
 
       { ok: false, content: "", error: stderr.to_s.strip.empty? ? "crontab -l failed" : stderr.strip }
-    rescue Errno::ENOENT => e
+    rescue SystemCallError => e
       { ok: false, content: "", error: e.message }
     end
 
@@ -533,7 +533,7 @@ module AuditManager
         backend: :crontab,
         platform: :linux
       }
-    rescue Errno::ENOENT => e
+    rescue SystemCallError => e
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :crontab, platform: :linux }
     end
 
@@ -668,7 +668,7 @@ module AuditManager
         end
       ok = skipped.empty?
       { ok: ok, exit_code: ok ? 0 : 1, stdout: out, stderr: skipped.join("\n"), backend: :launchd, platform: :macos }
-    rescue ValidationError => e
+    rescue SystemCallError, ValidationError => e
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :launchd, platform: :macos }
     end
 
@@ -758,7 +758,7 @@ module AuditManager
       else
         { ok: false, content: "", error: stderr.strip, backend: :launchd, platform: :macos }
       end
-    rescue Errno::ENOENT => e
+    rescue SystemCallError => e
       { ok: false, content: "", error: e.message, backend: :launchd, platform: :macos }
     end
 
@@ -790,7 +790,7 @@ module AuditManager
       slug = windows_task_slug({ "id" => id }, kind)
       raise ValidationError, "Cannot create a Windows scheduled task for #{kind} '#{id}' because its id is invalid." unless slug
 
-      quoted_launcher = windows_quote_arg(windows_launcher_path(slug).tr("/", "\\"))
+      quoted_launcher = windows_quote_arg(windows_launcher_path(slug).tr("/", "\\"), label: "launcher path")
       # /TR is a command line: always quote the launcher path even when it
       # contains no whitespace or metacharacters.
       tr = quoted_launcher.start_with?('"') ? quoted_launcher : "\"#{quoted_launcher}\""
@@ -811,13 +811,15 @@ module AuditManager
       argv = kind == :chain ? chain_command_argv(id) : job_command_argv(id)
       argv = [resolve_windows_ruby_bin(argv[0]), *argv[1..]] unless argv.empty?
       # Batch files interpret '%' as variable expansion; reject it rather
-      # than silently change a value the operator did not intend.
-      quoted = argv.map { |a| windows_quote_arg(a) }.join(" ")
+      # than silently change a value the operator did not intend. '!' is
+      # literal here because the launcher runs setlocal DisableDelayedExpansion,
+      # so PATH/argv values may legitimately contain it.
+      quoted = argv.map { |a| windows_quote_arg(a, allow_bang: true) }.join(" ")
       [
         "@echo off",
         "setlocal DisableDelayedExpansion",
-        windows_env_assignment("KLIM_DATA_DIR", @config.data_dir),
-        windows_env_assignment("PATH", ENV.fetch("PATH", "")),
+        windows_env_assignment("KLIM_DATA_DIR", @config.data_dir, allow_bang: true),
+        windows_env_assignment("PATH", ENV.fetch("PATH", ""), allow_bang: true),
         quoted
       ].join("\r\n") + "\r\n"
     end
@@ -872,8 +874,8 @@ module AuditManager
 
     # cmd.exe `set VAR="value"` stores the quotes literally, unlike argv
     # quoting. Quote the whole assignment instead so the value stays clean.
-    def windows_env_assignment(name, value)
-      text = reject_cmd_expansion_chars!(value, name).gsub(/[\r\n\p{Cc}"]/, "")
+    def windows_env_assignment(name, value, allow_bang: false)
+      text = reject_cmd_expansion_chars!(value, name, allow_bang: allow_bang).gsub(/[\r\n\p{Cc}"]/, "")
       "set \"#{name}=#{text}\""
     end
 
@@ -881,24 +883,26 @@ module AuditManager
     # whitespace, a quote, backslash, or cmd.exe metacharacter; double
     # embedded quotes because cmd.exe has no backslash escape for a quote
     # inside a quoted argument.
-    def windows_quote_arg(raw)
-      text = reject_cmd_expansion_chars!(raw, "command argument").gsub(/[\r\n\p{Cc}]/, "")
+    def windows_quote_arg(raw, allow_bang: false, label: "command argument")
+      text = reject_cmd_expansion_chars!(raw, label, allow_bang: allow_bang).gsub(/[\r\n\p{Cc}]/, "")
       text = text.gsub('"', '""')
       text.match?(/[\s"^\\&|<>()]/) ? "\"#{text}\"" : text
     end
 
     # schtasks /TR runs `cmd.exe /c ...`, not a batch file: '%%' does not
     # escape a literal percent there and '%VAR%' still expands. '!' also
-    # expands when delayed expansion is enabled via /V:ON or the registry.
+    # expands when delayed expansion is enabled via /V:ON or the registry,
+    # so /TR callers reject it; launcher-internal lines run after
+    # DisableDelayedExpansion and pass allow_bang: true.
     # Fail closed rather than silently change a value the operator did not intend.
-    def reject_cmd_expansion_chars!(value, label)
+    def reject_cmd_expansion_chars!(value, label, allow_bang: false)
       text = value.to_s
       if text.include?("%")
         raise ValidationError,
               "Cannot create a Windows scheduled task because #{label} contains a percent character (%). " \
               "To fix, use a value without '%' because cmd.exe cannot preserve a literal percent at the command line."
       end
-      if text.include?("!")
+      if !allow_bang && text.include?("!")
         raise ValidationError,
               "Cannot create a Windows scheduled task because #{label} contains an exclamation mark (!). " \
               "To fix, use a value without '!' because cmd.exe can expand '!VAR!' when delayed expansion is enabled."
@@ -1000,6 +1004,8 @@ module AuditManager
       out = lines.empty? ? "REM No enabled jobs or chains.\n" : lines.join("\n") + "\n"
       ok = warnings.empty?
       { ok: ok, exit_code: ok ? 0 : 1, stdout: out, stderr: warnings.join("\n"), backend: :task_scheduler, platform: :windows }
+    rescue SystemCallError, ValidationError => e
+      { ok: false, exit_code: 1, stdout: "", stderr: LogSanitizer.sanitize_message(e.message), backend: :task_scheduler, platform: :windows }
     end
 
     def install_windows!
@@ -1133,7 +1139,8 @@ module AuditManager
           { ok: false, content: "", error: stderr.strip, backend: :task_scheduler, platform: :windows }
         end
       end
-    rescue Errno::ENOENT, ValidationError => e
+    # scheduler_mutation_lock_path raises ValidationError when HOME is unset.
+    rescue SystemCallError, ValidationError => e
       { ok: false, content: "", error: e.message, backend: :task_scheduler, platform: :windows }
     end
 

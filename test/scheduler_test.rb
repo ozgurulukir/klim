@@ -91,14 +91,26 @@ class SchedulerTest < AuditManagerTestCase
       win.send(:windows_env_assignment, "DIR", 'C:\data\100%')
     end
     assert_includes err.message, "percent"
+    # /TR runs cmd.exe /c without guaranteed DisableDelayedExpansion, so its
+    # default quoting still rejects '!'. Launcher-internal lines run after
+    # DisableDelayedExpansion and opt in with allow_bang: true.
     err = assert_raises(AuditManager::ValidationError) do
       win.send(:windows_quote_arg, "boom!VAR!")
     end
     assert_includes err.message, "exclamation"
+    assert_includes err.message, "command argument"
+    assert_equal "boom!VAR!", win.send(:windows_quote_arg, "boom!VAR!", allow_bang: true)
+    assert_equal "set \"DIR=C:\\data\\boom!VAR!\"",
+                 win.send(:windows_env_assignment, "DIR", 'C:\data\boom!VAR!', allow_bang: true)
+    # '%' is still rejected everywhere, including where '!' is literal.
     err = assert_raises(AuditManager::ValidationError) do
-      win.send(:windows_env_assignment, "DIR", 'C:\data\boom!VAR!')
+      win.send(:windows_quote_arg, "100%", allow_bang: true)
     end
-    assert_includes err.message, "exclamation"
+    assert_includes err.message, "percent"
+    err = assert_raises(AuditManager::ValidationError) do
+      win.send(:windows_env_assignment, "DIR", 'C:\data\100%', allow_bang: true)
+    end
+    assert_includes err.message, "percent"
     refute_includes win.send(:windows_quote_arg, 'say "hi"'), '\\"'
   end
 
@@ -979,6 +991,32 @@ class SchedulerTest < AuditManagerTestCase
     end
   end
 
+  def test_windows_launcher_allows_bang_in_path_but_tr_still_rejects_bang_in_data_dir
+    scheduler = AuditManager::Scheduler.new(@config, os: :windows)
+    path_with_bang = "C:\\Windows\\System32;C:\\Tools\\bang!bin;C:\\Program Files\\Ruby\\bin"
+    ENV.stub(:fetch, ->(key, default = nil) { key == "PATH" ? path_with_bang : default }) do
+      args = scheduler.build_schtasks_create_args({ "id" => "bang-path-job", "cron_expr" => "0 2 * * *" }, :job, write_launcher: true)
+      tr = args[args.index("/TR") + 1]
+      launcher = File.join(@config.data_dir, "launchers", "klim-job-bang-path-job.cmd")
+      assert_equal "\"#{launcher.tr("/", "\\")}\"", tr
+      assert_path_exists launcher
+      content = File.read(launcher)
+      assert_includes content, "set \"PATH=#{path_with_bang}\""
+      assert_includes content, "bang!bin"
+      assert_includes content, "run bang-path-job"
+    end
+
+    bang_data_dir = File.join(@tmp_dir, "bang!data")
+    @config.stub(:data_dir, bang_data_dir) do
+      err = assert_raises(AuditManager::ValidationError) do
+        scheduler.build_schtasks_create_args({ "id" => "bang-dir-job", "cron_expr" => "0 2 * * *" }, :job, write_launcher: true)
+      end
+      assert_includes err.message, "exclamation"
+      assert_includes err.message, "launcher path"
+      refute_path_exists File.join(bang_data_dir, "launchers", "klim-job-bang-dir-job.cmd")
+    end
+  end
+
   def test_windows_launcher_for_chain_and_tr_length_fail_closed
     scheduler = AuditManager::Scheduler.new(@config, os: :windows)
     args = scheduler.build_schtasks_create_args({ "id" => "nightly", "cron_expr" => "0 2 * * *" }, :chain, write_launcher: true)
@@ -1458,6 +1496,125 @@ class SchedulerTest < AuditManagerTestCase
         assert_equal :task_scheduler, remove_res[:backend]
         assert_equal :windows, remove_res[:platform]
       end
+    end
+  end
+
+  def test_scheduler_linux_install_remove_preview_rescue_system_call_errors
+    linux = AuditManager::Scheduler.new(@config, os: :linux)
+    AuditManager::AtomicFile.stub(:with_lock, ->(*_args, **_kwargs) { raise Errno::EACCES, "Permission denied" }) do
+      install_res = linux.install!
+      refute install_res[:ok]
+      assert_equal 1, install_res[:exit_code]
+      assert_includes install_res[:stderr], "Permission denied"
+      assert_equal :crontab, install_res[:backend]
+      assert_equal :linux, install_res[:platform]
+
+      remove_res = linux.remove!
+      refute remove_res[:ok]
+      assert_equal 1, remove_res[:exit_code]
+      assert_includes remove_res[:stderr], "Permission denied"
+      assert_equal :crontab, remove_res[:backend]
+      assert_equal :linux, remove_res[:platform]
+    end
+
+    AuditManager::AtomicFile.stub(:load_records, ->(*) { raise Errno::EACCES, "Permission denied" }) do
+      preview = linux.preview
+      refute preview[:ok]
+      assert_equal 1, preview[:exit_code]
+      assert_includes preview[:stderr], "Permission denied"
+      assert_equal :crontab, preview[:backend]
+      assert_equal :linux, preview[:platform]
+    end
+  end
+
+  def test_scheduler_linux_crontab_io_rescues_system_call_errors
+    linux = AuditManager::Scheduler.new(@config, os: :linux)
+    Open3.stub(:capture3, ->(*_args, **_kwargs) { raise Errno::EACCES, "Permission denied" }) do
+      install_res = linux.install!
+      refute install_res[:ok]
+      assert_equal 1, install_res[:exit_code]
+      assert_includes install_res[:stderr], "Permission denied"
+      assert_equal :crontab, install_res[:backend]
+      assert_equal :linux, install_res[:platform]
+
+      read = linux.send(:read_user_crontab)
+      refute read[:ok]
+      assert_equal "", read[:content]
+      assert_includes read[:error], "Permission denied"
+
+      write = linux.send(:write_user_crontab, "")
+      refute write[:ok]
+      assert_equal 1, write[:exit_code]
+      assert_includes write[:stderr], "Permission denied"
+      assert_equal :crontab, write[:backend]
+      assert_equal :linux, write[:platform]
+    end
+
+    Open3.stub(:capture3, ->(*_args, **_kwargs) { raise Errno::ENOENT, "crontab missing" }) do
+      read = linux.send(:read_user_crontab)
+      refute read[:ok]
+      assert_includes read[:error], "crontab missing"
+      write = linux.send(:write_user_crontab, "")
+      refute write[:ok]
+      assert_includes write[:stderr], "crontab missing"
+    end
+  end
+
+  def test_scheduler_previews_and_statuses_rescue_system_call_errors
+    AuditManager::AtomicFile.stub(:load_records, ->(*) { raise Errno::EACCES, "Permission denied" }) do
+      mac = AuditManager::Scheduler.new(@config, os: :macos)
+      preview = mac.preview
+      refute preview[:ok]
+      assert_equal 1, preview[:exit_code]
+      assert_includes preview[:stderr], "Permission denied"
+      assert_equal :launchd, preview[:backend]
+      assert_equal :macos, preview[:platform]
+
+      windows = AuditManager::Scheduler.new(@config, os: :windows)
+      win_preview = windows.preview
+      refute win_preview[:ok]
+      assert_equal 1, win_preview[:exit_code]
+      assert_includes win_preview[:stderr], "Permission denied"
+      assert_equal :task_scheduler, win_preview[:backend]
+      assert_equal :windows, win_preview[:platform]
+    end
+
+    AuditManager::AtomicFile.stub(:with_lock, ->(*_args, **_kwargs) { raise Errno::EACCES, "Permission denied" }) do
+      windows = AuditManager::Scheduler.new(@config, os: :windows)
+      status = windows.status
+      refute status[:ok]
+      assert_equal "", status[:content]
+      assert_includes status[:error], "Permission denied"
+      assert_equal :task_scheduler, status[:backend]
+      assert_equal :windows, status[:platform]
+    end
+
+    Open3.stub(:capture3, ->(*_args, **_kwargs) { raise Errno::EACCES, "Permission denied" }) do
+      { linux: %i[crontab linux], macos: %i[launchd macos] }.each do |os, (backend, platform)|
+        status = AuditManager::Scheduler.new(@config, os: os).status
+        refute status[:ok]
+        assert_equal "", status[:content]
+        assert_includes status[:error], "Permission denied"
+        assert_equal backend, status[:backend]
+        assert_equal platform, status[:platform]
+      end
+    end
+  end
+
+  def test_scheduler_windows_preview_sanitizes_system_call_error_message
+    windows = AuditManager::Scheduler.new(@config, os: :windows)
+    raw = "Permission denied\r\n\x1b[31m\u200B"
+    AuditManager::AtomicFile.stub(:load_records, ->(*) { raise Errno::EACCES, raw }) do
+      preview = windows.preview
+      refute preview[:ok]
+      assert_equal "", preview[:stdout]
+      assert_includes preview[:stderr], "Permission denied"
+      refute_includes preview[:stderr], "\e"
+      refute_includes preview[:stderr], "\n"
+      refute_includes preview[:stderr], "\u200B"
+      assert_equal AuditManager::LogSanitizer.sanitize_message("Permission denied - #{raw}"), preview[:stderr]
+      assert_equal :task_scheduler, preview[:backend]
+      assert_equal :windows, preview[:platform]
     end
   end
 

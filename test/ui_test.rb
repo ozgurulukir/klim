@@ -1251,6 +1251,27 @@ class UiTest < AuditManagerTestCase
     end
   end
 
+  def test_cron_routes_surface_system_call_errors_instead_of_500
+    AuditManager::AtomicFile.stub(:with_lock, ->(*_args, **_kwargs) { raise Errno::EACCES, "Permission denied" }) do
+      post "/cron/install"
+      assert_equal 302, last_response.status
+      assert_includes last_response.location, "Permission+denied"
+
+      post "/cron/remove"
+      assert_equal 302, last_response.status
+      assert_includes last_response.location, "Permission+denied"
+    end
+
+    ok_status = Struct.new(:success?).new(true)
+    AuditManager::AtomicFile.stub(:load_records, ->(*) { raise Errno::EACCES, "Permission denied" }) do
+      Open3.stub(:capture3, ->(*_args, **_kwargs) { ["", "", ok_status] }) do
+        get "/cron"
+        assert_equal 200, last_response.status
+        assert_includes last_response.body, "Permission denied"
+      end
+    end
+  end
+
   def test_dashboard_app_bootstraps_once_per_data_dir
     bootstrap_calls = 0
     orig_bootstrap = AuditManager::Config.instance_method(:bootstrap!)
