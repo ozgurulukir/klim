@@ -200,7 +200,7 @@ module AuditManager
       @config.ensure_directories!
       path = File.join(@config.locks_dir, "#{job_id}.lock")
       File.open(path, File::RDWR | File::CREAT, 0o600) do |file|
-        unless file.flock(File::LOCK_EX | File::LOCK_NB)
+        unless AtomicFile.try_exclusive_lock(file)
           raise JobLockedError, "Cannot #{action} job '#{job_id}' because it is currently running. To fix, wait for the run to finish and try again."
         end
 

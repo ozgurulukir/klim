@@ -188,9 +188,45 @@ class HistoryAndLogsTest < AuditManagerTestCase
 
     begin
       File.chmod(0o400, lock_path)
+      unless AuditManager::Platform.windows?
+        assert_equal false, inspector.job_running?(job_id)
+        File.chmod(0o000, lock_path)
+      end
       assert_equal :unknown, inspector.job_running?(job_id)
     ensure
       File.chmod(0o600, lock_path)
+    end
+  end
+
+  def test_system_inspector_job_running_handles_symlink_and_vanishing_locks
+    @config.ensure_directories!
+    inspector = AuditManager::SystemInspector.new(@config)
+
+    dangling_id = "dangling-lock"
+    dangling_path = File.join(@config.locks_dir, "#{dangling_id}.lock")
+    File.symlink(File.join(@tmp_dir, "missing-target.lock"), dangling_path)
+    begin
+      assert_equal :unknown, inspector.job_running?(dangling_id)
+    ensure
+      FileUtils.rm_f(dangling_path)
+    end
+
+    target = File.join(@tmp_dir, "real-target.lock")
+    File.write(target, "")
+    live_id = "live-symlink-lock"
+    live_path = File.join(@config.locks_dir, "#{live_id}.lock")
+    File.symlink(target, live_path)
+    begin
+      assert_equal :unknown, inspector.job_running?(live_id)
+    ensure
+      FileUtils.rm_f(live_path)
+    end
+
+    vanished_id = "vanished-lock"
+    vanished_path = File.join(@config.locks_dir, "#{vanished_id}.lock")
+    File.write(vanished_path, "")
+    File.stub(:open, ->(*_args, **_kwargs) { raise Errno::ENOENT, vanished_path }) do
+      assert_equal false, inspector.job_running?(vanished_id)
     end
   end
 

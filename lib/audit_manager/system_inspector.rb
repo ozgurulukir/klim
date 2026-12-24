@@ -19,9 +19,12 @@ module AuditManager
       return false unless job_id.to_s.valid_encoding? && job_id.to_s.match?(JobStore::JOB_ID_REGEX)
 
       lock_path = File.join(@config.locks_dir, "#{job_id}.lock")
+      return :unknown if File.symlink?(lock_path)
       return false unless File.exist?(lock_path)
 
-      File.open(lock_path, File::RDWR) do |f|
+      mode = Platform.windows? ? File::RDWR : File::RDONLY
+      mode |= File::NOFOLLOW if !Platform.windows? && defined?(File::NOFOLLOW)
+      File.open(lock_path, mode) do |f|
         # Shared probe: detects an active exclusive holder without claiming the
         # lock exclusively or reporting other read-only probes as a running job.
         if f.flock(File::LOCK_SH | File::LOCK_NB)
@@ -31,6 +34,8 @@ module AuditManager
           true
         end
       end
+    rescue Errno::ENOENT
+      false
     rescue SystemCallError
       # A lock we cannot even open is not evidence of an idle job. Callers
       # treat :unknown as busy so a duplicate run is never started.

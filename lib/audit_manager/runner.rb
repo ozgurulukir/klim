@@ -43,7 +43,15 @@ module AuditManager
         end
 
         begin
-          execute_locked_job(job, chain_context: chain_context)
+          # Re-read under the lock: a concurrent delete or edit may have
+          # changed the job definition between the pre-lock find and acquiring
+          # the lock.
+          live_job = @job_store.find(job_id)
+          unless live_job
+            raise ValidationError, "Cannot run job '#{job_id}' because it was not found in #{@config.jobs_file}."
+          end
+
+          execute_locked_job(live_job, chain_context: chain_context)
         ensure
           lock_file.flock(File::LOCK_UN)
         end
@@ -113,11 +121,19 @@ module AuditManager
           status = "error"
         end
       else
-        stdout, stderr, exit_code, status = run_script(job, chain_context: chain_context)
+        stdout, stderr, exit_code, status = run_script(
+          job,
+          chain_context: chain_context,
+          git_info: git_info,
+          inspection_error: inspection_error
+        )
       end
 
       duration_sec = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at).round(2)
-      stderr += inspection_error_message(inspection_error) if inspection_error
+      if inspection_error
+        msg = inspection_error_message(inspection_error)
+        stderr += msg unless stderr.include?(msg)
+      end
       err_log_text = err_log_detail.empty? ? stderr : "#{stderr}#{err_log_detail}"
 
       begin
@@ -223,7 +239,7 @@ module AuditManager
       Config::DEFAULT_TIMEOUT_SEC
     end
 
-    def run_script(job, chain_context: nil, worktree: nil)
+    def run_script(job, chain_context: nil, worktree: nil, git_info: nil, inspection_error: nil)
       repo_dir = worktree ? worktree[:path] : job["repo_dir"]
       workspace_mode = job["workspace_mode"].to_s.empty? ? Config::DEFAULT_WORKSPACE_MODE : job["workspace_mode"].to_s
       timeout_sec = sanitize_timeout_sec(job["timeout_sec"])
@@ -277,12 +293,17 @@ module AuditManager
       end
 
       script_path = job["script_path"]
-      is_prompt_job = job["source_type"] == "prompt" || script_path.to_s.strip.empty?
+      is_prompt_job = job["source_type"] == "prompt"
 
       # Validate custom script jobs before the dry-run short-circuit so a
       # missing script_path fails identically in dry-run and real runs.
-      if !is_prompt_job && !(script_path && File.file?(script_path))
-        return ["", "Cannot run audit because script_path does not exist: #{script_path}\n", 127, "error"]
+      unless is_prompt_job
+        if script_path.to_s.strip.empty?
+          return ["", "Cannot run audit because script_path is empty for '#{job["source_type"]}' job.\n", 127, "error"]
+        end
+        unless File.file?(script_path)
+          return ["", "Cannot run audit because script_path does not exist: #{script_path}\n", 127, "error"]
+        end
       end
 
       # In dry-run mode, custom scripts are not executed: a --source
@@ -290,7 +311,18 @@ module AuditManager
       # inspect AUDIT_DRY_RUN itself. Emit the same synthetic report/handoff
       # as prompt jobs instead of executing any script.
       if @config.dry_run? || is_prompt_job
-        return run_prompt_directly(job, env, repo_dir, agent_type, agent_bin, timeout_sec, chain_context: chain_context, worktree: worktree)
+        return run_prompt_directly(
+          job,
+          env,
+          repo_dir,
+          agent_type,
+          agent_bin,
+          timeout_sec,
+          chain_context: chain_context,
+          worktree: worktree,
+          git_info: git_info,
+          inspection_error: inspection_error
+        )
       end
 
       cmd = resolve_script_command(script_path)
@@ -301,15 +333,22 @@ module AuditManager
       ["", "Runner error: #{e.class}: #{LogSanitizer.sanitize_message(e.message)}\n", 1, "error"]
     end
 
-    def run_prompt_directly(job, env, repo_dir, agent_type, agent_bin, timeout_sec, chain_context: nil, worktree: nil)
-      dry_run = @config.dry_run?
-      git_info, inspection_error = safe_git_info(repo_dir)
-      return dry_run_report(job, agent_type, agent_bin, chain_context: chain_context) if dry_run
+    def run_prompt_directly(job, env, repo_dir, agent_type, agent_bin, timeout_sec,
+                            chain_context: nil, worktree: nil, git_info: nil, inspection_error: nil)
+      return dry_run_report(job, agent_type, agent_bin, chain_context: chain_context) if @config.dry_run?
+
+      inspected_here = worktree || (git_info.nil? && inspection_error.nil?)
+      if inspected_here
+        git_info, local_inspection_error = safe_git_info(repo_dir)
+      else
+        git_info ||= GitInspector.default_info
+        local_inspection_error = nil
+      end
 
       resolved = AgentRegistry.resolve_binary(agent_bin)
       unless resolved
         stderr = "Cannot run job because agent binary '#{agent_bin}' (#{agent_type}) was not found in PATH.\n"
-        stderr += inspection_error_message(inspection_error) if inspection_error
+        stderr += inspection_error_message(local_inspection_error) if local_inspection_error
         return ["", stderr, 127, "error"]
       end
 
@@ -337,7 +376,7 @@ module AuditManager
         workdir: repo_dir
       )
       stdout, stderr, exit_code, status = execute_with_timeout(env, cmd, repo_dir, timeout_sec)
-      stderr += inspection_error_message(inspection_error) if inspection_error
+      stderr += inspection_error_message(local_inspection_error) if local_inspection_error
       [stdout, stderr, exit_code, status]
     end
 
@@ -459,6 +498,10 @@ module AuditManager
     # so Ruby wraps the argument in quotes that /s strips, leaving one literal
     # command. /d disables AutoRun registry commands.
     def cmd_script_command(script_path)
+      if script_path.match?(/[\r\n"]/)
+        raise ValidationError, "Cannot run script because script_path contains disallowed control or quote characters. To fix, move or rename the script so its path has no CR, LF, or double quotes."
+      end
+
       escaped = script_path.gsub(/[&|<>^()%!";=,\s@]/) { |ch| "^#{ch}" }
       ["cmd.exe", "/d", "/s", "/c", " #{escaped}"]
     end
