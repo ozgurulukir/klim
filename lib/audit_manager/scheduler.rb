@@ -15,11 +15,15 @@ module AuditManager
   class Scheduler
     CRON_BEGIN = "# BEGIN KLIM MANAGED BLOCK"
     CRON_END = "# END KLIM MANAGED BLOCK"
+    LEGACY_CRON_BEGIN = "# BEGIN AGY-AUDIT-MANAGER"
+    LEGACY_CRON_END = "# END AGY-AUDIT-MANAGER"
     LAUNCHD_PREFIX = "io.klim"
     WINDOWS_FOLDER = "Klim"
     WINDOWS_LAUNCHERS_DIR = "launchers"
     # schtasks.exe rejects /TR values longer than 261 characters.
     WINDOWS_TR_MAX_LENGTH = 261
+    DIFF_MAX_CELLS = 250_000
+    DIFF_MAX_LINES = 200
     WINDOWS_STEP_CRON_ERROR =
       "schtasks cannot represent '*/N' steps exactly because MINUTE/HOURLY tasks have no fixed start time (/ST); " \
       "use an explicit numeric minute and hour schedule"
@@ -87,6 +91,167 @@ module AuditManager
       else status_linux
       end
     end
+
+    # Extracts the managed block(s) (markers included) from crontab text. Both
+    # the current and legacy AGY-AUDIT-MANAGER markers are recognized so an
+    # older install is not reported as "not installed". Unbalanced,
+    # out-of-order or mismatched markers return nil instead of crashing or
+    # showing a misleading diff; install_state distinguishes that malformed
+    # case (markers present but no valid block) from a marker-less crontab.
+    def managed_block(text)
+      lines = self.class.send(:normalize_diff_lines, text)
+      ranges = managed_block_ranges(lines)
+      return nil if ranges.nil? || ranges.empty?
+
+      ranges.map { |range| lines[range].join("\n") }.join("\n")
+    rescue ValidationError
+      nil
+    end
+
+    # Marker predicates shared with callers that probe raw crontab lines:
+    # match after strip, and never raise on invalid-UTF-8 input.
+    def managed_begin?(line)
+      !!managed_begin_family(line)
+    end
+
+    def managed_end?(line)
+      !!managed_end_family(line)
+    end
+
+    # Compares the generated preview with the current scheduler status and
+    # returns the state rendered on the schedule page plus the unified diff.
+    def install_state(preview: self.preview, current: status, truncated_note: nil)
+      return { state: :error, diff: nil } unless current[:ok] && preview[:ok]
+
+      if backend == :crontab
+        current_block = managed_block(current[:content])
+        unless current_block
+          # A begin marker without its end (hand edit) must not read as
+          # "not installed": markers are present, so report the malformed
+          # block as unavailable instead of claiming no block exists.
+          return { state: :error, diff: nil, malformed_block: true } if managed_marker_present?(current[:content])
+
+          return { state: :not_installed, diff: nil }
+        end
+
+        preview_block = managed_block(preview[:stdout])
+        return { state: :error, diff: nil } unless preview_block
+
+        diff = self.class.unified_diff(current_block, preview_block, truncated_note: truncated_note)
+        state = diff.empty? ? :up_to_date : :differs
+        { state: state, diff: diff }
+      else
+        # launchd/schtasks previews are plist XML or CLI commands rather than a
+        # crontab managed block. Detect installed entries via platform markers
+        # and skip the line diff instead of comparing unrelated formats.
+        marker = backend == :launchd ? LAUNCHD_PREFIX : "\\#{WINDOWS_FOLDER}\\"
+        state = TextNormalizer.to_utf8(current[:content]).include?(marker) ? :installed_other : :not_installed
+        { state: state, diff: nil }
+      end
+    end
+
+    # Minimal unified line diff (LCS) with 3 lines of context, no external gem.
+    # Returns [] when the two texts are identical. truncated_note is an
+    # optional %{shown}/%{total} template for the truncation line; the
+    # English default applies when it is nil.
+    def self.unified_diff(old_text, new_text, context: 3, truncated_note: nil)
+      old_lines = normalize_diff_lines(old_text)
+      new_lines = normalize_diff_lines(new_text)
+      return [] if old_lines == new_lines
+
+      ops =
+        if old_lines.size * new_lines.size > DIFF_MAX_CELLS
+          old_lines.map { |line| [:delete, line] } + new_lines.map { |line| [:add, line] }
+        else
+          lcs_ops(old_lines, new_lines)
+        end
+
+      build_unified_hunks(ops, context: context, truncated_note: truncated_note)
+    end
+
+    def self.normalize_diff_lines(text)
+      TextNormalizer.to_utf8(text).gsub("\r\n", "\n").gsub("\r", "\n").split("\n", -1).tap do |lines|
+        lines.pop if lines.last == ""
+      end
+    end
+    private_class_method :normalize_diff_lines
+
+    def self.lcs_ops(old_lines, new_lines)
+      m = old_lines.size
+      n = new_lines.size
+      dp = Array.new(m + 1) { Array.new(n + 1, 0) }
+      m.downto(1) do |i|
+        n.downto(1) do |j|
+          dp[i - 1][j - 1] = old_lines[i - 1] == new_lines[j - 1] ? dp[i][j] + 1 : [dp[i][j - 1], dp[i - 1][j]].max
+        end
+      end
+
+      ops = []
+      i = 0
+      j = 0
+      while i < m && j < n
+        if old_lines[i] == new_lines[j]
+          ops << [:equal, old_lines[i]]
+          i += 1
+          j += 1
+        elsif dp[i + 1][j] >= dp[i][j + 1]
+          ops << [:delete, old_lines[i]]
+          i += 1
+        else
+          ops << [:add, new_lines[j]]
+          j += 1
+        end
+      end
+      ops.concat(old_lines[i..].map { |line| [:delete, line] }) if i < m
+      ops.concat(new_lines[j..].map { |line| [:add, line] }) if j < n
+      ops
+    end
+    private_class_method :lcs_ops
+
+    def self.build_unified_hunks(ops, context:, truncated_note: nil)
+      changed = ops.each_index.reject { |idx| ops[idx][0] == :equal }
+      return [] if changed.empty?
+
+      old_before = [0]
+      new_before = [0]
+      ops.each do |entry|
+        op = entry[0]
+        old_before << (old_before.last + (op == :add ? 0 : 1))
+        new_before << (new_before.last + (op == :delete ? 0 : 1))
+      end
+
+      ranges = []
+      changed.each do |idx|
+        from = [idx - context, 0].max
+        to = [idx + context, ops.size - 1].min
+        if ranges.empty? || from > ranges.last[1] + 1
+          ranges << [from, to]
+        else
+          ranges.last[1] = to
+        end
+      end
+
+      prefixes = { equal: " ", delete: "-", add: "+" }
+      lines = ["--- current", "+++ preview"]
+      ranges.each do |from, to|
+        old_count = old_before[to + 1] - old_before[from]
+        new_count = new_before[to + 1] - new_before[from]
+        # Unified-diff headers name the line before an empty range, so a
+        # zero count keeps the 0-based position instead of adding one.
+        old_start = old_count.zero? ? old_before[from] : old_before[from] + 1
+        new_start = new_count.zero? ? new_before[from] : new_before[from] + 1
+        lines << "@@ -#{old_start},#{old_count} +#{new_start},#{new_count} @@"
+        ops[from..to].each { |entry| lines << "#{prefixes[entry[0]]}#{entry[1]}" }
+      end
+      return lines if lines.size <= DIFF_MAX_LINES
+
+      shown = DIFF_MAX_LINES - 1
+      template = truncated_note || "... diff truncated (showing %{shown} of %{total} lines) ..."
+      values = { "shown" => shown.to_s, "total" => lines.size.to_s }
+      note = template.gsub(/%\{(\w+)\}/) { |match| values.fetch(match[2...-1], match) }
+      lines.first(shown) + [note]
+    end
+    private_class_method :build_unified_hunks
 
     # Parse 5-field cron expression into structured parts. Invalid input is
     # rejected rather than coerced to a default, so callers can never install
@@ -568,35 +733,20 @@ module AuditManager
     end
 
     # An unmatched or out-of-order marker must not swallow unrelated lines:
-    # walk the markers with a stack and refuse to touch the crontab unless
-    # every END closes an earlier BEGIN before any line is dropped.
+    # validate the full marker sequence first and refuse to touch the crontab
+    # unless every END closes a matching earlier BEGIN.
     def strip_managed_block(text)
       lines = text.each_line.to_a
-      open_blocks = 0
-      lines.each do |line|
-        if managed_begin?(line)
-          open_blocks += 1
-        elsif managed_end?(line)
-          if open_blocks.zero?
-            raise ValidationError, "Cannot modify crontab because KLIM managed block markers are out of order " \
-                                   "(an END appears before its BEGIN). To fix, edit the crontab manually and remove or reorder the stray marker."
-          end
-          open_blocks -= 1
-        end
-      end
-      unless open_blocks.zero?
-        raise ValidationError, "Cannot modify crontab because KLIM managed block markers are unbalanced " \
-                               "(#{open_blocks} unclosed BEGIN). To fix, edit the crontab manually and remove the stray marker."
-      end
+      managed_block_ranges(lines)
 
       depth = 0
       kept = []
       lines.each do |line|
-        if managed_begin?(line)
+        if managed_begin_family(line)
           depth += 1
           next
         end
-        if managed_end?(line)
+        if managed_end_family(line)
           depth -= 1
           next
         end
@@ -605,16 +755,60 @@ module AuditManager
       kept.join
     end
 
-    def managed_begin?(line)
-      return false unless line.valid_encoding?
-
-      [CRON_BEGIN, "# BEGIN AGY-AUDIT-MANAGER"].include?(line.strip)
+    # Returns top-level managed block line ranges (start_idx..end_idx), or
+    # raises ValidationError when markers are unbalanced, out of order, or pair
+    # a BEGIN with an END from a different marker family. Nested blocks fall
+    # inside their outermost range.
+    def managed_block_ranges(lines)
+      stack = []
+      ranges = []
+      lines.each_with_index do |line, idx|
+        begin_family = managed_begin_family(line)
+        end_family = managed_end_family(line)
+        if begin_family
+          stack << [begin_family, idx]
+        elsif end_family
+          if stack.empty?
+            raise ValidationError, "Cannot modify crontab because KLIM managed block markers are out of order " \
+                                   "(an END appears before its BEGIN). To fix, edit the crontab manually and remove or reorder the stray marker."
+          end
+          open_family, start_idx = stack.pop
+          if open_family != end_family
+            raise ValidationError, "Cannot modify crontab because KLIM managed block markers are mismatched " \
+                                   "(a BEGIN is closed by an END from a different marker family). To fix, edit the crontab manually and align the markers."
+          end
+          ranges << (start_idx..idx) if stack.empty?
+        end
+      end
+      unless stack.empty?
+        raise ValidationError, "Cannot modify crontab because KLIM managed block markers are unbalanced " \
+                               "(#{stack.size} unclosed BEGIN). To fix, edit the crontab manually and remove the stray marker."
+      end
+      ranges
     end
 
-    def managed_end?(line)
-      return false unless line.valid_encoding?
+    def managed_begin_family(line)
+      return nil unless line.valid_encoding?
 
-      [CRON_END, "# END AGY-AUDIT-MANAGER"].include?(line.strip)
+      case line.strip
+      when CRON_BEGIN then :klim
+      when LEGACY_CRON_BEGIN then :legacy
+      end
+    end
+
+    def managed_end_family(line)
+      return nil unless line.valid_encoding?
+
+      case line.strip
+      when CRON_END then :klim
+      when LEGACY_CRON_END then :legacy
+      end
+    end
+
+    def managed_marker_present?(text)
+      self.class.send(:normalize_diff_lines, text).any? do |line|
+        managed_begin_family(line) || managed_end_family(line)
+      end
     end
 
     # --- macOS (user LaunchAgents) ---

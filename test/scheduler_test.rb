@@ -233,6 +233,82 @@ class SchedulerTest < AuditManagerTestCase
     assert_equal "MAILTO=me\nKEEP=1\n", scheduler.send(:strip_managed_block, balanced)
   end
 
+  def test_managed_block_validates_marker_pairing_and_unified_diff_caps_output
+    scheduler = AuditManager::Scheduler.new(@config, os: :linux)
+    preview = { ok: true, stdout: "#{AuditManager::Scheduler::CRON_BEGIN}\n#{AuditManager::Scheduler::CRON_END}\n" }
+
+    unclosed = "# BEGIN KLIM MANAGED BLOCK\n0 2 * * * /usr/bin/true\n"
+    assert_nil scheduler.managed_block(unclosed)
+    # A begin marker without its end is malformed, not "not installed".
+    unclosed_state = scheduler.install_state(preview: preview, current: { ok: true, content: unclosed })
+    assert_equal :error, unclosed_state[:state]
+    assert_equal true, unclosed_state[:malformed_block]
+
+    legacy_unclosed = "# BEGIN AGY-AUDIT-MANAGER\n0 2 * * * /usr/bin/true\n"
+    assert_nil scheduler.managed_block(legacy_unclosed)
+    legacy_state = scheduler.install_state(preview: preview, current: { ok: true, content: legacy_unclosed })
+    assert_equal :error, legacy_state[:state]
+    assert_equal true, legacy_state[:malformed_block]
+
+    # Only a truly marker-less crontab reads as not installed.
+    assert_equal :not_installed,
+                 scheduler.install_state(preview: preview, current: { ok: true, content: "MAILTO=me\n" })[:state]
+
+    out_of_order = "# END KLIM MANAGED BLOCK\nMAILTO=me\n"
+    assert_nil scheduler.managed_block(out_of_order)
+    assert_equal :error,
+                 scheduler.install_state(preview: preview, current: { ok: true, content: out_of_order })[:state]
+
+    mismatched = "# BEGIN KLIM MANAGED BLOCK\n0 2 * * * /usr/bin/true\n# END AGY-AUDIT-MANAGER\n"
+    assert_nil scheduler.managed_block(mismatched)
+    err = assert_raises(AuditManager::ValidationError) { scheduler.send(:strip_managed_block, mismatched) }
+    assert_includes err.message, "mismatched"
+
+    two_blocks = "# BEGIN KLIM MANAGED BLOCK\n0 2 * * * first\n# END KLIM MANAGED BLOCK\n" \
+                 "MAILTO=me\n" \
+                 "# BEGIN AGY-AUDIT-MANAGER\n0 3 * * * second\n# END AGY-AUDIT-MANAGER\n"
+    assert_equal "# BEGIN KLIM MANAGED BLOCK\n0 2 * * * first\n# END KLIM MANAGED BLOCK\n" \
+                 "# BEGIN AGY-AUDIT-MANAGER\n0 3 * * * second\n# END AGY-AUDIT-MANAGER",
+                 scheduler.managed_block(two_blocks)
+
+    # Both the LCS path and the DIFF_MAX_CELLS fallback must cap rendered lines.
+    [(1..300), (1..600)].each do |range|
+      old_text = range.map { |i| "old-#{i}" }.join("\n")
+      new_text = range.map { |i| "new-#{i}" }.join("\n")
+      diff = AuditManager::Scheduler.unified_diff(old_text, new_text)
+      assert_operator diff.size, :<=, AuditManager::Scheduler::DIFF_MAX_LINES
+      assert_includes diff.last, "diff truncated"
+    end
+  end
+
+  def test_managed_marker_predicates_tolerate_invalid_utf8_and_match_after_strip
+    scheduler = AuditManager::Scheduler.new(@config, os: :linux)
+    assert scheduler.managed_begin?("  #{AuditManager::Scheduler::CRON_BEGIN}\n")
+    assert scheduler.managed_begin?("#{AuditManager::Scheduler::LEGACY_CRON_BEGIN}\n")
+    assert scheduler.managed_end?("#{AuditManager::Scheduler::CRON_END}\n")
+    assert scheduler.managed_end?(" #{AuditManager::Scheduler::LEGACY_CRON_END} \n")
+    refute scheduler.managed_begin?("MAILTO=me\n")
+    refute scheduler.managed_end?("MAILTO=me\n")
+
+    bad_line = "# comment \xFF\xFE\n".dup.force_encoding(Encoding::UTF_8)
+    refute scheduler.managed_begin?(bad_line)
+    refute scheduler.managed_end?(bad_line)
+    assert_nil scheduler.send(:managed_begin_family, bad_line)
+    assert_nil scheduler.send(:managed_end_family, bad_line)
+    assert_equal bad_line, scheduler.send(:strip_managed_block, bad_line)
+  end
+
+  def test_unified_diff_empty_side_hunk_headers_and_custom_truncation_note
+    assert_includes AuditManager::Scheduler.unified_diff("", "a\n"), "@@ -0,0 +1,1 @@"
+    assert_includes AuditManager::Scheduler.unified_diff("a\n", ""), "@@ -1,1 +0,0 @@"
+
+    old_text = (1..600).map { |i| "old-#{i}" }.join("\n")
+    new_text = (1..600).map { |i| "new-#{i}" }.join("\n")
+    diff = AuditManager::Scheduler.unified_diff(old_text, new_text, truncated_note: "... custom (%{shown}/%{total}) ...")
+    assert_match(%r{\A\.\.\. custom \(\d+/\d+\) \.\.\.\z}, diff.last)
+    refute_includes diff.last, "%{"
+  end
+
   def test_strip_managed_block_with_nested_markers_drops_all_managed_lines
     scheduler = AuditManager::Scheduler.new(@config, os: :linux)
     text = "KEEP=1\n" \

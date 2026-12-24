@@ -2324,8 +2324,57 @@ textarea.prose-input {
   background: var(--err);
 }
 
+.chain-schedule-chips,
 .chain-policy-chips {
   margin-top: 6px;
+  align-items: center;
+}
+
+.chain-meta-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+/* Schedule page: collapsed PATH line, excluded-job note, and managed-block diff */
+.cron-path-details {
+  margin-top: 8px;
+}
+
+.cron-path-details > summary {
+  display: inline-block;
+  padding: 4px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  color: var(--ink);
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cron-path-details > summary:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.cron-path-block {
+  margin-top: 6px;
+}
+
+.cron-excluded-note,
+.cron-diff-note {
+  margin: 10px 0 0;
+  font-size: 0.83rem;
+}
+
+.cron-excluded-note p {
+  margin: 2px 0;
+}
+
+.cron-diff-block {
+  margin-top: 4px;
 }
 
 .chain-step-num {

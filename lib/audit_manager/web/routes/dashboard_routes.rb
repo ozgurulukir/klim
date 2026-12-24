@@ -230,13 +230,23 @@ module AuditManager
             @page_title = t("ui.cron.title", backend: cron_manager.backend)
             @preview = cron_manager.preview
             @current = cron_manager.status
-            current_content = AuditManager::TextNormalizer.to_utf8(@current[:content])
-            @cron_installed = @current[:ok] && (
-              current_content.include?("BEGIN KLIM MANAGED BLOCK") ||
-              current_content.include?("BEGIN AGY-AUDIT-MANAGER") ||
-              current_content.include?("io.klim.") ||
-              current_content.include?("\\Klim\\")
+            state_info = cron_manager.install_state(
+              preview: @preview, current: @current, truncated_note: t("ui.cron.diff_truncated")
             )
+            @cron_state = state_info[:state]
+            @cron_diff = (state_info[:diff] || []).join("\n")
+            @cron_malformed_block = state_info[:malformed_block] == true
+            @cron_installed = %i[up_to_date differs installed_other].include?(@cron_state) || @cron_malformed_block
+            @excluded_paused_jobs = begin
+              job_store.all.count { |job| job["enabled"] != true }
+            rescue SystemCallError, AuditManager::ValidationError
+              0
+            end
+            @excluded_paused_chains = begin
+              chain_store.all.count { |chain| chain["enabled"] != true && !chain["cron_expr"].to_s.strip.empty? }
+            rescue SystemCallError, AuditManager::ValidationError
+              0
+            end
             @notice = params["notice"]
             @error = params["error"]
             erb :cron

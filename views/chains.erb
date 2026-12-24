@@ -88,9 +88,13 @@
                 </div>
               </td>
               <td>
-                <code class="code-nowrap" translate="no"><%= h(chain["cron_expr"].empty? ? t("ui.chains.manual_only") : chain["cron_expr"]) %></code>
+                <div class="chip-list chain-schedule-chips">
+                  <span class="badge badge-neutral chain-meta-label"><%= h(t("ui.chains.schedule_label")) %></span>
+                  <code class="code-nowrap" translate="no"><%= h(chain["cron_expr"].empty? ? t("ui.chains.manual_only") : chain["cron_expr"]) %></code>
+                </div>
                 <div class="chip-list chain-policy-chips">
-                  <span class="badge badge-neutral" translate="no"><%= h(chain["handoff_mode"]) %></span>
+                  <span class="badge badge-neutral chain-meta-label"><%= h(t("ui.chains.policy_label")) %></span>
+                  <span class="badge badge-neutral" translate="no" role="note" tabindex="0" title="<%= h(t("ui.chains.handoff_chip_title")) %>" aria-label="<%= h(t("ui.chains.handoff_chip_title")) %>"><%= h(chain["handoff_mode"]) %></span>
                   <% if chain["stop_on_error"] %>
                     <span class="badge badge-neutral"><%= h(t("ui.chains.stop_on_error_short")) %></span>
                   <% end %>
@@ -113,15 +117,16 @@
               <td class="col-actions">
                 <% runnable = chain["steps"].all? { |sid| @jobs_by_id.key?(sid) } %>
                 <% run_block_title = runnable ? nil : t("ui.chains.run_blocked_missing") %>
+                <% dry_run_title = runnable ? t("ui.chains.btn_dry_run_title") : run_block_title %>
                 <div class="actions actions-nowrap">
                   <form method="post" action="/chains/<%= h(chain["id"]) %>/run" class="inline-form">
                     <button type="submit" class="btn btn-primary btn-sm"<%= runnable ? "" : %( disabled title="#{h(run_block_title)}") %>><%= h(t("ui.chains.btn_run")) %></button>
                   </form>
                   <form method="post" action="/chains/<%= h(chain["id"]) %>/run" class="inline-form">
                     <input type="hidden" name="dry_run" value="1">
-                    <button type="submit" class="btn btn-secondary btn-sm"<%= runnable ? "" : %( disabled title="#{h(run_block_title)}") %>><%= h(t("ui.chains.btn_dry_run")) %></button>
+                    <button type="submit" class="btn btn-secondary btn-sm"<%= runnable ? "" : " disabled" %> title="<%= h(dry_run_title) %>"><%= h(t("ui.chains.btn_dry_run")) %></button>
                   </form>
-                  <a class="btn btn-secondary btn-sm" href="/chains/<%= h(chain["id"]) %>/runs"><%= h(t("ui.chains.btn_runs")) %></a>
+                  <a class="btn btn-secondary btn-sm" href="/chains/<%= h(chain["id"]) %>/runs" title="<%= h(t("ui.chains.btn_runs_title")) %>"><%= h(t("ui.chains.btn_runs")) %></a>
                   <a class="btn btn-secondary btn-sm" href="/chains/<%= h(chain["id"]) %>/edit"><%= h(t("ui.chains.btn_edit")) %></a>
                   <form method="post" action="/chains/<%= h(chain["id"]) %>/delete" class="inline-form" data-confirm="<%= h(t("ui.chains.confirm_delete", name: chain["name"])) %>">
                     <button type="submit" class="btn btn-danger-ghost btn-sm"><%= h(t("ui.chains.btn_delete")) %></button>
