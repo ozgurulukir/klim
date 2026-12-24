@@ -6,6 +6,13 @@ set -euo pipefail
 #   AUDIT_JOB_ID, AUDIT_JOB_NAME, AUDIT_REPO_DIR, AUDIT_PROMPT, AUDIT_WORKSPACE_MODE,
 #   AUDIT_AGENT_TYPE, AUDIT_AGENT_BIN, AUDIT_AGENT_MODEL, AUDIT_AGENT_ARGS, AUDIT_AGY_BIN
 #   KLIM_CHAIN_PROMPT_SUFFIX (chain steps only): appended to the prompt.
+#
+# Trusted wrapper: Klim validates a job's agent_args in Ruby
+# (AgentRegistry.validate_agent_args!) before invoking this script, so this
+# script does NOT re-enforce the forbidden/dangerous flag denylist. Run jobs
+# through `klim run` / `bin/runner.rb` (which validates), and never pass
+# untrusted AUDIT_AGENT_ARGS to this script directly: a dangerous flag here
+# both suppresses the isolation default below and reaches the agent.
 
 AGENT_TYPE="${AUDIT_AGENT_TYPE:-agy}"
 AGENT_BIN="${AUDIT_AGENT_BIN:-${AUDIT_AGY_BIN:-agy}}"
