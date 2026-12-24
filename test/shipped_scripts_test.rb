@@ -831,13 +831,15 @@ class ShippedScriptsTest < AuditManagerTestCase
         "FAKE_GIT_CONFIG_FAIL" => cfg_fail,
         "FAKE_GIT_MARKER" => marker
       )
-      out, err, status = run_bash_script("bin/default_agent_runner.sh", env)
-      assert_predicate status, :success?, "#{version}: #{err}"
-      assert_includes err, expected_warn
-      assert_includes out, expected_status
-      assert_includes out, "`unknown`"
-      refute_path_exists marker, "git probes should not run for #{version} (cfg_fail=#{cfg_fail})"
-      refute_path_exists File.join(evil, "FILTER_RAN")
+      %w[bin/default_agent_runner.sh examples/sample_file_audit.sh].each do |script|
+        out, err, status = run_bash_script(script, env)
+        assert_predicate status, :success?, "#{script} #{version}: #{err}"
+        assert_includes err, expected_warn, "#{script} #{version}"
+        assert_includes out, expected_status, "#{script} #{version}"
+        assert_includes out, "`unknown`", "#{script} #{version}"
+        refute_path_exists marker, "git probes should not run for #{script} #{version} (cfg_fail=#{cfg_fail})"
+        refute_path_exists File.join(evil, "FILTER_RAN"), "#{script} #{version}"
+      end
     end
   end
 

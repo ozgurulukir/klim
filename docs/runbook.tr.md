@@ -47,7 +47,7 @@ Klim tasarım gereği agent yapılandırma dosyalarınıza asla dokunmaz. **En a
 
 | Agent | CLI bayrağı (`Extra CLI Args` / `--args`) | Kalıcı yapılandırma / ortam değişkeni |
 | --- | --- | --- |
-| `agy` | *(yok — aşağıdaki yapılandırmayı kullanın)* | `--settings <json-veya-dosya>` (oturum bazlı; `<reports_dir>` için okuma izni) |
+| `agy` | *(yok — aşağıdaki yapılandırmayı kullanın)* | `--settings <json-veya-dosya>` (oturum bazlı; `<reports_dir>` için okuma izni) (agent_args dışında) |
 | `claude` | *(yok — aşağıdaki yapılandırmayı kullanın)* | `~/.claude/settings.json` içinde `permissions.additionalDirectories` |
 | `opencode` | *(`opencode.json` üzerinden yapılandırılır)* | `~/.config/opencode/opencode.json` içinde `<reports_dir>/*` için `external_directory` izni (yazma/`edit` kapalı tutularak) |
 | `gemini` | `--include-directories <reports_dir>` | `GEMINI_CLI_TRUST_WORKSPACE=true` veya `~/.gemini/trustedFolders.json` |

@@ -47,7 +47,7 @@ Klim intentionally never modifies your agent configuration files. Grant **least-
 
 | Agent | CLI flag (`Extra CLI Args` / `--args`) | Persistent config / env |
 | --- | --- | --- |
-| `agy` | *(none — use config)* | `--settings <json-or-file>` (session-only; allow reads of `<reports_dir>`) |
+| `agy` | *(none — use config)* | `--settings <json-or-file>` (session-only; allow reads of `<reports_dir>`) (outside `agent_args`) |
 | `claude` | *(none — use config)* | `permissions.additionalDirectories` in `~/.claude/settings.json` |
 | `opencode` | *(configured in `opencode.json`)* | Allow `external_directory` for `<reports_dir>/*` (and keep `edit` denied) in `~/.config/opencode/opencode.json` |
 | `gemini` | `--include-directories <reports_dir>` | `GEMINI_CLI_TRUST_WORKSPACE=true` or `~/.gemini/trustedFolders.json` |
