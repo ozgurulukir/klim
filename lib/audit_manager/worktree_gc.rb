@@ -3,6 +3,7 @@
 require "fileutils"
 require "json"
 require_relative "git_inspector"
+require_relative "worktree_manager"
 
 module AuditManager
   # Removes stale ephemeral worktrees left behind by interrupted or failed runs.
@@ -10,6 +11,12 @@ module AuditManager
   # agent changes on `klim/...` branches remain inspectable.
   class WorktreeGC
     LEGACY_DIR_REGEX = /\A([a-zA-Z0-9][a-zA-Z0-9_-]{0,63})-\d{8}-\d{6}-[0-9a-f]{4}\z/
+    # WorktreeManager.no_hooks_dir names its private hooks dirs with this prefix.
+    NO_HOOKS_DIR_PREFIX = WorktreeManager::NO_HOOKS_DIR_PREFIX
+    # A lockless no-hooks dir (a pre-lock legacy dir, or one whose owner could
+    # not claim a lock) is only reaped once it is this old, so a live but
+    # unprotected dir is never deleted prematurely.
+    NO_HOOKS_ORPHAN_GRACE_SECONDS = 300
 
     def initialize(config)
       @config = config
@@ -29,15 +36,20 @@ module AuditManager
       summary = {
         "dry_run" => dry_run,
         "removed" => [],
+        "removed_no_hooks" => [],
         "removed_manifests" => [],
         "skipped_active" => [],
+        "skipped_active_no_hooks" => [],
         "skipped_unknown" => [],
         "skipped_unsafe" => [],
+        "skipped_unsafe_no_hooks" => [],
         "pruned_repos" => [],
-        "failed" => []
+        "failed" => [],
+        "failed_no_hooks" => []
       }
       process_worktrees(summary, dry_run: dry_run)
       sweep_orphan_manifests(summary, dry_run: dry_run)
+      sweep_orphan_no_hooks_dirs(summary, dry_run: dry_run)
       summary
     end
 
@@ -112,6 +124,151 @@ module AuditManager
 
         summary["removed_manifests"] << name
       end
+    end
+
+    # Reaps private hooks dirs orphaned by a crashed/SIGKILLed process, which
+    # never ran WorktreeManager's at_exit cleanup. A live dir holds an exclusive
+    # flock on its sibling "<dir>.lock"; acquiring that lock (LOCK_EX|LOCK_NB)
+    # proves the owner is gone. Dir.children + prefix checks instead of
+    # Dir.glob so glob metacharacters in KLIM_DATA_DIR cannot weaken the sweep
+    # (see chain_running?).
+    def sweep_orphan_no_hooks_dirs(summary, dry_run:)
+      return unless Dir.exist?(@config.data_dir)
+
+      Dir.children(@config.data_dir).sort.each do |name|
+        if no_hooks_lock_entry?(name)
+          sweep_orphan_no_hooks_lock(name, summary, dry_run: dry_run)
+        elsif name.start_with?(NO_HOOKS_DIR_PREFIX)
+          sweep_orphan_no_hooks_dir(name, summary, dry_run: dry_run)
+        end
+      end
+    rescue SystemCallError
+      # The data dir could not be enumerated (or vanished mid-scan): fail safe
+      # and delete nothing.
+      nil
+    end
+
+    def no_hooks_lock_entry?(name)
+      name.start_with?(NO_HOOKS_DIR_PREFIX) && name.end_with?(".lock")
+    end
+
+    def sweep_orphan_no_hooks_dir(name, summary, dry_run:)
+      dir = File.join(@config.data_dir, name)
+      # Never follow a symlink, and only consider direct-child directories.
+      if File.symlink?(dir) || !File.directory?(dir)
+        summary["skipped_unsafe_no_hooks"] << name
+        return
+      end
+
+      lock_path = "#{dir}.lock"
+      # A symlinked owner lock is untrustworthy: never delete the dir on it.
+      if File.symlink?(lock_path)
+        summary["skipped_unsafe_no_hooks"] << name
+        return
+      end
+
+      if File.exist?(lock_path)
+        reap_locked_no_hooks_dir(dir, name, lock_path, summary, dry_run: dry_run)
+      else
+        reap_unlocked_no_hooks_dir(dir, name, summary, dry_run: dry_run)
+      end
+    rescue Errno::ENOENT
+      nil
+    rescue SystemCallError
+      # Could not prove anything about this entry: keep it and never delete.
+      summary["skipped_unsafe_no_hooks"] << name
+    end
+
+    def reap_locked_no_hooks_dir(dir, name, lock_path, summary, dry_run:)
+      case no_hooks_owner_gone?(lock_path)
+      when nil
+        # Could not open the lock to probe it: fail safe, delete nothing.
+        summary["skipped_unsafe_no_hooks"] << name
+      when false
+        summary["skipped_active_no_hooks"] << name
+      else
+        if dry_run
+          summary["removed_no_hooks"] << name
+        else
+          remove_no_hooks_orphan(dir, lock_path, name, summary)
+        end
+      end
+    end
+
+    def reap_unlocked_no_hooks_dir(dir, name, summary, dry_run:)
+      # A legacy pre-lock dir (or one whose owner could not claim a lock):
+      # only reap once it is comfortably older than any live creation could be.
+      if Time.now - File.mtime(dir) < NO_HOOKS_ORPHAN_GRACE_SECONDS
+        summary["skipped_active_no_hooks"] << name
+        return
+      end
+
+      if dry_run
+        summary["removed_no_hooks"] << name
+        return
+      end
+
+      FileUtils.rm_rf(dir)
+      if File.exist?(dir) || File.symlink?(dir)
+        summary["failed_no_hooks"] << name
+      else
+        summary["removed_no_hooks"] << name
+      end
+    end
+
+    # Probes whether the owner lock is free: true means the owning process is
+    # gone (orphan), false means it is still held (live), nil means the lock
+    # could not be opened (fail safe).
+    def no_hooks_owner_gone?(lock_path)
+      mode = File::RDWR
+      mode |= File::NOFOLLOW if !Platform.windows? && defined?(File::NOFOLLOW)
+      File.open(lock_path, mode) do |file|
+        if file.flock(File::LOCK_EX | File::LOCK_NB)
+          file.flock(File::LOCK_UN)
+          true
+        else
+          false
+        end
+      end
+    rescue SystemCallError
+      # The lock vanished or could not be opened: fail safe.
+      nil
+    end
+
+    def remove_no_hooks_orphan(dir, lock_path, name, summary)
+      FileUtils.rm_rf(dir)
+      FileUtils.rm_f(lock_path)
+      if File.exist?(dir) || File.symlink?(dir)
+        summary["failed_no_hooks"] << name
+      else
+        summary["removed_no_hooks"] << name
+      end
+    end
+
+    # Removes a stray "klim-no-hooks-*.lock" whose directory is already gone.
+    # Never touches a symlink, and never removes a lock that is still held
+    # (which includes this process's own lock, if any).
+    def sweep_orphan_no_hooks_lock(name, summary, dry_run:)
+      lock_path = File.join(@config.data_dir, name)
+      return if File.symlink?(lock_path) || !File.file?(lock_path)
+
+      dir = File.join(@config.data_dir, name.delete_suffix(".lock"))
+      return if File.exist?(dir) || File.symlink?(dir)
+
+      owner_gone = no_hooks_owner_gone?(lock_path)
+      return if owner_gone.nil? || !owner_gone
+
+      if dry_run
+        summary["removed_no_hooks"] << name
+        return
+      end
+
+      FileUtils.rm_f(lock_path)
+      summary["removed_no_hooks"] << name unless File.exist?(lock_path) || File.symlink?(lock_path)
+    rescue Errno::ENOENT
+      nil
+    rescue SystemCallError
+      summary["skipped_unsafe_no_hooks"] << name
     end
 
     def safe_worktree_path?(path)

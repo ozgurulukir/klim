@@ -555,6 +555,64 @@ class WorktreeTest < AuditManagerTestCase
     assert_equal size, registry.size
   end
 
+  def test_worktree_no_hooks_dir_claims_owner_lock_before_creating_dir
+    @config.ensure_directories!
+    prefix = AuditManager::WorktreeManager::NO_HOOKS_DIR_PREFIX
+    original_mkdir = Dir.method(:mkdir)
+    gc_ran = false
+    stub_mkdir = lambda do |path, *args|
+      if path.to_s.include?(prefix)
+        assert_path_exists "#{path}.lock", "owner lock must be claimed before the hooks dir exists"
+        result = original_mkdir.call(path, *args)
+        summary = AuditManager::WorktreeGC.new(@config).run
+        assert_empty summary["removed_no_hooks"]
+        assert_equal [File.basename(path)], summary["skipped_active_no_hooks"]
+        gc_ran = true
+        result
+      else
+        original_mkdir.call(path, *args)
+      end
+    end
+
+    dir = Dir.stub(:mkdir, stub_mkdir) do
+      AuditManager::WorktreeManager.no_hooks_dir(@config.data_dir)
+    end
+
+    assert gc_ran
+    assert Dir.exist?(dir)
+    assert_path_exists "#{dir}.lock"
+  ensure
+    FileUtils.rm_f("#{dir}.lock") if dir
+    FileUtils.rm_rf(dir) if dir
+  end
+
+  def test_worktree_no_hooks_dir_falls_back_to_tmpdir_when_owner_lock_fails
+    @config.ensure_directories!
+    prefix = "#{@config.data_dir}/#{AuditManager::WorktreeManager::NO_HOOKS_DIR_PREFIX}"
+    original_new = File.method(:new)
+    deny_lock = lambda do |path, *args, **kwargs|
+      if path.to_s.start_with?(prefix) && path.to_s.end_with?(".lock")
+        raise Errno::EACCES, "owner lock denied"
+      end
+
+      original_new.call(path, *args, **kwargs)
+    end
+
+    dir = File.stub(:new, deny_lock) do
+      AuditManager::WorktreeManager.no_hooks_dir(@config.data_dir)
+    end
+
+    assert Dir.exist?(dir)
+    assert_empty Dir.children(dir)
+    assert_equal File.realpath(Dir.tmpdir), File.realpath(File.dirname(dir))
+    assert_empty Dir.children(@config.data_dir).grep(/\Aklim-no-hooks-/),
+                 "a failed owner lock must not leave an unprotected hooks dir in the data dir"
+
+    summary = AuditManager::WorktreeGC.new(@config).run
+    assert_empty summary["removed_no_hooks"]
+    assert Dir.exist?(dir)
+  end
+
   def test_worktree_git_capture_fails_closed_when_inert_env_unavailable
     wm = AuditManager::WorktreeManager.new(@config)
     unavailable = ->(**_kwargs) {}
@@ -914,6 +972,237 @@ class WorktreeTest < AuditManagerTestCase
       File.chmod(0o600, ro_lock)
       FileUtils.rm_f(ro_lock)
     end
+  end
+
+  def test_gc_no_hooks_reaps_orphan_dir_with_released_owner_lock
+    @config.ensure_directories!
+    dir = Dir.mktmpdir("klim-no-hooks-", @config.data_dir)
+    # A released lock (owner crashed/SIGKILLed) marks the dir as orphaned.
+    File.open("#{dir}.lock", File::RDWR | File::CREAT, 0o600) { |f| f.flock(File::LOCK_EX) }
+
+    summary = AuditManager::WorktreeGC.new(@config).run
+
+    assert_includes summary["removed_no_hooks"], File.basename(dir)
+    refute_path_exists dir
+    refute_path_exists "#{dir}.lock"
+  end
+
+  def test_gc_no_hooks_keeps_dir_with_held_owner_lock
+    @config.ensure_directories!
+    dir = Dir.mktmpdir("klim-no-hooks-", @config.data_dir)
+    File.open("#{dir}.lock", File::RDWR | File::CREAT, 0o600) do |f|
+      assert f.flock(File::LOCK_EX | File::LOCK_NB)
+      summary = AuditManager::WorktreeGC.new(@config).run
+      assert_includes summary["skipped_active_no_hooks"], File.basename(dir)
+      assert_empty summary["removed_no_hooks"]
+      assert_path_exists dir
+    end
+  ensure
+    FileUtils.rm_f("#{dir}.lock") if dir
+    FileUtils.rm_rf(dir) if dir
+  end
+
+  def test_gc_no_hooks_reaps_legacy_dir_only_after_grace_period
+    @config.ensure_directories!
+    aged = Dir.mktmpdir("klim-no-hooks-", @config.data_dir)
+    fresh = Dir.mktmpdir("klim-no-hooks-", @config.data_dir)
+    old = Time.now - (AuditManager::WorktreeGC::NO_HOOKS_ORPHAN_GRACE_SECONDS + 60)
+    File.utime(old, old, aged)
+
+    summary = AuditManager::WorktreeGC.new(@config).run
+
+    assert_includes summary["removed_no_hooks"], File.basename(aged)
+    refute_path_exists aged
+    assert_includes summary["skipped_active_no_hooks"], File.basename(fresh)
+    assert_path_exists fresh
+  ensure
+    FileUtils.rm_rf(aged) if aged
+    FileUtils.rm_rf(fresh) if fresh
+  end
+
+  def test_gc_no_hooks_dry_run_reports_without_deleting
+    @config.ensure_directories!
+    dir = Dir.mktmpdir("klim-no-hooks-", @config.data_dir)
+    File.open("#{dir}.lock", File::RDWR | File::CREAT, 0o600) { |f| f.flock(File::LOCK_EX) }
+
+    summary = AuditManager::WorktreeGC.new(@config).run(dry_run: true)
+
+    assert summary["dry_run"]
+    assert_includes summary["removed_no_hooks"], File.basename(dir)
+    assert_path_exists dir
+    assert_path_exists "#{dir}.lock"
+  ensure
+    FileUtils.rm_f("#{dir}.lock") if dir
+    FileUtils.rm_rf(dir) if dir
+  end
+
+  def test_gc_no_hooks_skips_symlinked_entry
+    @config.ensure_directories!
+    target = File.join(@tmp_dir, "no-hooks-target")
+    FileUtils.mkdir_p(target)
+    link = File.join(@config.data_dir, "klim-no-hooks-linked")
+    File.symlink(target, link)
+
+    summary = AuditManager::WorktreeGC.new(@config).run
+
+    assert_equal [File.basename(link)], summary["skipped_unsafe_no_hooks"]
+    assert_empty summary["skipped_unsafe"]
+    assert File.symlink?(link), "symlink must be left in place"
+    assert_path_exists target
+  ensure
+    FileUtils.rm_f(link) if link
+  end
+
+  def test_gc_no_hooks_skips_symlinked_owner_lock
+    @config.ensure_directories!
+    dir = Dir.mktmpdir("klim-no-hooks-", @config.data_dir)
+    name = File.basename(dir)
+    lock = "#{dir}.lock"
+    File.symlink(File.join(@tmp_dir, "missing-owner.lock"), lock)
+
+    code, out, err = run_cli(["gc", "--json"])
+    assert_equal 0, code, err
+    summary = JSON.parse(out)
+    assert_equal [name], summary["skipped_unsafe_no_hooks"]
+    assert_empty summary["skipped_unsafe"]
+    assert_empty summary["failed"]
+
+    code, out, err = run_cli(["gc"])
+    assert_equal 0, code, err
+    assert_includes out, "Skipped unsafe hooks path #{name}"
+    assert_includes out, "skipped_unsafe_no_hooks=1"
+    assert Dir.exist?(dir)
+    assert File.symlink?(lock)
+  ensure
+    FileUtils.rm_f(lock) if lock
+    FileUtils.rm_rf(dir) if dir
+  end
+
+  def test_gc_cli_separates_unsafe_worktree_and_hooks_paths
+    @config.ensure_directories!
+    outside = File.join(@tmp_dir, "unsafe-target")
+    FileUtils.mkdir_p(outside)
+    worktree_link = File.join(@config.worktrees_dir, "escape-worktree")
+    hooks_link = File.join(@config.data_dir, "klim-no-hooks-escape")
+    File.symlink(outside, worktree_link)
+    File.symlink(outside, hooks_link)
+
+    code, out, err = run_cli(["gc", "--json"])
+    assert_equal 0, code, err
+    summary = JSON.parse(out)
+    assert_equal ["escape-worktree"], summary["skipped_unsafe"]
+    assert_equal ["klim-no-hooks-escape"], summary["skipped_unsafe_no_hooks"]
+
+    code, out, err = run_cli(["gc"])
+    assert_equal 0, code, err
+    assert_includes out, "Skipped unsafe worktree path escape-worktree"
+    assert_includes out, "Skipped unsafe hooks path klim-no-hooks-escape"
+  ensure
+    FileUtils.rm_f(worktree_link) if worktree_link
+    FileUtils.rm_f(hooks_link) if hooks_link
+  end
+
+  def test_gc_no_hooks_under_glob_metacharacter_data_dir
+    glob_config = AuditManager::Config.new(data_dir: File.join(@tmp_dir, "data[1]*?{x}"))
+    glob_config.bootstrap!
+    live = AuditManager::WorktreeManager.no_hooks_dir(glob_config.data_dir)
+    assert_equal File.expand_path(glob_config.data_dir), File.dirname(live)
+    assert_path_exists "#{live}.lock"
+
+    orphan = Dir.mktmpdir("klim-no-hooks-", glob_config.data_dir)
+    File.open("#{orphan}.lock", File::RDWR | File::CREAT, 0o600) { |f| f.flock(File::LOCK_EX) }
+
+    summary = AuditManager::WorktreeGC.new(glob_config).run
+
+    assert_equal [File.basename(orphan)], summary["removed_no_hooks"]
+    assert_equal [File.basename(live)], summary["skipped_active_no_hooks"]
+    assert Dir.exist?(live)
+    refute_path_exists orphan
+  ensure
+    FileUtils.rm_f("#{orphan}.lock") if orphan
+    FileUtils.rm_rf(orphan) if orphan
+  end
+
+  def test_gc_no_hooks_keeps_live_manager_dir
+    @config.ensure_directories!
+    live = AuditManager::WorktreeManager.no_hooks_dir(@config.data_dir)
+    assert Dir.exist?(live)
+
+    summary = AuditManager::WorktreeGC.new(@config).run
+
+    assert_includes summary["skipped_active_no_hooks"], File.basename(live)
+    assert_empty summary["removed_no_hooks"]
+    assert Dir.exist?(live), "the live hooks dir must survive GC"
+  end
+
+  def test_gc_no_hooks_removes_stray_owner_lock_without_dir
+    @config.ensure_directories!
+    stray = File.join(@config.data_dir, "klim-no-hooks-stranded.lock")
+    File.open(stray, File::RDWR | File::CREAT, 0o600) { |f| f.flock(File::LOCK_EX) }
+
+    summary = AuditManager::WorktreeGC.new(@config).run
+
+    assert_includes summary["removed_no_hooks"], File.basename(stray)
+    refute_path_exists stray
+  end
+
+  def test_gc_no_hooks_keeps_held_stray_owner_lock
+    @config.ensure_directories!
+    stray = File.join(@config.data_dir, "klim-no-hooks-held.lock")
+    File.open(stray, File::RDWR | File::CREAT, 0o600) do |f|
+      assert f.flock(File::LOCK_EX | File::LOCK_NB)
+      summary = AuditManager::WorktreeGC.new(@config).run
+      refute_includes summary["removed_no_hooks"], File.basename(stray)
+      assert_path_exists stray
+    end
+  ensure
+    FileUtils.rm_f(stray) if stray
+  end
+
+  def test_gc_no_hooks_records_failed_no_hooks_when_removal_fails
+    @config.ensure_directories!
+    dir = Dir.mktmpdir("klim-no-hooks-", @config.data_dir)
+    old = Time.now - (AuditManager::WorktreeGC::NO_HOOKS_ORPHAN_GRACE_SECONDS + 60)
+    File.utime(old, old, dir)
+    name = File.basename(dir)
+
+    # A failed removal must land in the dedicated failed_no_hooks key (strings),
+    # never in the worktree-shaped failed key (name/job_id hashes).
+    FileUtils.stub(:rm_rf, ->(*) {}) do
+      summary = AuditManager::WorktreeGC.new(@config).run
+      assert_equal [name], summary["failed_no_hooks"]
+      assert_empty summary["failed"]
+      assert_empty summary["removed_no_hooks"]
+    end
+
+    assert_path_exists dir
+  ensure
+    FileUtils.rm_rf(dir) if dir
+  end
+
+  def test_gc_cli_reports_no_hooks_removal_failure_with_exit_one
+    @config.ensure_directories!
+    dir = Dir.mktmpdir("klim-no-hooks-", @config.data_dir)
+    old = Time.now - (AuditManager::WorktreeGC::NO_HOOKS_ORPHAN_GRACE_SECONDS + 60)
+    File.utime(old, old, dir)
+    name = File.basename(dir)
+
+    FileUtils.stub(:rm_rf, ->(*) {}) do
+      code, out, err = run_cli(["gc", "--json"])
+      assert_equal 1, code, err
+      summary = JSON.parse(out)
+      assert_equal [name], summary["failed_no_hooks"]
+      assert_empty summary["failed"]
+
+      code, out, err = run_cli(["gc"])
+      assert_equal 1, code, err
+      assert_includes out, "Failed to remove orphan hooks dir #{name}"
+      assert_includes out, "failed_no_hooks=1"
+    end
+
+    assert_path_exists dir
+  ensure
+    FileUtils.rm_rf(dir) if dir
   end
 
   def test_gc_rejects_symlink_manifest_and_symlink_job_lock

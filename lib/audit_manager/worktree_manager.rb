@@ -20,6 +20,8 @@ module AuditManager
     REF_COLLISION_REGEX = /cannot lock ref|reference already exists|exists; cannot create/
     WORKTREE_MODES = %w[worktree_write worktree_autonomous].freeze
     MAX_BRANCH_SUFFIX_ATTEMPTS = 5
+    NO_HOOKS_DIR_PREFIX = "klim-no-hooks-"
+    NO_HOOKS_LOCK_ATTEMPTS = 5
     NO_HOOKS_MUTEX = Mutex.new
     @no_hooks_dirs = {}
     @no_hooks_cleanup_registered = false
@@ -43,6 +45,13 @@ module AuditManager
     # way they could in a fixed shared /tmp path. Memoized per process and
     # recreated if deleted or replaced with a symlink; klim never writes hooks
     # into it.
+    #
+    # Each dir also owns a sibling "<dir>.lock" whose exclusive flock is
+    # claimed BEFORE the dir is created, so WorktreeGC can never mistake a live
+    # dir for an orphan during the mkdir->lock window. The empty dir itself
+    # stays hook-free (core.hooksPath portability relies on it); the lock is
+    # what lets WorktreeGC tell a live dir from one orphaned by a crash or
+    # SIGKILL, which never runs the at_exit cleanup below.
     def self.no_hooks_dir(base_dir = nil)
       NO_HOOKS_MUTEX.synchronize do
         base = base_dir.to_s.strip.empty? ? Dir.tmpdir : File.expand_path(base_dir.to_s)
@@ -55,12 +64,73 @@ module AuditManager
           FileUtils.mkdir_p(base)
           File.chmod(0o700, base) unless Platform.windows?
         end
-        dir = Dir.mktmpdir("klim-no-hooks-", base)
-        @no_hooks_dirs[base] = [Process.pid, dir]
+        dir, lock_file = if (claim = claim_no_hooks_dir(base))[0]
+                           claim
+                         else
+                           # Fail closed: an unprotected dir under `base` could be
+                           # reaped by WorktreeGC mid-run. Pre-#253 hook-free dirs
+                           # lived in Dir.tmpdir, outside GC's data_dir sweep, so
+                           # keep that hook-free isolation as fallback.
+                           [Dir.mktmpdir(NO_HOOKS_DIR_PREFIX, Dir.tmpdir), nil]
+                         end
+        @no_hooks_dirs[base] = [Process.pid, dir, lock_file]
         register_no_hooks_cleanup!
         dir
       end
     end
+
+    # Atomically reserves "<base>/klim-no-hooks-<random>.lock" with an exclusive
+    # non-blocking flock, then creates the empty hooks dir. Returns [dir, lock]
+    # or [nil, nil] if the owner lock could not be claimed.
+    def self.claim_no_hooks_dir(base)
+      NO_HOOKS_LOCK_ATTEMPTS.times do
+        dir = File.join(base, "#{NO_HOOKS_DIR_PREFIX}#{SecureRandom.hex(12)}")
+        lock_file = open_no_hooks_lock("#{dir}.lock")
+        next unless lock_file
+
+        unless lock_file.flock(File::LOCK_EX | File::LOCK_NB)
+          close_no_hooks_lock(lock_file)
+          next
+        end
+
+        begin
+          Dir.mkdir(dir, 0o700)
+          File.chmod(0o700, dir) unless Platform.windows?
+          return [dir, lock_file]
+        rescue Errno::EEXIST
+          close_no_hooks_lock(lock_file)
+          FileUtils.rm_f("#{dir}.lock")
+          next
+        rescue StandardError, NotImplementedError
+          close_no_hooks_lock(lock_file)
+          FileUtils.rm_rf(dir) if File.directory?(dir) && !File.symlink?(dir)
+          FileUtils.rm_f("#{dir}.lock")
+          return [nil, nil]
+        end
+      end
+      [nil, nil]
+    end
+    private_class_method :claim_no_hooks_dir
+
+    def self.open_no_hooks_lock(lock_path)
+      mode = File::RDWR | File::CREAT | File::EXCL
+      mode |= File::NOFOLLOW if !Platform.windows? && defined?(File::NOFOLLOW)
+      # File.new (not File.open) keeps the descriptor open on purpose: the lock
+      # is held for the whole process lifetime, so the block form would release
+      # it immediately.
+      File.new(lock_path, mode, 0o600)
+    rescue StandardError, NotImplementedError
+      nil
+    end
+    private_class_method :open_no_hooks_lock
+
+    def self.close_no_hooks_lock(lock_file)
+      lock_file.flock(File::LOCK_UN)
+      lock_file.close unless lock_file.closed?
+    rescue StandardError, NotImplementedError
+      nil
+    end
+    private_class_method :close_no_hooks_lock
 
     def self.register_no_hooks_cleanup!
       return if @no_hooks_cleanup_registered
@@ -70,20 +140,28 @@ module AuditManager
         next unless NO_HOOKS_MUTEX.try_lock
 
         begin
-          dirs = (@no_hooks_dirs || {}).values.select { |pid, _| pid == Process.pid }.map { |_, dir| dir }
+          entries = (@no_hooks_dirs || {}).values.select { |pid, _, _| pid == Process.pid }
         ensure
           NO_HOOKS_MUTEX.unlock
         end
-        dirs.each do |dir|
-          next unless dir && File.directory?(dir) && !File.symlink?(dir)
-
-          FileUtils.rm_rf(dir)
-        rescue StandardError
-          nil
-        end
+        entries.each { |_pid, dir, lock_file| cleanup_no_hooks_entry(dir, lock_file) }
       end
     end
     private_class_method :register_no_hooks_cleanup!
+
+    # Best-effort removal that never raises (an at_exit handler must not mask
+    # the real exit). The owner lock is released before deletion because
+    # Windows cannot delete a file that is still open.
+    def self.cleanup_no_hooks_entry(dir, lock_file)
+      return if dir.to_s.empty?
+
+      lock_file.close if lock_file && !lock_file.closed?
+      FileUtils.rm_rf(dir) if File.directory?(dir) && !File.symlink?(dir)
+      FileUtils.rm_f("#{dir}.lock")
+    rescue StandardError, NotImplementedError
+      nil
+    end
+    private_class_method :cleanup_no_hooks_entry
 
     def initialize(config)
       @config = config
