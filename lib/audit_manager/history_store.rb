@@ -229,7 +229,9 @@ module AuditManager
 
         File.open(@config.history_file, File::RDONLY | File::BINARY) do |file|
           snapshot = load_snapshot_locked(file)
-          status_counts = block_given? ? status_counts_in_file(file, job_filter) : nil
+          status_counts = if block_given?
+                            job_filter.nil? ? snapshot[:counts] : status_counts_in_file(file, job_filter)
+                          end
           yield dashboard_summary(snapshot), status_counts if block_given?
 
           total = if unfiltered
