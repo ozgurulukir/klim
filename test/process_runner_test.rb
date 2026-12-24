@@ -3,6 +3,25 @@
 require_relative "test_helper"
 
 class ProcessRunnerTest < AuditManagerTestCase
+  # IO-like double without #readpartial that serves bounded chunks from #read(n).
+  class ChunkedIo
+    attr_reader :read_sizes
+
+    def initialize(chunks)
+      @chunks = chunks.map(&:b)
+      @read_sizes = []
+    end
+
+    def drained?
+      @chunks.empty?
+    end
+
+    def read(length)
+      @read_sizes << length
+      @chunks.shift
+    end
+  end
+
   def test_process_runner_handles_ok_error_and_timeout
     ok = AuditManager::ProcessRunner.run(
       [RbConfig.ruby, "-e", 'puts ENV["KLIM_TEST_VAL"]'],
@@ -298,5 +317,69 @@ class ProcessRunnerTest < AuditManagerTestCase
     assert_raises(ArgumentError) do
       AuditManager::ProcessRunner.run([RbConfig.ruby, "-e", "nil"], chdir: @repo_dir, timeout_sec: 5, max_output_bytes: -10)
     end
+  end
+
+  def test_process_runner_rejects_float_and_invalid_max_output_bytes_values
+    assert_raises(ArgumentError) do
+      AuditManager::ProcessRunner.run(
+        [RbConfig.ruby, "-e", "nil"],
+        chdir: @repo_dir, timeout_sec: 5, max_output_bytes: 128.9
+      )
+    end
+
+    [0, -1, 1.5, nil, "12.5", "abc"].each do |bad|
+      assert_raises(ArgumentError, "read_quietly must reject #{bad.inspect}") do
+        AuditManager::ProcessRunner.read_quietly(StringIO.new("data"), max_bytes: bad)
+      end
+      assert_raises(ArgumentError, "read_raw must reject #{bad.inspect}") do
+        AuditManager::ProcessRunner.read_raw(StringIO.new("data"), max_bytes: bad)
+      end
+    end
+  end
+
+  def test_read_stream_fallback_retains_limit_drains_chunks_and_marks_truncation
+    io = ChunkedIo.new(%w[abcd efgh ij])
+    result = AuditManager::ProcessRunner.read_stream(io, raw_output: true, max_bytes: 6)
+
+    assert_equal "abcdef".b, result[:output]
+    assert_equal true, result[:truncated]
+    assert_equal false, result[:error]
+    assert_predicate io, :drained?
+    assert_operator io.read_sizes.size, :>, 1
+    assert(io.read_sizes.all? { |size| size == AuditManager::ProcessRunner::READ_CHUNK_BYTES })
+
+    quiet_io = ChunkedIo.new(%w[abcd efgh ij])
+    text = AuditManager::ProcessRunner.read_quietly(quiet_io, max_bytes: 6)
+    assert text.start_with?("abcdef")
+    assert_includes text, "output truncated at 6 bytes"
+    assert_predicate quiet_io, :drained?
+    assert_operator quiet_io.read_sizes.size, :>, 1
+
+    raw_io = ChunkedIo.new(%w[abcd efgh ij])
+    assert_equal "abcdef".b, AuditManager::ProcessRunner.read_raw(raw_io, max_bytes: 6)
+    assert_predicate raw_io, :drained?
+    assert_operator raw_io.read_sizes.size, :>, 1
+  end
+
+  def test_read_quietly_supports_zero_argument_read_double
+    fake_io = Object.new
+    fake_io.define_singleton_method(:read) { "café".dup.force_encoding(Encoding::US_ASCII) }
+
+    result = AuditManager::ProcessRunner.read_quietly(fake_io)
+    assert_equal "café", result
+    assert_equal Encoding::UTF_8, result.encoding
+  end
+
+  def test_read_stream_terminates_promptly_on_empty_readpartial_chunk
+    empty_io = Object.new
+    empty_io.define_singleton_method(:readpartial) { |_size| "".b }
+
+    result = Timeout.timeout(1) do
+      AuditManager::ProcessRunner.read_stream(empty_io, raw_output: false, max_bytes: 64)
+    end
+
+    assert_equal "", result[:output]
+    assert_equal false, result[:truncated]
+    assert_equal false, result[:error]
   end
 end

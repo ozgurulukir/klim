@@ -587,4 +587,178 @@ class HistoryAndLogsTest < AuditManagerTestCase
     assert_equal 1, lock_calls, "append and retention trim must share one exclusive lock acquisition"
     assert_equal AuditManager::HistoryStore::KEEP_RECORDS, history.count
   end
+
+  def test_history_dashboard_summary_matches_summary_and_uses_cached_snapshot
+    history = AuditManager::HistoryStore.new(@config)
+    records = [
+      { "job_id" => "job-a", "status" => "ok", "timestamp" => "t1", "duration_sec" => 1.2 },
+      { "job_id" => "job-b", "status" => "error", "timestamp" => "t2", "duration_sec" => 2.3 },
+      { "job_id" => "job-a", "status" => "timeout", "timestamp" => "t3", "duration_sec" => 3.4 },
+      { "job_id" => "job-c", "status" => "skipped_locked", "timestamp" => "t4", "duration_sec" => "not-numeric" }
+    ]
+    records.each { |record| history.append(record) }
+
+    expected = history.summary(history.all)
+    actual = history.dashboard_summary
+
+    %w[total ok error timeout skipped_locked avg_duration_sec last_run_at].each do |key|
+      assert_equal expected[key], actual[key], "mismatch for #{key}"
+    end
+    assert_equal expected["last_by_job"].keys.sort, actual["last_by_job"].keys.sort
+    expected["last_by_job"].each do |jid, run|
+      assert_equal run["status"], actual["last_by_job"][jid]["status"]
+      assert_equal run["timestamp"], actual["last_by_job"][jid]["timestamp"]
+    end
+
+    cached = JSON.stub(:parse, ->(*) { raise "cache miss on unchanged history" }) do
+      history.dashboard_summary
+    end
+    assert_equal actual, cached
+  end
+
+  def test_history_filtered_page_and_count_matching_match_all_across_chunk_boundaries
+    history = AuditManager::HistoryStore.new(@config)
+    pad = "p" * 1_500
+    total = 120
+    File.open(@config.history_file, "wb") do |file|
+      total.times do |i|
+        status = %w[ok error timeout skipped_locked][i % 4]
+        job = i.even? ? "job-even" : "job-odd"
+        file.write(JSON.generate({ "job_id" => job, "status" => status, "timestamp" => "t#{i}", "pad" => pad }) + "\n")
+      end
+      file.write("not json\n")
+      file.write("{\"job_id\":\"bad\xFF\",\"status\":\"ok\"}\n".b)
+    end
+    assert_operator File.size(@config.history_file), :>, AuditManager::HistoryStore::TAIL_CHUNK_BYTES * 2
+
+    all = history.all
+    filters = [
+      { job_id: nil, status: nil },
+      { job_id: "job-even", status: nil },
+      { job_id: nil, status: "ok" },
+      { job_id: "job-even", status: "error" },
+      { job_id: "missing", status: nil }
+    ]
+
+    filters.each do |filter|
+      expected_all = all.select do |record|
+        (filter[:job_id].nil? || record["job_id"] == filter[:job_id]) &&
+          (filter[:status].nil? || record["status"] == filter[:status])
+      end
+      assert_equal expected_all.size, history.count_matching(**filter), "count mismatch for #{filter.inspect}"
+
+      [0, 5, 25].each do |offset|
+        expected = expected_all.slice(offset, 10) || []
+        actual = history.filtered_page(limit: 10, offset: offset, **filter)
+        assert_equal expected.map { |r| r["timestamp"] }, actual.map { |r| r["timestamp"] },
+                     "page mismatch for #{filter.inspect} offset=#{offset}"
+      end
+
+      paged = []
+      offset = 0
+      loop do
+        page = history.filtered_page(limit: 7, offset: offset, **filter)
+        break if page.empty?
+
+        paged.concat(page.map { |r| r["timestamp"] })
+        offset += 7
+      end
+      assert_equal expected_all.map { |r| r["timestamp"] }, paged, "full page walk mismatch for #{filter.inspect}"
+    end
+
+    assert_empty history.filtered_page(limit: 0, offset: 0)
+    assert_empty history.filtered_page(limit: -3, offset: 0)
+
+    JSON.stub(:parse, ->(*) { raise "unexpected scan for blank filters" }) do
+      assert_equal total, history.count_matching(job_id: nil, status: nil)
+      assert_equal total, history.count_matching(job_id: "", status: "")
+    end
+  end
+
+  def test_dashboard_get_uses_single_locked_dashboard_page_without_history_all
+    history = AuditManager::HistoryStore.new(@config)
+    history.append({ "job_id" => "job-a", "status" => "ok", "timestamp" => "t1" })
+    history.append({ "job_id" => "job-b", "status" => "error", "timestamp" => "t2" })
+
+    fake_history = Object.new
+    fake_history.define_singleton_method(:dashboard_page) do |limit:, offset: 0, job_id: nil, status: nil, &blk|
+      history.dashboard_page(limit: limit, offset: offset, job_id: job_id, status: status, &blk)
+    end
+    %i[dashboard_summary count_matching filtered_page].each do |method_name|
+      fake_history.define_singleton_method(method_name) do |*|
+        raise "dashboard GET must not call HistoryStore##{method_name} outside dashboard_page"
+      end
+    end
+    fake_history.define_singleton_method(:all) do |*|
+      raise "dashboard GET must not call HistoryStore#all"
+    end
+
+    AuditManager::HistoryStore.stub(:new, ->(*) { fake_history }) do
+      get "/"
+      assert_predicate last_response, :ok?
+      assert_includes last_response.body, 'data-total-runs="2"'
+
+      get "/?job_id=job-a&status=ok"
+      assert_predicate last_response, :ok?
+      assert_includes last_response.body, '<span class="count-pill num">1</span>'
+
+      get "/?page=99"
+      assert_predicate last_response, :ok?
+      assert_includes last_response.body, '<span class="count-pill num">2</span>'
+      assert_includes last_response.body, "job-a"
+      assert_includes last_response.body, "job-b"
+    end
+  end
+
+  def test_history_dashboard_page_reads_total_summary_and_page_under_one_lock
+    history = AuditManager::HistoryStore.new(@config)
+    history.append({ "job_id" => "job-a", "status" => "ok", "timestamp" => "t1" })
+
+    lock_calls = 0
+    original_with_shared_lock = history.method(:with_shared_lock)
+    counting_lock = lambda do |&blk|
+      lock_calls += 1
+      original_with_shared_lock.call(&blk)
+    end
+    yielded_summary = nil
+    total, entries = history.stub(:with_shared_lock, counting_lock) do
+      history.dashboard_page(limit: 25, offset: 0, job_id: "", status: "") { |s| yielded_summary = s }
+    end
+
+    assert_equal 1, lock_calls, "summary, count and page must share one locked read"
+    assert_equal 1, total
+    assert_equal(["job-a"], entries.map { |r| r["job_id"] })
+    assert_equal 1, yielded_summary["total"]
+  end
+
+  def test_dashboard_get_renders_consistent_snapshot_when_run_appends_during_request
+    history = AuditManager::HistoryStore.new(@config)
+    history.append({ "job_id" => "job-a", "status" => "ok", "timestamp" => "t1" })
+
+    # A run appended right after the dashboard's single locked read must not
+    # leave the count pill / data-total-runs disagreeing with the rendered rows.
+    appended = false
+    original_dashboard_page = history.method(:dashboard_page)
+    concurrent_append = lambda do |**kwargs, &blk|
+      result = original_dashboard_page.call(**kwargs, &blk)
+      unless appended
+        appended = true
+        history.append({ "job_id" => "job-b", "status" => "ok", "timestamp" => "t2" })
+      end
+      result
+    end
+
+    AuditManager::HistoryStore.stub(:new, ->(*) { history }) do
+      history.stub(:dashboard_page, concurrent_append) do
+        get "/"
+      end
+    end
+
+    assert_predicate last_response, :ok?
+    assert appended, "concurrent append must have happened during the request"
+    assert_includes last_response.body, 'data-total-runs="1"'
+    assert_includes last_response.body, '<span class="count-pill num">1</span>'
+    assert_includes last_response.body, "job-a"
+    refute_includes last_response.body, "job-b"
+  end
 end
