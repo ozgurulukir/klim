@@ -58,12 +58,22 @@ function ConvertTo-NativeArgument {
   return $Value
 }
 
-# For .cmd/.bat shims, CreateProcess invokes cmd.exe which re-parses unquoted
-# shell metacharacters (& | < > ^ ( ) ! %). Quote tokens containing them so
-# cmd.exe treats them as literal argument characters.
+# For .cmd/.bat shims, CreateProcess re-parses the command line through
+# cmd.exe, which does NOT treat \" as an escaped quote, still expands
+# %VAR% (and !VAR! under delayed expansion) inside double quotes, and
+# truncates arguments at embedded newlines. A token containing a quote,
+# percent, exclamation mark, or newline therefore cannot be represented
+# safely for cmd.exe: fail closed instead of permitting quote breakout /
+# command injection from untrusted repository content (commit messages,
+# TODO hits, filenames). Callers prefer a sibling .ps1 shim (npm/pnpm
+# install one next to the .cmd) or a native .exe before reaching this.
 function ConvertTo-CmdArgument {
   param([string]$Value)
-  return ConvertTo-NativeArgument -Value $Value -QuotePattern '[\s"&|<>^()!%]'
+  if ($Value -match '[\r\n"%!]') {
+    [Console]::Error.WriteLine("Cannot invoke .cmd/.bat agent because an argument contains a newline, quote, percent, or exclamation character that cmd.exe cannot represent safely. To fix, point AUDIT_AGENT_BIN at a native .exe or .ps1 agent shim (npm/pnpm install a sibling .ps1 next to the .cmd shim) or invoke the underlying entrypoint directly.")
+    exit 2
+  }
+  return ConvertTo-NativeArgument -Value $Value -QuotePattern '[\s&|<>^()]'
 }
 
 # GIT_CONFIG_* overrides (highest precedence) neutralize every configured
@@ -83,6 +93,18 @@ function Resolve-ExecutablePath {
     if ($found -and $found.Source) { return $found.Source }
   } catch { }
   return $Command
+}
+
+# Match the current PowerShell host so PS 7+-only syntax in .ps1 shims
+# runs under pwsh when hosted in pwsh and powershell.exe under 5.1.
+function Resolve-PowerShellHost {
+  $hostExe = $null
+  try { $hostExe = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName } catch { }
+  if (-not $hostExe -or [System.IO.Path]::GetFileName($hostExe) -inotmatch '^(pwsh|powershell)(\.exe)?$') {
+    $fallbackHost = if ($PSVersionTable.PSEdition -eq "Core") { "pwsh" } else { "powershell.exe" }
+    $hostExe = Resolve-ExecutablePath $fallbackHost
+  }
+  return $hostExe
 }
 
 # Direct Process.Start avoids PS 5.1 promoting native stderr to terminating
@@ -429,18 +451,22 @@ if (-not [string]::IsNullOrWhiteSpace($AgentBin)) {
     $literalAgent = [System.Management.Automation.WildcardPattern]::Escape($AgentBin)
     $agentLookup = Get-Command -Name $literalAgent -ErrorAction Stop | Select-Object -First 1
     if ($agentLookup.CommandType -eq "ExternalScript") {
-      # Match the current PowerShell host so PS 7+-only syntax in .ps1 shims
-      # runs under pwsh when hosted in pwsh and powershell.exe under 5.1.
-      $hostExe = $null
-      try { $hostExe = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName } catch { }
-      if (-not $hostExe -or [System.IO.Path]::GetFileName($hostExe) -inotmatch '^(pwsh|powershell)(\.exe)?$') {
-        $fallbackHost = if ($PSVersionTable.PSEdition -eq "Core") { "pwsh" } else { "powershell.exe" }
-        $hostExe = Resolve-ExecutablePath $fallbackHost
-      }
-      $agentFileName = $hostExe
+      $agentFileName = Resolve-PowerShellHost
       $agentPrefixArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $agentLookup.Source)
     } elseif ($agentLookup.Source) {
       $agentFileName = $agentLookup.Source
+    }
+    # npm/pnpm install a sibling .ps1 next to every .cmd shim. Prefer it:
+    # dispatching through the PowerShell host avoids cmd.exe re-parsing
+    # (quote breakout, %VAR% expansion, newline truncation) entirely. A
+    # bare .cmd/.bat without a sibling falls through to
+    # ConvertTo-CmdArgument, which fails closed for the multi-line prompt.
+    if ($agentFileName -imatch '\.(cmd|bat)$') {
+      $siblingPs1 = [System.IO.Path]::ChangeExtension([System.IO.Path]::GetFullPath($agentFileName), "ps1")
+      if (Test-Path -LiteralPath $siblingPs1 -PathType Leaf) {
+        $agentFileName = Resolve-PowerShellHost
+        $agentPrefixArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $siblingPs1)
+      }
     }
   } catch { }
 }

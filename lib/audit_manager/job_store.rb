@@ -404,7 +404,18 @@ module AuditManager
       return if File.exist?(current)
       return unless File.file?(legacy)
 
-      content = File.binread(legacy)
+      # A symlink at the legacy path must never be followed: copying its
+      # target would leak a file from outside scripts_dir into the inline
+      # namespace with executable mode, and rm_f below would delete the
+      # link. Verify realpath containment (mirroring
+      # read_inline_script_content) and read the verified real path.
+      return if File.symlink?(legacy)
+
+      real = File.realpath(legacy)
+      scripts_root = File.realpath(@config.scripts_dir)
+      return unless real.start_with?("#{scripts_root}#{File::SEPARATOR}")
+
+      content = File.binread(real)
       write_inline_script!(job["id"], content)
       written = File.binread(current)
       written = written.gsub("\r\n", "\n") if Platform.windows?
@@ -415,7 +426,9 @@ module AuditManager
 
       # Move semantics: the pre-split file belonged to this inline job, so
       # the legacy copy must not survive as a phantom library script.
-      FileUtils.rm_f(legacy)
+      # Re-check the link so a path swapped in after the verified read is
+      # never unlinked through the migration.
+      FileUtils.rm_f(legacy) unless File.symlink?(legacy)
     rescue SystemCallError
       nil
     end

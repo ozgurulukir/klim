@@ -165,6 +165,35 @@ class StoresTest < AuditManagerTestCase
     assert_includes jobs.read_inline_script("legacy-job"), "legacy"
   end
 
+  def test_legacy_migration_neither_copies_nor_deletes_escaping_symlink
+    jobs = AuditManager::JobStore.new(@config)
+    jobs.save({ "id" => "legacy-job", "name" => "Legacy", "repo_dir" => @repo_dir,
+                "source_type" => "inline", "timeout_sec" => 30 },
+              inline_script: "#!/usr/bin/env bash\necho legacy\n", creating: true)
+
+    legacy = jobs.legacy_script_path_for("legacy-job")
+    current = jobs.script_path_for("legacy-job")
+    FileUtils.mv(current, legacy)
+    records = JSON.parse(File.read(@config.jobs_file))
+    records.first["script_path"] = legacy
+    File.write(@config.jobs_file, JSON.pretty_generate(records))
+
+    outside = File.join(@tmp_dir, "outside-secret.sh")
+    File.write(outside, "#!/bin/sh\necho SECRET_DATA\n")
+    FileUtils.rm_f(legacy)
+    begin
+      File.symlink(outside, legacy)
+    rescue NotImplementedError, Errno::EPERM, Errno::EACCES
+      skip "symlinks are not permitted on this platform"
+    end
+
+    jobs.migrate_legacy_inline_scripts!
+
+    refute_path_exists current, "escaping symlink target must not be copied into the inline namespace"
+    assert File.symlink?(legacy), "escaping symlink must not be deleted by migration"
+    assert_equal outside, File.readlink(legacy)
+  end
+
   def test_job_store_all_does_not_modify_legacy_inline_scripts
     jobs = AuditManager::JobStore.new(@config)
     jobs.save({ "id" => "pure-read", "name" => "Pure Read", "repo_dir" => @repo_dir,
@@ -289,6 +318,16 @@ class StoresTest < AuditManagerTestCase
 
     assert scripts.delete("broken")
     refute File.symlink?(File.join(@config.scripts_dir, "broken.sh"))
+  end
+
+  def test_script_store_all_finds_scripts_under_glob_metacharacter_data_dir
+    glob_config = AuditManager::Config.new(data_dir: File.join(@tmp_dir, "data[1]"))
+    glob_config.bootstrap!
+    store = AuditManager::ScriptStore.new(glob_config)
+    store.save("hello", "#!/usr/bin/env bash\necho hello\n")
+
+    names = store.all.map { |script| script["name"] }
+    assert_equal ["hello"], names
   end
 
   def test_script_store_concurrent_creates_with_same_name_allow_only_one

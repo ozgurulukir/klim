@@ -508,6 +508,13 @@ class ShippedScriptsTest < AuditManagerTestCase
     stub_exe, stub_out = write_native_stub_agent
     cmd_shim = File.join(@tmp_dir, "klim-agent-shim.cmd")
     File.binwrite(cmd_shim, "@echo off\r\n\"#{stub_exe}\" %*\r\n")
+    # Sibling .ps1 next to the .cmd shim (as npm/pnpm install): the runner
+    # must prefer it over cmd.exe dispatch for the multi-line prompt.
+    sibling_ps1_shim = File.join(@tmp_dir, "klim-agent-shim.ps1")
+    File.binwrite(sibling_ps1_shim, <<~PS1)
+      $bytes = [System.Text.Encoding]::UTF8.GetBytes(($args -join [char]0))
+      [System.IO.File]::WriteAllBytes($env:STUB_ARGV_FILE, $bytes)
+    PS1
     spaced_dir = File.join(@tmp_dir, "dir with spaces")
     FileUtils.mkdir_p(spaced_dir)
     ps1_shim = File.join(spaced_dir, "klim-agent-shim.ps1")
@@ -539,10 +546,38 @@ class ShippedScriptsTest < AuditManagerTestCase
     end
   end
 
+  def test_windows_runner_fails_closed_for_bare_cmd_shim_without_ps1_sibling
+    skip "Windows and powershell.exe are required to test .cmd shim dispatch" unless Gem.win_platform? && find_test_tool("powershell.exe")
+
+    stub_exe, stub_out = write_native_stub_agent
+    bare_dir = File.join(@tmp_dir, "bare-cmd")
+    FileUtils.mkdir_p(bare_dir)
+    bare_cmd = File.join(bare_dir, "klim-bare-shim.cmd")
+    File.binwrite(bare_cmd, "@echo off\r\n\"#{stub_exe}\" %*\r\n")
+
+    # The collected prompt is always multi-line and embeds untrusted repo
+    # content (quotes, &, %VAR%); a bare .cmd shim cannot receive it
+    # safely through cmd.exe, so dispatch must fail closed.
+    env = {
+      "AUDIT_AGENT_TYPE" => "custom",
+      "AUDIT_AGENT_BIN" => bare_cmd,
+      "AUDIT_REPO_DIR" => @repo_dir,
+      "AUDIT_PROMPT" => 'say "hi" & whoami %PATH%',
+      "STUB_ARGV_FILE" => stub_out
+    }
+    _out, err, status = run_powershell_script("bin/default_agent_runner.ps1", env)
+    assert_equal 2, status.exitstatus, "bare .cmd dispatch must fail closed: #{err}"
+    assert_includes err, "cmd.exe cannot represent safely"
+    refute_path_exists stub_out
+  end
+
   def test_shipped_scripts_harden_git_filters_shim_host_and_reject_bare_double_dash
     ps_source = File.read(File.expand_path("../bin/default_agent_runner.ps1", __dir__))
     assert_includes ps_source, 'Invoke-InertGit @("config", "--list", "--null")'
     assert_includes ps_source, "ConvertTo-CmdArgument"
+    assert_includes ps_source, "cmd.exe cannot represent safely"
+    assert_includes ps_source, "ChangeExtension"
+    refute_includes ps_source, "-QuotePattern '[\\s\"&|<>^()!%]'"
     assert_includes ps_source, "MainModule.FileName"
     assert_includes ps_source, "bare -- is not allowed"
 

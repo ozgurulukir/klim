@@ -171,7 +171,13 @@ module AuditManager
     def chain_running?
       return false unless Dir.exist?(@config.locks_dir)
 
-      Dir.glob(File.join(@config.locks_dir, "chain-*.lock")).any? do |path|
+      # Dir.children + prefix/suffix checks instead of Dir.glob: glob
+      # metacharacters ([ ] * ? { }) in KLIM_DATA_DIR would otherwise
+      # silently miss live chain locks and weaken GC protection.
+      Dir.children(@config.locks_dir).any? do |entry|
+        next false unless entry.start_with?("chain-") && entry.end_with?(".lock")
+
+        path = File.join(@config.locks_dir, entry)
         File.open(path, File::RDWR) do |file|
           if file.flock(File::LOCK_SH | File::LOCK_NB)
             file.flock(File::LOCK_UN)
@@ -183,6 +189,8 @@ module AuditManager
       rescue SystemCallError
         true
       end
+    rescue Errno::ENOENT
+      false
     end
 
     # Route git calls through the inert helper so repo-local fsmonitor,

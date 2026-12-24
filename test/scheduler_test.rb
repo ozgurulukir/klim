@@ -1298,6 +1298,100 @@ class SchedulerTest < AuditManagerTestCase
     assert_includes err.message, "control characters"
   end
 
+  def test_scheduler_backends_return_error_when_home_unavailable
+    # Every backend must report an unresolvable HOME as { ok: false }
+    # instead of raising ValidationError (which the Web UI turns into a
+    # 500). Linux/Windows install already behaved this way; macOS
+    # install/remove and Windows remove/status must match.
+    create_sample_job("sample-local-audit")
+    AuditManager::Platform.stub(:resolve_home, nil) do
+      macos = AuditManager::Scheduler.new(@config, os: :macos)
+      [macos.method(:install!), macos.method(:remove!), macos.method(:preview)].each do |op|
+        result = op.call
+        refute result[:ok], "#{op.name} must not raise when HOME is unavailable"
+        assert_equal 1, result[:exit_code]
+        assert_includes result[:stderr], "HOME is not set"
+      end
+
+      windows = AuditManager::Scheduler.new(@config, os: :windows)
+      remove_result = windows.remove!
+      refute remove_result[:ok]
+      assert_equal 1, remove_result[:exit_code]
+      assert_includes remove_result[:stderr], "HOME is not set"
+
+      # Status hashes carry the message under :error, not :stderr.
+      status_result = windows.status
+      refute status_result[:ok]
+      assert_includes status_result[:error], "HOME is not set"
+    end
+  end
+
+  def test_scheduler_windows_preview_does_not_double_quote_tr
+    spaced_config = AuditManager::Config.new(data_dir: File.join(@tmp_dir, "dir with spaces", "data"))
+    spaced_config.bootstrap!
+    AuditManager::JobStore.new(spaced_config).save({
+                                                     "id" => "j1", "name" => "Spaced", "enabled" => true,
+                                                     "repo_dir" => @repo_dir, "source_type" => "prompt",
+                                                     "agent_type" => "agy", "audit_prompt" => "hi",
+                                                     "timeout_sec" => 30, "cron_expr" => "0 2 * * *"
+                                                   })
+
+    preview = AuditManager::Scheduler.new(spaced_config, os: :windows).preview
+    assert preview[:ok], preview[:stderr]
+    assert_includes preview[:stdout], "/TR \""
+    refute_includes preview[:stdout], "\"\"", "preview must not wrap the already-quoted /TR value in a second pair of quotes"
+  end
+
+  def test_scheduler_windows_delete_treats_capitalized_cannot_find_as_missing
+    scheduler = AuditManager::Scheduler.new(@config, os: :windows)
+    assert scheduler.send(:windows_task_missing_error?, "ERROR: The task does not exist: Cannot find the path specified.")
+    assert scheduler.send(:windows_task_missing_error?, "ERROR: Cannot Find")
+    refute scheduler.send(:windows_task_missing_error?, "ERROR: Access is denied")
+    refute scheduler.send(:windows_task_missing_error?, "ERROR: something else broke")
+
+    ok_status = Struct.new(:success?).new(true)
+    fail_status = Struct.new(:success?).new(false)
+    capture = lambda do |*args, **_kwargs|
+      if args.include?("/Query")
+        ["\"\\Klim\\job-a\",\"Job A\"\n", "", ok_status]
+      else
+        ["", "ERROR: The task does not exist: Cannot find", fail_status]
+      end
+    end
+    Open3.stub(:capture3, capture) do
+      result = scheduler.remove!
+      assert result[:ok], result.inspect
+      assert_empty result[:stderr], "capitalized Cannot find must be treated as already-removed"
+    end
+  end
+
+  def test_scheduler_cleanup_finds_files_under_glob_metacharacter_paths
+    glob_config = AuditManager::Config.new(data_dir: File.join(@tmp_dir, "data[1]"))
+    glob_config.bootstrap!
+    windows = AuditManager::Scheduler.new(glob_config, os: :windows)
+    stale_launcher = File.join(glob_config.data_dir, "launchers", "klim-job-stale.cmd")
+    FileUtils.mkdir_p(File.dirname(stale_launcher))
+    File.write(stale_launcher, "@echo off\n")
+    windows.send(:cleanup_windows_launchers, [])
+    refute_path_exists stale_launcher
+
+    agents_dir = File.join(@tmp_dir, "agents[1]")
+    FileUtils.mkdir_p(agents_dir)
+    plist = File.join(agents_dir, "io.klim.old-job.plist")
+    File.write(plist, "<plist/>")
+    ok_status = Struct.new(:success?).new(true)
+    capture = ->(*_args, **_kwargs) { ["", "", ok_status] }
+    macos = AuditManager::Scheduler.new(glob_config, os: :macos)
+    Open3.stub(:capture3, capture) do
+      macos.stub(:launch_agents_dir, agents_dir) do
+        result = macos.remove!
+        assert result[:ok], result.inspect
+        assert_includes result[:stdout], "Removed #{plist}"
+      end
+    end
+    refute_path_exists plist
+  end
+
   private
 
   # Cron conversion semantics: each expression is checked on all three

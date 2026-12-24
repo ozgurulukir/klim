@@ -15,11 +15,22 @@ module AuditManager
     end
 
     def all
-      Dir.glob(File.join(@config.scripts_dir, "*.{sh,ps1}")).filter_map do |path|
+      return [] unless Dir.exist?(@config.scripts_dir)
+
+      # Dir.children + extension checks instead of Dir.glob: glob
+      # metacharacters ([ ] * ? { }) in KLIM_DATA_DIR would otherwise
+      # silently hide every saved script. Dotfiles stay excluded, matching
+      # glob's leading-dot rule.
+      Dir.children(@config.scripts_dir).filter_map do |entry|
+        next if entry.start_with?(".")
+
+        ext = File.extname(entry)
+        next unless %w[.sh .ps1].include?(ext)
+
+        path = File.join(@config.scripts_dir, entry)
         real = contained_realpath(path)
         next unless real
 
-        ext = File.extname(path)
         name = File.basename(path, ext)
         stat = File.stat(real)
         {
