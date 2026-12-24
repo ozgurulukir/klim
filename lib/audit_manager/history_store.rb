@@ -136,8 +136,10 @@ module AuditManager
 
     # Dashboard view of the same cached single-pass scan. `last_by_job`
     # entries contain only the newest record's `status` and `timestamp`.
-    def dashboard_summary
-      snapshot = load_snapshot
+    # Accepts a preloaded snapshot so `dashboard_page` can yield a summary
+    # derived from its single locked read.
+    def dashboard_summary(snapshot = nil)
+      snapshot ||= load_snapshot
       duration_count = snapshot[:duration_count]
       avg_duration = duration_count.zero? ? 0.0 : (snapshot[:duration_sum] / duration_count).round(2)
       counts = snapshot[:counts]
@@ -168,13 +170,7 @@ module AuditManager
         return 0 unless File.exist?(@config.history_file)
 
         File.open(@config.history_file, File::RDONLY | File::BINARY) do |file|
-          each_line_reverse(file) do |line|
-            parsed = parse_record_line(line)
-            next unless parsed
-            next unless record_matches_filters?(parsed, job_filter, status_filter)
-
-            count += 1
-          end
+          count = count_matching_in_file(file, job_filter, status_filter)
         end
       end
       count
@@ -198,24 +194,52 @@ module AuditManager
         return [] unless File.exist?(@config.history_file)
 
         File.open(@config.history_file, File::RDONLY | File::BINARY) do |file|
-          each_line_reverse(file) do |line|
-            parsed = parse_record_line(line)
-            next unless parsed
-            next unless record_matches_filters?(parsed, job_filter, status_filter)
-
-            if skip.positive?
-              skip -= 1
-              next
-            end
-
-            entries << parsed
-            break if entries.size >= limit
-          end
+          entries = collect_page(file, limit, skip, job_filter, status_filter)
         end
       end
       entries
     rescue Errno::ENOENT
       []
+    end
+
+    # Single locked dashboard read returning [total_matching, page_entries].
+    # Unfiltered totals come from the cached snapshot; filtered totals and the
+    # page are read from the same file handle. Yields the dashboard summary
+    # derived from that snapshot so callers see one consistent view even when
+    # a run appends concurrently.
+    def dashboard_page(limit:, offset: 0, job_id: nil, status: nil)
+      return [0, []] if limit <= 0
+
+      job_filter = blank_filter?(job_id) ? nil : job_id
+      status_filter = blank_filter?(status) ? nil : status
+      unfiltered = job_filter.nil? && status_filter.nil?
+      requested_offset = [offset.to_i, 0].max
+      total = 0
+      entries = []
+
+      with_shared_lock do
+        unless File.exist?(@config.history_file)
+          yield dashboard_summary(EMPTY_SNAPSHOT) if block_given?
+          return [0, entries]
+        end
+
+        File.open(@config.history_file, File::RDONLY | File::BINARY) do |file|
+          snapshot = load_snapshot_locked(file)
+          yield dashboard_summary(snapshot) if block_given?
+
+          total = if unfiltered
+                    snapshot[:total]
+                  else
+                    count_matching_in_file(file, job_filter, status_filter)
+                  end
+          skip = total.positive? && requested_offset >= total ? ((total - 1) / limit) * limit : requested_offset
+          entries = collect_page(file, limit, skip, job_filter, status_filter)
+        end
+      end
+      [total, entries]
+    rescue Errno::ENOENT
+      yield dashboard_summary(EMPTY_SNAPSHOT) if block_given?
+      [0, []]
     end
 
     # Count only valid parsed records, matching `all` and `summary` so
@@ -227,7 +251,7 @@ module AuditManager
     def summary(records = nil)
       runs = (records || all).grep(Hash)
       total = runs.size
-      counts = { "ok" => 0, "error" => 0, "timeout" => 0, "skipped_locked" => 0 }
+      counts = DASHBOARD_STATUS_COUNTS.dup
       durations = []
       last_by_job = {}
 
@@ -294,8 +318,8 @@ module AuditManager
       [stat.ino, stat.size, stat.mtime.to_r, stat.ctime.to_r]
     end
 
-    # Shared cached snapshot loader for `status_snapshot` and
-    # `dashboard_summary`; a single scan serves both consumers.
+    # Shared cached snapshot loader for `status_snapshot`,
+    # `dashboard_summary` and `dashboard_page`; a single scan serves all.
     def load_snapshot
       return EMPTY_SNAPSHOT unless File.exist?(@config.history_file)
 
@@ -304,23 +328,29 @@ module AuditManager
         return EMPTY_SNAPSHOT unless File.exist?(path)
 
         File.open(path, File::RDONLY | File::BINARY) do |file|
-          stamp = file_stamp(file.stat)
-          cached = self.class.cached_snapshot(path, stamp)
-          return cached if cached
-
-          snapshot = scan_snapshot(file)
-          self.class.store_snapshot(path, stamp, snapshot)
-          snapshot
+          load_snapshot_locked(file)
         end
       end
     rescue SystemCallError
       EMPTY_SNAPSHOT
     end
 
+    # Caller must hold the shared lock on the history file.
+    def load_snapshot_locked(file)
+      path = File.expand_path(@config.history_file)
+      stamp = file_stamp(file.stat)
+      cached = self.class.cached_snapshot(path, stamp)
+      return cached if cached
+
+      snapshot = scan_snapshot(file)
+      self.class.store_snapshot(path, stamp, snapshot)
+      snapshot
+    end
+
     def scan_snapshot(file)
       total = 0
       last_run_at = nil
-      counts = { "ok" => 0, "error" => 0, "timeout" => 0, "skipped_locked" => 0 }
+      counts = DASHBOARD_STATUS_COUNTS.dup
       duration_sum = 0.0
       duration_count = 0
       last_by_job = {}
@@ -394,6 +424,36 @@ module AuditManager
       end
 
       yield remainder_chunks.reverse.join unless remainder_chunks.empty?
+    end
+
+    def count_matching_in_file(file, job_filter, status_filter)
+      count = 0
+      each_line_reverse(file) do |line|
+        parsed = parse_record_line(line)
+        next unless parsed
+        next unless record_matches_filters?(parsed, job_filter, status_filter)
+
+        count += 1
+      end
+      count
+    end
+
+    def collect_page(file, limit, skip, job_filter, status_filter)
+      entries = []
+      each_line_reverse(file) do |line|
+        parsed = parse_record_line(line)
+        next unless parsed
+        next unless record_matches_filters?(parsed, job_filter, status_filter)
+
+        if skip.positive?
+          skip -= 1
+          next
+        end
+
+        entries << parsed
+        break if entries.size >= limit
+      end
+      entries
     end
 
     def blank_filter?(value)

@@ -37,25 +37,22 @@ module AuditManager
             chain_store.all.each do |chain|
               chain["steps"].uniq.each { |job_id| @chain_refs[job_id] << chain["name"] }
             end
-            @summary = history_store.dashboard_summary
-
             @filter_job_id = params["job_id"].to_s.strip
             @filter_status = params["status"].to_s.strip
 
             @per_page = [25, 50, 100].include?(params["per_page"].to_i) ? params["per_page"].to_i : 25
-            filters_empty = @filter_job_id.empty? && @filter_status.empty?
-            @total_filtered_runs =
-              if filters_empty
-                @summary["total"]
-              else
-                history_store.count_matching(job_id: @filter_job_id, status: @filter_status)
-              end
+            requested_page = [params["page"].to_i, 1].max
+
+            # One locked read keeps the summary, filtered count and visible page
+            # on the same history snapshot even when a run appends concurrently.
+            @total_filtered_runs, @runs = history_store.dashboard_page(
+              limit: @per_page,
+              offset: (requested_page - 1) * @per_page,
+              job_id: @filter_job_id,
+              status: @filter_status
+            ) { |summary| @summary = summary }
             @total_pages = [(@total_filtered_runs.to_f / @per_page).ceil, 1].max
-            @page = params["page"].to_i.clamp(1, @total_pages)
-            offset = (@page - 1) * @per_page
-            @runs = history_store.filtered_page(
-              limit: @per_page, offset: offset, job_id: @filter_job_id, status: @filter_status
-            ) || []
+            @page = requested_page.clamp(1, @total_pages)
 
             @notice = params["notice"]
             @error = params["error"]

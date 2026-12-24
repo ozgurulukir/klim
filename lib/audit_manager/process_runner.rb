@@ -102,8 +102,8 @@ module AuditManager
       popen_args = [child_env, [argv.first, argv.first], *argv[1..]]
       Open3.popen3(*popen_args, **spawn_opts) do |stdin, stdout, stderr, wait_thr|
         stdin.close
-        out_reader = Thread.new { read_stream(stdout, raw_output: raw_output, max_bytes: max_bytes) }
-        err_reader = Thread.new { read_stream(stderr, raw_output: raw_output, max_bytes: max_bytes) }
+        out_reader = Thread.new { read_stream_with_limit(stdout, raw_output: raw_output, limit: max_bytes) }
+        err_reader = Thread.new { read_stream_with_limit(stderr, raw_output: raw_output, limit: max_bytes) }
 
         if wait_thr.join(timeout).nil?
           timed_out = true
@@ -200,20 +200,24 @@ module AuditManager
     end
 
     def read_stream(io, raw_output:, max_bytes: DEFAULT_MAX_OUTPUT_BYTES)
-      limit = validate_max_bytes!(max_bytes)
-      begin
-        bytes, truncated = read_bounded_bytes(io, max_bytes: limit)
-        if raw_output
-          { output: bytes, truncated: truncated, error: false }
-        else
-          text = AuditManager::TextNormalizer.to_utf8(bytes)
-          text = "#{text}#{format(TRUNCATION_MARKER, limit: limit)}" if truncated
-          { output: text, truncated: truncated, error: false }
-        end
-      rescue StandardError
-        empty_reader_result(raw_output: raw_output, error: true)
-      end
+      read_stream_with_limit(io, raw_output: raw_output, limit: validate_max_bytes!(max_bytes))
     end
+
+    # Internal reader used by `run` after `max_output_bytes` has already been
+    # validated once; expects a positive Integer limit.
+    def read_stream_with_limit(io, raw_output:, limit:)
+      bytes, truncated = read_bounded_bytes(io, max_bytes: limit)
+      if raw_output
+        { output: bytes, truncated: truncated, error: false }
+      else
+        text = AuditManager::TextNormalizer.to_utf8(bytes)
+        text = "#{text}#{format(TRUNCATION_MARKER, limit: limit)}" if truncated
+        { output: text, truncated: truncated, error: false }
+      end
+    rescue StandardError
+      empty_reader_result(raw_output: raw_output, error: true)
+    end
+    private_class_method :read_stream_with_limit
 
     # Retains up to max_bytes while continuing to drain the pipe so the child
     # process cannot block on a full write buffer. Expects a validated positive
@@ -274,9 +278,9 @@ module AuditManager
             chunked = false
             io.read
           end
+        first_attempt = false
         break if chunk.nil? || chunk.empty?
 
-        first_attempt = false
         truncated = true if append_bounded(buffer, chunk, limit)
         break unless chunked
       end
