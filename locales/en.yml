@@ -13,7 +13,7 @@ nav:
   system: "System"
   new_job: "+ New Job"
   menu: "Menu"
-  toggle_menu: "Toggle navigation"
+  toggle_menu: "Toggle Menu"
 status:
   ok: "Succeeded"
   error: "Failed"

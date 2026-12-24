@@ -286,6 +286,7 @@ class UiAppJsTest < AuditManagerTestCase
           hidden: false,
           activeElement: null,
           querySelector: function (sel) {
+            if (mode === "poll-dialog-open" && sel === "dialog[open]") return {};
             return mode === "poll-report-page" && sel === 'form[action="/jobs/run-all"]' ? {} : null;
           },
           getElementById: function (id) {
@@ -354,6 +355,10 @@ class UiAppJsTest < AuditManagerTestCase
     report_page = run_node_harness(harness, poll_code, inspect_code, "poll-report-page", JSON.generate(changed_state))
     assert_equal false, report_page["reloaded"], "report pages must not poll even if spoofed DOM elements exist"
     assert_empty report_page["delays"]
+
+    dialog_open = run_node_harness(harness, poll_code, inspect_code, "poll-dialog-open", JSON.generate(changed_state))
+    assert_equal false, dialog_open["reloaded"], "an open dialog must not be reloaded away by live polling"
+    assert_equal [3000, 3000], dialog_open["delays"]
 
     forbidden_state = { "api" => { "ok" => false, "error" => "Path is not a configured local repository." } }
     forbidden = run_node_harness(harness, poll_code, inspect_code, "forbidden", JSON.generate(forbidden_state))
@@ -515,7 +520,9 @@ class UiAppJsTest < AuditManagerTestCase
         makeTime("2026-12-24T11:58:00Z"),
         makeTime("2026-12-24T10:00:00Z"),
         makeTime("2026-12-22T12:00:00Z"),
-        makeTime("2020-01-01T00:00:00Z")
+        makeTime("2020-01-01T00:00:00Z"),
+        makeTime("2026-12-24T12:00:30Z"),
+        makeTime("2026-12-24T12:02:00Z")
       ];
       eval(tCode);
       eval(formatCode);
@@ -529,10 +536,13 @@ class UiAppJsTest < AuditManagerTestCase
     assert_equal ["just now", "2m ago", "2h ago", "2d ago"], en["texts"][0, 4]
     refute_match(/ago/, en["texts"][4], "older timestamps must fall back to absolute formatting")
     assert_equal ["2026-12-24T12:00:00Z", "2026-12-24T11:58:00Z", "2026-12-24T10:00:00Z"], en["titles"][0, 3]
+    assert_equal "just now", en["texts"][5], "small future timestamps (clock skew) must read as just now"
+    refute_match(/ago|just now/, en["texts"][6], "large future timestamps must fall back to absolute formatting")
 
     tr = run_node_harness(harness, t_code, format_code, "tr", JSON.generate(bridge))
     assert_equal ["az önce", "2 dk önce", "2 saat önce", "2 gün önce"], tr["texts"][0, 4]
     assert_equal "2020-01-01T00:00:00Z", tr["titles"][4]
+    assert_equal "az önce", tr["texts"][5]
   end
 
   def test_confirm_dialog_handles_cancel_escape_accept_and_fallback

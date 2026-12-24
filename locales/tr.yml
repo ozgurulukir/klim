@@ -13,7 +13,7 @@ nav:
   system: "Sistem"
   new_job: "+ Yeni İş"
   menu: "Menü"
-  toggle_menu: "Menüyü aç / kapat"
+  toggle_menu: "Menü aç / kapat"
 status:
   ok: "Başarılı"
   error: "Hata"

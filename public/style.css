@@ -2125,7 +2125,13 @@ textarea.prose-input {
 /* Print styles for reports */
 @media print {
   body {
+    color-scheme: light;
     background: #FFFFFF;
+    color: #111827;
+    --ink: #111827;
+    --ink-muted: #526071;
+    --surface: #FFFFFF;
+    --surface-subtle: #FFFFFF;
   }
 
   .topbar,
