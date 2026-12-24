@@ -506,15 +506,25 @@ class ShippedScriptsTest < AuditManagerTestCase
     skip "Windows and powershell.exe are required to test PATHEXT and .cmd/.ps1 shims" unless Gem.win_platform? && find_test_tool("powershell.exe")
 
     stub_exe, stub_out = write_native_stub_agent
+    marker_out = File.join(@tmp_dir, "sibling-ps1-marker.txt")
     cmd_shim = File.join(@tmp_dir, "klim-agent-shim.cmd")
     File.binwrite(cmd_shim, "@echo off\r\n\"#{stub_exe}\" %*\r\n")
-    spaced_dir = File.join(@tmp_dir, "dir with spaces")
-    FileUtils.mkdir_p(spaced_dir)
-    ps1_shim = File.join(spaced_dir, "klim-agent-shim.ps1")
-    File.binwrite(ps1_shim, <<~PS1)
+    ps1_stub_body = <<~PS1
       $bytes = [System.Text.Encoding]::UTF8.GetBytes(($args -join [char]0))
       [System.IO.File]::WriteAllBytes($env:STUB_ARGV_FILE, $bytes)
     PS1
+    # Sibling .ps1 next to the .cmd shim (as npm/pnpm install): the runner
+    # must prefer it over cmd.exe dispatch for the multi-line prompt.
+    # Write a marker file so we prove the sibling .ps1 ran rather than .cmd.
+    sibling_ps1_shim = File.join(@tmp_dir, "klim-agent-shim.ps1")
+    sibling_ps1_body = ps1_stub_body + <<~PS1
+      [System.IO.File]::WriteAllText($env:STUB_MARKER_FILE, 'sibling-ps1')
+    PS1
+    File.binwrite(sibling_ps1_shim, sibling_ps1_body)
+    spaced_dir = File.join(@tmp_dir, "dir with spaces")
+    FileUtils.mkdir_p(spaced_dir)
+    ps1_shim = File.join(spaced_dir, "klim-agent-shim.ps1")
+    File.binwrite(ps1_shim, ps1_stub_body)
 
     raw = '--flag "say \"hi\" now"'
     prompt = "shim prompt"
@@ -524,25 +534,65 @@ class ShippedScriptsTest < AuditManagerTestCase
       "AUDIT_AGENT_ARGS" => raw,
       "AUDIT_PROMPT" => prompt,
       "STUB_ARGV_FILE" => stub_out,
+      "STUB_MARKER_FILE" => marker_out,
       "PATH" => "#{@tmp_dir}#{File::PATH_SEPARATOR}#{spaced_dir}#{File::PATH_SEPARATOR}#{ENV.fetch("PATH", "")}"
     }
 
-    [["klim-agent-shim", cmd_shim], ["klim-agent-shim.ps1", ps1_shim]].each do |agent_name, shim_path|
-      # Also exercise an explicit path containing spaces for the .ps1 shim.
-      agent_value = agent_name.end_with?(".ps1") ? shim_path : agent_name
+    # Test bare PATH name, explicit .cmd path (exercises ChangeExtension),
+    # and explicit .ps1 path inside a directory containing spaces.
+    [
+      ["klim-agent-shim", "klim-agent-shim", "sibling-ps1"],
+      ["explicit .cmd shim", cmd_shim, "sibling-ps1"],
+      ["klim-agent-shim.ps1", ps1_shim, nil]
+    ].each do |label, agent_value, expected_marker|
       FileUtils.rm_f(stub_out)
+      FileUtils.rm_f(marker_out)
       _out, err, status = run_powershell_script("bin/default_agent_runner.ps1", env.merge("AUDIT_AGENT_BIN" => agent_value))
-      assert_predicate status, :success?, "#{agent_name} shim: #{err}"
+      assert_predicate status, :success?, "#{label}: #{err}"
       argv = File.binread(stub_out).force_encoding(Encoding::UTF_8).split("\0")
-      assert_equal Shellwords.split(raw), argv[0...-1], "argv mismatch for #{agent_name}"
-      assert argv.last.start_with?(prompt), "prompt mismatch for #{agent_name}"
+      assert_equal Shellwords.split(raw), argv[0...-1], "argv mismatch for #{label}"
+      assert argv.last.start_with?(prompt), "prompt mismatch for #{label}"
+      if expected_marker
+        assert_path_exists marker_out, "expected sibling .ps1 to run for #{label}"
+        assert_equal expected_marker, File.read(marker_out)
+      else
+        refute_path_exists marker_out, "expected spaced .ps1 (not sibling) to run for #{label}"
+      end
     end
+  end
+
+  def test_windows_runner_fails_closed_for_bare_cmd_shim_without_ps1_sibling
+    skip "Windows and powershell.exe are required to test .cmd shim dispatch" unless Gem.win_platform? && find_test_tool("powershell.exe")
+
+    stub_exe, stub_out = write_native_stub_agent
+    bare_dir = File.join(@tmp_dir, "bare-cmd")
+    FileUtils.mkdir_p(bare_dir)
+    bare_cmd = File.join(bare_dir, "klim-bare-shim.cmd")
+    File.binwrite(bare_cmd, "@echo off\r\n\"#{stub_exe}\" %*\r\n")
+
+    # The collected prompt is always multi-line and embeds untrusted repo
+    # content (quotes, &, %VAR%); a bare .cmd shim cannot receive it
+    # safely through cmd.exe, so dispatch must fail closed.
+    env = {
+      "AUDIT_AGENT_TYPE" => "custom",
+      "AUDIT_AGENT_BIN" => bare_cmd,
+      "AUDIT_REPO_DIR" => @repo_dir,
+      "AUDIT_PROMPT" => 'say "hi" & whoami %PATH%',
+      "STUB_ARGV_FILE" => stub_out
+    }
+    _out, err, status = run_powershell_script("bin/default_agent_runner.ps1", env)
+    assert_equal 2, status.exitstatus, "bare .cmd dispatch must fail closed: #{err}"
+    assert_includes err, "cmd.exe cannot represent safely"
+    refute_path_exists stub_out
   end
 
   def test_shipped_scripts_harden_git_filters_shim_host_and_reject_bare_double_dash
     ps_source = File.read(File.expand_path("../bin/default_agent_runner.ps1", __dir__))
     assert_includes ps_source, 'Invoke-InertGit @("config", "--list", "--null")'
     assert_includes ps_source, "ConvertTo-CmdArgument"
+    assert_includes ps_source, "cmd.exe cannot represent safely"
+    assert_includes ps_source, "ChangeExtension"
+    refute_includes ps_source, "-QuotePattern '[\\s\"&|<>^()!%]'"
     assert_includes ps_source, "MainModule.FileName"
     assert_includes ps_source, "bare -- is not allowed"
 

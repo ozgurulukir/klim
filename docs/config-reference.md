@@ -42,7 +42,7 @@ When executing a job with `source_type: "inline"` or `"file"`, `Runner` sets `cw
 | `AUDIT_JOB_NAME` | `job["name"]` | Display name |
 | `AUDIT_REPO_DIR` | `job["repo_dir"]` | Absolute target repository path |
 | `AUDIT_AGENT_TYPE` | `job["agent_type"]` | Configured provider (`agy`, `claude`, `codex`, `opencode`, `gemini`, `custom`) |
-| `AUDIT_AGENT_BIN` | `job["agent_bin"]` | Agent CLI binary or path. |
+| `AUDIT_AGENT_BIN` | `job["agent_bin"]` | Agent CLI binary or path. On Windows, bare `.cmd`/`.bat` shims without a sibling `.ps1` fail closed with exit code `2` because `cmd.exe` cannot safely represent multi-line prompts; point to a sibling `.ps1`, a native `.exe`, or the underlying entrypoint. |
 | `AUDIT_AGY_BIN` | `agent_bin` | Legacy alias carrying the same resolved agent binary/path as `AUDIT_AGENT_BIN`. |
 | `AUDIT_AGENT_MODEL` | `job["agent_model"]` | Optional model identifier |
 | `AUDIT_AGENT_ARGS` | `job["agent_args"]` | Optional extra CLI flags |

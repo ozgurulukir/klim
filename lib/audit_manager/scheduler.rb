@@ -22,6 +22,7 @@ module AuditManager
       "schtasks cannot represent '*/N' steps exactly because MINUTE/HOURLY tasks have no fixed start time (/ST); " \
       "use an explicit numeric minute and hour schedule"
     WINDOWS_MISSING_FOLDER_ERROR = /cannot find (?:the )?(?:path|file) specified|task folder .* does not exist|folder .* (?:not found|does not exist)|no such (?:file|directory)/i
+    WINDOWS_TASK_MISSING_ERROR = /(?:specified )?task (?:name )?.*does not exist|cannot find (?:the )?(?:task|system)\b/i
     WINDOWS_ACCESS_DENIED_ERROR = /access is denied|permission denied|insufficient privileges/i
     DAYS_OF_WEEK = %w[SUN MON TUE WED THU FRI SAT].freeze
     DEFAULT_POSIX_PATH = "/usr/local/bin:/usr/bin:/bin"
@@ -581,6 +582,25 @@ module AuditManager
       File.join(home, "Library", "LaunchAgents")
     end
 
+    # Lists full paths of direct children of `dir` whose names start with
+    # `prefix` and end with `suffix`. Dir.children + string checks instead
+    # of Dir.glob: glob metacharacters ([ ] * ? { }) in a hand-edited
+    # HOME/KLIM_DATA_DIR would otherwise silently skip cleanup (matching
+    # LogWriter.prune_archives!). A missing directory lists nothing, like
+    # glob did.
+    def matching_child_paths(dir, prefix:, suffix:)
+      return [] unless Dir.exist?(dir)
+
+      Dir.children(dir).filter_map do |entry|
+        next unless entry.start_with?(prefix) && entry.end_with?(suffix)
+        next unless entry.bytesize >= prefix.bytesize + suffix.bytesize
+
+        File.join(dir, entry)
+      end
+    rescue SystemCallError
+      []
+    end
+
     # Stored ids are hand-editable jobs.json/chains.json data, so they must
     # never reach the LaunchAgent plist path raw: an id such as
     # "x/../../evil" would escape launch_agents_dir on install. Re-apply
@@ -633,6 +653,8 @@ module AuditManager
         end
       ok = skipped.empty?
       { ok: ok, exit_code: ok ? 0 : 1, stdout: out, stderr: skipped.join("\n"), backend: :launchd, platform: :macos }
+    rescue ValidationError => e
+      { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :launchd, platform: :macos }
     end
 
     def install_macos!
@@ -671,7 +693,7 @@ module AuditManager
 
         # Convergent install: managed plists for jobs/chains that are no
         # longer enabled (or were deleted) must not keep firing.
-        Dir.glob(File.join(launch_agents_dir, "#{LAUNCHD_PREFIX}.*.plist")).each do |path|
+        matching_child_paths(launch_agents_dir, prefix: "#{LAUNCHD_PREFIX}.", suffix: ".plist").each do |path|
           next if desired_paths.include?(path)
 
           Open3.capture3("launchctl", "unload", path)
@@ -688,15 +710,14 @@ module AuditManager
           platform: :macos
         }
       end
-    rescue Errno::ENOENT => e
+    rescue Errno::ENOENT, ValidationError => e
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :launchd, platform: :macos }
     end
 
     def remove_macos!
       AtomicFile.with_lock(scheduler_mutation_lock_path) do
-        pattern = File.join(launch_agents_dir, "#{LAUNCHD_PREFIX}.*.plist")
         removed = []
-        Dir.glob(pattern).each do |path|
+        matching_child_paths(launch_agents_dir, prefix: "#{LAUNCHD_PREFIX}.", suffix: ".plist").each do |path|
           Open3.capture3("launchctl", "unload", path)
           FileUtils.rm_f(path)
           removed << path
@@ -710,7 +731,7 @@ module AuditManager
           platform: :macos
         }
       end
-    rescue Errno::ENOENT => e
+    rescue Errno::ENOENT, ValidationError => e
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :launchd, platform: :macos }
     end
 
@@ -795,7 +816,7 @@ module AuditManager
     # data dir can never be used for path traversal.
     def cleanup_windows_launchers(active_slugs)
       dir = File.join(@config.data_dir, WINDOWS_LAUNCHERS_DIR)
-      Dir.glob(File.join(dir, "*.cmd")).each do |path|
+      matching_child_paths(dir, prefix: "", suffix: ".cmd").each do |path|
         slug = File.basename(path, ".cmd")
         next unless slug.match?(/\A[a-zA-Z0-9][a-zA-Z0-9_-]{0,100}\z/)
         next if active_slugs.include?(slug)
@@ -808,10 +829,22 @@ module AuditManager
     # error. Treat only that as "no managed tasks"; access denied and other
     # real errors must still surface.
     def windows_missing_folder_error?(err)
+      windows_matching_non_access_error?(err, WINDOWS_MISSING_FOLDER_ERROR)
+    end
+
+    # schtasks delete failures for an already-removed task match the shared
+    # path/file-missing patterns or explicit task-missing messages, while
+    # unrelated "cannot find ..." errors (e.g. user profile or token errors)
+    # and access-denied errors stay hard failures.
+    def windows_task_missing_error?(err)
+      windows_matching_non_access_error?(err, WINDOWS_MISSING_FOLDER_ERROR, WINDOWS_TASK_MISSING_ERROR)
+    end
+
+    def windows_matching_non_access_error?(err, *patterns)
       text = err.to_s
       return false if text.match?(WINDOWS_ACCESS_DENIED_ERROR)
 
-      text.match?(WINDOWS_MISSING_FOLDER_ERROR)
+      patterns.any? { |pattern| text.match?(pattern) }
     end
 
     def windows_task_names_from_csv(output)
@@ -929,7 +962,12 @@ module AuditManager
         next unless valid_cron_expr?(item["cron_expr"])
 
         begin
-          lines << build_schtasks_create_args(item, kind).map { |a| a.include?(" ") ? "\"#{a}\"" : a }.join(" ")
+          # /TR already arrives wrapped in quotes (windows_task_command);
+          # never re-quote it, or copy-pasted preview output gets ""..."".
+          lines << build_schtasks_create_args(item, kind).map { |a|
+            already_quoted = a.length >= 2 && a.start_with?('"') && a.end_with?('"')
+            a.include?(" ") && !already_quoted ? "\"#{a}\"" : a
+          }.join(" ")
         rescue ValidationError => e
           warnings << LogSanitizer.sanitize_message(e.message)
         end
@@ -992,7 +1030,7 @@ module AuditManager
             _o, err, st = Open3.capture3("schtasks", "/Delete", "/TN", name, "/F")
             if st.success?
               outputs << "Removed stale #{name}"
-            elsif !err.to_s.include?("cannot find")
+            elsif !windows_task_missing_error?(err)
               errors << "#{name}: #{err.strip}"
               failed_deletes << name
             end
@@ -1039,7 +1077,7 @@ module AuditManager
         remaining_names = []
         windows_task_names_from_csv(query_out).each do |name|
           out, err, st = Open3.capture3("schtasks", "/Delete", "/TN", name, "/F")
-          if st.success? || err.to_s.include?("cannot find")
+          if st.success? || windows_task_missing_error?(err)
             outputs << out.strip unless out.to_s.strip.empty?
           else
             errors << "#{name}: #{err.strip}"
@@ -1056,7 +1094,7 @@ module AuditManager
           platform: :windows
         }
       end
-    rescue Errno::ENOENT => e
+    rescue Errno::ENOENT, ValidationError => e
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :task_scheduler, platform: :windows }
     end
 
@@ -1071,7 +1109,7 @@ module AuditManager
           { ok: false, content: "", error: stderr.strip, backend: :task_scheduler, platform: :windows }
         end
       end
-    rescue Errno::ENOENT => e
+    rescue Errno::ENOENT, ValidationError => e
       { ok: false, content: "", error: e.message, backend: :task_scheduler, platform: :windows }
     end
 

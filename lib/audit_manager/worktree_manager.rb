@@ -1,6 +1,5 @@
 # frozen_string_literal: true
 
-require "English"
 require "fileutils"
 require "json"
 require "securerandom"
@@ -113,16 +112,21 @@ module AuditManager
         "diff_stat" => ""
       }
 
+      completed = false
       begin
         write_worktree_meta!(worktree_path, job_id: job_id, branch: branch, repo_dir: repo_dir, timestamp_tag: timestamp_tag)
         yield({ path: worktree_path, branch: branch, base_commit: base_commit, reused_branch: reused_branch })
         finalize_changes!(worktree_path, base_commit, job_id, timestamp_tag, result)
+        completed = true
       ensure
         # Any exception or interrupt (including non-StandardError such as
         # Interrupt) skips finalize_changes!, so the worktree may still hold
         # uncommitted agent changes. Preserve both worktree and branch instead
         # of force-removing them; on finalize failure this is already set.
-        if $ERROR_INFO
+        # Track completion locally: $ERROR_INFO would still hold an outer
+        # rescue's exception when this method is called from a rescue block,
+        # wrongly preserving a completely successful run.
+        unless completed
           result["kept_branch"] = true
           result["preserve_worktree"] = true
         end

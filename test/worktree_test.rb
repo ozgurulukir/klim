@@ -410,6 +410,27 @@ class WorktreeTest < AuditManagerTestCase
     end
   end
 
+  def test_worktree_success_inside_rescue_block_still_cleans_up
+    # $ERROR_INFO still holds the outer rescue's exception while the inner
+    # ensure runs; completion must be tracked locally so a successful run
+    # called from a rescue block is not wrongly preserved.
+    result = nil
+    begin
+      raise "outer unrelated error"
+    rescue RuntimeError
+      result = AuditManager::WorktreeManager.new(@config).with_isolated_worktree(
+        repo_dir: @repo_dir, job_id: "rescue-block-job", timestamp_tag: "20261224-000000"
+      ) { |_wt| nil }
+    end
+
+    refute result["kept_branch"]
+    refute result["preserve_worktree"]
+    assert_empty Dir.children(@config.worktrees_dir)
+    branches, _err, br_st = Open3.capture3("git", "branch", "--list", result["branch"], chdir: @repo_dir)
+    assert_predicate br_st, :success?
+    assert_empty branches.strip, "temporary branch must be deleted after a clean run inside rescue"
+  end
+
   def test_worktree_creation_failure_rolls_back_partial_worktree_after_hook
     wm = AuditManager::WorktreeManager.new(@config)
     original_capture = AuditManager::ProcessRunner.method(:capture)
@@ -579,6 +600,32 @@ class WorktreeTest < AuditManagerTestCase
     assert_equal captured[:path], manifest["worktree_dir"]
     assert_empty Dir.children(@config.worktree_meta_dir)
     assert_empty Dir.children(@config.worktrees_dir)
+  end
+
+  def test_gc_chain_running_detects_lock_under_glob_metacharacter_data_dir
+    glob_config = AuditManager::Config.new(data_dir: File.join(@tmp_dir, "data[1]"))
+    glob_config.bootstrap!
+    gc = AuditManager::WorktreeGC.new(glob_config)
+    refute gc.send(:chain_running?)
+
+    File.open(File.join(glob_config.locks_dir, "chain-demo.lock"), File::RDWR | File::CREAT, 0o600) do |lock|
+      assert lock.flock(File::LOCK_EX | File::LOCK_NB)
+      assert gc.send(:chain_running?), "a held chain lock must be detected even when the data dir contains [1]"
+    end
+    refute gc.send(:chain_running?)
+  end
+
+  def test_gc_chain_running_fails_safe_when_locks_dir_unreadable
+    gc = AuditManager::WorktreeGC.new(@config)
+    # Enumeration failure other than a vanished dir: assume a chain may be
+    # running so GC deletes nothing.
+    Dir.stub(:children, ->(*) { raise Errno::EACCES }) do
+      assert gc.send(:chain_running?)
+    end
+    # A vanished locks dir cannot hold locks.
+    Dir.stub(:children, ->(*) { raise Errno::ENOENT }) do
+      refute gc.send(:chain_running?)
+    end
   end
 
   def test_gc_removes_stale_worktrees_and_preserves_active_locked_runs

@@ -126,3 +126,26 @@ jobs:
           $errors = $null
           [System.Management.Automation.Language.Parser]::ParseFile("bin/default_agent_runner.ps1", [ref]$null, [ref]$errors) | Out-Null
           if ($errors) { $errors; exit 1 }
+
+      # The full suite is POSIX-only (see test job), but the Windows
+      # .cmd/.ps1 dispatch tests are platform-gated on powershell.exe, so
+      # windows-latest is the only job that can run them: sibling-.ps1
+      # preference for npm/pnpm shims and fail-closed bare-.cmd dispatch.
+      - name: Run Windows .cmd/.ps1 dispatch tests
+        if: runner.os == 'Windows'
+        shell: bash
+        # Exact test names, not a -n /regex/: MSYS2 bash rewrites
+        # leading-slash arguments into Windows paths (and
+        # MSYS_NO_PATHCONV breaks bundle itself), which silently
+        # filtered the regex down to one test. The grep guard fails
+        # the step if a rename or skip prevents the test from running
+        # and asserting. Strip CR before matching because Ruby on
+        # Windows emits CRLF and POSIX grep -E treats \r as literal r.
+        run: |
+          run_selected() {
+            out=$(bundle exec ruby test/shipped_scripts_test.rb -n "$1" 2>&1) || { echo "$out"; exit 1; }
+            echo "$out"
+            printf '%s\n' "$out" | tr -d '\r' | grep -qE "^1 runs, [1-9][0-9]* assertions, 0 failures, 0 errors, 0 skips$" || { echo "Expected exactly 1 passing non-skipped test for $1" >&2; exit 1; }
+          }
+          run_selected test_windows_runner_resolves_pathext_and_powershell_agent_shims
+          run_selected test_windows_runner_fails_closed_for_bare_cmd_shim_without_ps1_sibling

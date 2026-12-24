@@ -15,11 +15,26 @@ module AuditManager
     end
 
     def all
-      Dir.glob(File.join(@config.scripts_dir, "*.{sh,ps1}")).filter_map do |path|
+      return [] unless Dir.exist?(@config.scripts_dir)
+
+      # Dir.children + extension checks instead of Dir.glob: glob
+      # metacharacters ([ ] * ? { }) in KLIM_DATA_DIR would otherwise
+      # silently hide every saved script. Dotfiles stay excluded, matching
+      # glob's leading-dot rule. The extension match is case-insensitive,
+      # mirroring case_insensitive_script_entry below (Windows glob was
+      # case-insensitive too).
+      Dir.children(@config.scripts_dir).filter_map do |entry|
+        next if entry.start_with?(".")
+
+        ext = File.extname(entry)
+        # :ascii avoids ArgumentError on extensions containing invalid
+        # byte sequences, which plain downcase raises on.
+        next unless %w[.sh .ps1].include?(ext.downcase(:ascii))
+
+        path = File.join(@config.scripts_dir, entry)
         real = contained_realpath(path)
         next unless real
 
-        ext = File.extname(path)
         name = File.basename(path, ext)
         stat = File.stat(real)
         {
@@ -33,6 +48,10 @@ module AuditManager
       rescue SystemCallError
         nil
       end
+    rescue SystemCallError
+      # The directory vanished (or became unreadable) between the exist?
+      # check and enumeration; like glob, list nothing instead of raising.
+      []
     end
 
     def find(name)
@@ -204,7 +223,7 @@ module AuditManager
 
       Dir.children(@config.scripts_dir).find do |entry|
         next unless entry.valid_encoding?
-        next unless [".sh", ".ps1"].include?(File.extname(entry).downcase)
+        next unless [".sh", ".ps1"].include?(File.extname(entry).downcase(:ascii))
 
         File.basename(entry, File.extname(entry)).casecmp?(name)
       end
