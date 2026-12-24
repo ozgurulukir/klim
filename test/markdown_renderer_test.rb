@@ -470,4 +470,18 @@ class MarkdownRendererTest < AuditManagerTestCase
     assert_equal "user-content-foo", root.children.first.attr["id"]
     assert_equal "user-content-foo-1", root.options[:abbrev_attr]["ABBR"].attr["id"]
   end
+
+  def test_markdown_renderer_deduplicates_whitespace_variant_abbreviation_references_once
+    r = AuditManager::MarkdownRenderer
+
+    # Kramdown normalizes whitespace when resolving abbreviation definitions,
+    # so `A  B` and `A B` share one IAL hash and must get a single suffix.
+    out = r.render("# Foo\n\n*[A B]: desc\n{: #foo}\n\nA  B and A B\n")
+    assert_includes out, "<h1 id=\"user-content-foo\">Foo</h1>"
+    assert_equal 2, out.scan("<abbr id=\"user-content-foo-1\" title=\"desc\">").length
+    refute_includes out, "user-content-foo-1-1"
+    ids = out.scan(/id="([^"]+)"/).flatten
+    assert_equal 3, ids.length
+    assert_equal 2, ids.uniq.length
+  end
 end

@@ -298,14 +298,14 @@ module AuditManager
       # abbreviation path.
       abbrev_containers = {}.compare_by_identity
       abbrev_attrs.each_value { |attrs| abbrev_containers[attrs] = true }
-      seen_abbrevs = {}
+      seen_abbrev_containers = {}.compare_by_identity
 
       each_tree_element(root, {}.compare_by_identity) do |node|
         if node.type == :abbreviation
-          name = node.value.to_s
-          unless seen_abbrevs.key?(name)
-            seen_abbrevs[name] = true
-            deduplicate_abbrev_id!(abbrev_attrs[name], used)
+          attrs = abbrev_attrs[node.value.to_s]
+          if attrs.is_a?(Hash) && !seen_abbrev_containers[attrs]
+            seen_abbrev_containers[attrs] = true
+            deduplicate_abbrev_id!(attrs, used)
           end
           next
         end
