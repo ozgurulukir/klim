@@ -102,6 +102,13 @@ module AuditManager
       profile(agent_type)["default_bin"]
     end
 
+    # Resolves the effective agent type for validation: blank values inherit
+    # the configured default (AUDIT_DEFAULT_AGENT_TYPE), matching JobStore.
+    def effective_agent_type(agent_type, default: Config::DEFAULT_AGENT_TYPE)
+      chosen = agent_type.to_s.strip
+      chosen.empty? ? default.to_s.strip : chosen
+    end
+
     def default_bins
       PROFILES.values.map { |item| item["default_bin"] }.reject(&:empty?).freeze
     end
@@ -139,7 +146,7 @@ module AuditManager
         cmd += extra
         cmd += ["--mode", "accept-edits"] if write_mode && !flag_present?(extra, "--mode", "--dangerously-skip-permissions")
         # agy has no read-only switch and headless 1.5.7+ defaults to auto
-        # mode; deny file-write tools unconditionally in every mode.
+        # mode; in read-only mode deny file-write tools via session settings.
         cmd += ["--settings", '{"permissions":{"deny":["write_file(*)"]}}'] unless write_mode
         cmd + ["-p=#{prompt}"]
       when "claude"
@@ -164,7 +171,9 @@ module AuditManager
         cmd = [bin, "exec"]
         cmd += ["--model", model] unless model.empty?
         cmd += extra
-        cmd += ["-s", sandbox] unless flag_present?(extra, "-s", "--sandbox", "--dangerously-bypass-approvals-and-sandbox", "--yolo")
+        # In read-only mode the pin is unconditional: a last-flag-wins sandbox
+        # override in agent_args must never widen the run.
+        cmd += ["-s", sandbox] if !write_mode || !flag_present?(extra, "-s", "--sandbox", "--dangerously-bypass-approvals-and-sandbox", "--yolo")
         cmd += ["-C", target_dir] if !target_dir.empty? && !flag_present?(extra, "-C", "--cd")
         cmd + ["--", prompt]
       when "opencode"
@@ -298,14 +307,12 @@ module AuditManager
       ensure_no_argument_separator!(tokens)
       tokens.each do |token|
         normalized = normalize_arg_flags(token)
-        flag = normalized.first
         flags = (normalized + expand_short_flags(token, agent_type: agent_type)).uniq
-        if flags.any? { |f| forbidden_flag?(f) }
-          raise ValidationError, "Cannot use directory override flag '#{LogSanitizer.sanitize_message(flag)}' in agent_args. To fix, remove it from the job's agent_args."
-        end
-        if flags.any? { |f| dangerous_flag?(f, agent_type) }
-          raise ValidationError, "Cannot use sandbox/approval override flag '#{LogSanitizer.sanitize_message(flag)}' in agent_args. To fix, remove it from the job's agent_args."
-        end
+        forbidden = flags.find { |f| forbidden_flag?(f) }
+        raise ValidationError, "Cannot use directory override flag '#{LogSanitizer.sanitize_message(forbidden)}' in agent_args. To fix, remove it from the job's agent_args." if forbidden
+
+        dangerous = flags.find { |f| dangerous_flag?(f, agent_type) }
+        raise ValidationError, "Cannot use sandbox/approval override flag '#{LogSanitizer.sanitize_message(dangerous)}' in agent_args. To fix, remove it from the job's agent_args." if dangerous
       end
     rescue ArgumentError => e
       raise ValidationError, "Invalid agent_args syntax: #{e.message}"

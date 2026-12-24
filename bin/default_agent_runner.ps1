@@ -438,7 +438,9 @@ switch ($AgentType) {
     $CmdArgs += "exec"
     if ($AgentModel) { $CmdArgs += @("--model", $AgentModel) }
     if ($ExtraArgs.Count -gt 0) { $CmdArgs += $ExtraArgs }
-    if (-not (Test-ExtraFlag @("-s", "--sandbox", "--dangerously-bypass-approvals-and-sandbox", "--yolo"))) {
+    # In read-only mode the pin is unconditional: a last-flag-wins sandbox
+    # override in agent_args must never widen the run.
+    if (-not $IsWorktreeWrite -or -not (Test-ExtraFlag @("-s", "--sandbox", "--dangerously-bypass-approvals-and-sandbox", "--yolo"))) {
       $CmdArgs += @("-s", $CodexSandbox)
     }
     if (-not (Test-ExtraFlag @("-C", "--cd"))) {

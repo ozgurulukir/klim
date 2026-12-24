@@ -28,6 +28,55 @@ class DraftingTest < AuditManagerTestCase
     assert_includes JSON.parse(last_response.body)["errors"].first, "sandbox/approval"
   end
 
+  def test_api_and_form_jobs_reject_codex_profile_flag_when_agent_type_omitted_or_explicit
+    saved_type = ENV["AUDIT_DEFAULT_AGENT_TYPE"]
+    ENV["AUDIT_DEFAULT_AGENT_TYPE"] = "codex"
+    store = AuditManager::JobStore.new(@config)
+
+    begin
+      # Omitted agent_type inherits AUDIT_DEFAULT_AGENT_TYPE=codex when saved,
+      # so ingestion must validate against codex rather than the conservative fallback.
+      post "/api/jobs", JSON.generate({
+                                        "id" => "api-default-codex", "name" => "Default Codex", "repo_dir" => @repo_dir,
+                                        "source_type" => "prompt", "audit_prompt" => "x",
+                                        "agent_args" => "-p danger-full-auto"
+                                      }), "CONTENT_TYPE" => "application/json"
+      assert_equal 422, last_response.status
+      assert_includes JSON.parse(last_response.body)["errors"].first, "'-p'"
+      assert_nil store.find("api-default-codex")
+
+      post "/jobs", {
+        "id" => "form-default-codex", "name" => "Default Codex", "repo_dir" => @repo_dir,
+        "source_type" => "prompt", "audit_prompt" => "x",
+        "agent_args" => "-p danger-full-auto"
+      }
+      assert_equal 422, last_response.status
+      assert_includes last_response.body, "sandbox/approval override flag"
+      assert_nil store.find("form-default-codex")
+
+      # Explicit codex is rejected on both endpoints as well.
+      post "/api/jobs", JSON.generate({
+                                        "id" => "api-explicit-codex", "name" => "Explicit Codex", "repo_dir" => @repo_dir,
+                                        "source_type" => "prompt", "audit_prompt" => "x", "agent_type" => "codex",
+                                        "agent_args" => "-p danger-full-auto"
+                                      }), "CONTENT_TYPE" => "application/json"
+      assert_equal 422, last_response.status
+      assert_includes JSON.parse(last_response.body)["errors"].first, "'-p'"
+      assert_nil store.find("api-explicit-codex")
+
+      post "/jobs", {
+        "id" => "form-explicit-codex", "name" => "Explicit Codex", "repo_dir" => @repo_dir,
+        "source_type" => "prompt", "audit_prompt" => "x", "agent_type" => "codex",
+        "agent_args" => "-p danger-full-auto"
+      }
+      assert_equal 422, last_response.status
+      assert_includes last_response.body, "sandbox/approval override flag"
+      assert_nil store.find("form-explicit-codex")
+    ensure
+      saved_type.nil? ? ENV.delete("AUDIT_DEFAULT_AGENT_TYPE") : ENV["AUDIT_DEFAULT_AGENT_TYPE"] = saved_type
+    end
+  end
+
   def test_validate_draft_agent_args_rejects_prefix_and_attached_short_forms
     ["--dangerously-bypass-hook-trust", "-sdanger-full-access", "-C/etc"].each do |args|
       assert_raises(AuditManager::ValidationError, "expected rejection of #{args}") do

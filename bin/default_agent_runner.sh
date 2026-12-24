@@ -341,7 +341,9 @@ case "$AGENT_TYPE" in
     CMD=("$AGENT_BIN" "exec")
     [ -n "$AGENT_MODEL" ] && CMD+=("--model" "$AGENT_MODEL")
     [ "${#EXTRA_ARGS[@]}" -gt 0 ] && CMD+=("${EXTRA_ARGS[@]}")
-    if ! has_extra_flag -s --sandbox --dangerously-bypass-approvals-and-sandbox --yolo; then
+    # In read-only mode the pin is unconditional: a last-flag-wins sandbox
+    # override in agent_args must never widen the run.
+    if ! is_worktree_write_mode || ! has_extra_flag -s --sandbox --dangerously-bypass-approvals-and-sandbox --yolo; then
       CMD+=("-s" "$CODEX_SANDBOX")
     fi
     if ! has_extra_flag -C --cd; then
