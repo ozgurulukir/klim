@@ -72,10 +72,7 @@ module AuditManager
         raise ArgumentError, "timeout_sec must be a positive number of seconds (got #{timeout_sec.inspect})"
       end
 
-      max_bytes = Integer(max_output_bytes, exception: false)
-      if max_bytes.nil? || max_bytes <= 0
-        raise ArgumentError, "max_output_bytes must be a positive integer (got #{max_output_bytes.inspect})"
-      end
+      max_bytes = validate_max_bytes!(max_output_bytes)
 
       out_res = empty_reader_result(raw_output: raw_output)
       err_res = empty_reader_result(raw_output: raw_output)
@@ -161,6 +158,31 @@ module AuditManager
       }
     end
 
+    # Accept an Integer or a decimal integer String only. Floats, non-integer
+    # Numerics, nil, zero and negatives are rejected instead of being truncated
+    # or clamped by Integer()/to_i.
+    def validate_max_bytes!(raw)
+      value =
+        case raw
+        when Integer
+          raw
+        when String
+          stripped = raw.strip
+          stripped.match?(/\A[+-]?\d+\z/) ? Integer(stripped, 10, exception: false) : nil
+        end
+
+      if value.nil? || value <= 0
+        raise ArgumentError, "max_output_bytes must be a positive integer (got #{raw.inspect})"
+      end
+
+      value
+    end
+
+    # Legacy text helper. It returns only the output string: truncation and
+    # stream-error flags are discarded (truncated text carries the marker).
+    # Callers that must fail closed on overflow or read errors should use
+    # `run`, `capture`, or `read_stream` and inspect their result hash.
+    #
     # Subprocess bytes are not guaranteed valid UTF-8 (agents, git output,
     # scripts in any locale). Normalize once after capping raw bytes so
     # multi-byte characters spanning read chunks remain intact.
@@ -168,31 +190,36 @@ module AuditManager
       read_stream(io, raw_output: false, max_bytes: max_bytes)[:output]
     end
 
-    # Raw byte capture for callers that must inspect undecodable config keys
-    # before deciding to fail closed. Callers must validate encoding before
-    # any string or regex operation on the returned bytes.
+    # Legacy raw helper. It returns only the raw byte string and discards the
+    # truncation/error flags from `read_stream`; direct callers that need
+    # fail-closed behavior must use `run`, `capture`, or `read_stream`.
+    # Callers must validate encoding before any string or regex operation on
+    # the returned bytes.
     def read_raw(io, max_bytes: DEFAULT_MAX_OUTPUT_BYTES)
       read_stream(io, raw_output: true, max_bytes: max_bytes)[:output]
     end
 
     def read_stream(io, raw_output:, max_bytes: DEFAULT_MAX_OUTPUT_BYTES)
-      bytes, truncated = read_bounded_bytes(io, max_bytes: max_bytes)
-      if raw_output
-        { output: bytes, truncated: truncated, error: false }
-      else
-        text = AuditManager::TextNormalizer.to_utf8(bytes)
-        text = "#{text}#{format(TRUNCATION_MARKER, limit: max_bytes)}" if truncated
-        { output: text, truncated: truncated, error: false }
+      limit = validate_max_bytes!(max_bytes)
+      begin
+        bytes, truncated = read_bounded_bytes(io, max_bytes: limit)
+        if raw_output
+          { output: bytes, truncated: truncated, error: false }
+        else
+          text = AuditManager::TextNormalizer.to_utf8(bytes)
+          text = "#{text}#{format(TRUNCATION_MARKER, limit: limit)}" if truncated
+          { output: text, truncated: truncated, error: false }
+        end
+      rescue StandardError
+        empty_reader_result(raw_output: raw_output, error: true)
       end
-    rescue StandardError
-      empty_reader_result(raw_output: raw_output, error: true)
     end
 
     # Retains up to max_bytes while continuing to drain the pipe so the child
-    # process cannot block on a full write buffer. Falls back to #read only
-    # when an IO-like double does not implement #readpartial.
+    # process cannot block on a full write buffer. Expects a validated positive
+    # Integer limit. Falls back to bounded #read chunks only when an IO-like
+    # double does not implement #readpartial.
     def read_bounded_bytes(io, max_bytes:)
-      limit = [max_bytes.to_i, 0].max
       buffer = +""
       buffer.force_encoding(Encoding::BINARY)
       truncated = false
@@ -200,34 +227,60 @@ module AuditManager
       if io.respond_to?(:readpartial)
         loop do
           chunk = io.readpartial(READ_CHUNK_BYTES)
-          break if chunk.nil?
-          next if chunk.empty?
+          break if chunk.nil? || chunk.empty?
 
-          bin = chunk.encoding == Encoding::BINARY ? chunk : chunk.b
-          if buffer.bytesize < limit
-            remaining = limit - buffer.bytesize
-            if bin.bytesize <= remaining
-              buffer << bin
-            else
-              buffer << bin.byteslice(0, remaining)
-              truncated = true
-            end
-          else
-            truncated = true
-          end
+          truncated = true if append_bounded(buffer, chunk, max_bytes)
         end
       else
-        data = io.read.to_s.b
-        if data.bytesize > limit
-          buffer << data.byteslice(0, limit)
-          truncated = true
-        else
-          buffer << data
-        end
+        truncated = read_bounded_fallback(io, buffer, max_bytes)
       end
       [buffer, truncated]
     rescue EOFError
       [buffer, truncated]
+    end
+
+    # Appends as much of `chunk` as fits under `limit`; returns true when any
+    # part of the chunk (or the whole chunk after the limit is full) was
+    # discarded.
+    def append_bounded(buffer, chunk, limit)
+      bin = chunk.encoding == Encoding::BINARY ? chunk : chunk.b
+      if buffer.bytesize < limit
+        remaining = limit - buffer.bytesize
+        if bin.bytesize <= remaining
+          buffer << bin
+          return false
+        end
+
+        buffer << bin.byteslice(0, remaining)
+      end
+      true
+    end
+
+    # Drains an IO-like object without #readpartial in bounded chunks. A
+    # zero-argument #read double (ArgumentError on the first length argument)
+    # falls back to a single bare #read, then slices and marks truncation.
+    def read_bounded_fallback(io, buffer, limit)
+      truncated = false
+      chunked = true
+      first_attempt = true
+
+      loop do
+        chunk =
+          begin
+            io.read(READ_CHUNK_BYTES)
+          rescue ArgumentError
+            raise unless chunked && first_attempt
+
+            chunked = false
+            io.read
+          end
+        break if chunk.nil? || chunk.empty?
+
+        first_attempt = false
+        truncated = true if append_bounded(buffer, chunk, limit)
+        break unless chunked
+      end
+      truncated
     end
 
     def empty_reader_result(raw_output:, error: false)

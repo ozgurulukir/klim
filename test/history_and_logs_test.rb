@@ -587,4 +587,117 @@ class HistoryAndLogsTest < AuditManagerTestCase
     assert_equal 1, lock_calls, "append and retention trim must share one exclusive lock acquisition"
     assert_equal AuditManager::HistoryStore::KEEP_RECORDS, history.count
   end
+
+  def test_history_dashboard_summary_matches_summary_and_uses_cached_snapshot
+    history = AuditManager::HistoryStore.new(@config)
+    records = [
+      { "job_id" => "job-a", "status" => "ok", "timestamp" => "t1", "duration_sec" => 1.2 },
+      { "job_id" => "job-b", "status" => "error", "timestamp" => "t2", "duration_sec" => 2.3 },
+      { "job_id" => "job-a", "status" => "timeout", "timestamp" => "t3", "duration_sec" => 3.4 },
+      { "job_id" => "job-c", "status" => "skipped_locked", "timestamp" => "t4", "duration_sec" => "not-numeric" }
+    ]
+    records.each { |record| history.append(record) }
+
+    expected = history.summary(history.all)
+    actual = history.dashboard_summary
+
+    %w[total ok error timeout skipped_locked avg_duration_sec last_run_at].each do |key|
+      assert_equal expected[key], actual[key], "mismatch for #{key}"
+    end
+    assert_equal expected["last_by_job"].keys.sort, actual["last_by_job"].keys.sort
+    expected["last_by_job"].each do |jid, run|
+      assert_equal run["status"], actual["last_by_job"][jid]["status"]
+      assert_equal run["timestamp"], actual["last_by_job"][jid]["timestamp"]
+    end
+
+    cached = JSON.stub(:parse, ->(*) { raise "cache miss on unchanged history" }) do
+      history.dashboard_summary
+    end
+    assert_equal actual, cached
+  end
+
+  def test_history_filtered_page_and_count_matching_match_all_across_chunk_boundaries
+    history = AuditManager::HistoryStore.new(@config)
+    pad = "p" * 1_500
+    total = 120
+    File.open(@config.history_file, "wb") do |file|
+      total.times do |i|
+        status = %w[ok error timeout skipped_locked][i % 4]
+        job = i.even? ? "job-even" : "job-odd"
+        file.write(JSON.generate({ "job_id" => job, "status" => status, "timestamp" => "t#{i}", "pad" => pad }) + "\n")
+      end
+      file.write("not json\n")
+      file.write("{\"job_id\":\"bad\xFF\",\"status\":\"ok\"}\n".b)
+    end
+    assert_operator File.size(@config.history_file), :>, AuditManager::HistoryStore::TAIL_CHUNK_BYTES * 2
+
+    all = history.all
+    filters = [
+      { job_id: nil, status: nil },
+      { job_id: "job-even", status: nil },
+      { job_id: nil, status: "ok" },
+      { job_id: "job-even", status: "error" },
+      { job_id: "missing", status: nil }
+    ]
+
+    filters.each do |filter|
+      expected_all = all.select do |record|
+        (filter[:job_id].nil? || record["job_id"] == filter[:job_id]) &&
+          (filter[:status].nil? || record["status"] == filter[:status])
+      end
+      assert_equal expected_all.size, history.count_matching(**filter), "count mismatch for #{filter.inspect}"
+
+      [0, 5, 25].each do |offset|
+        expected = expected_all.slice(offset, 10) || []
+        actual = history.filtered_page(limit: 10, offset: offset, **filter)
+        assert_equal expected.map { |r| r["timestamp"] }, actual.map { |r| r["timestamp"] },
+                     "page mismatch for #{filter.inspect} offset=#{offset}"
+      end
+
+      paged = []
+      offset = 0
+      loop do
+        page = history.filtered_page(limit: 7, offset: offset, **filter)
+        break if page.empty?
+
+        paged.concat(page.map { |r| r["timestamp"] })
+        offset += 7
+      end
+      assert_equal expected_all.map { |r| r["timestamp"] }, paged, "full page walk mismatch for #{filter.inspect}"
+    end
+
+    assert_empty history.filtered_page(limit: 0, offset: 0)
+    assert_empty history.filtered_page(limit: -3, offset: 0)
+
+    JSON.stub(:parse, ->(*) { raise "unexpected scan for blank filters" }) do
+      assert_equal total, history.count_matching(job_id: nil, status: nil)
+      assert_equal total, history.count_matching(job_id: "", status: "")
+    end
+  end
+
+  def test_dashboard_get_uses_summary_and_paged_queries_without_history_all
+    history = AuditManager::HistoryStore.new(@config)
+    history.append({ "job_id" => "job-a", "status" => "ok", "timestamp" => "t1" })
+    history.append({ "job_id" => "job-b", "status" => "error", "timestamp" => "t2" })
+
+    fake_history = Object.new
+    fake_history.define_singleton_method(:dashboard_summary) { history.dashboard_summary }
+    fake_history.define_singleton_method(:count_matching) do |job_id: nil, status: nil|
+      history.count_matching(job_id: job_id, status: status)
+    end
+    fake_history.define_singleton_method(:filtered_page) do |limit:, offset: 0, job_id: nil, status: nil|
+      history.filtered_page(limit: limit, offset: offset, job_id: job_id, status: status)
+    end
+    fake_history.define_singleton_method(:all) do |*|
+      raise "dashboard GET must not call HistoryStore#all"
+    end
+
+    AuditManager::HistoryStore.stub(:new, ->(*) { fake_history }) do
+      get "/"
+      assert_predicate last_response, :ok?
+
+      get "/?job_id=job-a&status=ok"
+      assert_predicate last_response, :ok?
+    end
+  end
 end

@@ -37,22 +37,25 @@ module AuditManager
             chain_store.all.each do |chain|
               chain["steps"].uniq.each { |job_id| @chain_refs[job_id] << chain["name"] }
             end
-            all_runs = history_store.all
-            @summary = history_store.summary(all_runs)
+            @summary = history_store.dashboard_summary
 
             @filter_job_id = params["job_id"].to_s.strip
             @filter_status = params["status"].to_s.strip
 
-            filtered = all_runs
-            filtered = filtered.select { |r| r["job_id"] == @filter_job_id } unless @filter_job_id.empty?
-            filtered = filtered.select { |r| r["status"] == @filter_status } unless @filter_status.empty?
-
             @per_page = [25, 50, 100].include?(params["per_page"].to_i) ? params["per_page"].to_i : 25
-            @total_filtered_runs = filtered.size
+            filters_empty = @filter_job_id.empty? && @filter_status.empty?
+            @total_filtered_runs =
+              if filters_empty
+                @summary["total"]
+              else
+                history_store.count_matching(job_id: @filter_job_id, status: @filter_status)
+              end
             @total_pages = [(@total_filtered_runs.to_f / @per_page).ceil, 1].max
             @page = params["page"].to_i.clamp(1, @total_pages)
             offset = (@page - 1) * @per_page
-            @runs = filtered.slice(offset, @per_page) || []
+            @runs = history_store.filtered_page(
+              limit: @per_page, offset: offset, job_id: @filter_job_id, status: @filter_status
+            ) || []
 
             @notice = params["notice"]
             @error = params["error"]
