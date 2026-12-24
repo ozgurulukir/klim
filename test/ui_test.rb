@@ -1170,6 +1170,14 @@ class UiTest < AuditManagerTestCase
     end
   end
 
+  def test_job_new_page_surfaces_script_store_system_call_error_instead_of_500
+    Dir.stub(:children, ->(*) { raise Errno::EACCES, "Permission denied" }) do
+      get "/jobs/new"
+      assert_equal 200, last_response.status
+      assert_includes last_response.body, "Permission denied"
+    end
+  end
+
   def test_dashboard_app_bootstraps_once_per_data_dir
     bootstrap_calls = 0
     orig_bootstrap = AuditManager::Config.instance_method(:bootstrap!)
@@ -1178,6 +1186,7 @@ class UiTest < AuditManagerTestCase
       orig_bootstrap.bind_call(self, *args, **kwargs)
     end
 
+    original_bootstrapped_data_dir = AuditManager::DashboardApp.instance_variable_get(:@bootstrapped_data_dir)
     AuditManager::DashboardApp.instance_variable_set(:@bootstrapped_data_dir, nil)
     get "/health"
     assert_equal 200, last_response.status
@@ -1194,6 +1203,7 @@ class UiTest < AuditManagerTestCase
     assert_equal 200, last_response.status
     assert_equal 2, bootstrap_calls
   ensure
+    AuditManager::DashboardApp.instance_variable_set(:@bootstrapped_data_dir, original_bootstrapped_data_dir)
     AuditManager::Config.define_method(:bootstrap!, orig_bootstrap) if orig_bootstrap
   end
 

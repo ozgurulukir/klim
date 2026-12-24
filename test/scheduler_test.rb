@@ -1427,11 +1427,15 @@ class SchedulerTest < AuditManagerTestCase
         refute install_res[:ok]
         assert_equal 1, install_res[:exit_code]
         assert_includes install_res[:stderr], "Permission denied"
+        assert_equal :launchd, install_res[:backend]
+        assert_equal :macos, install_res[:platform]
 
         remove_res = scheduler.remove!
         refute remove_res[:ok]
         assert_equal 1, remove_res[:exit_code]
         assert_includes remove_res[:stderr], "Permission denied"
+        assert_equal :launchd, remove_res[:backend]
+        assert_equal :macos, remove_res[:platform]
       end
     end
 
@@ -1444,11 +1448,15 @@ class SchedulerTest < AuditManagerTestCase
         refute install_res[:ok]
         assert_equal 1, install_res[:exit_code]
         assert_includes install_res[:stderr], "Permission denied"
+        assert_equal :task_scheduler, install_res[:backend]
+        assert_equal :windows, install_res[:platform]
 
         remove_res = win.remove!
         refute remove_res[:ok]
         assert_equal 1, remove_res[:exit_code]
         assert_includes remove_res[:stderr], "Permission denied"
+        assert_equal :task_scheduler, remove_res[:backend]
+        assert_equal :windows, remove_res[:platform]
       end
     end
   end
