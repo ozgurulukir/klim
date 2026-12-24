@@ -353,12 +353,12 @@ class ReportStoreTest < AuditManagerTestCase
     written = store.write_report(job: valid_job, timestamp_tag: "20261215-160000", report_body: "# Valid\n")
     bad_id = "bad\xFFid".dup.force_encoding(Encoding::UTF_8)
 
-    # Hand-edited jobs.json with raw invalid UTF-8 bytes must not crash listing.
-    File.binwrite(@config.jobs_file,
-                  "[#{JSON.generate(valid_job)}, {\"id\":\"bad\xFFid\",\"name\":\"Bad\"}]".b)
-    jobs = AuditManager::JobStore.new(@config).all
-    bad_job = jobs.find { |j| j["id"] == bad_id }
-    refute_nil bad_job
+    # Invalid UTF-8 in jobs.json is rejected at the store boundary now (see
+    # StoresTest#test_invalid_utf8_store_files_raise_actionable_validation_error),
+    # so feed ReportStore a non-UTF-8 job id directly: its own guard must still
+    # skip such ids instead of crashing report listing and newest-report scans.
+    bad_job = { "id" => bad_id, "name" => "Bad" }
+    jobs = [valid_job, bad_job]
 
     assert_nil store.latest_report_path(bad_job)
     assert_equal File.realpath(written[:report_path]), store.latest_report_path(valid_job)

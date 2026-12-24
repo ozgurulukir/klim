@@ -45,7 +45,19 @@ module AuditManager
     def load_records(path, label)
       return [] unless File.exist?(path)
 
-      parsed = JSON.parse(File.read(path))
+      # Read raw bytes and validate UTF-8 before parsing. JSON.parse accepts
+      # invalid UTF-8 inside JSON strings and returns strings tagged UTF-8
+      # whose bytes are undecodable, so a hand-edited store (or one written by
+      # an external tool) later raises ArgumentError from .strip/regex during
+      # request handling. Rejecting undecodable bytes once here routes every
+      # array-of-object store through the same actionable ValidationError path
+      # as corrupt JSON, instead of a 500 mid-request.
+      text = File.binread(path).force_encoding(Encoding::UTF_8)
+      unless text.valid_encoding?
+        raise ValidationError, "Cannot read #{label} because it is not valid UTF-8. To fix, restore #{label} from a backup or remove the file to start empty; Klim will not overwrite it."
+      end
+
+      parsed = JSON.parse(text)
       unless parsed.is_a?(Array) && parsed.all?(Hash)
         raise ValidationError, "Cannot read #{label} because it does not contain a JSON array of objects. To fix, restore #{label} from a backup or remove the file to start empty."
       end
