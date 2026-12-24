@@ -185,6 +185,11 @@ class I18nTest < AuditManagerTestCase
                  AuditManager::I18n.t("ui.cron.excluded_paused_jobs", locale: "tr", count: 1)
     assert_equal "Schedule", AuditManager::I18n.t("ui.chains.schedule_label", locale: "en")
     assert_equal "Zamanlama", AuditManager::I18n.t("ui.chains.schedule_label", locale: "tr")
+    assert_equal "... diff truncated (showing %{shown} of %{total} lines) ...",
+                 AuditManager::I18n.t("ui.cron.diff_truncated", locale: "en")
+    assert_includes AuditManager::I18n.t("ui.cron.diff_truncated", locale: "tr"), "%{shown}"
+    assert_includes AuditManager::I18n.t("ui.cron.diff_malformed_block", locale: "en"), "malformed managed block"
+    assert_includes AuditManager::I18n.t("ui.cron.diff_malformed_block", locale: "tr"), "yönetilen blok"
   end
 
   private

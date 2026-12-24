@@ -230,18 +230,21 @@ module AuditManager
             @page_title = t("ui.cron.title", backend: cron_manager.backend)
             @preview = cron_manager.preview
             @current = cron_manager.status
-            state_info = cron_manager.install_state(preview: @preview, current: @current)
+            state_info = cron_manager.install_state(
+              preview: @preview, current: @current, truncated_note: t("ui.cron.diff_truncated")
+            )
             @cron_state = state_info[:state]
             @cron_diff = (state_info[:diff] || []).join("\n")
-            @cron_installed = %i[up_to_date differs installed_other].include?(@cron_state)
+            @cron_malformed_block = state_info[:malformed_block] == true
+            @cron_installed = %i[up_to_date differs installed_other].include?(@cron_state) || @cron_malformed_block
             @excluded_paused_jobs = begin
-              job_store.all.count { |job| !job["enabled"] }
-            rescue SystemCallError
+              job_store.all.count { |job| job["enabled"] != true }
+            rescue SystemCallError, AuditManager::ValidationError
               0
             end
             @excluded_paused_chains = begin
-              chain_store.all.count { |chain| !chain["enabled"] && !chain["cron_expr"].to_s.strip.empty? }
-            rescue SystemCallError
+              chain_store.all.count { |chain| chain["enabled"] != true && !chain["cron_expr"].to_s.strip.empty? }
+            rescue SystemCallError, AuditManager::ValidationError
               0
             end
             @notice = params["notice"]

@@ -1702,6 +1702,7 @@ class UiTest < AuditManagerTestCase
     store = AuditManager::PromptStore.new(@config)
     store.save({ "id" => "en-audit", "title" => "Security Audit", "description" => "Check auth", "content" => "Audit SQL" }, creating: true)
     store.save({ "id" => "tr-denetim", "title" => "Güvenlik Denetimi", "description" => "Yetki kontrolü", "content" => "SQL incele" }, creating: true)
+    store.save({ "id" => "istanbul-rapor", "title" => "İstanbul Raporu", "description" => "icerik ozeti", "content" => "icerik govde" }, creating: true)
 
     get "/prompts"
     assert_equal 200, last_response.status
@@ -1714,9 +1715,20 @@ class UiTest < AuditManagerTestCase
     assert_equal 200, last_response.status
     assert_includes last_response.body, "Güvenlik Denetimi"
     refute_includes last_response.body, "Security Audit"
-    assert_includes last_response.body, "Showing 1 of 2 prompts"
+    assert_includes last_response.body, "Showing 1 of 3 prompts"
     assert_includes last_response.body, 'href="/prompts">Clear Filters</a>'
     assert_includes last_response.body, 'type="hidden" name="notice" value="Saved"'
+
+    # Turkish dotted/dotless I folds on both query and haystack.
+    get "/prompts", { "q" => "istanbul" }
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "İstanbul Raporu"
+    refute_includes last_response.body, "Security Audit"
+
+    get "/prompts", { "q" => "ıcerik" }
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "İstanbul Raporu"
+    refute_includes last_response.body, "Security Audit"
 
     get "/prompts", { "q" => "yetki" }
     assert_equal 200, last_response.status
@@ -1727,6 +1739,31 @@ class UiTest < AuditManagerTestCase
     assert_equal 200, last_response.status
     assert_includes last_response.body, "No prompts match your filter"
     assert_includes last_response.body, 'href="/prompts">Clear Filters</a>'
+
+    # Clear-filter links preserve the lang param (both toolbar and empty state).
+    get "/prompts", { "q" => "denetim", "lang" => "tr" }
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, 'href="/prompts?lang=tr">'
+
+    get "/prompts", { "q" => "no-such-prompt", "lang" => "tr" }
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, 'href="/prompts?lang=tr">'
+
+    # A field carrying invalid UTF-8 (e.g. decoded from a lone-surrogate
+    # JSON escape by another parser) must not raise from the q filter.
+    bad_title = "Bozuk \xFF başlık".dup.force_encoding(Encoding::UTF_8)
+    fake_store = Object.new
+    fake_store.define_singleton_method(:all) do
+      [
+        { "id" => "good-one", "title" => "Temiz Prompt", "description" => "", "content" => "temiz icerik\n", "updated_at" => nil },
+        { "id" => "bad-one", "title" => bad_title, "description" => "", "content" => "baska\n", "updated_at" => nil }
+      ]
+    end
+    AuditManager::PromptStore.stub(:new, ->(_cfg) { fake_store }) do
+      get "/prompts", { "q" => "temiz" }
+      assert_equal 200, last_response.status
+      assert_includes last_response.body, "Temiz Prompt"
+    end
   end
 
   def test_cron_install_states_diff_excluded_jobs_and_path_disclosure
@@ -1763,7 +1800,12 @@ class UiTest < AuditManagerTestCase
       assert_includes body, "1 paused job(s) not included in the generated preview."
       assert_includes body, "1 disabled scheduled chain(s) not included in the generated preview."
       refute_includes body, "/cron/remove"
-      refute_includes body, "PATH=/usr"
+      # PATH must not show inline in the visible preview, regardless of the
+      # host PATH value (data-copy-text and the collapsed details legitimately
+      # carry the full PATH line).
+      visible_preview = body[%r{<pre id="cron-preview-code"[^>]*>(.*?)</pre>}m, 1].to_s
+      refute_empty visible_preview
+      refute_includes visible_preview, "PATH="
     end
 
     # Identical managed block: up to date, no diff.
@@ -1805,17 +1847,22 @@ class UiTest < AuditManagerTestCase
   def test_cron_unbalanced_markers_and_preview_failure_render_safely
     ok_status = Struct.new(:success?).new(true)
     unclosed = "# BEGIN KLIM MANAGED BLOCK\n0 2 * * * /usr/bin/true\n"
+    legacy_unclosed = "# BEGIN AGY-AUDIT-MANAGER\n0 2 * * * /usr/bin/true\n"
     mismatched = "# BEGIN KLIM MANAGED BLOCK\n0 2 * * * /usr/bin/true\n# END AGY-AUDIT-MANAGER\n"
 
-    [unclosed, mismatched].each do |content|
+    # Unbalanced/mismatched markers in either family are malformed blocks:
+    # Status Unavailable with an explanatory panel, never "Not Installed".
+    [unclosed, legacy_unclosed, mismatched].each do |content|
       Open3.stub(:capture3, ->(*_args, **_kwargs) { [content, "", ok_status] }) do
         get "/cron"
         assert_equal 200, last_response.status
         body = last_response.body
-        assert_includes body, 'badge badge-neutral">Not Installed'
-        assert_includes body, "No managed block installed yet."
+        assert_includes body, 'badge badge-error">Status Unavailable'
+        assert_includes body, "malformed managed block (unbalanced or mismatched markers)"
+        refute_includes body, 'badge badge-neutral">Not Installed'
+        refute_includes body, "No managed block installed yet."
         refute_includes body, "cron-diff-block"
-        refute_includes body, "/cron/remove"
+        assert_includes body, "/cron/remove"
       end
     end
 
@@ -1839,6 +1886,19 @@ class UiTest < AuditManagerTestCase
       assert_equal 200, last_response.status
       assert_includes last_response.body, 'badge badge-error">Önizleme Okunamadı'
       assert_includes last_response.body, "Önerilen zamanlama önizlemesi okunamadığı için fark hesaplanamıyor."
+    end
+  end
+
+  def test_cron_page_survives_corrupt_jobs_store
+    ok_status = Struct.new(:success?).new(true)
+    File.write(@config.jobs_file, "{not json\n")
+
+    Open3.stub(:capture3, ->(*_args, **_kwargs) { ["", "", ok_status] }) do
+      get "/cron"
+      assert_equal 200, last_response.status
+      body = last_response.body
+      assert_includes body, 'badge badge-error">Preview Unavailable'
+      assert_includes body, "Diff unavailable while the generated schedule preview cannot be read."
     end
   end
 

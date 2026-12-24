@@ -96,10 +96,12 @@
     <% end %>
   </div>
 
-  <% if cron_manager.backend != :crontab %>
-    <p class="muted cron-diff-note"><%= h(t("ui.cron.diff_backend_only")) %></p>
-  <% elsif !@preview[:ok] %>
+  <% if !@preview[:ok] %>
     <p class="muted cron-diff-note"><%= h(t("ui.cron.diff_preview_unavailable")) %></p>
+  <% elsif cron_manager.backend != :crontab %>
+    <p class="muted cron-diff-note"><%= h(t("ui.cron.diff_backend_only")) %></p>
+  <% elsif @cron_state == :error && @cron_malformed_block %>
+    <p class="muted cron-diff-note"><%= h(t("ui.cron.diff_malformed_block")) %></p>
   <% elsif @cron_state == :up_to_date %>
     <p class="muted cron-diff-note"><%= h(t("ui.cron.diff_no_changes")) %></p>
   <% elsif @cron_state == :not_installed %>

@@ -1,3 +1,4 @@
+<% clear_href = params["lang"].to_s.empty? ? "/prompts" : "/prompts?lang=#{URI.encode_www_form_component(current_locale)}" %>
 <div class="page-header">
   <div>
     <h1><%= h(t("ui.prompts.heading")) %></h1>
@@ -37,7 +38,7 @@
         <input type="search" name="q" value="<%= h(@filter_query) %>" aria-label="<%= h(t("ui.prompts.search_placeholder")) %>" placeholder="<%= h(t("ui.prompts.search_placeholder")) %>" autocomplete="off" spellcheck="false" class="filter-search-input">
         <button type="submit" class="btn btn-secondary btn-sm"><%= h(t("ui.common.filter")) %></button>
         <% unless @filter_query.empty? %>
-          <a class="btn btn-ghost btn-sm" href="/prompts"><%= h(t("ui.dashboard.clear_filters")) %></a>
+          <a class="btn btn-ghost btn-sm" href="<%= h(clear_href) %>"><%= h(t("ui.dashboard.clear_filters")) %></a>
         <% end %>
       </form>
     </div>
@@ -55,7 +56,7 @@
       <% else %>
         <p class="empty-title"><%= h(t("ui.prompts.empty_filtered_title")) %></p>
         <p class="muted"><%= h(t("ui.prompts.empty_filtered_desc")) %></p>
-        <a class="btn btn-secondary" href="/prompts"><%= h(t("ui.dashboard.clear_filters")) %></a>
+        <a class="btn btn-secondary" href="<%= h(clear_href) %>"><%= h(t("ui.dashboard.clear_filters")) %></a>
       <% end %>
     </div>
   <% else %>

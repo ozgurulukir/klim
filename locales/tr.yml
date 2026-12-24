@@ -337,6 +337,8 @@ ui:
     diff_backend_only: "Satır satır fark yalnızca crontab arka ucunda kullanılabilir."
     diff_unavailable: "Zamanlayıcı durumu okunamadığı için fark hesaplanamıyor."
     diff_preview_unavailable: "Önerilen zamanlama önizlemesi okunamadığı için fark hesaplanamıyor."
+    diff_malformed_block: "Kurulu crontab bozuk bir yönetilen blok içeriyor (dengesiz veya uyumsuz işaretçiler). İşaretçileri elle düzeltin; Klim bunu kurulu değil saymayacaktır."
+    diff_truncated: "... fark kırpıldı (toplam %{total} satırdan %{shown} satır gösteriliyor) ..."
     current_heading: "Mevcut Kullanıcı Zamanlayıcısı"
     current_subtitle: "Kullanıcı zamanlayıcısından (%{backend}) okunan etkin görevler."
     empty_title: "Mevcut kullanıcıda tanımlı zamanlama yok"

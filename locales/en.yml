@@ -337,6 +337,8 @@ ui:
     diff_backend_only: "Line-by-line diff is available for the crontab backend only."
     diff_unavailable: "Diff unavailable while the scheduler status cannot be read."
     diff_preview_unavailable: "Diff unavailable while the generated schedule preview cannot be read."
+    diff_malformed_block: "The installed crontab contains a malformed managed block (unbalanced or mismatched markers). Fix the markers manually; Klim will not treat this as not installed."
+    diff_truncated: "... diff truncated (showing %{shown} of %{total} lines) ..."
     current_heading: "Current User Schedule"
     current_subtitle: "Active entries read from your user-level scheduler (%{backend})."
     empty_title: "No user schedules configured yet"
