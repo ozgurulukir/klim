@@ -602,6 +602,25 @@ class StoresTest < AuditManagerTestCase
     assert jobs.delete("running-edit")
   end
 
+  def test_job_store_with_job_lock_uses_try_exclusive_lock_retry
+    jobs = AuditManager::JobStore.new(@config)
+    jobs.save({ "id" => "transient-lock", "name" => "Transient Lock", "repo_dir" => @repo_dir,
+                "source_type" => "prompt", "audit_prompt" => "check", "timeout_sec" => 30 },
+              creating: true)
+    lock_path = File.join(@config.locks_dir, "transient-lock.lock")
+    called = false
+    File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |probe|
+      assert probe.flock(File::LOCK_SH | File::LOCK_NB)
+      releaser = Thread.new do
+        sleep(0.002)
+        probe.flock(File::LOCK_UN)
+      end
+      jobs.send(:with_job_lock!, "transient-lock", action: "update") { called = true }
+      releaser.join
+    end
+    assert called, "with_job_lock! must retry past a brief shared probe lock"
+  end
+
   def test_read_text_file_rejects_non_utf8_with_empathetic_validation_error
     cli = AuditManager::CLI.new([], config: @config)
     binary_path = File.join(@tmp_dir, "binary.txt")

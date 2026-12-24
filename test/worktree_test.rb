@@ -291,6 +291,67 @@ class WorktreeTest < AuditManagerTestCase
     assert_equal 0o700, File.stat(dir).mode & 0o777 unless AuditManager::Platform.windows?
   end
 
+  def test_worktree_no_hooks_dir_recreates_when_missing_or_replaced_with_symlink
+    original = AuditManager::WorktreeManager.no_hooks_dir
+    FileUtils.rm_rf(original)
+    recreated = AuditManager::WorktreeManager.no_hooks_dir
+    refute_equal original, recreated
+    assert Dir.exist?(recreated)
+    refute File.symlink?(recreated)
+
+    target = File.join(@tmp_dir, "symlink-hook-target")
+    FileUtils.mkdir_p(target)
+    FileUtils.rm_rf(recreated)
+    File.symlink(target, recreated)
+    begin
+      replaced = AuditManager::WorktreeManager.no_hooks_dir
+      refute_equal recreated, replaced
+      assert Dir.exist?(replaced)
+      refute File.symlink?(replaced)
+    ensure
+      FileUtils.rm_f(recreated)
+    end
+  end
+
+  def test_worktree_branch_selection_retries_collision_and_rollback_preserves_preexisting_branch
+    manager = AuditManager::WorktreeManager.new(@config)
+    tag = "20261224-120000"
+    colliding_branch = "klim/collision-job/#{tag}-aaaaaaaa"
+    _out, err, st = Open3.capture3("git", "branch", colliding_branch, chdir: @repo_dir)
+    assert_predicate st, :success?, err
+
+    hex_values = ["aaaaaaaa", "bbbbbbbb"]
+    result = SecureRandom.stub(:hex, ->(n) { n == 4 ? hex_values.shift : "123456" * 2 }) do
+      manager.with_isolated_worktree(repo_dir: @repo_dir, job_id: "collision-job", timestamp_tag: tag) do |_wt|
+        nil
+      end
+    end
+    assert_equal "klim/collision-job/#{tag}-bbbbbbbb", result["branch"]
+    _out, _err, check_st = Open3.capture3("git", "rev-parse", "--verify", "--quiet", "refs/heads/#{colliding_branch}", chdir: @repo_dir)
+    assert_predicate check_st, :success?, "pre-existing colliding branch must remain intact"
+
+    original_capture = AuditManager::ProcessRunner.method(:capture)
+    raced_add = lambda do |*args, **kwargs|
+      if args[0] == "git" && args.include?("worktree") && args.include?("add")
+        ["", "fatal: a branch named '#{colliding_branch}' already exists\n", AuditManager::ProcessRunner::ResultStatus.new(128)]
+      else
+        original_capture.call(*args, **kwargs)
+      end
+    end
+    # Simulate a branch created by another process between rev-parse and worktree add.
+    manager.stub(:branch_exists?, false) do
+      AuditManager::ProcessRunner.stub(:capture, raced_add) do
+        SecureRandom.stub(:hex, ->(n) { n == 4 ? "aaaaaaaa" : "654321" * 2 }) do
+          assert_raises(AuditManager::ValidationError) do
+            manager.with_isolated_worktree(repo_dir: @repo_dir, job_id: "collision-job", timestamp_tag: tag) { |_wt| flunk "block must not run" }
+          end
+        end
+      end
+    end
+    _out, _err, race_st = Open3.capture3("git", "rev-parse", "--verify", "--quiet", "refs/heads/#{colliding_branch}", chdir: @repo_dir)
+    assert_predicate race_st, :success?, "branch already existing during raced worktree add must not be deleted by rollback"
+  end
+
   def test_worktree_git_capture_fails_closed_when_inert_env_unavailable
     wm = AuditManager::WorktreeManager.new(@config)
     unavailable = ->(**_kwargs) {}
@@ -592,7 +653,7 @@ class WorktreeTest < AuditManagerTestCase
     end
 
     assert_match(/\A[0-9a-f]{12}\z/, File.basename(captured[:path]))
-    assert_match(%r{\Aklim/#{long_job_id}/20261222-120000-[0-9a-f]{4}\z}, result["branch"])
+    assert_match(%r{\Aklim/#{long_job_id}/20261222-120000-[0-9a-f]{8}\z}, result["branch"])
     assert_equal long_job_id, manifest["job_id"]
     assert_equal result["branch"], manifest["branch"]
     assert_equal @repo_dir, manifest["repo_dir"]
@@ -625,6 +686,105 @@ class WorktreeTest < AuditManagerTestCase
     # A vanished locks dir cannot hold locks.
     Dir.stub(:children, ->(*) { raise Errno::ENOENT }) do
       refute gc.send(:chain_running?)
+    end
+  end
+
+  def test_gc_chain_running_handles_symlink_and_readonly_locks
+    @config.ensure_directories!
+    gc = AuditManager::WorktreeGC.new(@config)
+    dangling_link = File.join(@config.locks_dir, "chain-symlink.lock")
+    File.symlink(File.join(@tmp_dir, "nonexistent-target.lock"), dangling_link)
+    begin
+      assert gc.send(:chain_running?), "dangling chain lock symlink must fail safe as running"
+    ensure
+      FileUtils.rm_f(dangling_link)
+    end
+
+    skip "chmod-based permission checks do not apply to root" if Process.uid.zero? || AuditManager::Platform.windows?
+
+    ro_lock = File.join(@config.locks_dir, "chain-readonly.lock")
+    File.write(ro_lock, "")
+    begin
+      File.chmod(0o400, ro_lock)
+      refute gc.send(:chain_running?), "idle 0400 chain lock must probe cleanly on POSIX"
+    ensure
+      File.chmod(0o600, ro_lock)
+      FileUtils.rm_f(ro_lock)
+    end
+  end
+
+  def test_gc_rejects_symlink_manifest_and_symlink_job_lock
+    @config.ensure_directories!
+    name = "symlinkmeta0001"
+    entry = File.join(@config.worktrees_dir, name)
+    FileUtils.mkdir_p(entry)
+
+    outside_manifest = File.join(@tmp_dir, "outside.json")
+    AuditManager::AtomicFile.write_json(outside_manifest, {
+                                          "worktree_dir" => entry,
+                                          "job_id" => "gc-sym-meta",
+                                          "branch" => "klim/gc-sym-meta/20261224-120000-12345678",
+                                          "repo_dir" => @repo_dir,
+                                          "timestamp_tag" => "20261224-120000",
+                                          "created_at" => "2026-12-24T12:00:00Z"
+                                        })
+    manifest_link = File.join(@config.worktree_meta_dir, "#{name}.json")
+    File.symlink(outside_manifest, manifest_link)
+
+    gc = AuditManager::WorktreeGC.new(@config)
+    assert_nil gc.send(:read_meta, name, entry)
+    summary = gc.run
+    assert_includes summary["skipped_unknown"], name
+    assert Dir.exist?(entry)
+
+    FileUtils.rm_f(manifest_link)
+    write_worktree_manifest(name, job_id: "gc-sym-lock", repo_dir: @repo_dir)
+    job_lock_link = File.join(@config.locks_dir, "gc-sym-lock.lock")
+    File.symlink(File.join(@tmp_dir, "missing-job.lock"), job_lock_link)
+    begin
+      summary = gc.run
+      assert_equal([name], summary["skipped_active"].map { |i| i["name"] })
+      assert Dir.exist?(entry)
+    ensure
+      FileUtils.rm_f(job_lock_link)
+    end
+  end
+
+  def test_gc_skips_pruning_when_job_lock_is_claimed_after_initial_probe
+    @config.ensure_directories!
+    name = "racelock0001"
+    entry = File.join(@config.worktrees_dir, name)
+    FileUtils.mkdir_p(entry)
+    write_worktree_manifest(name, job_id: "gc-race-job", repo_dir: @repo_dir)
+
+    gc = AuditManager::WorktreeGC.new(@config)
+    inspector = gc.instance_variable_get(:@inspector)
+    lock_path = File.join(@config.locks_dir, "gc-race-job.lock")
+    locked = Queue.new
+    release = Queue.new
+    holder = nil
+    begin
+      # Simulate Runner acquiring the job lock between job_running? and pruning.
+      inspector.stub(:job_running?, lambda { |_job_id|
+        holder = Thread.new do
+          File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |f|
+            locked << f.flock(File::LOCK_EX | File::LOCK_NB)
+            release.pop
+          ensure
+            f.flock(File::LOCK_UN)
+          end
+        end
+        assert locked.pop
+        false
+      }) do
+        summary = gc.run
+        assert_equal([name], summary["skipped_active"].map { |i| i["name"] })
+        assert_empty summary["removed"]
+      end
+      assert Dir.exist?(entry)
+    ensure
+      release << true
+      holder&.join
     end
   end
 
@@ -857,7 +1017,7 @@ class WorktreeTest < AuditManagerTestCase
       File.write(File.join(wt[:path], "signed_anyway.txt"), "committed\n")
     end
 
-    assert_match(%r{\Aklim/gpg-job/20261221-190000-[0-9a-f]{4}\z}, result["branch"])
+    assert_match(%r{\Aklim/gpg-job/20261221-190000-[0-9a-f]{8}\z}, result["branch"])
     assert_equal ["signed_anyway.txt"], result["changed_files"]
 
     files_out, err, st = Open3.capture3("git", "ls-tree", "-r", "--name-only", result["branch"], chdir: @repo_dir)

@@ -69,7 +69,13 @@ module AuditManager
           next
         end
 
-        outcome = prune_stale_worktree!(entry, repo_dir)
+        outcome = with_job_prune_lock(job_id) do
+          prune_stale_worktree!(entry, repo_dir)
+        end
+        unless outcome
+          summary["skipped_active"] << { "name" => name, "job_id" => job_id }
+          next
+        end
         unless outcome[:removed]
           summary["failed"] << { "name" => name, "job_id" => job_id }
           next
@@ -148,7 +154,7 @@ module AuditManager
 
     def read_meta(name, entry)
       path = File.join(@config.worktree_meta_dir, "#{name}.json")
-      return nil unless File.file?(path)
+      return nil unless safe_manifest_path?(path)
 
       parsed = JSON.parse(File.read(path))
       return nil unless parsed.is_a?(Hash)
@@ -171,6 +177,7 @@ module AuditManager
     def chain_running?
       return false unless Dir.exist?(@config.locks_dir)
 
+      mode = lock_probe_mode
       # Dir.children + prefix/suffix checks instead of Dir.glob: glob
       # metacharacters ([ ] * ? { }) in KLIM_DATA_DIR would otherwise
       # silently miss live chain locks and weaken GC protection.
@@ -178,7 +185,9 @@ module AuditManager
         next false unless entry.start_with?("chain-") && entry.end_with?(".lock")
 
         path = File.join(@config.locks_dir, entry)
-        File.open(path, File::RDWR) do |file|
+        next true if File.symlink?(path)
+
+        File.open(path, mode) do |file|
           if file.flock(File::LOCK_SH | File::LOCK_NB)
             file.flock(File::LOCK_UN)
             false
@@ -186,6 +195,8 @@ module AuditManager
             true
           end
         end
+      rescue Errno::ENOENT
+        false
       rescue SystemCallError
         true
       end
@@ -197,6 +208,40 @@ module AuditManager
       # Enumeration itself failed (e.g. unreadable locks dir): fail safe
       # and assume a chain may be running so GC deletes nothing.
       true
+    end
+
+    def lock_probe_mode
+      mode = Platform.windows? ? File::RDWR : File::RDONLY
+      mode |= File::NOFOLLOW if !Platform.windows? && defined?(File::NOFOLLOW)
+      mode
+    end
+
+    def with_job_prune_lock(job_id)
+      lock_path = File.join(@config.locks_dir, "#{job_id}.lock")
+      return nil if File.symlink?(lock_path)
+
+      open_mode = File::RDWR | File::CREAT
+      open_mode |= File::NOFOLLOW if !Platform.windows? && defined?(File::NOFOLLOW)
+      lock_file = open_job_lock(lock_path, open_mode)
+      return nil unless lock_file
+
+      begin
+        return nil unless AtomicFile.try_exclusive_lock(lock_file)
+
+        begin
+          yield
+        ensure
+          lock_file.flock(File::LOCK_UN)
+        end
+      ensure
+        lock_file.close unless lock_file.closed?
+      end
+    end
+
+    def open_job_lock(lock_path, open_mode)
+      File.open(lock_path, open_mode, 0o600)
+    rescue SystemCallError
+      nil
     end
 
     # Route git calls through the inert helper so repo-local fsmonitor,

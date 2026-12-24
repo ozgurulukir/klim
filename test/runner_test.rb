@@ -641,8 +641,12 @@ class RunnerTest < AuditManagerTestCase
     )
 
     inspection_error = Encoding::CompatibilityError.new("invalid byte sequence in UTF-8")
+    calls = 0
     runner = AuditManager::Runner.new(config: @config)
-    AuditManager::GitInspector.stub(:inspect_repo, ->(*) { raise inspection_error }) do
+    AuditManager::GitInspector.stub(:inspect_repo, lambda { |*|
+      calls += 1
+      raise inspection_error
+    }) do
       AuditManager::AgentRegistry.stub(:resolve_binary, "/fake/agy") do
         runner.stub(:execute_with_timeout, ["prompt ran", "", 0, "ok"]) do
           rec = runner.run_job("bad-inspect-prompt-job")
@@ -650,14 +654,122 @@ class RunnerTest < AuditManagerTestCase
           refute_nil rec["report_file"]
           assert_includes File.read(rec["report_file"]), "prompt ran"
           err_log = rec["report_file"].sub(/\.md\z/, ".err.log")
-          assert_includes File.read(err_log), "Git inspection error"
+          assert_equal 1, File.read(err_log).scan("Git inspection error").size
         end
       end
     end
+    assert_equal 1, calls, "read_only prompt job must inspect repo exactly once"
     history = AuditManager::HistoryStore.new(@config).all
     assert_equal 1, history.size
     assert_equal "bad-inspect-prompt-job", history.first["job_id"]
     assert_equal "ok", history.first["status"]
+  end
+
+  def test_runner_read_only_prompt_job_inspects_once_and_does_not_duplicate_stderr_on_missing_binary
+    store = AuditManager::JobStore.new(@config)
+    store.save(
+      {
+        "id" => "missing-bin-inspect-job", "name" => "Missing Bin Inspect", "enabled" => true,
+        "repo_dir" => @repo_dir, "source_type" => "prompt", "agent_type" => "agy",
+        "agent_bin" => "/missing/agy", "audit_prompt" => "do work", "timeout_sec" => 30
+      },
+      creating: true
+    )
+
+    inspection_error = Encoding::CompatibilityError.new("invalid byte sequence in UTF-8")
+    calls = 0
+    runner = AuditManager::Runner.new(config: @config)
+    AuditManager::GitInspector.stub(:inspect_repo, lambda { |*|
+      calls += 1
+      raise inspection_error
+    }) do
+      AuditManager::AgentRegistry.stub(:resolve_binary, nil) do
+        rec = runner.run_job("missing-bin-inspect-job")
+        assert_equal "error", rec["status"]
+        assert_equal 127, rec["exit_code"]
+        err_log = rec["report_file"].sub(/\.md\z/, ".err.log")
+        assert_equal 1, File.read(err_log).scan("Git inspection error").size
+      end
+    end
+    assert_equal 1, calls
+  end
+
+  def test_runner_re_reads_job_under_lock_before_executing
+    store = AuditManager::JobStore.new(@config)
+    store.save(
+      {
+        "id" => "toctou-deleted-job", "name" => "TOCTOU Deleted", "enabled" => true,
+        "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 30
+      },
+      inline_script: "#!/usr/bin/env bash\necho ok\n",
+      creating: true
+    )
+
+    runner = AuditManager::Runner.new(config: @config)
+    original_find = store.method(:find)
+    job_store = runner.instance_variable_get(:@job_store)
+    calls = 0
+    job_store.stub(:find, lambda { |id|
+      calls += 1
+      calls == 1 ? original_find.call(id) : nil
+    }) do
+      err = assert_raises(AuditManager::ValidationError) do
+        runner.run_job("toctou-deleted-job")
+      end
+      assert_includes err.message, "not found"
+    end
+    assert_equal 2, calls
+
+    stale_job = original_find.call("toctou-deleted-job")
+    updated_job = stale_job.merge("name" => "Updated Name")
+    seen_name = nil
+    calls = 0
+    job_store.stub(:find, lambda { |_id|
+      calls += 1
+      calls == 1 ? stale_job : updated_job
+    }) do
+      runner.stub(:execute_locked_job, ->(live_job, **_kwargs) { seen_name = live_job["name"] }) do
+        runner.run_job("toctou-deleted-job")
+      end
+    end
+    assert_equal "Updated Name", seen_name
+  end
+
+  def test_runner_rejects_empty_script_path_for_file_and_inline_jobs
+    runner = AuditManager::Runner.new(config: @config)
+    %w[file inline].each do |source_type|
+      job = {
+        "id" => "empty-script-#{source_type}",
+        "name" => "Empty Script #{source_type}",
+        "repo_dir" => @repo_dir,
+        "source_type" => source_type,
+        "script_path" => "   ",
+        "audit_prompt" => "must not run as prompt",
+        "timeout_sec" => 30
+      }
+
+      [false, true].each do |dry_run|
+        ENV["AUDIT_DRY_RUN"] = dry_run ? "1" : "0"
+        begin
+          _out, err, code, status = runner.send(:run_script, job)
+          assert_equal 127, code
+          assert_equal "error", status
+          assert_includes err, "script_path is empty"
+        ensure
+          ENV.delete("AUDIT_DRY_RUN")
+        end
+      end
+    end
+  end
+
+  def test_runner_cmd_script_command_rejects_control_and_quote_chars
+    runner = AuditManager::Runner.new(config: @config)
+    ["C:/tmp/a\r\nb.cmd", "C:/tmp/a\nb.cmd", "C:/tmp/a\"b.cmd"].each do |bad_path|
+      err = assert_raises(AuditManager::ValidationError) do
+        runner.send(:cmd_script_command, bad_path)
+      end
+      assert_includes err.message, "disallowed control or quote characters"
+    end
   end
 
   def test_runner_bootstrap_failure_is_one_sanitized_line_without_backtrace
