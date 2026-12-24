@@ -1345,8 +1345,11 @@ class SchedulerTest < AuditManagerTestCase
   def test_scheduler_windows_delete_treats_capitalized_cannot_find_as_missing
     scheduler = AuditManager::Scheduler.new(@config, os: :windows)
     assert scheduler.send(:windows_task_missing_error?, "ERROR: The task does not exist: Cannot find the path specified.")
-    assert scheduler.send(:windows_task_missing_error?, "ERROR: Cannot Find")
+    assert scheduler.send(:windows_task_missing_error?, "ERROR: The system cannot find the file specified.")
+    assert scheduler.send(:windows_task_missing_error?, "ERROR: The task does not exist")
     refute scheduler.send(:windows_task_missing_error?, "ERROR: Access is denied")
+    refute scheduler.send(:windows_task_missing_error?, "ERROR: Cannot find user profile.")
+    refute scheduler.send(:windows_task_missing_error?, "ERROR: The requested operation requires elevation (cannot find token).")
     refute scheduler.send(:windows_task_missing_error?, "ERROR: something else broke")
 
     ok_status = Struct.new(:success?).new(true)

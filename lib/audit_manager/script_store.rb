@@ -223,7 +223,7 @@ module AuditManager
 
       Dir.children(@config.scripts_dir).find do |entry|
         next unless entry.valid_encoding?
-        next unless [".sh", ".ps1"].include?(File.extname(entry).downcase)
+        next unless [".sh", ".ps1"].include?(File.extname(entry).downcase(:ascii))
 
         File.basename(entry, File.extname(entry)).casecmp?(name)
       end

@@ -44,7 +44,7 @@ $env:KLIM_DATA_DIR = "$env:LOCALAPPDATA\klim"
 | `AUDIT_JOB_NAME` | `job["name"]` | İşin okunabilir adı. |
 | `AUDIT_REPO_DIR` | `job["repo_dir"]` | Hedef yerel depo dizininin mutlak yolu. |
 | `AUDIT_AGENT_TYPE` | `job["agent_type"]` | Kullanılacak headless agent sağlayıcısı. |
-| `AUDIT_AGENT_BIN` | `job["agent_bin"]` veya sağlayıcı varsayılanı | Kullanılacak headless agent CLI yolu veya adı. |
+| `AUDIT_AGENT_BIN` | `job["agent_bin"]` veya sağlayıcı varsayılanı | Kullanılacak headless agent CLI yolu veya adı. Windows'ta yanında eşdeğer bir `.ps1` bulunmayan çıplak `.cmd`/`.bat` sarmalayıcıları, `cmd.exe` çok satırlı prompt'ları güvenli taşıyamadığı için çıkış kodu `2` ile kapalı hata (fail closed) verir; eşdeğer bir `.ps1`, yerel `.exe` veya doğrudan asıl giriş noktasını kullanın. |
 | `AUDIT_AGY_BIN` | `agent_bin` | `AUDIT_AGENT_BIN` ile aynı çözümlenen agent ikilisini taşıyan eski ad. |
 | `AUDIT_AGENT_MODEL` | `job["agent_model"]` | Opsiyonel model tanımlayıcısı. |
 | `AUDIT_AGENT_ARGS` | `job["agent_args"]` | Opsiyonel ek CLI bayrakları. |

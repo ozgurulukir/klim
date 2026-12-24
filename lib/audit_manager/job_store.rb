@@ -150,6 +150,12 @@ module AuditManager
 
     private
 
+    def contained_script_realpath(path)
+      real = File.realpath(path)
+      scripts_root = File.realpath(@config.scripts_dir)
+      real.start_with?("#{scripts_root}#{File::SEPARATOR}") ? real : nil
+    end
+
     # Reads the first existing inline script without ever substituting the
     # default template. Only genuinely missing paths are skipped; permission or
     # IO errors fail loudly so a custom script is never silently overwritten.
@@ -157,9 +163,8 @@ module AuditManager
       [script_path_for(job_id), legacy_script_path_for(job_id)].each do |path|
         next unless File.exist?(path)
 
-        real = File.realpath(path)
-        scripts_root = File.realpath(@config.scripts_dir)
-        unless real.start_with?("#{scripts_root}#{File::SEPARATOR}")
+        real = contained_script_realpath(path)
+        unless real
           raise ValidationError, "Cannot read inline script for job '#{job_id}' because it resolves outside the scripts directory. To fix, remove the escaping symlink."
         end
 
@@ -402,18 +407,16 @@ module AuditManager
       current = script_path_for(job["id"])
       return unless job["script_path"] == legacy
       return if File.exist?(current)
-      return unless File.file?(legacy)
-
       # A symlink at the legacy path must never be followed: copying its
       # target would leak a file from outside scripts_dir into the inline
       # namespace with executable mode, and rm_f below would delete the
-      # link. Verify realpath containment (mirroring
-      # read_inline_script_content) and read the verified real path.
+      # link. Check symlink? before file? and verify realpath containment
+      # (mirroring read_inline_script_content) before reading.
       return if File.symlink?(legacy)
+      return unless File.file?(legacy)
 
-      real = File.realpath(legacy)
-      scripts_root = File.realpath(@config.scripts_dir)
-      return unless real.start_with?("#{scripts_root}#{File::SEPARATOR}")
+      real = contained_script_realpath(legacy)
+      return unless real
 
       content = File.binread(real)
       write_inline_script!(job["id"], content)

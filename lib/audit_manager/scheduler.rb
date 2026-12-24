@@ -22,6 +22,7 @@ module AuditManager
       "schtasks cannot represent '*/N' steps exactly because MINUTE/HOURLY tasks have no fixed start time (/ST); " \
       "use an explicit numeric minute and hour schedule"
     WINDOWS_MISSING_FOLDER_ERROR = /cannot find (?:the )?(?:path|file) specified|task folder .* does not exist|folder .* (?:not found|does not exist)|no such (?:file|directory)/i
+    WINDOWS_TASK_MISSING_ERROR = /(?:specified )?task (?:name )?.*does not exist|cannot find (?:the )?(?:task|system)\b/i
     WINDOWS_ACCESS_DENIED_ERROR = /access is denied|permission denied|insufficient privileges/i
     DAYS_OF_WEEK = %w[SUN MON TUE WED THU FRI SAT].freeze
     DEFAULT_POSIX_PATH = "/usr/local/bin:/usr/bin:/bin"
@@ -828,21 +829,22 @@ module AuditManager
     # error. Treat only that as "no managed tasks"; access denied and other
     # real errors must still surface.
     def windows_missing_folder_error?(err)
-      text = err.to_s
-      return false if text.match?(WINDOWS_ACCESS_DENIED_ERROR)
-
-      text.match?(WINDOWS_MISSING_FOLDER_ERROR)
+      windows_matching_non_access_error?(err, WINDOWS_MISSING_FOLDER_ERROR)
     end
 
-    # schtasks delete failures for an already-removed task say
-    # "cannot find ..." with varying casing; match case-insensitively
-    # instead of only the lowercase form. Access-denied errors stay hard
-    # failures, like windows_missing_folder_error?.
+    # schtasks delete failures for an already-removed task match the shared
+    # path/file-missing patterns or explicit task-missing messages, while
+    # unrelated "cannot find ..." errors (e.g. user profile or token errors)
+    # and access-denied errors stay hard failures.
     def windows_task_missing_error?(err)
+      windows_matching_non_access_error?(err, WINDOWS_MISSING_FOLDER_ERROR, WINDOWS_TASK_MISSING_ERROR)
+    end
+
+    def windows_matching_non_access_error?(err, *patterns)
       text = err.to_s
       return false if text.match?(WINDOWS_ACCESS_DENIED_ERROR)
 
-      text.match?(/cannot find/i) || text.match?(WINDOWS_MISSING_FOLDER_ERROR)
+      patterns.any? { |pattern| text.match?(pattern) }
     end
 
     def windows_task_names_from_csv(output)

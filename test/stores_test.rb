@@ -192,6 +192,14 @@ class StoresTest < AuditManagerTestCase
     refute_path_exists current, "escaping symlink target must not be copied into the inline namespace"
     assert File.symlink?(legacy), "escaping symlink must not be deleted by migration"
     assert_equal outside, File.readlink(legacy)
+
+    jobs.save({ "id" => "other-job", "name" => "Other", "repo_dir" => @repo_dir,
+                "source_type" => "prompt", "audit_prompt" => "hi", "timeout_sec" => 30 },
+              creating: true)
+
+    refute_path_exists current, "saving an unrelated job must not copy escaping symlink target"
+    assert File.symlink?(legacy), "saving an unrelated job must not delete escaping symlink"
+    assert_equal outside, File.readlink(legacy)
   end
 
   def test_job_store_all_does_not_modify_legacy_inline_scripts
