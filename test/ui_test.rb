@@ -1309,6 +1309,67 @@ class UiTest < AuditManagerTestCase
     end
   end
 
+  def test_cron_routes_survive_invalid_utf8_user_crontab
+    skip "POSIX fake crontab script requires a Unix shell" if AuditManager::Platform.windows?
+
+    # One non-UTF-8 byte in an unrelated crontab comment used to return 500 on
+    # every /cron route (issue #268). Drive the real Open3 path through a fake
+    # crontab binary so the full read boundary is exercised.
+    bin_dir = File.join(@tmp_dir, "bin")
+    FileUtils.mkdir_p(bin_dir)
+    crontab_path = File.join(bin_dir, "crontab")
+    File.binwrite(crontab_path,
+                  "#!/bin/sh\nif [ \"$1\" = \"-l\" ]; then printf '# comment \\377\\376\\n'; fi\nexit 0\n".b)
+    File.chmod(0o755, crontab_path)
+    prev_path = ENV["PATH"]
+    ENV["PATH"] = "#{bin_dir}#{File::PATH_SEPARATOR}#{prev_path}"
+    begin
+      get "/cron"
+      assert_equal 200, last_response.status
+      assert_includes last_response.body, "invalid UTF-8"
+      assert_includes last_response.body, "To fix"
+      refute_includes last_response.body, "Internal server error"
+
+      post "/cron/install"
+      assert_equal 302, last_response.status
+      assert_includes last_response.location, "invalid+UTF-8"
+
+      post "/cron/remove"
+      assert_equal 302, last_response.status
+      assert_includes last_response.location, "invalid+UTF-8"
+    ensure
+      ENV["PATH"] = prev_path
+    end
+  end
+
+  def test_cron_view_and_routes_scrub_invalid_utf8_payloads
+    # Defense in depth: even if a scheduler implementation hands back raw
+    # undecodable bytes, the view and POST handlers must render them safely.
+    bad = "# comment \xFF\xFE\n".dup.force_encoding(Encoding::UTF_8)
+    fake = Object.new
+    fake.define_singleton_method(:backend) { :crontab }
+    fake.define_singleton_method(:preview) { { ok: true, stdout: bad, stderr: "", backend: :crontab } }
+    fake.define_singleton_method(:status) { { ok: true, content: bad, error: "", backend: :crontab } }
+    fake.define_singleton_method(:install!) { { ok: false, exit_code: 1, stdout: "", stderr: bad, backend: :crontab } }
+    fake.define_singleton_method(:remove!) { { ok: false, exit_code: 1, stdout: "", stderr: bad, backend: :crontab } }
+    # Sibling UI branch adds install_state; stub keeps this fake compatible after stacking.
+    fake.define_singleton_method(:install_state) { |**| { state: :error, diff: nil } }
+
+    AuditManager::Scheduler.stub(:new, fake) do
+      get "/cron"
+      assert_equal 200, last_response.status
+      assert_includes last_response.body, "\uFFFD"
+
+      post "/cron/install"
+      assert_equal 302, last_response.status
+      assert_includes last_response.location, "%EF%BF%BD"
+
+      post "/cron/remove"
+      assert_equal 302, last_response.status
+      assert_includes last_response.location, "%EF%BF%BD"
+    end
+  end
+
   def test_dashboard_app_bootstraps_once_per_data_dir
     bootstrap_calls = 0
     orig_bootstrap = AuditManager::Config.instance_method(:bootstrap!)

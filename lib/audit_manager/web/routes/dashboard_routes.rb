@@ -257,7 +257,7 @@ module AuditManager
             if res[:ok]
               redirect "/cron?notice=#{URI.encode_www_form_component(t("ui.cron.notice_installed", backend: cron_manager.backend))}"
             else
-              msg = res[:stderr].to_s.strip
+              msg = AuditManager::TextNormalizer.to_utf8(res[:stderr]).strip
               msg = t("ui.cron.error_install", code: res[:exit_code]) if msg.empty?
               redirect "/cron?error=#{URI.encode_www_form_component(msg)}"
             end
@@ -268,7 +268,7 @@ module AuditManager
             if res[:ok]
               redirect "/cron?notice=#{URI.encode_www_form_component(t("ui.cron.notice_removed"))}"
             else
-              msg = res[:stderr].to_s.strip
+              msg = AuditManager::TextNormalizer.to_utf8(res[:stderr]).strip
               msg = t("ui.cron.error_remove", code: res[:exit_code]) if msg.empty?
               redirect "/cron?error=#{URI.encode_www_form_component(msg)}"
             end

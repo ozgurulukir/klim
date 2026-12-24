@@ -5,6 +5,7 @@ require "fileutils"
 require "rbconfig"
 require "cgi"
 require "digest"
+require_relative "text_normalizer"
 
 module AuditManager
   # User-level multi-platform job scheduler:
@@ -263,7 +264,7 @@ module AuditManager
     def self.valid_cron_expr?(expr)
       parse_cron(expr)
       true
-    rescue ValidationError
+    rescue ValidationError, EncodingError, ArgumentError
       false
     end
 
@@ -332,7 +333,7 @@ module AuditManager
 
         nil
       end
-    rescue ValidationError => e
+    rescue ValidationError, EncodingError, ArgumentError => e
       e.message
     end
 
@@ -523,7 +524,7 @@ module AuditManager
     def validated_cron_expr(raw, item: nil, kind: nil)
       cron = self.class.parse_cron(raw)
       cron.values_at(:minute, :hour, :day, :month, :weekday).join(" ")
-    rescue ValidationError => e
+    rescue ValidationError, EncodingError, ArgumentError => e
       label = item.is_a?(Hash) ? "#{kind} '#{item["id"]}' " : ""
       cron_warnings << LogSanitizer.sanitize_message(
         "Warning: #{label}cron_expr '#{raw}' is invalid: #{e.message} " \
@@ -597,7 +598,7 @@ module AuditManager
       stderr = (schedule_warnings + cron_warnings).join("\n")
       ok = schedule_warnings.empty?
       { ok: ok, exit_code: ok ? 0 : 1, stdout: block, stderr: stderr, backend: :crontab, platform: :linux }
-    rescue SystemCallError, ValidationError => e
+    rescue SystemCallError, ValidationError, EncodingError, ArgumentError => e
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :crontab, platform: :linux }
     end
 
@@ -633,9 +634,10 @@ module AuditManager
         crontab = read_user_crontab
         return crontab_read_failure(crontab) unless crontab[:ok]
 
+        content = validate_crontab_utf8!(crontab[:content], "read the user crontab")
         @schedule_warnings = []
         @cron_warnings = []
-        cleaned = strip_managed_block(crontab[:content])
+        cleaned = strip_managed_block(content)
         block = render_linux_block
         updated = cleaned.strip.empty? ? block : "#{cleaned.rstrip}\n\n#{block}"
         result = write_user_crontab(updated)
@@ -646,7 +648,7 @@ module AuditManager
         end
         result
       end
-    rescue SystemCallError, ValidationError => e
+    rescue SystemCallError, ValidationError, EncodingError, ArgumentError => e
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :crontab, platform: :linux }
     end
 
@@ -655,9 +657,10 @@ module AuditManager
         crontab = read_user_crontab
         return crontab_read_failure(crontab) unless crontab[:ok]
 
-        write_user_crontab(strip_managed_block(crontab[:content]))
+        content = validate_crontab_utf8!(crontab[:content], "read the user crontab")
+        write_user_crontab(strip_managed_block(content))
       end
-    rescue SystemCallError, ValidationError => e
+    rescue SystemCallError, ValidationError, EncodingError, ArgumentError => e
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :crontab, platform: :linux }
     end
 
@@ -665,14 +668,34 @@ module AuditManager
       { ok: false, exit_code: 1, stdout: "", stderr: crontab[:error], backend: :crontab, platform: :linux }
     end
 
+    # crontab -l stdout is external, untrusted bytes: a single
+    # non-UTF-8 byte (e.g. a comment written under a legacy POSIX locale)
+    # makes String#strip and regex operations raise Encoding::CompatibilityError
+    # or ArgumentError in the dashboard and CLI. Validate stdout once at the
+    # read boundary (it round-trips into a rewrite) and raise an actionable
+    # ValidationError instead of crashing. Stderr is only ever displayed, so
+    # callers scrub it with TextNormalizer instead: strictly validating it
+    # would mask the real crontab error (e.g. "no crontab for user") behind
+    # a misleading invalid-UTF-8 message.
+    def validate_crontab_utf8!(text, action)
+      normalized = text.to_s.dup.force_encoding(Encoding::UTF_8)
+      return normalized if normalized.valid_encoding?
+
+      raise ValidationError,
+            "Cannot #{action} because it contains invalid UTF-8. " \
+            "To fix, edit the crontab with 'crontab -e' and remove or convert non-UTF-8 bytes, " \
+            "or set a UTF-8 locale (e.g. LANG=C.UTF-8)."
+    end
+
     def status_linux
       stdout, stderr, st = Open3.capture3("crontab", "-l")
       if st.success?
-        { ok: true, content: stdout, backend: :crontab, platform: :linux }
+        { ok: true, content: validate_crontab_utf8!(stdout, "read the user crontab"), backend: :crontab, platform: :linux }
       else
-        { ok: false, content: "", error: stderr.strip, backend: :crontab, platform: :linux }
+        { ok: false, content: "", error: TextNormalizer.to_utf8(stderr).strip,
+          backend: :crontab, platform: :linux }
       end
-    rescue SystemCallError => e
+    rescue SystemCallError, ValidationError, EncodingError, ArgumentError => e
       { ok: false, content: "", error: e.message, backend: :crontab, platform: :linux }
     end
 
@@ -681,25 +704,31 @@ module AuditManager
     # a failed read can never wipe an existing crontab.
     def read_user_crontab
       stdout, stderr, st = Open3.capture3("crontab", "-l")
-      return { ok: true, content: stdout } if st.success?
-      return { ok: true, content: "" } if stderr.to_s.match?(/no crontab for/i)
+      return { ok: true, content: validate_crontab_utf8!(stdout, "read the user crontab") } if st.success?
 
-      { ok: false, content: "", error: stderr.to_s.strip.empty? ? "crontab -l failed" : stderr.strip }
-    rescue SystemCallError => e
+      safe_stderr = TextNormalizer.to_utf8(stderr)
+      return { ok: true, content: "" } if safe_stderr.match?(/no crontab for/i)
+
+      { ok: false, content: "", error: safe_stderr.strip.empty? ? "crontab -l failed" : safe_stderr.strip }
+    rescue SystemCallError, ValidationError, EncodingError, ArgumentError => e
       { ok: false, content: "", error: e.message }
     end
 
     def write_user_crontab(content)
       _out, stderr, st = Open3.capture3("crontab", "-", stdin_data: content)
+      # Stderr is only ever displayed, never rewritten, so scrub it instead
+      # of strictly validating: a non-UTF-8 byte in a failure message must
+      # not mask the real crontab error behind an invalid-UTF-8 one.
+      safe_stderr = TextNormalizer.to_utf8(stderr)
       {
         ok: st.success?,
         exit_code: st.exitstatus,
         stdout: st.success? ? "Updated user crontab.\n" : "",
-        stderr: stderr,
+        stderr: safe_stderr,
         backend: :crontab,
         platform: :linux
       }
-    rescue SystemCallError => e
+    rescue SystemCallError, ValidationError, EncodingError, ArgumentError => e
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :crontab, platform: :linux }
     end
 
@@ -837,6 +866,13 @@ module AuditManager
       )
     end
 
+    # launchctl/schtasks can emit bytes in a legacy locale; normalize both
+    # streams before any strip, regex, CSV or line matching operation.
+    def capture3_utf8(*, **)
+      stdout, stderr, status = Open3.capture3(*, **)
+      [TextNormalizer.to_utf8(stdout), TextNormalizer.to_utf8(stderr), status]
+    end
+
     def preview_macos
       chunks = []
       skipped = []
@@ -867,7 +903,7 @@ module AuditManager
         end
       ok = skipped.empty?
       { ok: ok, exit_code: ok ? 0 : 1, stdout: out, stderr: skipped.join("\n"), backend: :launchd, platform: :macos }
-    rescue SystemCallError, ValidationError => e
+    rescue SystemCallError, ValidationError, EncodingError, ArgumentError => e
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :launchd, platform: :macos }
     end
 
@@ -896,8 +932,8 @@ module AuditManager
 
           desired_paths << path
           AtomicFile.write_text(path, build_launchd_plist(item, kind))
-          Open3.capture3("launchctl", "unload", path)
-          _o, err, st = Open3.capture3("launchctl", "load", "-w", path)
+          capture3_utf8("launchctl", "unload", path)
+          _o, err, st = capture3_utf8("launchctl", "load", "-w", path)
           if st.success?
             installed << path
           else
@@ -910,7 +946,7 @@ module AuditManager
         matching_child_paths(launch_agents_dir, prefix: "#{LAUNCHD_PREFIX}.", suffix: ".plist").each do |path|
           next if desired_paths.include?(path)
 
-          Open3.capture3("launchctl", "unload", path)
+          capture3_utf8("launchctl", "unload", path)
           FileUtils.rm_f(path)
           installed << "Removed stale #{path}"
         end
@@ -924,7 +960,7 @@ module AuditManager
           platform: :macos
         }
       end
-    rescue SystemCallError, ValidationError => e
+    rescue SystemCallError, ValidationError, EncodingError, ArgumentError => e
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :launchd, platform: :macos }
     end
 
@@ -932,7 +968,7 @@ module AuditManager
       AtomicFile.with_lock(scheduler_mutation_lock_path) do
         removed = []
         matching_child_paths(launch_agents_dir, prefix: "#{LAUNCHD_PREFIX}.", suffix: ".plist").each do |path|
-          Open3.capture3("launchctl", "unload", path)
+          capture3_utf8("launchctl", "unload", path)
           FileUtils.rm_f(path)
           removed << path
         end
@@ -945,19 +981,19 @@ module AuditManager
           platform: :macos
         }
       end
-    rescue SystemCallError, ValidationError => e
+    rescue SystemCallError, ValidationError, EncodingError, ArgumentError => e
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :launchd, platform: :macos }
     end
 
     def status_macos
-      stdout, stderr, st = Open3.capture3("launchctl", "list")
+      stdout, stderr, st = capture3_utf8("launchctl", "list")
       if st.success?
         filtered = stdout.lines.select { |l| l.include?(LAUNCHD_PREFIX) }.join
         { ok: true, content: filtered, backend: :launchd, platform: :macos }
       else
         { ok: false, content: "", error: stderr.strip, backend: :launchd, platform: :macos }
       end
-    rescue SystemCallError => e
+    rescue SystemCallError, ValidationError, EncodingError, ArgumentError => e
       { ok: false, content: "", error: e.message, backend: :launchd, platform: :macos }
     end
 
@@ -1304,7 +1340,7 @@ module AuditManager
       out = lines.empty? ? "REM No enabled jobs or chains.\n" : lines.join("\n") + "\n"
       ok = warnings.empty?
       { ok: ok, exit_code: ok ? 0 : 1, stdout: out, stderr: warnings.join("\n"), backend: :task_scheduler, platform: :windows }
-    rescue SystemCallError, ValidationError => e
+    rescue SystemCallError, ValidationError, EncodingError, ArgumentError => e
       { ok: false, exit_code: 1, stdout: "", stderr: LogSanitizer.sanitize_message(e.message), backend: :task_scheduler, platform: :windows }
     end
 
@@ -1339,7 +1375,7 @@ module AuditManager
           end
 
           desired_names << "\\#{WINDOWS_FOLDER}\\#{slug}"
-          out, err, st = Open3.capture3(*cmd)
+          out, err, st = capture3_utf8(*cmd)
           if st.success?
             outputs << out.strip
           else
@@ -1350,14 +1386,14 @@ module AuditManager
 
         # Convergent install: query all tasks in our folder and delete those
         # that no longer have a scheduled definition (disabled/deleted jobs).
-        query_out, query_err, query_st = Open3.capture3("schtasks", "/Query", "/TN", "\\#{WINDOWS_FOLDER}\\", "/FO", "CSV", "/NH")
+        query_out, query_err, query_st = capture3_utf8("schtasks", "/Query", "/TN", "\\#{WINDOWS_FOLDER}\\", "/FO", "CSV", "/NH")
         failed_deletes = []
         desired_slugs = desired_names.map { |n| n.delete_prefix("\\#{WINDOWS_FOLDER}\\") }
         if query_st.success?
           windows_task_names_from_csv(query_out).each do |name|
             next if desired_names.include?(name)
 
-            _o, err, st = Open3.capture3("schtasks", "/Delete", "/TN", name, "/F")
+            _o, err, st = capture3_utf8("schtasks", "/Delete", "/TN", name, "/F")
             if st.success?
               outputs << "Removed stale #{name}"
             elsif !windows_task_missing_error?(err)
@@ -1384,7 +1420,7 @@ module AuditManager
           platform: :windows
         }
       end
-    rescue SystemCallError, ValidationError => e
+    rescue SystemCallError, ValidationError, EncodingError, ArgumentError => e
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :task_scheduler, platform: :windows }
     end
 
@@ -1394,7 +1430,7 @@ module AuditManager
         errors = []
         # Enumerate the managed folder rather than the current stores: a
         # deleted/disabled job's task would otherwise never be removed.
-        query_out, query_err, query_st = Open3.capture3("schtasks", "/Query", "/TN", "\\#{WINDOWS_FOLDER}\\", "/FO", "CSV", "/NH")
+        query_out, query_err, query_st = capture3_utf8("schtasks", "/Query", "/TN", "\\#{WINDOWS_FOLDER}\\", "/FO", "CSV", "/NH")
         unless query_st.success?
           if windows_missing_folder_error?(query_err)
             cleanup_windows_launchers([])
@@ -1406,7 +1442,7 @@ module AuditManager
 
         remaining_names = []
         windows_task_names_from_csv(query_out).each do |name|
-          out, err, st = Open3.capture3("schtasks", "/Delete", "/TN", name, "/F")
+          out, err, st = capture3_utf8("schtasks", "/Delete", "/TN", name, "/F")
           if st.success? || windows_task_missing_error?(err)
             outputs << out.strip unless out.to_s.strip.empty?
           else
@@ -1424,13 +1460,13 @@ module AuditManager
           platform: :windows
         }
       end
-    rescue SystemCallError, ValidationError => e
+    rescue SystemCallError, ValidationError, EncodingError, ArgumentError => e
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :task_scheduler, platform: :windows }
     end
 
     def status_windows
       AtomicFile.with_lock(scheduler_mutation_lock_path) do
-        stdout, stderr, st = Open3.capture3("schtasks", "/Query", "/TN", "\\#{WINDOWS_FOLDER}\\", "/FO", "LIST")
+        stdout, stderr, st = capture3_utf8("schtasks", "/Query", "/TN", "\\#{WINDOWS_FOLDER}\\", "/FO", "LIST")
         if st.success?
           { ok: true, content: stdout, backend: :task_scheduler, platform: :windows }
         elsif windows_missing_folder_error?(stderr)
@@ -1440,7 +1476,7 @@ module AuditManager
         end
       end
     # scheduler_mutation_lock_path raises ValidationError when HOME is unset.
-    rescue SystemCallError, ValidationError => e
+    rescue SystemCallError, ValidationError, EncodingError, ArgumentError => e
       { ok: false, content: "", error: e.message, backend: :task_scheduler, platform: :windows }
     end
 

@@ -397,4 +397,140 @@ class MarkdownRendererTest < AuditManagerTestCase
     refute_includes out, "user-content-user-content-"
     assert_equal ids.uniq.length, ids.length
   end
+
+  def test_markdown_renderer_ignores_unused_abbreviation_ids_when_deduplicating_and_rewriting
+    r = AuditManager::MarkdownRenderer
+
+    # An unused abbreviation definition must not reserve the heading's ID.
+    heading = r.render("# Foo {#user-content-foo}\n\n*[UNUSED]: desc\n{: #foo}\n")
+    assert_equal 1, heading.scan("id=\"user-content-foo\"").length
+    refute_includes heading, "<abbr"
+    refute_includes heading, "user-content-foo-1"
+
+    # A fragment link must resolve to the heading rather than a non-existent
+    # ID reserved by an unused abbreviation.
+    linked = r.render("# Foo\n\n[jump](#foo)\n\n*[UNUSED]: desc\n{: #foo}\n")
+    assert_includes linked, "<h1 id=\"user-content-foo\">Foo</h1>"
+    assert_includes linked, "href=\"#user-content-foo\""
+    refute_includes linked, "href=\"#foo\""
+    refute_includes linked, "user-content-foo-1"
+
+    # With no element or rendered abbreviation owning the ID, the fragment is
+    # left untouched instead of pointing at a non-existent target.
+    dangling = r.render("[jump](#foo)\n\n*[UNUSED]: desc\n{: #foo}\n")
+    assert_includes dangling, "href=\"#foo\""
+    refute_includes dangling, "user-content-foo"
+  end
+
+  def test_markdown_renderer_deduplicates_rendered_abbreviation_ids_in_document_order
+    r = AuditManager::MarkdownRenderer
+
+    # Duplicate explicit IDs across rendered abbreviations get unique suffixes.
+    out = r.render("# Foo\n\nA and B\n\n*[A]: desc\n{: #foo}\n\n*[B]: desc\n{: #foo}\n")
+    assert_includes out, "<h1 id=\"user-content-foo\">Foo</h1>"
+    assert_includes out, "<abbr id=\"user-content-foo-1\" title=\"desc\">A</abbr>"
+    assert_includes out, "<abbr id=\"user-content-foo-2\" title=\"desc\">B</abbr>"
+    ids = out.scan(/id="([^"]+)"/).flatten
+    assert_equal ids.uniq, ids
+
+    # Fragment links and TOC stay consistent with the deduplicated IDs.
+    linked = r.render(<<~MD)
+      * TOC
+      {:toc}
+
+      # Foo
+
+      [jump](#foo) [second](#user-content-foo-1)
+
+      A and B
+
+      *[A]: desc
+      {: #foo}
+
+      *[B]: desc
+      {: #foo}
+    MD
+    assert_includes linked, "<h1 id=\"user-content-foo\">Foo</h1>"
+    assert_includes linked, "href=\"#user-content-foo\""
+    assert_includes linked, "href=\"#user-content-foo-1\""
+    assert_includes linked, "<abbr id=\"user-content-foo-1\" title=\"desc\">A</abbr>"
+    assert_includes linked, "<abbr id=\"user-content-foo-2\" title=\"desc\">B</abbr>"
+    refute_includes linked, "href=\"#foo\""
+    ids = linked.scan(/id="([^"]+)"/).flatten
+    assert_equal ids.uniq, ids
+
+    # Element-valued abbreviation IALs also deduplicate their `attr` ID.
+    root = Kramdown::Element.new(:root)
+    root.children << Kramdown::Element.new(:header, nil, { "id" => "user-content-foo" })
+    root.children << Kramdown::Element.new(:abbreviation, "ABBR")
+    root.options[:abbrev_attr] = {
+      "ABBR" => Kramdown::Element.new(:unused, nil, { "id" => "user-content-foo" })
+    }
+    r.send(:deduplicate_ids!, root)
+    assert_equal "user-content-foo", root.children.first.attr["id"]
+    assert_equal "user-content-foo-1", root.options[:abbrev_attr]["ABBR"].attr["id"]
+  end
+
+  def test_markdown_renderer_deduplicates_whitespace_variant_abbreviation_references_once
+    r = AuditManager::MarkdownRenderer
+
+    # Kramdown normalizes whitespace when resolving abbreviation definitions,
+    # so `A  B` and `A B` share one IAL hash and must get a single suffix.
+    out = r.render("# Foo\n\n*[A B]: desc\n{: #foo}\n\nA  B and A B\n")
+    assert_includes out, "<h1 id=\"user-content-foo\">Foo</h1>"
+    assert_equal 2, out.scan("<abbr id=\"user-content-foo-1\" title=\"desc\">").length
+    refute_includes out, "user-content-foo-1-1"
+    ids = out.scan(/id="([^"]+)"/).flatten
+    assert_equal 3, ids.length
+    assert_equal 2, ids.uniq.length
+  end
+
+  def test_markdown_renderer_ignores_unused_element_abbreviation_ials_as_fragment_targets
+    r = AuditManager::MarkdownRenderer
+
+    # An unused Element-valued abbreviation IAL must not reserve the
+    # heading's ID, and a fragment with no rendered owner stays untouched
+    # instead of pointing at the never-rendered container.
+    root = Kramdown::Element.new(:root)
+    root.children << Kramdown::Element.new(:header, "Foo", { "id" => "user-content-foo" })
+    root.children << Kramdown::Element.new(:a, "jump", { "href" => "#foo" })
+    root.children << Kramdown::Element.new(:a, "dangling", { "href" => "#bar" })
+    root.options[:abbrev_attr] = {
+      "UNUSED" => Kramdown::Element.new(:unused, nil, { "id" => "user-content-foo" }),
+      "DANGLING" => Kramdown::Element.new(:unused, nil, { "id" => "user-content-bar" })
+    }
+    r.send(:deduplicate_ids!, root)
+    r.send(:rewrite_fragment_hrefs!, root)
+
+    assert_equal "user-content-foo", root.children[0].attr["id"]
+    assert_equal "#user-content-foo", root.children[1].attr["href"]
+    assert_equal "#bar", root.children[2].attr["href"]
+  end
+
+  def test_markdown_renderer_abbreviation_before_heading_keeps_unsuffixed_id
+    r = AuditManager::MarkdownRenderer
+
+    # The abbreviation renders before the heading, so it keeps the
+    # unsuffixed ID; the heading is suffixed and TOC/jump links follow.
+    out = r.render(<<~MD)
+      * TOC
+      {:toc}
+
+      ABBR
+
+      # Foo {#foo}
+
+      [jump](#foo)
+
+      *[ABBR]: desc
+      {: #foo}
+    MD
+    assert_includes out, "<abbr id=\"user-content-foo\" title=\"desc\">ABBR</abbr>"
+    assert_includes out, "<h1 id=\"user-content-foo-1\">Foo</h1>"
+    assert_includes out, "href=\"#user-content-foo-1\""
+    assert_includes out, "href=\"#user-content-foo\""
+    refute_includes out, "href=\"#foo\""
+    ids = out.scan(/id="([^"]+)"/).flatten
+    assert_equal ids.uniq, ids
+  end
 end
