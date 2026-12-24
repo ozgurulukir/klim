@@ -4,6 +4,7 @@ require "open3"
 require "fileutils"
 require "rbconfig"
 require "cgi"
+require "digest"
 
 module AuditManager
   # User-level multi-platform job scheduler:
@@ -786,40 +787,101 @@ module AuditManager
     # schtasks /TR is limited to 261 characters and cannot hold a full
     # install-time PATH plus Ruby/entrypoint/args. Write a small per-task
     # launcher under the user data dir and point /TR at that launcher instead.
+    # When the data dir path itself is not cmd-safe the launcher is written to a
+    # relocated directory (see windows_launcher_dir) so /TR stays representable.
     def windows_task_command(id, kind: :job, write_launcher: false)
       slug = windows_task_slug({ "id" => id }, kind)
       raise ValidationError, "Cannot create a Windows scheduled task for #{kind} '#{id}' because its id is invalid." unless slug
 
-      quoted_launcher = windows_quote_arg(windows_launcher_path(slug).tr("/", "\\"), label: "launcher path")
+      launcher_path = windows_launcher_path(slug).tr("/", "\\")
+      bad_char = windows_cmd_unsafe_char(launcher_path)
+      if bad_char
+        description = bad_char == "%" ? "a percent character (%)" : "an exclamation mark (!)"
+        raise ValidationError, "Cannot create a Windows scheduled task for #{kind} '#{id}' because the launcher path '#{launcher_path}' contains " \
+                               "#{description} and schtasks /TR runs `cmd.exe`, which cannot preserve it. " \
+                               "To fix, set LOCALAPPDATA (or KLIM_DATA_DIR) to a path without '%' or '!'."
+      end
+      # Defense in depth: windows_quote_arg applies the same strict rejection.
+      quoted_launcher = windows_quote_arg(launcher_path, label: "launcher path")
       # /TR is a command line: always quote the launcher path even when it
       # contains no whitespace or metacharacters.
       tr = quoted_launcher.start_with?('"') ? quoted_launcher : "\"#{quoted_launcher}\""
       if tr.length > WINDOWS_TR_MAX_LENGTH
         raise ValidationError, "Cannot create a Windows scheduled task for #{kind} '#{id}' because the /TR value is #{tr.length} characters " \
-                               "(schtasks allows at most #{WINDOWS_TR_MAX_LENGTH}). To fix, use a shorter KLIM_DATA_DIR path."
+                               "(schtasks allows at most #{WINDOWS_TR_MAX_LENGTH}). " \
+                               "To fix, shorten the launcher path: use a shorter KLIM_DATA_DIR " \
+                               "(and, when it contains '%' or '!', a shorter LOCALAPPDATA)."
       end
 
       write_windows_launcher(slug, windows_launcher_content(id, kind: kind)) if write_launcher
       tr
     end
 
+    # Directory that holds the per-task launcher. A cmd-safe data dir keeps the
+    # original `<data_dir>/launchers` layout (existing tasks keep working); an
+    # unsafe one relocates under a fixed, hash-keyed user-level root so the
+    # launcher path never inherits '%' or '!' from the data dir.
+    def windows_launcher_dir
+      return File.join(@config.data_dir, WINDOWS_LAUNCHERS_DIR) if windows_cmd_safe_path?(@config.data_dir)
+
+      key = File.expand_path(@config.data_dir.to_s)
+      key = key.downcase if @os == :windows
+      File.join(windows_safe_launcher_root, Digest::SHA256.hexdigest(key)[0, 16])
+    end
+
+    # Fixed, cmd-safe, user-level root independent of @config.data_dir, so a
+    # relocated launcher never travels through the unsafe data dir. Stubbable
+    # seam: tests must never write into the developer's real home. Blank or
+    # whitespace-only env values are treated as unset (mirroring
+    # Platform.default_data_dir), so a stray-space LOCALAPPDATA cannot become a
+    # bogus relative launcher root; relative roots fail closed.
+    def windows_safe_launcher_root
+      base = ENV["LOCALAPPDATA"].to_s.strip
+      if base.empty?
+        appdata = ENV["APPDATA"].to_s.strip
+        if appdata.empty?
+          home = Platform.resolve_home.to_s
+          if home.empty?
+            raise ValidationError, "Cannot create a Windows scheduled task because HOME is not set. " \
+                                   "To fix, set LOCALAPPDATA (or HOME/USERPROFILE on Windows)."
+          end
+
+          base = File.join(home, "AppData", "Local")
+        else
+          base = appdata
+        end
+      end
+      unless windows_absolute_path?(base)
+        raise ValidationError, "Cannot create a Windows scheduled task because the launcher root '#{base}' is not an absolute path. " \
+                               "To fix, set LOCALAPPDATA (or APPDATA) to an absolute path."
+      end
+
+      File.join(base, "klim-launchers")
+    end
+
+    # Accept POSIX absolute paths plus Windows drive/UNC roots so a Windows
+    # launcher root validates the same way on a non-Windows test host.
+    def windows_absolute_path?(path)
+      File.absolute_path?(path) || path.match?(%r{\A[A-Za-z]:[\\/]}) || path.start_with?("\\\\")
+    end
+
     def windows_launcher_path(slug)
-      File.join(@config.data_dir, WINDOWS_LAUNCHERS_DIR, "#{slug}.cmd")
+      File.join(windows_launcher_dir, "#{slug}.cmd")
     end
 
     def windows_launcher_content(id, kind: :job)
       argv = kind == :chain ? chain_command_argv(id) : job_command_argv(id)
       argv = [resolve_windows_ruby_bin(argv[0]), *argv[1..]] unless argv.empty?
-      # Batch files interpret '%' as variable expansion; reject it rather
-      # than silently change a value the operator did not intend. '!' is
-      # literal here because the launcher runs setlocal DisableDelayedExpansion,
-      # so PATH/argv values may legitimately contain it.
-      quoted = argv.map { |a| windows_quote_arg(a, allow_bang: true) }.join(" ")
+      # The launcher runs `setlocal DisableDelayedExpansion` first, so '!' is
+      # literal throughout; '%' still expands in a batch file and is escaped as
+      # '%%' by windows_batch_escape_percent (via windows_env_assignment and the
+      # batch-mode argv quoting below).
+      quoted = argv.map { |a| windows_quote_arg(a, batch: true) }.join(" ")
       [
         "@echo off",
         "setlocal DisableDelayedExpansion",
-        windows_env_assignment("KLIM_DATA_DIR", @config.data_dir, allow_bang: true),
-        windows_env_assignment("PATH", ENV.fetch("PATH", ""), allow_bang: true),
+        windows_env_assignment("KLIM_DATA_DIR", @config.data_dir),
+        windows_env_assignment("PATH", ENV.fetch("PATH", "")),
         quoted
       ].join("\r\n") + "\r\n"
     end
@@ -829,17 +891,21 @@ module AuditManager
     end
 
     # Remove launcher scripts whose scheduled task is no longer present,
-    # including legacy names left by earlier Klim versions. Only files with
-    # safe single-segment names are considered so a stray file in the user
-    # data dir can never be used for path traversal.
+    # including legacy names left by earlier Klim versions. The active launcher
+    # dir may be the relocated (hashed) one, so the legacy
+    # `<data_dir>/launchers` directory is swept too whenever it differs. Only
+    # files with safe single-segment names are considered so a stray file in the
+    # user data dir can never be used for path traversal.
     def cleanup_windows_launchers(active_slugs)
-      dir = File.join(@config.data_dir, WINDOWS_LAUNCHERS_DIR)
-      matching_child_paths(dir, prefix: "", suffix: ".cmd", case_insensitive: true).each do |path|
-        slug = File.basename(path).sub(/\.cmd\z/i, "")
-        next unless slug.match?(/\A[a-zA-Z0-9][a-zA-Z0-9_-]{0,100}\z/)
-        next if active_slugs.include?(slug)
+      dirs = [windows_launcher_dir, File.join(@config.data_dir, WINDOWS_LAUNCHERS_DIR)].uniq
+      dirs.each do |dir|
+        matching_child_paths(dir, prefix: "", suffix: ".cmd", case_insensitive: true).each do |path|
+          slug = File.basename(path).sub(/\.cmd\z/i, "")
+          next unless slug.match?(/\A[a-zA-Z0-9][a-zA-Z0-9_-]{0,100}\z/)
+          next if active_slugs.include?(slug)
 
-        FileUtils.rm_f(path)
+          FileUtils.rm_f(path)
+        end
       end
     end
 
@@ -872,10 +938,36 @@ module AuditManager
       end
     end
 
+    # Batch files expand '%VAR%'; '%%' is the literal-percent escape. This is
+    # only valid inside the launcher (a batch file), never for /TR, which is a
+    # `cmd.exe /c` command line where '%%' would stay two characters.
+    def windows_batch_escape_percent(value)
+      value.to_s.gsub("%", "%%")
+    end
+
+    # '%' and '!' cannot be passed through schtasks /TR because cmd.exe expands
+    # them (the launcher's `setlocal DisableDelayedExpansion` only protects the
+    # launcher-internal lines, not /TR itself).
+    def windows_cmd_unsafe_char(text)
+      str = text.to_s
+      return "%" if str.include?("%")
+      return "!" if str.include?("!")
+
+      nil
+    end
+
+    # A path is cmd-safe when it carries neither '%' nor '!' and is non-empty.
+    def windows_cmd_safe_path?(path)
+      str = path.to_s
+      !str.empty? && windows_cmd_unsafe_char(str).nil?
+    end
+
     # cmd.exe `set VAR="value"` stores the quotes literally, unlike argv
     # quoting. Quote the whole assignment instead so the value stays clean.
-    def windows_env_assignment(name, value, allow_bang: false)
-      text = reject_cmd_expansion_chars!(value, name, allow_bang: allow_bang).gsub(/[\r\n\p{Cc}"]/, "")
+    # This is batch-file content (after `setlocal DisableDelayedExpansion`), so
+    # '%' is escaped as '%%' and '!' is left literal.
+    def windows_env_assignment(name, value)
+      text = windows_batch_escape_percent(value.to_s.gsub(/[\r\n\p{Cc}"]/, ""))
       "set \"#{name}=#{text}\""
     end
 
@@ -883,26 +975,36 @@ module AuditManager
     # whitespace, a quote, backslash, or cmd.exe metacharacter; double
     # embedded quotes because cmd.exe has no backslash escape for a quote
     # inside a quoted argument.
-    def windows_quote_arg(raw, allow_bang: false, label: "command argument")
-      text = reject_cmd_expansion_chars!(raw, label, allow_bang: allow_bang).gsub(/[\r\n\p{Cc}]/, "")
+    #
+    # batch: true targets launcher-internal lines (which run after
+    # `setlocal DisableDelayedExpansion`): '%' is escaped as '%%' and '!' is
+    # allowed. batch: false targets the schtasks /TR value, which runs
+    # `cmd.exe /c` with no such guarantees, so '%' and '!' are rejected
+    # fail-closed instead.
+    def windows_quote_arg(raw, batch: false, label: "command argument")
+      text = if batch
+               windows_batch_escape_percent(raw.to_s.gsub(/[\r\n\p{Cc}]/, ""))
+             else
+               reject_cmd_expansion_chars!(raw, label).gsub(/[\r\n\p{Cc}]/, "")
+             end
       text = text.gsub('"', '""')
       text.match?(/[\s"^\\&|<>()]/) ? "\"#{text}\"" : text
     end
 
     # schtasks /TR runs `cmd.exe /c ...`, not a batch file: '%%' does not
     # escape a literal percent there and '%VAR%' still expands. '!' also
-    # expands when delayed expansion is enabled via /V:ON or the registry,
-    # so /TR callers reject it; launcher-internal lines run after
-    # DisableDelayedExpansion and pass allow_bang: true.
+    # expands when delayed expansion is enabled via /V:ON or the registry.
+    # Launcher-internal lines are written with windows_quote_arg(batch: true)
+    # instead, because they run after `setlocal DisableDelayedExpansion`.
     # Fail closed rather than silently change a value the operator did not intend.
-    def reject_cmd_expansion_chars!(value, label, allow_bang: false)
+    def reject_cmd_expansion_chars!(value, label)
       text = value.to_s
       if text.include?("%")
         raise ValidationError,
               "Cannot create a Windows scheduled task because #{label} contains a percent character (%). " \
               "To fix, use a value without '%' because cmd.exe cannot preserve a literal percent at the command line."
       end
-      if !allow_bang && text.include?("!")
+      if text.include?("!")
         raise ValidationError,
               "Cannot create a Windows scheduled task because #{label} contains an exclamation mark (!). " \
               "To fix, use a value without '!' because cmd.exe can expand '!VAR!' when delayed expansion is enabled."
