@@ -736,6 +736,94 @@ class UiSecurityTest < AuditManagerTestCase
     end
   end
 
+  def test_security_headers_middleware_covers_dynamic_static_404_and_500
+    use_probe_app do
+      get("/__headers_500__") { raise "boom" }
+    end
+
+    {
+      "/" => 200,
+      "/style.css" => 200,
+      "/nonexistent-security-header-check" => 404,
+      "/__headers_500__" => 500
+    }.each do |path, expected_status|
+      get path
+      assert_equal expected_status, last_response.status, "expected #{expected_status} for #{path}"
+      AuditManager::DashboardApp::SECURITY_HEADERS.each do |header_name, expected_value|
+        assert_equal expected_value, last_response.headers[header_name],
+                     "expected #{header_name} on #{path}"
+      end
+    end
+  end
+
+  def test_unified_error_mapping_for_json_encoding_locked_and_not_found
+    use_probe_app do
+      get("/api/__parse_err__") { raise JSON::ParserError, "bad json" }
+      get("/__parse_err__") { raise JSON::ParserError, "bad json" }
+      get("/api/__encoding_err__") { raise EncodingError, "bad utf8" }
+      get("/api/__locked_err__") { raise AuditManager::JobLockedError, "Job is currently running." }
+      get("/__locked_err__") { raise AuditManager::JobLockedError, "Job is currently running." }
+    end
+
+    get "/api/__parse_err__"
+    assert_equal 400, last_response.status
+    assert_equal "application/json", last_response.content_type
+    assert_equal({ "ok" => false, "error" => "Invalid JSON request body." }, JSON.parse(last_response.body))
+
+    get "/__parse_err__"
+    assert_equal 400, last_response.status
+    assert_equal "Invalid JSON request body.", last_response.body
+
+    get "/api/__encoding_err__"
+    assert_equal 400, last_response.status
+    assert_equal "application/json", last_response.content_type
+    assert_equal({ "ok" => false, "error" => "Invalid JSON request body." }, JSON.parse(last_response.body))
+
+    get "/api/__locked_err__"
+    assert_equal 409, last_response.status
+    assert_equal "application/json", last_response.content_type
+    assert_equal({ "ok" => false, "error" => "Job is currently running." }, JSON.parse(last_response.body))
+
+    get "/__locked_err__"
+    assert_equal 409, last_response.status
+    assert_equal "Job is currently running.", last_response.body
+
+    get "/nonexistent-json-client", {}, { "CONTENT_TYPE" => "application/json" }
+    assert_equal 404, last_response.status
+    assert_equal "application/json", last_response.content_type
+    assert_equal({ "ok" => false, "error" => "Not found." }, JSON.parse(last_response.body))
+  end
+
+  def test_request_context_middleware_emits_echoes_sanitizes_and_logs_request_id
+    get "/health"
+    assert_equal 200, last_response.status
+    generated_id = last_response.headers["X-Request-Id"]
+    assert_match(/\A[0-9a-f]{16}\z/, generated_id)
+
+    get "/health", {}, { "HTTP_X_REQUEST_ID" => "trace_abc-123.45" }
+    assert_equal 200, last_response.status
+    assert_equal "trace_abc-123.45", last_response.headers["X-Request-Id"]
+
+    ["bad id with spaces", "evil\r\nInjected: yes", "a" * 65].each do |invalid_id|
+      get "/health", {}, { "HTTP_X_REQUEST_ID" => invalid_id }
+      assert_equal 200, last_response.status
+      replaced = last_response.headers["X-Request-Id"]
+      assert_match(/\A[0-9a-f]{16}\z/, replaced)
+      refute_equal invalid_id, replaced
+    end
+
+    use_probe_app do
+      get("/__req_id_500__") { raise "req id boom" }
+    end
+
+    errors = StringIO.new
+    get "/__req_id_500__", {}, { "HTTP_X_REQUEST_ID" => "req-500-trace", "rack.errors" => errors }
+    assert_equal 500, last_response.status
+    assert_equal "req-500-trace", last_response.headers["X-Request-Id"]
+    assert_includes errors.string, "req_id=req-500-trace"
+    assert_includes errors.string, "Unhandled error: RuntimeError: req id boom"
+  end
+
   private
 
   # Switches Rack::Test to an isolated Sinatra subclass so probe routes never

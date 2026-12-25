@@ -109,10 +109,6 @@ module AuditManager
             redirect "/prompts?notice=#{URI.encode_www_form_component(t("ui.prompts.notice_deleted", id: params["id"]))}"
           end
 
-          app.get "/api/prompts" do
-            json_response(prompt_store.all)
-          end
-
           app.get "/scripts" do
             @page_title = t("ui.scripts.title")
             @notice = params["notice"]

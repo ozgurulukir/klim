@@ -6,6 +6,8 @@ require "socket"
 require "sinatra/base"
 require_relative "../../audit_manager"
 require_relative "helpers"
+require_relative "middleware/request_context"
+require_relative "middleware/security_headers"
 require_relative "routes/dashboard_routes"
 require_relative "routes/job_routes"
 require_relative "routes/library_routes"
@@ -54,6 +56,8 @@ module AuditManager
     # the filter-set headers never reached /app.js or /style.css. Applying
     # the same headers to static responses keeps the coverage claim complete.
     set :static_headers, SECURITY_HEADERS
+    use Web::Middleware::RequestContext
+    use Web::Middleware::SecurityHeaders, headers: SECURITY_HEADERS
 
     # Reject non-loopback Host headers when bound to loopback. Under DNS
     # rebinding the Host header is attacker-controlled, so the same-origin
@@ -133,6 +137,24 @@ module AuditManager
     @bootstrap_mutex = Mutex.new
     @bootstrapped_data_dir = nil
 
+    def self.inherited(subclass)
+      super
+      subclass.instance_variable_set(:@bootstrap_mutex, Mutex.new)
+      subclass.instance_variable_set(:@bootstrapped_data_dir, nil)
+    end
+
+    # Sinatra::Base already defines .build(app) to wrap a Rack instance in
+    # middleware; forward positional calls to super while zero-arg keyword
+    # calls act as an isolated app-class factory.
+    def self.build(*args, config: nil, env: ENV, **overrides, &)
+      return super(*args, &) unless args.empty?
+
+      Class.new(self) do
+        set :config_factory, -> { config || AuditManager::Config.new(env: env) }
+        overrides.each { |key, value| set key, value }
+      end
+    end
+
     def self.ensure_bootstrapped!(config)
       target = config.data_dir
       return if @bootstrapped_data_dir == target && Dir.exist?(target)
@@ -148,7 +170,6 @@ module AuditManager
     helpers Web::Helpers
 
     before do
-      headers(SECURITY_HEADERS)
       verify_same_origin!
       reject_invalid_param_encoding!
       # Normalize array-shaped query params after UTF-8 validation so invalid
@@ -170,7 +191,7 @@ module AuditManager
                  AuditManager::I18n.detect_from_accept_language(request.env["HTTP_ACCEPT_LANGUAGE"]) ||
                  AuditManager::I18n::DEFAULT_LOCALE
       AuditManager::I18n.locale = resolved
-      DashboardApp.ensure_bootstrapped!(config)
+      self.class.ensure_bootstrapped!(config)
     end
 
     after do
@@ -187,7 +208,7 @@ module AuditManager
       existing = Array(response.body).join
       next existing unless existing.strip.empty?
 
-      if request.path_info.start_with?("/api/")
+      if api_request?
         json_response({ "ok" => false, "error" => "Not found." }, status: 404)
       else
         content_type :html
@@ -198,18 +219,30 @@ module AuditManager
       end
     end
 
+    error JSON::ParserError, EncodingError do
+      render_error(400, "Invalid JSON request body.")
+    end
+
+    error AuditManager::JobLockedError do
+      render_error(409, env["sinatra.error"].message)
+    end
+
     error do
       # Log server-side; the response stays generic so internals never leak.
       handled_error = env["sinatra.error"]
       begin
         # Logging must never mask the generic 500: a #message that raises
         # or a logger whose write raises would otherwise replace it.
-        logger.error("Unhandled error: #{handled_error.class}: #{DashboardApp.sanitize_log_message(handled_error.message)}") if handled_error
+        if handled_error
+          req_id = env["klim.request_id"]
+          prefix = req_id ? "req_id=#{req_id} " : ""
+          logger.error("#{prefix}Unhandled error: #{handled_error.class}: #{DashboardApp.sanitize_log_message(handled_error.message)}")
+        end
       rescue StandardError
         # Drop the log line on failure.
       end
 
-      if request.path_info.start_with?("/api/")
+      if api_request?
         json_response({ "ok" => false, "error" => "Internal server error." }, status: 500)
       else
         content_type :html

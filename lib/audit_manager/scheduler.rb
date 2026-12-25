@@ -44,9 +44,10 @@ module AuditManager
 
     attr_reader :os
 
-    def initialize(config, os: Platform.os)
+    def initialize(config, os: Platform.os, command_runner: ->(*args, **kwargs) { Open3.capture3(*args, **kwargs) })
       @config = config
       @os = os
+      @command_runner = command_runner
       @job_store = JobStore.new(@config)
       @chain_store = ChainStore.new(@config)
     end
@@ -709,7 +710,7 @@ module AuditManager
     end
 
     def status_linux
-      stdout, stderr, st = Open3.capture3("crontab", "-l")
+      stdout, stderr, st = @command_runner.call("crontab", "-l")
       if st.success?
         { ok: true, content: validate_crontab_utf8!(stdout, "read the user crontab"), backend: :crontab, platform: :linux }
       else
@@ -724,7 +725,7 @@ module AuditManager
     # failure (e.g. permission denied): the latter must abort install so
     # a failed read can never wipe an existing crontab.
     def read_user_crontab
-      stdout, stderr, st = Open3.capture3("crontab", "-l")
+      stdout, stderr, st = @command_runner.call("crontab", "-l")
       return { ok: true, content: validate_crontab_utf8!(stdout, "read the user crontab") } if st.success?
 
       safe_stderr = TextNormalizer.to_utf8(stderr)
@@ -736,7 +737,7 @@ module AuditManager
     end
 
     def write_user_crontab(content)
-      _out, stderr, st = Open3.capture3("crontab", "-", stdin_data: content)
+      _out, stderr, st = @command_runner.call("crontab", "-", stdin_data: content)
       # Stderr is only ever displayed, never rewritten, so scrub it instead
       # of strictly validating: a non-UTF-8 byte in a failure message must
       # not mask the real crontab error behind an invalid-UTF-8 one.
@@ -890,7 +891,7 @@ module AuditManager
     # launchctl/schtasks can emit bytes in a legacy locale; normalize both
     # streams before any strip, regex, CSV or line matching operation.
     def capture3_utf8(*, **)
-      stdout, stderr, status = Open3.capture3(*, **)
+      stdout, stderr, status = @command_runner.call(*, **)
       [TextNormalizer.to_utf8(stdout), TextNormalizer.to_utf8(stderr), status]
     end
 

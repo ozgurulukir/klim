@@ -2108,6 +2108,35 @@ class SchedulerTest < AuditManagerTestCase
     end
   end
 
+  def test_scheduler_supports_injected_command_runner
+    calls = []
+    ok_status = Struct.new(:success?, :exitstatus).new(true, 0)
+    fake_runner = lambda do |*args, **kwargs|
+      calls << [args, kwargs]
+      case args
+      when ["crontab", "-l"]
+        ["# BEGIN KLIM MANAGED BLOCK\n# END KLIM MANAGED BLOCK\n", "", ok_status]
+      when ["launchctl", "list"]
+        ["-\t0\tio.klim.sample\n-\t0\tcom.apple.other\n", "", ok_status]
+      else
+        ["", "", ok_status]
+      end
+    end
+
+    linux_sched = AuditManager::Scheduler.new(@config, os: :linux, command_runner: fake_runner)
+    linux_status = linux_sched.status
+    assert_equal true, linux_status[:ok]
+    assert_includes linux_status[:content], "BEGIN KLIM MANAGED BLOCK"
+
+    mac_sched = AuditManager::Scheduler.new(@config, os: :macos, command_runner: fake_runner)
+    mac_status = mac_sched.status
+    assert_equal true, mac_status[:ok]
+    assert_includes mac_status[:content], "io.klim.sample"
+    refute_includes mac_status[:content], "com.apple.other"
+
+    assert_equal [["crontab", "-l"], ["launchctl", "list"]], calls.map(&:first)
+  end
+
   private
 
   # Cron conversion semantics: each expression is checked on all three

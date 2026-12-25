@@ -37,12 +37,14 @@ module AuditManager
 
     attr_reader :root_dir, :data_dir
 
-    def initialize(root_dir: ROOT_DIR, data_dir: nil)
+    def initialize(root_dir: ROOT_DIR, data_dir: nil, env: ENV, dry_run: nil)
+      @env = env
+      @dry_run_override = dry_run
       @root_dir = File.expand_path(root_dir)
       explicit = data_dir.to_s.strip
       @data_dir =
         if explicit.empty?
-          Platform.default_data_dir
+          Platform.default_data_dir(env: @env)
         else
           File.expand_path(explicit)
         end
@@ -72,7 +74,7 @@ module AuditManager
     end
 
     def default_agent_type
-      env_type = ENV["AUDIT_DEFAULT_AGENT_TYPE"].to_s.strip
+      env_type = @env["AUDIT_DEFAULT_AGENT_TYPE"].to_s.strip
       return DEFAULT_AGENT_TYPE if env_type.empty?
       return env_type if AgentRegistry.valid?(env_type)
 
@@ -83,8 +85,8 @@ module AuditManager
     # reject values that smuggle arguments or point outside known roots, and
     # make a non-registry override visible instead of silently changing argv[0].
     def default_agent_bin
-      raw = ENV["AUDIT_DEFAULT_AGENT_BIN"].to_s.strip
-      raw = ENV["AUDIT_DEFAULT_AGY_BIN"].to_s.strip if raw.empty?
+      raw = @env["AUDIT_DEFAULT_AGENT_BIN"].to_s.strip
+      raw = @env["AUDIT_DEFAULT_AGY_BIN"].to_s.strip if raw.empty?
       override = raw
       return AgentRegistry.default_bin_for(default_agent_type) if override.empty?
 
@@ -113,13 +115,15 @@ module AuditManager
     end
 
     def dry_run?
-      self.class.dry_run?
+      return !!@dry_run_override unless @dry_run_override.nil?
+
+      self.class.dry_run?(env: @env)
     end
 
     # Unparseable or non-positive values fall back to the documented cap so a
     # malformed env value cannot disable prompt-context bounding.
     def inline_report_max_bytes
-      raw = ENV["KLIM_INLINE_REPORT_MAX_BYTES"].to_s.strip
+      raw = @env["KLIM_INLINE_REPORT_MAX_BYTES"].to_s.strip
       limit = Integer(raw, 10, exception: false)
       limit&.positive? ? limit : DEFAULT_INLINE_REPORT_MAX_BYTES
     end
@@ -127,7 +131,7 @@ module AuditManager
     # Unparseable or out-of-range values fall back to the default so a
     # malformed env value cannot disable or unbind the drafter timeout.
     def draft_timeout_sec
-      raw = ENV["KLIM_DRAFT_TIMEOUT_SEC"].to_s.strip
+      raw = @env["KLIM_DRAFT_TIMEOUT_SEC"].to_s.strip
       limit = Integer(raw, 10, exception: false)
       limit&.between?(MIN_TIMEOUT_SEC, MAX_TIMEOUT_SEC) ? limit : DEFAULT_DRAFT_TIMEOUT_SEC
     end
@@ -172,7 +176,7 @@ module AuditManager
     end
 
     def trusted_agent_bin_root?(path)
-      roots = ENV.fetch("PATH", "").split(File::PATH_SEPARATOR).map { |dir| File.expand_path(dir) }
+      roots = @env.fetch("PATH", "").split(File::PATH_SEPARATOR).map { |dir| File.expand_path(dir) }
       roots.push(data_dir, root_dir)
       separators = [File::SEPARATOR, File::ALT_SEPARATOR].compact.uniq
       candidate = File.expand_path(path)

@@ -8,13 +8,15 @@ require "time"
 module AuditManager
   # Executes a linear chain of existing jobs with deterministic structured handoff storage.
   class ChainRunner
-    def initialize(config: Config.new)
+    def initialize(config: Config.new, clock: -> { Time.now }, id_hex_generator: ->(n) { SecureRandom.hex(n) })
       @config = config
+      @clock = clock
+      @id_hex_generator = id_hex_generator
       @config.bootstrap!
       @chain_store = ChainStore.new(@config)
       @job_store = JobStore.new(@config)
       @report_store = ReportStore.new(@config)
-      @runner = Runner.new(config: @config)
+      @runner = Runner.new(config: @config, clock: @clock)
     end
 
     def run_chain(chain_id)
@@ -60,8 +62,9 @@ module AuditManager
 
     def execute_locked_chain(chain)
       started_mono = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      started_at = Time.now.utc.iso8601
-      chain_run_id = "#{Time.now.strftime("%Y%m%d-%H%M%S")}-#{SecureRandom.hex(3)}"
+      now = @clock.call
+      started_at = now.utc.iso8601
+      chain_run_id = "#{now.strftime("%Y%m%d-%H%M%S")}-#{@id_hex_generator.call(3)}"
 
       run_dir = File.join(@chain_store.runs_dir(chain["id"]), chain_run_id)
       FileUtils.mkdir_p(run_dir)
@@ -318,7 +321,7 @@ module AuditManager
         "handoff_mode" => chain["handoff_mode"],
         "stop_on_error" => chain["stop_on_error"],
         "started_at" => started_at,
-        "finished_at" => Time.now.utc.iso8601,
+        "finished_at" => @clock.call.utc.iso8601,
         "duration_sec" => duration_sec,
         "run_dir" => run_dir,
         "steps" => state[:step_records]
@@ -363,7 +366,7 @@ module AuditManager
     end
 
     def build_locked_manifest(chain)
-      now = Time.now.utc.iso8601
+      now = @clock.call.utc.iso8601
       {
         "chain_id" => chain["id"],
         "chain_name" => chain["name"],

@@ -2230,4 +2230,80 @@ class UiTest < AuditManagerTestCase
     assert_includes last_response.body, "Step One"
     assert_includes last_response.body, "Step Two"
   end
+
+  def test_dashboard_app_build_isolates_configs_without_mutating_env
+    dir_a = File.join(@tmp_dir, "app-a-data")
+    dir_b = File.join(@tmp_dir, "app-b-data")
+    cfg_a = AuditManager::Config.new(data_dir: dir_a)
+    cfg_b = AuditManager::Config.new(data_dir: dir_b)
+    cfg_a.bootstrap!
+    cfg_b.bootstrap!
+
+    AuditManager::JobStore.new(cfg_a).save({
+                                             "id" => "alpha-only-job",
+                                             "name" => "Alpha Only Job",
+                                             "repo_dir" => @repo_dir,
+                                             "source_type" => "prompt",
+                                             "audit_prompt" => "Inspect alpha",
+                                             "timeout_sec" => 30
+                                           }, creating: true)
+    AuditManager::JobStore.new(cfg_b).save({
+                                             "id" => "beta-only-job",
+                                             "name" => "Beta Only Job",
+                                             "repo_dir" => @repo_dir,
+                                             "source_type" => "prompt",
+                                             "audit_prompt" => "Inspect beta",
+                                             "timeout_sec" => 30
+                                           }, creating: true)
+
+    before_data_dir = ENV["KLIM_DATA_DIR"]
+    app_a = AuditManager::DashboardApp.build(config: cfg_a, environment: :test)
+    app_b = AuditManager::DashboardApp.build(config: cfg_b, environment: :test)
+
+    session_a = Rack::Test::Session.new(Rack::MockSession.new(app_a, "127.0.0.1"))
+    session_b = Rack::Test::Session.new(Rack::MockSession.new(app_b, "127.0.0.1"))
+
+    session_a.get "/jobs"
+    assert_equal 200, session_a.last_response.status
+    assert_includes session_a.last_response.body, "Alpha Only Job"
+    refute_includes session_a.last_response.body, "Beta Only Job"
+
+    session_b.get "/jobs"
+    assert_equal 200, session_b.last_response.status
+    assert_includes session_b.last_response.body, "Beta Only Job"
+    refute_includes session_b.last_response.body, "Alpha Only Job"
+
+    assert_equal before_data_dir, ENV["KLIM_DATA_DIR"]
+  end
+
+  def test_web_server_build_app_configures_host_port_and_validates_port
+    app_default = AuditManager::Web::Server.build_app(config: @config, env: {})
+    assert_operator app_default, :<, AuditManager::DashboardApp
+    assert_equal "127.0.0.1", app_default.bind
+    assert_equal 4567, app_default.port
+
+    app_override = AuditManager::Web::Server.build_app(
+      config: @config,
+      env: { "KLIM_UI_HOST" => "0.0.0.0", "KLIM_UI_PORT" => "5000" },
+      host: "127.0.0.1",
+      port: "4999"
+    )
+    assert_equal "127.0.0.1", app_override.bind
+    assert_equal 4999, app_override.port
+
+    app_env = AuditManager::Web::Server.build_app(
+      config: @config,
+      env: { "AUDIT_UI_HOST" => "192.168.1.5", "AUDIT_UI_PORT" => "4568" }
+    )
+    assert_equal "192.168.1.5", app_env.bind
+    assert_equal 4568, app_env.port
+
+    assert_raises(AuditManager::ValidationError) do
+      AuditManager::Web::Server.build_app(config: @config, env: {}, port: "0")
+    end
+
+    assert_raises(AuditManager::ValidationError) do
+      AuditManager::Web::Server.build_app(config: @config, env: { "KLIM_UI_PORT" => "not-a-port" })
+    end
+  end
 end

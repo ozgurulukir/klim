@@ -130,6 +130,22 @@ module AuditManager
             end
           end
 
+          app.get "/api/status" do
+            jobs = job_store.all
+            snapshot = history_store.status_snapshot
+            json_response(
+              {
+                running_job_ids: running_job_ids(jobs),
+                total_runs: snapshot[:total],
+                last_run_at: snapshot[:last_run_at]
+              }
+            )
+          end
+
+          app.get "/api/prompts" do
+            json_response(prompt_store.all)
+          end
+
           app.get "/api/agents" do
             json_response(AgentRegistry.all_with_status)
           end

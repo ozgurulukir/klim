@@ -34,11 +34,13 @@ module AuditManager
       end
     end
 
-    def initialize(config, current_version: AuditManager::VERSION, ttl_sec: DEFAULT_TTL_SEC, fetcher: nil)
+    def initialize(config, current_version: AuditManager::VERSION, ttl_sec: DEFAULT_TTL_SEC, fetcher: nil,
+                   spawner: ->(&blk) { Thread.new(&blk) })
       @config = config
       @current_version = current_version.to_s
       @ttl_sec = ttl_sec
       @fetcher = fetcher
+      @spawner = spawner
     end
 
     def self.disabled?(env: ENV)
@@ -108,7 +110,7 @@ module AuditManager
       end
       return false unless should_spawn
 
-      Thread.new do
+      @spawner.call do
         check!(force: true)
       rescue StandardError
         nil

@@ -540,6 +540,46 @@ class ConfigPlatformTest < AuditManagerTestCase
     refute_nil parsed["update_available"]
   end
 
+  def test_update_checker_async_refresh_single_flight_and_cooldown_with_injected_spawner
+    ENV.delete("KLIM_NO_UPDATE_CHECK")
+    FileUtils.rm_f(@config.update_check_file)
+    AuditManager::UpdateChecker.reset_async_state!
+
+    deferred = []
+    fetch_calls = 0
+    checker = AuditManager::UpdateChecker.new(
+      @config,
+      current_version: "0.6.0",
+      fetcher: lambda {
+        fetch_calls += 1
+        "0.7.0"
+      },
+      spawner: ->(&blk) { deferred << blk }
+    )
+
+    t0 = Time.utc(2026, 4, 15, 12, 0, 0)
+    assert checker.refresh_async_if_stale!(now: t0)
+    assert_equal 1, deferred.size
+    assert AuditManager::UpdateChecker.refreshing
+
+    # Second call while first is still in flight is suppressed (single-flight).
+    refute checker.refresh_async_if_stale!(now: t0)
+    assert_equal 1, deferred.size
+
+    # Run the captured block synchronously without spawning any real threads.
+    deferred.shift.call
+    assert_equal 1, fetch_calls
+    refute AuditManager::UpdateChecker.refreshing
+    assert_equal "0.7.0", checker.cached_status(now: t0)["latest_version"]
+
+    # Even if cache is cleared immediately, cooldown suppresses another refresh.
+    FileUtils.rm_f(@config.update_check_file)
+    refute checker.refresh_async_if_stale!(now: t0)
+    assert_empty deferred
+  ensure
+    AuditManager::UpdateChecker.reset_async_state!
+  end
+
   def test_text_normalizer_preserves_valid_utf8_tagged_as_us_ascii
     mislabeled = "café".dup.force_encoding(Encoding::US_ASCII)
     normalized = AuditManager::TextNormalizer.to_utf8(mislabeled)
@@ -557,5 +597,38 @@ class ConfigPlatformTest < AuditManagerTestCase
     scrubbed = AuditManager::TextNormalizer.to_utf8(invalid)
     assert_predicate scrubbed, :valid_encoding?
     assert_includes scrubbed, "\uFFFD"
+  end
+
+  def test_config_supports_injected_env_and_dry_run_without_mutating_global_env
+    isolated_data_dir = File.join(@tmp_dir, "injected-data")
+    trusted_bin_dir = File.join(@tmp_dir, "trusted-bin")
+    trusted_bin = File.join(trusted_bin_dir, "custom-claude")
+    injected_env = {
+      "KLIM_DATA_DIR" => isolated_data_dir,
+      "AUDIT_DEFAULT_AGENT_TYPE" => "claude",
+      "AUDIT_DEFAULT_AGENT_BIN" => trusted_bin,
+      "AUDIT_DRY_RUN" => "1",
+      "KLIM_INLINE_REPORT_MAX_BYTES" => "4096",
+      "KLIM_DRAFT_TIMEOUT_SEC" => "90",
+      "PATH" => trusted_bin_dir
+    }
+
+    before_global_env = ENV.to_h
+    cfg = AuditManager::Config.new(env: injected_env)
+
+    assert_equal File.expand_path(isolated_data_dir), cfg.data_dir
+    assert_equal "claude", cfg.default_agent_type
+    capture_io { assert_equal trusted_bin, cfg.default_agent_bin }
+    assert_predicate cfg, :dry_run?
+    assert_equal 4096, cfg.inline_report_max_bytes
+    assert_equal 90, cfg.draft_timeout_sec
+
+    forced_false = AuditManager::Config.new(env: injected_env, dry_run: false)
+    refute_predicate forced_false, :dry_run?
+
+    forced_true = AuditManager::Config.new(env: { "KLIM_DATA_DIR" => isolated_data_dir }, dry_run: true)
+    assert_predicate forced_true, :dry_run?
+
+    assert_equal before_global_env, ENV.to_h
   end
 end

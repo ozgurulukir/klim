@@ -839,4 +839,26 @@ class StoresTest < AuditManagerTestCase
     end
     assert_equal(["ChainOne"], chains.all.map { |c| c["id"] })
   end
+
+  def test_script_store_supports_injected_command_runner
+    calls = []
+    ok_status = Struct.new(:success?).new(true)
+    fail_status = Struct.new(:success?).new(false)
+
+    ok_runner = lambda do |*cmd|
+      calls << cmd
+      ["", "", ok_status]
+    end
+    store = AuditManager::ScriptStore.new(@config, command_runner: ok_runner)
+    res = store.check_syntax("echo hi\n", ext: ".sh")
+    assert_equal({ ok: true, error: nil }, res)
+    assert_equal 1, calls.size
+    assert_equal "-n", calls.first[1]
+
+    fail_runner = ->(*_cmd) { ["", "syntax error near unexpected token", fail_status] }
+    failing_store = AuditManager::ScriptStore.new(@config, command_runner: fail_runner)
+    bad = failing_store.check_syntax("if true; then\n", ext: ".sh")
+    assert_equal false, bad[:ok]
+    assert_includes bad[:error], "syntax error"
+  end
 end

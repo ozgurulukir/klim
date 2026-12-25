@@ -9,8 +9,9 @@ module AuditManager
   class ScriptStore
     SCRIPT_NAME_REGEX = /\A[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\z/
 
-    def initialize(config)
+    def initialize(config, command_runner: ->(*args, **kwargs) { Open3.capture3(*args, **kwargs) })
       @config = config
+      @command_runner = command_runner
       @config.ensure_directories!
     end
 
@@ -123,7 +124,7 @@ module AuditManager
       Tempfile.create(["audit-syntax-", ".sh"]) do |tf|
         tf.write(normalized)
         tf.flush
-        _out, err, status = Open3.capture3(bash_bin, "-n", tf.path)
+        _out, err, status = @command_runner.call(bash_bin, "-n", tf.path)
         if status.success?
           { ok: true, error: nil }
         else
@@ -268,7 +269,7 @@ module AuditManager
           args.push("-WindowStyle", "Hidden")
         end
         args.push("-Command", script)
-        _out, err, status = Open3.capture3(*args)
+        _out, err, status = @command_runner.call(*args)
         if status.success?
           { ok: true, error: nil }
         else

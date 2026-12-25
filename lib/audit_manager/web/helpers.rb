@@ -28,7 +28,12 @@ module AuditManager
       end
 
       def config
-        @config ||= AuditManager::Config.new
+        @config ||= if settings.respond_to?(:config_factory)
+                      factory = settings.config_factory
+                      factory.respond_to?(:call) ? factory.call : factory
+                    else
+                      AuditManager::Config.new
+                    end
       end
 
       def job_store
@@ -164,17 +169,24 @@ module AuditManager
         end
       end
 
+      def api_request?
+        request.path_info.start_with?("/api/") || request.content_type.to_s.include?("application/json")
+      end
+
+      def render_error(status, message)
+        if api_request?
+          halt status, json_response({ "ok" => false, "error" => message }, status: status)
+        else
+          halt status, message
+        end
+      end
+
       # Reject invalid UTF-8 in query/form params at the request boundary so
       # downstream string operations cannot raise ArgumentError (HTTP 500).
       def reject_invalid_param_encoding!
         return unless invalid_utf8_value?(params)
 
-        message = "Invalid UTF-8 in request parameters."
-        if request.path_info.start_with?("/api/") || request.content_type.to_s.include?("application/json")
-          halt 400, json_response({ "ok" => false, "error" => message }, status: 400)
-        end
-
-        halt 400, message
+        render_error(400, "Invalid UTF-8 in request parameters.")
       end
 
       def invalid_utf8_value?(value)
@@ -786,11 +798,7 @@ module AuditManager
       end
 
       def halt_csrf!(message)
-        if request.path_info.start_with?("/api/") || request.content_type.to_s.include?("application/json")
-          halt 403, json_response({ "ok" => false, "error" => message }, status: 403)
-        else
-          halt 403, message
-        end
+        render_error(403, message)
       end
     end
   end

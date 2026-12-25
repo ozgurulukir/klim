@@ -812,4 +812,40 @@ class RunnerTest < AuditManagerTestCase
     assert_includes err, "Error:"
     refute_match(/:\d+:in /, err)
   end
+
+  def test_runner_and_chain_runner_support_injected_clock_and_id_generators
+    create_sample_job("deterministic-job")
+    AuditManager::ChainStore.new(@config).save(
+      { "id" => "deterministic-chain", "name" => "Deterministic Chain",
+        "steps" => ["deterministic-job"], "enabled" => true },
+      creating: true
+    )
+
+    fixed_time = Time.utc(2026, 7, 15, 8, 30, 45)
+    dry_config = AuditManager::Config.new(data_dir: @data_dir, dry_run: true)
+
+    runner = AuditManager::Runner.new(
+      config: dry_config,
+      clock: -> { fixed_time },
+      id_generator: -> { "fixed-run-id-001" }
+    )
+    rec = runner.run_job("deterministic-job")
+
+    assert_equal "ok", rec["status"]
+    assert_equal "fixed-run-id-001", rec["run_id"]
+    assert_equal fixed_time.iso8601, rec["timestamp"]
+    assert_includes File.basename(rec["report_file"]), "20260715-083045"
+
+    chain_runner = AuditManager::ChainRunner.new(
+      config: dry_config,
+      clock: -> { fixed_time },
+      id_hex_generator: ->(_n) { "abcdef" }
+    )
+    manifest = chain_runner.run_chain("deterministic-chain")
+
+    assert_equal "ok", manifest["status"]
+    assert_equal "20260715-083045-abcdef", manifest["chain_run_id"]
+    assert_equal fixed_time.utc.iso8601, manifest["started_at"]
+    assert_equal fixed_time.utc.iso8601, manifest["finished_at"]
+  end
 end

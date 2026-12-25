@@ -7,8 +7,10 @@ require "time"
 
 module AuditManager
   class Runner
-    def initialize(config: Config.new)
+    def initialize(config: Config.new, clock: -> { Time.now }, id_generator: -> { SecureRandom.uuid })
       @config = config
+      @clock = clock
+      @id_generator = id_generator
       @config.bootstrap!
       @job_store = JobStore.new(@config)
       @history_store = HistoryStore.new(@config)
@@ -83,7 +85,7 @@ module AuditManager
 
     def execute_locked_job(job, chain_context: nil)
       started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      timestamp_tag = Time.now.strftime("%Y%m%d-%H%M%S")
+      timestamp_tag = @clock.call.strftime("%Y%m%d-%H%M%S")
 
       git_info, inspection_error = safe_git_info(job["repo_dir"])
       worktree_result = nil
@@ -564,8 +566,8 @@ module AuditManager
 
     def build_history_record(job:, duration_sec:, exit_code:, status:, git_info:, report_file:, chain_context: nil, worktree_result: nil)
       record = {
-        "run_id" => SecureRandom.uuid,
-        "timestamp" => Time.now.iso8601,
+        "run_id" => @id_generator.call,
+        "timestamp" => @clock.call.iso8601,
         "job_id" => job["id"],
         "job_name" => job["name"],
         "repo_dir" => job["repo_dir"],
