@@ -15,16 +15,11 @@ module AuditManager
               if @filter_query.empty?
                 @prompts_total
               else
-                # Plain downcase breaks Turkish dotted/dotless I: "İ".downcase
-                # becomes "i\u0307" and "ı" stays dotless, so fold both to "i"
-                # on query and haystack alike. Scrub first: a field carrying
-                # invalid UTF-8 would raise ArgumentError from downcase.
-                fold = lambda do |text|
-                  AuditManager::TextNormalizer.to_utf8(text).downcase.gsub("i\u0307", "i").gsub("ı", "i")
-                end
-                needle = fold.call(@filter_query)
+                needle = AuditManager::TextNormalizer.fold_search(@filter_query)
                 @prompts_total.select do |pr|
-                  %w[title id description content].any? { |field| fold.call(pr[field]).include?(needle) }
+                  %w[title id description content].any? do |field|
+                    AuditManager::TextNormalizer.fold_search(pr[field]).include?(needle)
+                  end
                 end
               end
             @notice = params["notice"]

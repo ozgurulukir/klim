@@ -39,9 +39,9 @@ module AuditManager
 
       results = with_dry_run(opts[:dry_run]) do
         if job_id && !opts[:all]
-          [@runner.run_job(job_id)]
+          [runner.run_job(job_id)]
         else
-          @runner.run_all
+          runner.run_all
         end
       end
 
@@ -68,8 +68,8 @@ module AuditManager
 
     def cmd_status(args)
       json_mode = parse_json_flag(args, "Usage: klim status [--json]")
-      jobs = @job_store.all
-      summary = @history_store.summary
+      jobs = job_store.all
+      summary = history_store.summary
       payload = {
         "version" => AuditManager::VERSION,
         "data_dir" => @config.data_dir,
@@ -111,7 +111,7 @@ module AuditManager
         return 0
       end
 
-      info = @update_checker.check!(force: true)
+      info = update_checker.check!(force: true)
       if opts[:json]
         @stdout.puts JSON.pretty_generate(info)
       else
@@ -142,7 +142,7 @@ module AuditManager
 
       agents = AgentRegistry.all_with_status
       installed_agents = agents.select { |a| a["installed"] }.map { |a| a["id"] }
-      update_info = opts[:no_update_check] ? @update_checker.cached_status : @update_checker.check!(force: false)
+      update_info = opts[:no_update_check] ? update_checker.cached_status : update_checker.check!(force: false)
 
       report = {
         "version" => AuditManager::VERSION,
@@ -210,7 +210,7 @@ module AuditManager
 
     def jobs_list(args)
       json_mode = parse_json_flag(args, "Usage: klim jobs list [--json]")
-      jobs = @job_store.all
+      jobs = job_store.all
       if json_mode
         @stdout.puts JSON.pretty_generate(jobs)
       elsif jobs.empty?
@@ -239,7 +239,7 @@ module AuditManager
       job_id = args.first
       raise ValidationError, "Cannot show job because JOB_ID is missing. To fix, pass a job ID." if job_id.to_s.empty?
 
-      job = @job_store.find(job_id)
+      job = job_store.find(job_id)
       raise ValidationError, "Job '#{job_id}' not found." unless job
 
       if json_mode
@@ -293,13 +293,13 @@ module AuditManager
                 "Cannot create job because --prompt-id and --prompt both define the job prompt. To fix, pass only one of them."
         end
 
-        prompt = @prompt_store.find(prompt_id)
+        prompt = prompt_store.find(prompt_id)
         raise ValidationError, "Prompt '#{prompt_id}' not found." unless prompt
 
         opts["audit_prompt"] = prompt["content"]
       end
 
-      job = @job_store.save(opts, inline_script: inline_script, creating: true)
+      job = job_store.save(opts, inline_script: inline_script, creating: true)
 
       if json_mode
         @stdout.puts JSON.pretty_generate(job)
@@ -316,7 +316,7 @@ module AuditManager
       job_id = args.first
       raise ValidationError, "Cannot delete job because JOB_ID is missing. To fix, pass a job ID." if job_id.to_s.empty?
 
-      deleted = @job_store.delete(job_id)
+      deleted = job_store.delete(job_id)
       raise ValidationError, "Job '#{job_id}' not found." unless deleted
 
       if json_mode
@@ -335,7 +335,7 @@ module AuditManager
       job_id = args.first
       raise ValidationError, "Cannot update job because JOB_ID is missing. To fix, pass a job ID." if job_id.to_s.empty?
 
-      updated = @job_store.set_enabled!(job_id, enabled)
+      updated = job_store.set_enabled!(job_id, enabled)
       raise ValidationError, "Job '#{job_id}' not found." unless updated
 
       if json_mode
@@ -360,7 +360,7 @@ module AuditManager
 
     def prompts_list(args)
       json_mode = parse_json_flag(args, "Usage: klim prompts list [--json]")
-      prompts = @prompt_store.all
+      prompts = prompt_store.all
       if json_mode
         @stdout.puts JSON.pretty_generate(prompts)
       elsif prompts.empty?
@@ -381,7 +381,7 @@ module AuditManager
       prompt_id = args.first
       raise ValidationError, "Cannot show prompt because PROMPT_ID is missing." if prompt_id.to_s.empty?
 
-      prompt = @prompt_store.find(prompt_id)
+      prompt = prompt_store.find(prompt_id)
       raise ValidationError, "Prompt '#{prompt_id}' not found." unless prompt
 
       if json_mode
@@ -409,7 +409,7 @@ module AuditManager
       rest = parser.parse(args)
       raise ValidationError, "Unexpected arguments: #{rest.join(" ")}" unless rest.empty?
 
-      prompt = @prompt_store.save(opts, creating: true)
+      prompt = prompt_store.save(opts, creating: true)
       if json_mode
         @stdout.puts JSON.pretty_generate(prompt)
       else
@@ -425,7 +425,7 @@ module AuditManager
       prompt_id = args.first
       raise ValidationError, "Cannot delete prompt because PROMPT_ID is missing." if prompt_id.to_s.empty?
 
-      deleted = @prompt_store.delete(prompt_id)
+      deleted = prompt_store.delete(prompt_id)
       raise ValidationError, "Prompt '#{prompt_id}' not found." unless deleted
 
       if json_mode
@@ -468,14 +468,11 @@ module AuditManager
       end
 
       limit = [opts[:limit].to_i, 1].max if opts[:limit]
-      if opts[:job] || opts[:status]
-        records = @history_store.all
-        records = records.select { |r| r["job_id"] == opts[:job] } if opts[:job]
-        records = records.select { |r| r["status"] == opts[:status] } if opts[:status]
-        records = records.first(limit) if limit
-      else
-        records = @history_store.all(limit: limit)
-      end
+      records = if opts[:job] || opts[:status]
+                  history_store.filtered_page(limit: limit, job_id: opts[:job], status: opts[:status])
+                else
+                  history_store.all(limit: limit)
+                end
 
       if opts[:json]
         @stdout.puts JSON.pretty_generate(records)
@@ -511,7 +508,7 @@ module AuditManager
       report_store = ReportStore.new(@config)
 
       if job_id
-        job = @job_store.find(job_id)
+        job = job_store.find(job_id)
         raise ValidationError, "Job '#{job_id}' not found." unless job
 
         latest = report_store.latest_report_path(job)
@@ -523,7 +520,7 @@ module AuditManager
           @stdout.write report_store.read_safe_text(latest)
         end
       else
-        jobs = @job_store.all
+        jobs = job_store.all
         jobs.each do |job|
           target = report_store.latest_report_path(job) || "(none)"
           @stdout.puts format("%-22s %s", job["id"], target)

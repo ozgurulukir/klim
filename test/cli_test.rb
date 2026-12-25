@@ -504,24 +504,34 @@ class CliTest < AuditManagerTestCase
     store.append({ "job_id" => "other", "status" => "error", "timestamp" => "t3" })
 
     seen_limits = []
+    seen_filtered = []
     original_all = store.method(:all)
+    original_filtered = store.method(:filtered_page)
     spy_all = lambda do |limit: nil|
       seen_limits << limit
       original_all.call(limit: limit)
     end
+    spy_filtered = lambda do |limit:, offset: 0, job_id: nil, status: nil|
+      seen_filtered << { limit: limit, offset: offset, job_id: job_id, status: status }
+      original_filtered.call(limit: limit, offset: offset, job_id: job_id, status: status)
+    end
 
     store.stub(:all, spy_all) do
-      AuditManager::HistoryStore.stub(:new, ->(_cfg) { store }) do
-        code, out, _err = run_cli(["history", "--limit", "2", "--json"])
-        assert_equal 0, code
-        assert_equal 2, JSON.parse(out).size
-        assert_equal [2], seen_limits
+      store.stub(:filtered_page, spy_filtered) do
+        AuditManager::HistoryStore.stub(:new, ->(_cfg) { store }) do
+          code, out, _err = run_cli(["history", "--limit", "2", "--json"])
+          assert_equal 0, code
+          assert_equal 2, JSON.parse(out).size
+          assert_equal [2], seen_limits
+          assert_empty seen_filtered
 
-        seen_limits.clear
-        code, out, _err = run_cli(["history", "--job", "target", "--limit", "1", "--json"])
-        assert_equal 0, code
-        assert_equal(["target"], JSON.parse(out).map { |r| r["job_id"] })
-        assert_equal [nil], seen_limits
+          seen_limits.clear
+          code, out, _err = run_cli(["history", "--job", "target", "--limit", "1", "--json"])
+          assert_equal 0, code
+          assert_equal(["target"], JSON.parse(out).map { |r| r["job_id"] })
+          assert_empty seen_limits
+          assert_equal [{ limit: 1, offset: 0, job_id: "target", status: nil }], seen_filtered
+        end
       end
     end
   end
@@ -1171,5 +1181,32 @@ class CliTest < AuditManagerTestCase
         refute_match(/:\d+:in /, err)
       end
     end
+  end
+
+  def test_cli_meta_commands_do_not_create_data_dir
+    fresh_data_dir = File.join(@tmp_dir, "uninitialized-klim-data")
+    fresh_config = AuditManager::Config.new(data_dir: fresh_data_dir)
+
+    [["--help"], ["version"], ["completion", "bash"]].each do |argv|
+      out = StringIO.new
+      err = StringIO.new
+      code = AuditManager::CLI.new(argv, config: fresh_config, stdout: out, stderr: err).run
+      assert_equal 0, code, err.string
+      refute_path_exists fresh_data_dir, "expected `klim #{argv.join(" ")}` not to create data_dir"
+    end
+  end
+
+  def test_cli_history_filters_with_streamed_filtered_page
+    history = AuditManager::HistoryStore.new(@config)
+    history.append({ "job_id" => "job-a", "status" => "ok", "timestamp" => "2026-12-25T10:00:00Z" })
+    history.append({ "job_id" => "job-b", "status" => "error", "timestamp" => "2026-12-25T10:01:00Z" })
+    history.append({ "job_id" => "job-a", "status" => "error", "timestamp" => "2026-12-25T10:02:00Z" })
+    history.append({ "job_id" => "job-a", "status" => "ok", "timestamp" => "2026-12-25T10:03:00Z" })
+    history.append({ "job_id" => "job-a", "status" => "ok", "timestamp" => "2026-12-25T10:04:00Z" })
+
+    code, out, err = run_cli(["history", "--job", "job-a", "--status", "ok", "--limit", "2", "--json"])
+    assert_equal 0, code, err
+    records = JSON.parse(out)
+    assert_equal(%w[2026-12-25T10:04:00Z 2026-12-25T10:03:00Z], records.map { |r| r["timestamp"] })
   end
 end

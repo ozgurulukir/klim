@@ -430,8 +430,16 @@ module AuditManager
         preserve_and_raise!(result, worktree_path, branch: result["branch"], action: "git diff",
                                                    detail: diff_err, raw_output: combined_output(diff_stat, diff_err))
       end
-      files_out, _e4, _s4 = git_capture("diff", "--name-only", "#{base_commit}..HEAD", chdir: worktree_path)
-      head_out, _e5, _s5 = git_capture("rev-parse", "--short", "HEAD", chdir: worktree_path)
+      files_out, files_err, files_st = git_capture("diff", "--name-only", "#{base_commit}..HEAD", chdir: worktree_path)
+      unless files_st.success?
+        preserve_and_raise!(result, worktree_path, branch: result["branch"], action: "git diff --name-only",
+                                                   detail: files_err, raw_output: combined_output(files_out, files_err))
+      end
+      head_out, head_err, head_st = git_capture("rev-parse", "--short", "HEAD", chdir: worktree_path)
+      unless head_st.success?
+        preserve_and_raise!(result, worktree_path, branch: result["branch"], action: "git rev-parse --short HEAD",
+                                                   detail: head_err, raw_output: combined_output(head_out, head_err))
+      end
 
       result["kept_branch"] = true
       result["head_commit"] = head_out.strip unless head_out.strip.empty?

@@ -205,7 +205,9 @@ module AuditManager
           end
 
           app.post "/api/script-check" do
-            res = script_store.check_syntax(params["content"].to_s)
+            raw_ext = params["ext"].to_s.strip.downcase
+            ext = %w[.sh .ps1].include?(raw_ext) ? raw_ext : config.default_script_ext
+            res = script_store.check_syntax(params["content"].to_s, ext: ext)
             json_response(res)
           end
         end

@@ -18,6 +18,15 @@ module AuditManager
           requested_rank > 0 && requested_rank > previous_rank
         end
 
+        def self.return_path(referer)
+          ref = referer.to_s
+          return "/" if ref.empty?
+
+          URI.parse(ref).path == "/jobs" ? "/jobs" : "/"
+        rescue URI::InvalidURIError
+          "/"
+        end
+
         def self.registered(app)
           app.get "/jobs" do
             @page_title = t("ui.jobs.index_title")
@@ -55,12 +64,11 @@ module AuditManager
               filtered = filtered.select { |j| (j["agent_type"] || config.default_agent_type).to_s == @filter_agent }
             end
             unless @filter_query.empty?
-              fold = ->(text) { text.to_s.downcase.gsub("i\u0307", "i").gsub("ı", "i") }
-              needle = fold.call(@filter_query)
+              needle = AuditManager::TextNormalizer.fold_search(@filter_query)
               filtered = filtered.select do |j|
-                fold.call(j["name"]).include?(needle) ||
-                  fold.call(j["id"]).include?(needle) ||
-                  fold.call(j["repo_dir"]).include?(needle)
+                AuditManager::TextNormalizer.fold_search(j["name"]).include?(needle) ||
+                  AuditManager::TextNormalizer.fold_search(j["id"]).include?(needle) ||
+                  AuditManager::TextNormalizer.fold_search(j["repo_dir"]).include?(needle)
               end
             end
 
@@ -224,7 +232,7 @@ module AuditManager
             halt 404, t("ui.errors.job_not_found") unless job
 
             state = job["enabled"] ? t("status.enabled") : t("status.paused")
-            redirect "/?notice=#{URI.encode_www_form_component(t("ui.jobs.notice_toggled", name: job["name"], state: state))}"
+            redirect "#{Jobs.return_path(request.referer)}?notice=#{URI.encode_www_form_component(t("ui.jobs.notice_toggled", name: job["name"], state: state))}"
           end
 
           app.post "/jobs/:id/delete" do
@@ -237,7 +245,7 @@ module AuditManager
             end
             halt 404, t("ui.errors.job_not_found") unless deleted
 
-            redirect "/?notice=#{URI.encode_www_form_component(t("ui.jobs.notice_deleted", id: params["id"]))}"
+            redirect "#{Jobs.return_path(request.referer)}?notice=#{URI.encode_www_form_component(t("ui.jobs.notice_deleted", id: params["id"]))}"
           end
 
           app.post "/jobs/:id/run" do
@@ -248,7 +256,7 @@ module AuditManager
             pid = spawn_runner(job["id"], dry_run: dry_run)
             mode = dry_run ? " [dry-run]" : ""
 
-            redirect "/?notice=#{URI.encode_www_form_component("#{t("ui.jobs.notice_started", name: job["name"])}#{mode} (PID #{pid})")}"
+            redirect "#{Jobs.return_path(request.referer)}?notice=#{URI.encode_www_form_component("#{t("ui.jobs.notice_started", name: job["name"])}#{mode} (PID #{pid})")}"
           end
         end
       end

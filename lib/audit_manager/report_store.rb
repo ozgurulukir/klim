@@ -240,14 +240,22 @@ module AuditManager
     # Deletion must unlink the candidate path, not the target it resolves to:
     # an in-root error-log symlink would otherwise delete an unrelated file.
     # Containment is still checked via lstat + realpath, and escaping links
-    # are rejected. `err_log_for_report` keeps its read contract unchanged.
+    # are rejected. Dangling symlinks directly inside `real_dir` are still
+    # unlinked (only the link itself is removed). `err_log_for_report` keeps
+    # its read contract unchanged.
     def err_log_path_for_deletion(safe_path)
       candidate = safe_path.sub(/\.md\z/, ".err.log")
       stat = File.lstat(candidate)
       return nil unless stat.symlink? || stat.file?
 
       real_dir = File.realpath(File.dirname(safe_path))
-      real_candidate = File.realpath(candidate)
+      begin
+        real_candidate = File.realpath(candidate)
+      rescue Errno::ENOENT
+        return nil unless stat.symlink?
+
+        return File.realpath(File.dirname(candidate)) == real_dir ? candidate : nil
+      end
       return nil unless inside_root?(real_candidate, real_dir)
 
       candidate

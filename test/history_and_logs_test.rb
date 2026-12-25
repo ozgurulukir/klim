@@ -780,4 +780,11 @@ class HistoryAndLogsTest < AuditManagerTestCase
     assert_equal %w[long short negative string-duration no-duration], ids.call("desc")
     assert_equal %w[short long negative string-duration no-duration], ids.call("asc")
   end
+
+  def test_log_sanitizer_strip_escape_sequences_removes_invisible_format_chars
+    raw = "\e[31mred\e[0m\n\tok\u202Espoof\u2066\uFEFF\u200B\u200D\u200C"
+    cleaned = AuditManager::LogSanitizer.strip_escape_sequences(raw)
+
+    assert_equal "red\n\tokspoof\u200D\u200C", cleaned
+  end
 end

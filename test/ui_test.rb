@@ -2306,4 +2306,39 @@ class UiTest < AuditManagerTestCase
       AuditManager::Web::Server.build_app(config: @config, env: { "KLIM_UI_PORT" => "not-a-port" })
     end
   end
+
+  def test_api_script_check_supports_optional_ext_param
+    post "/api/script-check", { "content" => "#!/usr/bin/env bash\necho ok\n", "ext" => ".SH" }
+    assert_equal 200, last_response.status
+    assert_equal true, JSON.parse(last_response.body)["ok"]
+
+    # Unknown ext falls back to config.default_script_ext (.sh on POSIX)
+    post "/api/script-check", { "content" => "#!/usr/bin/env bash\nif [ 1 = 1 ]; then\n", "ext" => ".rb" }
+    assert_equal 200, last_response.status
+    assert_equal false, JSON.parse(last_response.body)["ok"]
+
+    # PowerShell ext is accepted without raising (either checks via pwsh or skips)
+    post "/api/script-check", { "content" => "Write-Output 'ok'\n", "ext" => ".ps1" }
+    assert_equal 200, last_response.status
+    body = JSON.parse(last_response.body)
+    assert_includes [true, false], body["ok"]
+  end
+
+  def test_job_actions_preserve_jobs_return_path_when_referer_is_jobs
+    create_sample_job("return-path-job")
+
+    post "/jobs/return-path-job/toggle", {}, { "HTTP_REFERER" => "http://127.0.0.1/jobs?status=enabled" }
+    assert_equal 302, last_response.status
+    assert_match(%r{\Ahttp://127\.0\.0\.1/jobs\?notice=}, last_response.location)
+
+    # Without /jobs referer, defaults to /
+    post "/jobs/return-path-job/toggle", {}, { "HTTP_REFERER" => "http://127.0.0.1/" }
+    assert_equal 302, last_response.status
+    assert_match(%r{\Ahttp://127\.0\.0\.1/\?notice=}, last_response.location)
+
+    # Delete with /jobs referer redirects back to /jobs
+    post "/jobs/return-path-job/delete", {}, { "HTTP_REFERER" => "http://127.0.0.1/jobs" }
+    assert_equal 302, last_response.status
+    assert_match(%r{\Ahttp://127\.0\.0\.1/jobs\?notice=}, last_response.location)
+  end
 end

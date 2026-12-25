@@ -11,5 +11,12 @@ module AuditManager
       text = value.to_s.dup.force_encoding(Encoding::UTF_8)
       text.valid_encoding? ? text : text.scrub
     end
+
+    # Folds text for case-insensitive search while normalizing Turkish
+    # dotted/dotless I ("İ" -> "i\u0307" -> "i", "ı" -> "i") and ensuring
+    # valid UTF-8 so downcase never raises ArgumentError.
+    def fold_search(value)
+      to_utf8(value).downcase.gsub("i\u0307", "i").gsub("ı", "i")
+    end
   end
 end

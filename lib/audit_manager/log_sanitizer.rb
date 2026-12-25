@@ -53,14 +53,16 @@ module AuditManager
       "#{sanitized[0, MAX_CHARS - 3]}..."
     end
 
-    # Strips terminal escape sequences and remaining C0/C1/DEL control bytes
-    # from multi-line text displayed to the user (reports, raw views, logs),
-    # preserving newlines, tabs, and all printable content. Unlike
+    # Strips terminal escape sequences, remaining C0/C1/DEL control bytes, and
+    # invisible Unicode format characters (e.g. bidi overrides) from multi-line
+    # text displayed to the user (reports, raw views, logs), preserving
+    # newlines, tabs, ZWJ/ZWNJ, and all printable content. Unlike
     # sanitize_message, this neither collapses whitespace nor truncates.
     def self.strip_escape_sequences(text)
       sanitized = text.to_s.dup.force_encoding(Encoding::UTF_8).scrub("\uFFFD")
       sanitized = sanitized.gsub(ESCAPE_SEQUENCES, "")
-      sanitized.gsub(/\p{Cc}/) { |char| ["\n", "\t"].include?(char) ? char : "" }
+      sanitized = sanitized.gsub(/\p{Cc}/) { |char| ["\n", "\t"].include?(char) ? char : "" }
+      sanitized.gsub(INVISIBLE_FORMAT, "")
     end
   end
 end

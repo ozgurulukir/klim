@@ -77,6 +77,21 @@ class ReportStoreTest < AuditManagerTestCase
     assert_equal "# keep\n", File.read(outside)
   end
 
+  def test_delete_report_unlinks_dangling_err_log_symlink
+    store = AuditManager::ReportStore.new(@config)
+    job = { "id" => "dangling-err", "name" => "Dangling Err", "report_dir" => @config.reports_dir }
+    written = store.write_report(job: job, timestamp_tag: "20261215-140002", report_body: "# Report\n", stderr: "err\n")
+
+    missing_target = File.join(@config.reports_dir, "does-not-exist.err.log")
+    err_link = written[:report_path].sub(/\.md\z/, ".err.log")
+    FileUtils.rm_f(err_link)
+    File.symlink(missing_target, err_link)
+
+    assert store.delete_report!(File.realpath(written[:report_path]))
+    refute_path_exists written[:report_path]
+    refute File.symlink?(err_link), "a dangling .err.log symlink must be unlinked"
+  end
+
   def test_report_store_blocks_symlink_escape_handles_glob_chars_and_validates_report_dir
     store = AuditManager::ReportStore.new(@config)
 

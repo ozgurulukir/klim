@@ -76,6 +76,18 @@ class MarkdownRendererTest < AuditManagerTestCase
     assert_includes r.render("- [x] done"), "checked=\"checked\""
   end
 
+  def test_markdown_renderer_blocks_protocol_relative_urls_and_allows_relative_paths
+    r = AuditManager::MarkdownRenderer
+
+    ["//evil.example/path", "///evil.example/path", "&#47;&#47;evil.example/path", "&sol;&sol;evil.example/path"].each do |url|
+      out = r.render("[x](#{url})")
+      assert_includes out, "href=\"#\"", "protocol-relative url #{url.inspect} bypassed: #{out}"
+    end
+
+    assert_includes r.render("[reports](/reports)"), "href=\"/reports\""
+    assert_includes r.render("[local](./foo)"), "href=\"./foo\""
+  end
+
   def test_markdown_renderer_escapes_unsafe_abbreviation_values
     r = AuditManager::MarkdownRenderer
     out = r.render("*[<img src=x onerror=alert(1)>]: t\n\n[<img src=x onerror=alert(1)>]\n")

@@ -26,7 +26,7 @@ module AuditManager
 
     def chains_list(args)
       json_mode = parse_json_flag(args, "Usage: klim chains list [--json]")
-      chains = @chain_store.all
+      chains = chain_store.all
       if json_mode
         @stdout.puts JSON.pretty_generate(chains)
       elsif chains.empty?
@@ -54,7 +54,7 @@ module AuditManager
       chain_id = args.first
       raise ValidationError, "Cannot show chain because CHAIN_ID is missing. Usage: klim chains show <CHAIN_ID>." if chain_id.to_s.empty?
 
-      chain = @chain_store.find(chain_id)
+      chain = chain_store.find(chain_id)
       raise ValidationError, "Chain '#{chain_id}' was not found." unless chain
 
       if json_mode
@@ -96,7 +96,7 @@ module AuditManager
       rest = parser.parse!(args)
       raise ValidationError, "Unexpected arguments: #{rest.join(" ")}" unless rest.empty?
 
-      chain = @chain_store.save(opts, creating: true)
+      chain = chain_store.save(opts, creating: true)
       if json_mode
         @stdout.puts JSON.pretty_generate(chain)
       else
@@ -112,7 +112,7 @@ module AuditManager
       chain_id = args.first
       raise ValidationError, "Cannot delete chain because CHAIN_ID is missing. Usage: klim chains delete <CHAIN_ID>." if chain_id.to_s.empty?
 
-      deleted = @chain_store.delete(chain_id)
+      deleted = chain_store.delete(chain_id)
       if deleted == :locked
         raise ValidationError, "Cannot delete chain '#{chain_id}' because a run is in progress. To fix, wait for the active run to finish and try again."
       end
@@ -134,7 +134,7 @@ module AuditManager
       chain_id = args.first
       raise ValidationError, "Cannot update chain because CHAIN_ID is missing." if chain_id.to_s.empty?
 
-      chain = @chain_store.set_enabled!(chain_id, target_state)
+      chain = chain_store.set_enabled!(chain_id, target_state)
       raise ValidationError, "Chain '#{chain_id}' was not found." unless chain
 
       if json_mode
@@ -157,7 +157,7 @@ module AuditManager
       chain_id = rest.first
       raise ValidationError, "Cannot run chain because CHAIN_ID is missing. Usage: klim chains run <CHAIN_ID>." if chain_id.to_s.empty?
 
-      manifest = with_dry_run(opts[:dry_run]) { @chain_runner.run_chain(chain_id) }
+      manifest = with_dry_run(opts[:dry_run]) { chain_runner.run_chain(chain_id) }
 
       if opts[:json]
         @stdout.puts JSON.pretty_generate(manifest)
@@ -202,9 +202,9 @@ module AuditManager
 
       chain_id = rest.first
       raise ValidationError, "Cannot list chain runs because CHAIN_ID is missing. Usage: klim chains runs <CHAIN_ID>." if chain_id.to_s.empty?
-      raise ValidationError, "Chain '#{chain_id}' was not found." unless @chain_store.find(chain_id)
+      raise ValidationError, "Chain '#{chain_id}' was not found." unless chain_store.find(chain_id)
 
-      runs = @chain_store.list_runs(chain_id, limit: opts[:limit])
+      runs = chain_store.list_runs(chain_id, limit: opts[:limit])
       if opts[:json]
         @stdout.puts JSON.pretty_generate(runs)
       elsif runs.empty?

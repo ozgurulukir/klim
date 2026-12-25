@@ -491,6 +491,7 @@ module AuditManager
       end
       text = text.gsub(/[\u0000-\u001F\u007F]/, "").strip
       return true if text.empty? || text.start_with?("#")
+      return false if text.start_with?("//")
 
       scheme = text[%r{\A([^:/?#]*):}, 1]
       return true if scheme.nil?

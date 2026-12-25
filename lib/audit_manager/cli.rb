@@ -37,13 +37,7 @@ module AuditManager
       @config = config || AuditManager::Config.new
       @stdout = stdout
       @stderr = stderr
-      @job_store = AuditManager::JobStore.new(@config)
-      @prompt_store = AuditManager::PromptStore.new(@config)
-      @chain_store = AuditManager::ChainStore.new(@config)
-      @history_store = AuditManager::HistoryStore.new(@config)
-      @runner = AuditManager::Runner.new(config: @config)
-      @chain_runner = AuditManager::ChainRunner.new(config: @config)
-      @update_checker = update_checker || AuditManager::UpdateChecker.new(@config)
+      @update_checker = update_checker
     end
 
     def run
@@ -85,6 +79,34 @@ module AuditManager
     end
 
     private
+
+    def job_store
+      @job_store ||= AuditManager::JobStore.new(@config)
+    end
+
+    def prompt_store
+      @prompt_store ||= AuditManager::PromptStore.new(@config)
+    end
+
+    def chain_store
+      @chain_store ||= AuditManager::ChainStore.new(@config)
+    end
+
+    def history_store
+      @history_store ||= AuditManager::HistoryStore.new(@config)
+    end
+
+    def runner
+      @runner ||= AuditManager::Runner.new(config: @config)
+    end
+
+    def chain_runner
+      @chain_runner ||= AuditManager::ChainRunner.new(config: @config)
+    end
+
+    def update_checker
+      @update_checker ||= AuditManager::UpdateChecker.new(@config)
+    end
 
     def extract_global_locale!
       # A `--` marker ends global option scanning: everything after it belongs
@@ -149,9 +171,9 @@ module AuditManager
       topic = args.first.to_s
       items =
         case topic
-        when "jobs"     then @job_store.all.map { |j| j["id"] }
-        when "chains"   then @chain_store.all.map { |c| c["id"] }
-        when "prompts"  then @prompt_store.all.map { |p| p["id"] }
+        when "jobs"     then job_store.all.map { |j| j["id"] }
+        when "chains"   then chain_store.all.map { |c| c["id"] }
+        when "prompts"  then prompt_store.all.map { |p| p["id"] }
         when "agents"   then AgentRegistry::ALLOWED_IDS
         when "shells"   then Completions::SUPPORTED_SHELLS
         when "statuses" then VALID_STATUSES
@@ -199,7 +221,7 @@ module AuditManager
       return unless PASSIVE_NOTICE_COMMANDS.include?(cmd)
       return unless @stderr.respond_to?(:tty?) && @stderr.tty?
 
-      info = @update_checker.cached_status
+      info = update_checker.cached_status
       return unless info["update_available"]
 
       @stderr.puts "Update available: v#{info["current_version"]} -> v#{info["latest_version"]} (run: #{info["update_command"]})"

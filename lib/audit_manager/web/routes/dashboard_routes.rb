@@ -114,15 +114,11 @@ module AuditManager
               filtered = all_reports
               filtered = filtered.select { |r| r["job_id"] == @filter_job_id } unless @filter_job_id.empty?
               unless @filter_query.empty?
-                # Plain downcase breaks Turkish dotted/dotless I: "İ".downcase
-                # becomes "i\u0307" and "ı" stays dotless, so fold both to "i"
-                # on the query and the haystack alike.
-                fold = ->(text) { text.to_s.downcase.gsub("i\u0307", "i").gsub("ı", "i") }
-                needle = fold.call(@filter_query)
+                needle = AuditManager::TextNormalizer.fold_search(@filter_query)
                 filtered = filtered.select do |r|
-                  fold.call(r["filename"]).include?(needle) ||
-                    fold.call(r["job_id"]).include?(needle) ||
-                    fold.call(r["job_name"]).include?(needle)
+                  AuditManager::TextNormalizer.fold_search(r["filename"]).include?(needle) ||
+                    AuditManager::TextNormalizer.fold_search(r["job_id"]).include?(needle) ||
+                    AuditManager::TextNormalizer.fold_search(r["job_name"]).include?(needle)
                 end
               end
 
