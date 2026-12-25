@@ -22,13 +22,16 @@ module AuditManager
           app.get "/jobs" do
             @page_title = t("ui.jobs.index_title")
             @all_jobs = job_store.all
+            @all_chains = chain_store.all
             @running_ids = running_job_ids(@all_jobs)
             @chain_refs = Hash.new { |hash, key| hash[key] = [] }
-            chain_store.all.each do |chain|
+            @all_chains.each do |chain|
               chain["steps"].uniq.each { |job_id| @chain_refs[job_id] << chain["name"] }
             end
             @summary = history_store.dashboard_summary
 
+            raw_group = params["group"].to_s.strip
+            @group_by = %w[none repo chain].include?(raw_group) ? raw_group : "none"
             @filter_query = params["q"].to_s.strip
             raw_status = params["status"].to_s.strip
             @filter_status = %w[enabled paused running].include?(raw_status) ? raw_status : ""
@@ -62,6 +65,12 @@ module AuditManager
             end
 
             @jobs = filtered
+            @job_groups =
+              if @group_by == "none"
+                []
+              else
+                build_job_groups(@jobs, group_by: @group_by, chains: @all_chains, running_ids: @running_ids)
+              end
             @enabled_count = @all_jobs.count { |j| j["enabled"] == true }
             @paused_count = @all_jobs.size - @enabled_count
             @notice = params["notice"]

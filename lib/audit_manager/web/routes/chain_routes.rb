@@ -12,6 +12,14 @@ module AuditManager
             @chains = chain_store.all
             @jobs_by_id = job_store.all.to_h { |j| [j["id"], j] }
             @latest_runs = @chains.to_h { |c| [c["id"], chain_store.latest_run(c["id"])] }
+            raw_group = params["group"].to_s.strip
+            @group_by = %w[none repo].include?(raw_group) ? raw_group : "none"
+            @chain_groups =
+              if @group_by == "repo"
+                build_chain_repo_groups(@chains, jobs_by_id: @jobs_by_id)
+              else
+                []
+              end
             @notice = params["notice"]
             @error = params["error"]
             erb :chains

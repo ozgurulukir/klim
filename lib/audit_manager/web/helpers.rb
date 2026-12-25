@@ -588,6 +588,146 @@ module AuditManager
         LOOPBACK_HOSTS.include?(host.to_s.downcase)
       end
 
+      def jobs_url(group: nil, query: nil, status: nil, repo: nil, agent: nil)
+        g = group.nil? ? @group_by.to_s : group.to_s
+        q = query.nil? ? @filter_query.to_s : query.to_s
+        s = status.nil? ? @filter_status.to_s : status.to_s
+        r = repo.nil? ? @filter_repo.to_s : repo.to_s
+        a = agent.nil? ? @filter_agent.to_s : agent.to_s
+
+        parts = []
+        parts << "group=#{URI.encode_www_form_component(g)}" if %w[repo chain].include?(g)
+        parts << "q=#{URI.encode_www_form_component(q)}" unless q.empty?
+        parts << "status=#{URI.encode_www_form_component(s)}" unless s.empty?
+        parts << "repo=#{URI.encode_www_form_component(r)}" unless r.empty?
+        parts << "agent=#{URI.encode_www_form_component(a)}" unless a.empty?
+        parts.empty? ? "/jobs" : "/jobs?#{parts.join("&")}"
+      end
+
+      def build_job_groups(jobs, group_by:, chains:, running_ids:)
+        running_set = running_ids.to_h { |id| [id, true] }
+        case group_by
+        when "repo"
+          build_repo_job_groups(jobs, running_set)
+        when "chain"
+          build_chain_job_groups(jobs, chains, running_set)
+        else
+          []
+        end
+      end
+
+      def build_repo_job_groups(jobs, running_set)
+        grouped = jobs.group_by { |j| j["repo_dir"].to_s }
+        grouped.keys.sort_by { |path| [path.empty? ? 1 : 0, File.basename(path).downcase, path.downcase] }.map do |path|
+          list = grouped[path]
+          {
+            "key" => path.empty? ? "__unassigned__" : path,
+            "kind" => "repo",
+            "title" => path.empty? ? t("ui.jobs.unassigned_repo") : File.basename(path),
+            "subtitle" => path,
+            "jobs" => list,
+            "step_numbers" => {},
+            "enabled_count" => list.count { |j| j["enabled"] == true },
+            "running_count" => list.count { |j| running_set[j["id"]] }
+          }
+        end
+      end
+
+      def build_chain_job_groups(jobs, chains, running_set)
+        jobs_by_id = jobs.to_h { |j| [j["id"], j] }
+        assigned_ids = {}
+        groups = []
+
+        chains.sort_by { |c| c["name"].to_s.downcase }.each do |chain|
+          step_numbers = Hash.new { |h, k| h[k] = [] }
+          ordered_jobs = []
+          Array(chain["steps"]).each_with_index do |job_id, idx|
+            job = jobs_by_id[job_id]
+            next unless job
+
+            ordered_jobs << job unless step_numbers.key?(job_id)
+            step_numbers[job_id] << (idx + 1)
+            assigned_ids[job_id] = true
+          end
+          next if ordered_jobs.empty?
+
+          groups << {
+            "key" => "chain-#{chain["id"]}",
+            "kind" => "chain",
+            "chain_id" => chain["id"],
+            "chain_enabled" => chain["enabled"] == true,
+            "title" => chain["name"],
+            "subtitle" => chain["id"],
+            "jobs" => ordered_jobs,
+            "step_numbers" => step_numbers,
+            "enabled_count" => ordered_jobs.count { |j| j["enabled"] == true },
+            "running_count" => ordered_jobs.count { |j| running_set[j["id"]] }
+          }
+        end
+
+        standalone = jobs.reject { |j| assigned_ids[j["id"]] }
+        unless standalone.empty?
+          groups << {
+            "key" => "__standalone__",
+            "kind" => "standalone",
+            "title" => t("ui.jobs.standalone_group"),
+            "subtitle" => "",
+            "jobs" => standalone,
+            "step_numbers" => {},
+            "enabled_count" => standalone.count { |j| j["enabled"] == true },
+            "running_count" => standalone.count { |j| running_set[j["id"]] }
+          }
+        end
+
+        groups
+      end
+
+      def build_chain_repo_groups(chains, jobs_by_id:)
+        grouped = Hash.new { |h, k| h[k] = [] }
+        chains.each do |chain|
+          repos = Array(chain["steps"]).filter_map { |sid| jobs_by_id[sid]&.dig("repo_dir").to_s }
+                                       .reject(&:empty?).uniq
+          key =
+            if repos.empty?
+              "__unassigned__"
+            elsif repos.size == 1
+              repos.first
+            else
+              "__multi__"
+            end
+          grouped[key] << chain
+        end
+
+        sorted_keys = grouped.keys.sort_by do |key|
+          if key == "__multi__"
+            [1, "", ""]
+          elsif key == "__unassigned__"
+            [2, "", ""]
+          else
+            [0, File.basename(key).downcase, key.downcase]
+          end
+        end
+
+        sorted_keys.map do |key|
+          list = grouped[key]
+          kind = key.start_with?("__") ? "special" : "repo"
+          title =
+            case key
+            when "__multi__" then t("ui.chains.multi_repo_group")
+            when "__unassigned__" then t("ui.jobs.unassigned_repo")
+            else File.basename(key)
+            end
+          {
+            "key" => key,
+            "kind" => kind,
+            "title" => title,
+            "subtitle" => kind == "repo" ? key : "",
+            "chains" => list,
+            "enabled_count" => list.count { |c| c["enabled"] == true }
+          }
+        end
+      end
+
       def halt_csrf!(message)
         if request.path_info.start_with?("/api/") || request.content_type.to_s.include?("application/json")
           halt 403, json_response({ "ok" => false, "error" => message }, status: 403)

@@ -2151,4 +2151,65 @@ class UiTest < AuditManagerTestCase
     assert_includes last_response.body, "Alpha Audit"
     refute_includes last_response.body, "Beta Review"
   end
+
+  def test_jobs_grouping_by_repo_and_chain
+    repo_a = File.join(@tmp_dir, "repo-alpha")
+    repo_b = File.join(@tmp_dir, "repo-beta")
+    [repo_a, repo_b].each do |dir|
+      FileUtils.mkdir_p(dir)
+      system("git", "-C", dir, "init", "-q")
+    end
+
+    job_store = AuditManager::JobStore.new(@config)
+    job_store.save(
+      { "id" => "step-one", "name" => "Step One", "enabled" => true, "repo_dir" => repo_a,
+        "agent_type" => "opencode", "source_type" => "prompt", "audit_prompt" => "Step 1",
+        "cron_expr" => "0 1 * * *", "timeout_sec" => 600 },
+      creating: true
+    )
+    job_store.save(
+      { "id" => "step-two", "name" => "Step Two", "enabled" => false, "repo_dir" => repo_b,
+        "agent_type" => "codex", "source_type" => "prompt", "audit_prompt" => "Step 2",
+        "cron_expr" => "0 2 * * *", "timeout_sec" => 600 },
+      creating: true
+    )
+    job_store.save(
+      { "id" => "solo-job", "name" => "Solo Job", "enabled" => true, "repo_dir" => repo_a,
+        "agent_type" => "agy", "source_type" => "prompt", "audit_prompt" => "Solo",
+        "cron_expr" => "0 3 * * *", "timeout_sec" => 600 },
+      creating: true
+    )
+
+    chain_store = AuditManager::ChainStore.new(@config)
+    chain_store.save(
+      { "id" => "nightly-pipe", "name" => "Nightly Pipeline", "enabled" => true,
+        "steps" => %w[step-one step-two], "cron_expr" => "0 4 * * *" },
+      creating: true
+    )
+
+    # Group by Repo
+    get "/jobs?group=repo"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, 'class="panel job-group"'
+    assert_includes last_response.body, 'data-job-groups-action="expand"'
+    assert_includes last_response.body, 'data-job-groups-action="collapse"'
+    assert_includes last_response.body, "repo-alpha"
+    assert_includes last_response.body, "repo-beta"
+
+    # Group by Chain (includes chain steps + standalone group)
+    get "/jobs?group=chain"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "Nightly Pipeline"
+    assert_includes last_response.body, "#1"
+    assert_includes last_response.body, "#2"
+    assert_includes last_response.body, "Standalone Jobs"
+    assert_includes last_response.body, "Solo Job"
+
+    # Chains view Group by Repo (multi-repo chain lands in Multi-Repo Chains)
+    get "/chains?group=repo"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, 'class="panel job-group"'
+    assert_includes last_response.body, "Multi-Repo Chains"
+    assert_includes last_response.body, "Nightly Pipeline"
+  end
 end

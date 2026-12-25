@@ -21,12 +21,18 @@
   </div>
 <% end %>
 
-<section class="panel" aria-labelledby="chains-heading">
-  <div class="panel-header">
+<section class="panel<%= @group_by == "repo" && !@chains.empty? ? " panel-controls-only" : "" %>" aria-labelledby="chains-heading">
+  <div class="panel-header jobs-panel-header">
     <div>
       <h2 id="chains-heading"><%= h(t("ui.chains.list_heading")) %> <span class="count-pill num"><%= @chains.size %></span></h2>
       <small class="panel-subtitle"><%= h(t("ui.chains.storage_hint")) %></small>
     </div>
+    <% unless @chains.empty? %>
+      <div class="view-switcher" role="group" aria-label="<%= h(t("ui.chains.group_label")) %>">
+        <a href="/chains" class="view-switch-btn<%= @group_by == "none" ? " is-active" : "" %>"<%= @group_by == "none" ? %( aria-current="page") : "" %>><%= h(t("ui.jobs.group_none")) %></a>
+        <a href="/chains?group=repo" class="view-switch-btn<%= @group_by == "repo" ? " is-active" : "" %>"<%= @group_by == "repo" ? %( aria-current="page") : "" %>><%= h(t("ui.jobs.group_repo")) %></a>
+      </div>
+    <% end %>
   </div>
 
   <% if @chains.empty? %>
@@ -35,108 +41,46 @@
       <p class="muted"><%= h(t("ui.chains.empty_body")) %></p>
       <a class="btn btn-primary" href="/chains/new"><%= h(t("ui.chains.create_first")) %></a>
     </div>
-  <% else %>
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th scope="col"><%= h(t("ui.chains.col_chain")) %></th>
-            <th scope="col"><%= h(t("ui.chains.col_status")) %></th>
-            <th scope="col"><%= h(t("ui.chains.col_steps")) %></th>
-            <th scope="col"><%= h(t("ui.chains.col_policy")) %></th>
-            <th scope="col"><%= h(t("ui.chains.col_last_run")) %></th>
-            <th scope="col" class="col-actions"><%= h(t("ui.chains.col_actions")) %></th>
-          </tr>
-        </thead>
-        <tbody>
-          <% @chains.each do |chain| %>
-            <% latest = @latest_runs[chain["id"]] %>
-            <tr class="<%= chain["enabled"] ? "" : "is-paused" %>">
-              <td class="col-job">
-                <div class="cell-title"><%= h(chain["name"]) %></div>
-                <code class="subtle code-nowrap" translate="no"><%= h(chain["id"]) %></code>
-                <% unless chain["description"].to_s.empty? %>
-                  <div class="subtle-sm chain-desc" title="<%= h(chain["description"]) %>"><%= h(chain["description"]) %></div>
-                <% end %>
-              </td>
-              <td class="nowrap">
-                <form method="post" action="/chains/<%= h(chain["id"]) %>/toggle" class="inline-form">
-                  <button
-                    type="submit"
-                    class="badge-btn <%= chain["enabled"] ? "badge-ok" : "badge-neutral" %>"
-                    aria-pressed="<%= chain["enabled"] ? "true" : "false" %>"
-                    title="<%= h(chain["enabled"] ? t("status.click_to_pause") : t("status.click_to_enable")) %>">
-                    <span class="status-dot" aria-hidden="true"></span>
-                    <%= h(chain["enabled"] ? t("status.enabled") : t("status.paused")) %>
-                  </button>
-                </form>
-              </td>
-              <td>
-                <div class="chain-pipeline">
-                  <% chain["steps"].each_with_index do |job_id, idx| %>
-                    <% job = @jobs_by_id[job_id] %>
-                    <span class="chain-step-pill<%= job ? "" : " is-missing" %>" title="<%= h(job ? "#{job["name"]} (#{job["agent_type"]})" : t("ui.chains.step_missing_title", id: job_id)) %>">
-                      <span class="chain-step-num num"><%= idx + 1 %></span>
-                      <span translate="no"><%= h(job_id) %></span>
-                      <% if job %>
-                        <span class="chain-step-agent" translate="no"><%= h(job["agent_type"]) %></span>
-                      <% else %>
-                        <span class="chain-step-agent"><%= h(t("ui.chains.step_missing")) %></span>
-                      <% end %>
-                    </span>
-                  <% end %>
-                </div>
-              </td>
-              <td>
-                <div class="chip-list chain-schedule-chips">
-                  <span class="badge badge-neutral chain-meta-label"><%= h(t("ui.chains.schedule_label")) %></span>
-                  <code class="code-nowrap" translate="no"><%= h(chain["cron_expr"].empty? ? t("ui.chains.manual_only") : chain["cron_expr"]) %></code>
-                </div>
-                <div class="chip-list chain-policy-chips">
-                  <span class="badge badge-neutral chain-meta-label"><%= h(t("ui.chains.policy_label")) %></span>
-                  <span class="badge badge-neutral" translate="no" role="note" tabindex="0" title="<%= h(t("ui.chains.handoff_chip_title")) %>" aria-label="<%= h(t("ui.chains.handoff_chip_title")) %>"><%= h(chain["handoff_mode"]) %></span>
-                  <% if chain["stop_on_error"] %>
-                    <span class="badge badge-neutral"><%= h(t("ui.chains.stop_on_error_short")) %></span>
-                  <% end %>
-                </div>
-              </td>
-              <td class="nowrap">
-                <% if latest %>
-                  <div>
-                    <span class="badge <%= status_badge_class(latest["status"]) %>"><%= h(status_label(latest["status"])) %></span>
-                    <span class="subtle-sm num"><%= h(format_duration(latest["duration_sec"]) || "—") %></span>
-                  </div>
-                  <div class="subtle-sm"><time datetime="<%= h(latest["started_at"]) %>" data-iso="<%= h(latest["started_at"]) %>" title="<%= h(format_absolute_time(latest["started_at"])) %>"><%= h(latest["started_at"]) %></time></div>
-                  <div class="report-links">
-                    <a href="/chains/<%= h(chain["id"]) %>/runs?run_id=<%= h(latest["chain_run_id"]) %>"><%= h(t("ui.chains.inspect_run")) %></a>
-                  </div>
-                <% else %>
-                  <span class="muted"><%= h(t("ui.dashboard.no_runs_yet")) %></span>
-                <% end %>
-              </td>
-              <td class="col-actions">
-                <% runnable = chain["steps"].all? { |sid| @jobs_by_id.key?(sid) } %>
-                <% run_block_title = runnable ? nil : t("ui.chains.run_blocked_missing") %>
-                <% dry_run_title = runnable ? t("ui.chains.btn_dry_run_title") : run_block_title %>
-                <div class="actions actions-nowrap">
-                  <form method="post" action="/chains/<%= h(chain["id"]) %>/run" class="inline-form">
-                    <button type="submit" class="btn btn-primary btn-sm"<%= runnable ? "" : %( disabled title="#{h(run_block_title)}") %>><%= h(t("ui.chains.btn_run")) %></button>
-                  </form>
-                  <form method="post" action="/chains/<%= h(chain["id"]) %>/run" class="inline-form">
-                    <input type="hidden" name="dry_run" value="1">
-                    <button type="submit" class="btn btn-secondary btn-sm"<%= runnable ? "" : " disabled" %> title="<%= h(dry_run_title) %>"><%= h(t("ui.chains.btn_dry_run")) %></button>
-                  </form>
-                  <a class="btn btn-secondary btn-sm" href="/chains/<%= h(chain["id"]) %>/runs" title="<%= h(t("ui.chains.btn_runs_title")) %>"><%= h(t("ui.chains.btn_runs")) %></a>
-                  <a class="btn btn-secondary btn-sm" href="/chains/<%= h(chain["id"]) %>/edit"><%= h(t("ui.chains.btn_edit")) %></a>
-                  <form method="post" action="/chains/<%= h(chain["id"]) %>/delete" class="inline-form" data-confirm="<%= h(t("ui.chains.confirm_delete", name: chain["name"])) %>">
-                    <button type="submit" class="btn btn-danger-ghost btn-sm"><%= h(t("ui.chains.btn_delete")) %></button>
-                  </form>
-                </div>
-              </td>
-            </tr>
-          <% end %>
-        </tbody>
-      </table>
-    </div>
+  <% elsif @group_by == "none" %>
+    <%= erb :_chains_table, layout: false, locals: { chains: @chains } %>
   <% end %>
 </section>
+
+<% if @group_by == "repo" && !@chains.empty? %>
+  <div class="job-groups-bar">
+    <span class="subtle-sm num"><%= h(t("ui.jobs.groups_count", count: @chain_groups.size)) %></span>
+    <div class="actions">
+      <button type="button" class="btn btn-ghost btn-sm" data-job-groups-action="expand"><%= h(t("ui.jobs.expand_all")) %></button>
+      <button type="button" class="btn btn-ghost btn-sm" data-job-groups-action="collapse"><%= h(t("ui.jobs.collapse_all")) %></button>
+    </div>
+  </div>
+
+  <div class="job-groups-stack">
+    <% @chain_groups.each do |group| %>
+      <details class="panel job-group" open>
+        <summary class="job-group-summary">
+          <div class="job-group-title">
+            <span class="job-group-chevron" aria-hidden="true">▸</span>
+            <% if group["kind"] == "repo" %>
+              <code class="path-code" translate="no" title="<%= h(group["subtitle"]) %>"><%= h(group["title"]) %></code>
+              <% unless group["subtitle"].to_s.empty? %>
+                <span class="subtle-sm job-group-path" translate="no"><%= h(group["subtitle"]) %></span>
+              <% end %>
+            <% else %>
+              <span class="job-group-name"><%= h(group["title"]) %></span>
+            <% end %>
+          </div>
+          <div class="job-group-meta">
+            <span class="count-pill num"><%= h(t("ui.chains.chains_count", count: group["chains"].size)) %></span>
+            <% if group["enabled_count"].positive? %>
+              <span class="badge badge-ok num"><%= h(t("ui.jobs.enabled_count", count: group["enabled_count"])) %></span>
+            <% end %>
+          </div>
+        </summary>
+        <div class="job-group-body">
+          <%= erb :_chains_table, layout: false, locals: { chains: group["chains"] } %>
+        </div>
+      </details>
+    <% end %>
+  </div>
+<% end %>

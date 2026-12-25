@@ -1647,6 +1647,19 @@
     });
   }
 
+  function initJobGroups() {
+    var buttons = document.querySelectorAll("[data-job-groups-action]");
+    if (!buttons.length) return;
+    buttons.forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var open = btn.getAttribute("data-job-groups-action") === "expand";
+        document.querySelectorAll("details.job-group").forEach(function (el) {
+          el.open = open;
+        });
+      });
+    });
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
     document.documentElement.classList.add("js");
     initNavToggle();
@@ -1663,6 +1676,7 @@
     initLogs();
     initReportsBulkActions();
     initLogAutoRefresh();
+    initJobGroups();
     initJobForm();
     initPromptForm();
     initScriptForm();
