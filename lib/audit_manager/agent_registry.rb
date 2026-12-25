@@ -7,48 +7,108 @@ require_relative "log_sanitizer"
 module AuditManager
   # Single source of truth for supported headless coding-agent CLIs.
   module AgentRegistry
+    # `preview_spec` is the declarative shape behind the dashboard's live
+    # command preview: the UI renders previews from this spec (shipped via
+    # `all_with_status`) instead of hardcoding per-agent flags in JS. The
+    # components and their order mirror `build_command` below (and the
+    # shipped runner scripts) so preview and execution cannot drift apart.
     PROFILES = {
       "agy" => {
         "id" => "agy",
         "label" => "AGY (Antigravity CLI)",
         "default_bin" => "agy",
         "description" => "Antigravity non-interactive print mode (--disable-slash-commands -p=<prompt>).",
-        "command_preview" => 'agy --disable-slash-commands [--mode accept-edits] [--model MODEL] [ARGS] -p="<prompt>"'
+        "command_preview" => 'agy --disable-slash-commands [--mode accept-edits] [--model MODEL] [ARGS] -p="<prompt>"',
+        "preview_spec" => {
+          "prefix" => ["--disable-slash-commands"].freeze,
+          "model_flag" => "--model",
+          "write_mode_flag" => ["--mode", "accept-edits"].freeze,
+          "write_mode_suppress_flags" => ["--mode", "--dangerously-skip-permissions"].freeze,
+          "read_only_flag" => ["--settings", '{"permissions":{"deny":["write_file(*)"]}}'].freeze,
+          "prompt_args" => ['-p="<prompt>"'].freeze,
+          "order" => %w[prefix model args write_mode read_only prompt].freeze
+        }.freeze
       },
       "claude" => {
         "id" => "claude",
         "label" => "Claude Code CLI",
         "default_bin" => "claude",
         "description" => "Anthropic Claude Code non-interactive print mode (-p -- <prompt>).",
-        "command_preview" => 'claude [--permission-mode acceptEdits] [--model MODEL] [ARGS] -p -- "<prompt>"'
+        "command_preview" => 'claude [--permission-mode acceptEdits] [--model MODEL] [ARGS] -p -- "<prompt>"',
+        "preview_spec" => {
+          "prefix" => [].freeze,
+          "model_flag" => "--model",
+          "write_mode_flag" => ["--permission-mode", "acceptEdits"].freeze,
+          "write_mode_suppress_flags" => ["--permission-mode", "--dangerously-skip-permissions"].freeze,
+          "read_only_flag" => ["--permission-mode", "dontAsk"].freeze,
+          "prompt_args" => ["-p", "--", '"<prompt>"'].freeze,
+          "order" => %w[model args write_mode read_only prompt].freeze
+        }.freeze
       },
       "codex" => {
         "id" => "codex",
         "label" => "OpenAI Codex CLI",
         "default_bin" => "codex",
         "description" => "Codex non-interactive sandbox mode (exec -s read-only or workspace-write).",
-        "command_preview" => 'codex exec -s read-only [--model MODEL] [ARGS] -- "<prompt>"'
+        "command_preview" => 'codex exec -s read-only [--model MODEL] [ARGS] -- "<prompt>"',
+        "preview_spec" => {
+          "prefix" => ["exec"].freeze,
+          "model_flag" => "--model",
+          "sandbox" => {
+            "flag" => "-s",
+            "write_value" => "workspace-write",
+            "read_only_value" => "read-only",
+            "suppress_flags" => ["-s", "--sandbox", "--dangerously-bypass-approvals-and-sandbox", "--yolo"].freeze
+          }.freeze,
+          "dir_flag" => "-C",
+          "dir_suppress_flags" => ["-C", "--cd"].freeze,
+          "prompt_args" => ["--", '"<prompt>"'].freeze,
+          "order" => %w[prefix model args sandbox dir prompt].freeze
+        }.freeze
       },
       "opencode" => {
         "id" => "opencode",
         "label" => "OpenCode CLI",
         "default_bin" => "opencode",
         "description" => "OpenCode single-shot headless execution (run).",
-        "command_preview" => 'opencode run [--model PROVIDER/MODEL] [ARGS] -- "<prompt>"'
+        "command_preview" => 'opencode run [--model PROVIDER/MODEL] [ARGS] -- "<prompt>"',
+        "preview_spec" => {
+          "prefix" => ["run"].freeze,
+          "model_flag" => "--model",
+          "dir_flag" => "--dir",
+          "dir_suppress_flags" => ["--dir"].freeze,
+          "prompt_args" => ["--", '"<prompt>"'].freeze,
+          "order" => %w[prefix model args dir prompt].freeze
+        }.freeze
       },
       "gemini" => {
         "id" => "gemini",
         "label" => "Gemini CLI",
         "default_bin" => "gemini",
         "description" => "Google Gemini CLI non-interactive print mode (-p).",
-        "command_preview" => 'gemini [--approval-mode auto_edit] [--model MODEL] [ARGS] -p "<prompt>"'
+        "command_preview" => 'gemini [--approval-mode auto_edit] [--model MODEL] [ARGS] -p "<prompt>"',
+        "preview_spec" => {
+          "prefix" => [].freeze,
+          "model_flag" => "--model",
+          "write_mode_flag" => ["--approval-mode", "auto_edit"].freeze,
+          "write_mode_suppress_flags" => ["--approval-mode", "--yolo", "-y"].freeze,
+          "read_only_flag" => ["--approval-mode", "default"].freeze,
+          "prompt_args" => ["-p", '"<prompt>"'].freeze,
+          "order" => %w[model args write_mode read_only prompt].freeze
+        }.freeze
       },
       "custom" => {
         "id" => "custom",
         "label" => "Custom Headless Agent",
         "default_bin" => "",
         "description" => "Any custom CLI command (binary + extra args + prompt).",
-        "command_preview" => '<agent_bin> [ARGS] "<prompt>"'
+        "command_preview" => '<agent_bin> [ARGS] "<prompt>"',
+        "preview_spec" => {
+          "prefix" => [].freeze,
+          "model_flag" => nil,
+          "prompt_args" => ['"<prompt>"'].freeze,
+          "order" => %w[args prompt].freeze
+        }.freeze
       }
     }.freeze
 
@@ -100,6 +160,10 @@ module AuditManager
 
     def default_bin_for(agent_type)
       profile(agent_type)["default_bin"]
+    end
+
+    def preview_spec(agent_type)
+      profile(agent_type)["preview_spec"]
     end
 
     # Resolves the effective agent type for validation: blank values inherit

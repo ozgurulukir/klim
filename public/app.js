@@ -735,48 +735,30 @@
       var previewEl = document.getElementById("agent-cmd-preview");
       if (!previewEl) return;
 
-      var parts = [bin];
-      if (type === "agy") {
-        parts.push("--disable-slash-commands");
-        if (writeMode && !hasFlagInArgs(args, ["--mode", "--dangerously-skip-permissions"])) {
-          parts.push("--mode", "accept-edits");
-        }
-        if (model) parts.push("--model", model);
-        if (args) parts.push(args);
-        parts.push('-p="<prompt>"');
-      } else if (type === "claude") {
-        if (writeMode && !hasFlagInArgs(args, ["--permission-mode", "--dangerously-skip-permissions"])) {
-          parts.push("--permission-mode", "acceptEdits");
-        }
-        if (model) parts.push("--model", model);
-        if (args) parts.push(args);
-        parts.push("-p", "--", '"<prompt>"');
-      } else if (type === "gemini") {
-        if (writeMode && !hasFlagInArgs(args, ["--approval-mode", "--yolo", "-y"])) {
-          parts.push("--approval-mode", "auto_edit");
-        }
-        if (model) parts.push("--model", model);
-        if (args) parts.push(args);
-        parts.push("-p", '"<prompt>"');
-      } else if (type === "codex") {
-        parts.push("exec");
-        if (!hasFlagInArgs(args, ["-s", "--sandbox", "--dangerously-bypass-approvals-and-sandbox", "--yolo"])) {
-          parts.push("-s", writeMode ? "workspace-write" : "read-only");
-        }
-        if (repoDir && !hasFlagInArgs(args, ["-C", "--cd"])) parts.push("-C", repoDir);
-        if (model) parts.push("--model", model);
-        if (args) parts.push(args);
-        parts.push("--", '"<prompt>"');
-      } else if (type === "opencode") {
-        parts.push("run");
-        if (repoDir && !hasFlagInArgs(args, ["--dir"])) parts.push("--dir", repoDir);
-        if (model) parts.push("--model", model);
-        if (args) parts.push(args);
-        parts.push("--", '"<prompt>"');
-      } else {
-        if (args) parts.push(args);
-        parts.push('"<prompt>"');
+      // Previews are rendered from the backend AgentRegistry preview_spec
+      // (carried in data-agent-profiles); no per-agent flags live here.
+      var spec = (agentProfiles[type] && agentProfiles[type].preview_spec) || {};
+      var components = {
+        prefix: spec.prefix || [],
+        model: spec.model_flag && model ? [spec.model_flag, model] : [],
+        args: args ? [args] : [],
+        write_mode: writeMode && spec.write_mode_flag && !hasFlagInArgs(args, spec.write_mode_suppress_flags || []) ? spec.write_mode_flag : [],
+        read_only: !writeMode && spec.read_only_flag ? spec.read_only_flag : [],
+        sandbox: [],
+        dir: [],
+        prompt: spec.prompt_args || ['"<prompt>"']
+      };
+      if (spec.sandbox && spec.sandbox.flag && (!writeMode || !hasFlagInArgs(args, spec.sandbox.suppress_flags || []))) {
+        components.sandbox = [spec.sandbox.flag, writeMode ? spec.sandbox.write_value : spec.sandbox.read_only_value];
       }
+      if (spec.dir_flag && repoDir && !hasFlagInArgs(args, spec.dir_suppress_flags || [])) {
+        components.dir = [spec.dir_flag, repoDir];
+      }
+      var order = spec.order || ["prefix", "model", "args", "write_mode", "read_only", "sandbox", "dir", "prompt"];
+      var parts = [bin];
+      order.forEach(function (name) {
+        (components[name] || []).forEach(function (tok) { parts.push(tok); });
+      });
       previewEl.textContent = parts.join(" ");
     }
 

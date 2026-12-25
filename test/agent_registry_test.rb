@@ -368,4 +368,107 @@ class AgentRegistryTest < AuditManagerTestCase
                         agent_args: "--verbose", workspace_mode: "read_only")
     )
   end
+
+  # Mirrors the generic component assembly in public/app.js so the spec can
+  # be checked against build_command without a browser.
+  def spec_preview_tokens(spec, bin:, model:, args:, repo_dir:, write_mode:)
+    has_flag = lambda do |flags|
+      tokens = args.to_s.strip.split(/\s+/)
+      tokens.any? { |tok| flags.any? { |f| tok == f || tok.start_with?("#{f}=") } }
+    end
+    components = {
+      "prefix" => spec["prefix"] || [],
+      "model" => spec["model_flag"] && !model.empty? ? [spec["model_flag"], model] : [],
+      "args" => args.empty? ? [] : [args],
+      "write_mode" => write_mode && spec["write_mode_flag"] && !has_flag.call(spec["write_mode_suppress_flags"] || []) ? spec["write_mode_flag"] : [],
+      "read_only" => !write_mode && spec["read_only_flag"] ? spec["read_only_flag"] : [],
+      "sandbox" => [],
+      "dir" => [],
+      "prompt" => spec["prompt_args"] || ['"<prompt>"']
+    }
+    sandbox = spec["sandbox"]
+    if sandbox && sandbox["flag"] && (!write_mode || !has_flag.call(sandbox["suppress_flags"] || []))
+      components["sandbox"] = [sandbox["flag"], write_mode ? sandbox["write_value"] : sandbox["read_only_value"]]
+    end
+    if spec["dir_flag"] && !repo_dir.empty? && !has_flag.call(spec["dir_suppress_flags"] || [])
+      components["dir"] = [spec["dir_flag"], repo_dir]
+    end
+    order = spec["order"] || %w[prefix model args write_mode read_only sandbox dir prompt]
+    [bin] + order.flat_map { |name| components[name] || [] }
+  end
+
+  def normalize_preview(tokens)
+    tokens.join(" ").delete('"').split.join(" ")
+  end
+
+  def test_preview_specs_match_build_command_for_all_agents
+    reg = AuditManager::AgentRegistry
+    suppress_args = {
+      "agy" => "--mode", "claude" => "--permission-mode", "codex" => "-s",
+      "opencode" => "--dir", "gemini" => "--approval-mode", "custom" => "--verbose"
+    }
+    scenarios = [
+      { workspace_mode: "read_only", model: "", args: "", repo_dir: "/repo" },
+      { workspace_mode: "worktree_write", model: "m1", args: "--verbose", repo_dir: "/repo" },
+      { workspace_mode: "worktree_write", model: "", args: nil, repo_dir: "" }
+    ]
+    scenarios.each do |scenario|
+      reg::ALLOWED_IDS.each do |agent_id|
+        spec = reg.preview_spec(agent_id)
+        refute_nil spec, "missing preview_spec for #{agent_id}"
+        bin = agent_id == "custom" ? "myagent" : reg.default_bin_for(agent_id)
+        args = scenario[:args] || ""
+        preview = spec_preview_tokens(spec, bin: bin, model: scenario[:model], args: args,
+                                            repo_dir: scenario[:repo_dir],
+                                            write_mode: scenario[:workspace_mode] != "read_only")
+        built = reg.build_command(agent_type: agent_id, agent_bin: bin, prompt: "<prompt>",
+                                  agent_model: scenario[:model], agent_args: args,
+                                  workspace_mode: scenario[:workspace_mode], workdir: scenario[:repo_dir])
+        assert_equal normalize_preview(built), normalize_preview(preview),
+                     "#{agent_id} preview drifted from build_command in #{scenario.inspect}"
+      end
+    end
+
+    # Suppression: a user-supplied isolation flag must drop the injected one.
+    suppress_args.each do |agent_id, flag|
+      spec = reg.preview_spec(agent_id)
+      preview = spec_preview_tokens(spec, bin: "bin", model: "", args: flag, repo_dir: "/repo", write_mode: true)
+      built = reg.build_command(agent_type: agent_id, agent_bin: "bin", prompt: "<prompt>",
+                                agent_args: flag, workspace_mode: "worktree_write", workdir: "/repo")
+      assert_equal normalize_preview(built), normalize_preview(preview),
+                   "#{agent_id} preview drifted when args suppress the injected flag"
+    end
+  end
+
+  def test_preview_specs_stay_aligned_with_runner_scripts_and_app_js_has_no_hardcoded_flags
+    reg = AuditManager::AgentRegistry
+    root = File.expand_path("..", __dir__)
+    sh_source = File.read(File.join(root, "bin", "default_agent_runner.sh"))
+    ps_source = File.read(File.join(root, "bin", "default_agent_runner.ps1"))
+
+    reg::ALLOWED_IDS.each do |agent_id|
+      spec = reg.preview_spec(agent_id)
+      tokens = []
+      tokens.concat(spec["prefix"] || [])
+      tokens << spec["model_flag"] if spec["model_flag"]
+      tokens.concat(spec["write_mode_flag"] || [])
+      tokens.concat(spec["write_mode_suppress_flags"] || [])
+      tokens.concat(spec["read_only_flag"] || [])
+      tokens << spec["dir_flag"] if spec["dir_flag"]
+      tokens.concat(spec["dir_suppress_flags"] || [])
+      if spec["sandbox"]
+        tokens.push(spec["sandbox"]["flag"], spec["sandbox"]["write_value"], spec["sandbox"]["read_only_value"])
+        tokens.concat(spec["sandbox"]["suppress_flags"] || [])
+      end
+      tokens.uniq.each do |token|
+        assert_includes sh_source, token, "#{agent_id} spec token #{token.inspect} missing from default_agent_runner.sh"
+        assert_includes ps_source, token, "#{agent_id} spec token #{token.inspect} missing from default_agent_runner.ps1"
+      end
+    end
+
+    app_js = File.read(File.join(root, "public", "app.js"))
+    ["--disable-slash-commands", "--permission-mode", "--approval-mode", "acceptEdits", "workspace-write"].each do |flag|
+      refute_includes app_js, flag, "app.js must render previews from AgentRegistry specs, not hardcoded #{flag}"
+    end
+  end
 end
