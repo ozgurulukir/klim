@@ -137,20 +137,45 @@ class I18nTest < AuditManagerTestCase
     match = raw.match(/data-i18n="([^"]+)"/)
     refute_nil match, "expected locale bridge on <html>"
     strings = JSON.parse(CGI.unescapeHTML(match[1]))
+    assert_equal %w[en], strings.keys, "only the active locale is embedded in data-i18n"
     assert_equal "Pause", strings.dig("en", "poll_pause")
-    assert_equal "Duraklat", strings.dig("tr", "poll_pause")
     assert_equal "Worktree write", strings.dig("en", "suggested_mode_worktree_write")
-    assert_equal "Worktree yazma", strings.dig("tr", "suggested_mode_worktree_write")
     assert_includes strings.dig("en", "suggested_mode_hint_worktree_write"), "never pushes"
-    assert_includes strings.dig("tr", "suggested_mode_hint_worktree_autonomous"), "PR"
     refute_match(/<script(?![^>]*\bsrc\s*=)/i, raw)
 
     get "/?lang=tr"
     tr_match = last_response.body.match(/data-i18n="([^"]+)"/)
     refute_nil tr_match
     tr_strings = JSON.parse(CGI.unescapeHTML(tr_match[1]))
+    assert_equal %w[tr], tr_strings.keys, "only the active locale is embedded in data-i18n"
     assert_equal "Duraklat", tr_strings.dig("tr", "poll_pause")
     assert_equal "Dil", tr_strings.dig("tr", "language")
+    assert_equal "Worktree yazma", tr_strings.dig("tr", "suggested_mode_worktree_write")
+  end
+
+  def test_js_translations_merges_active_locale_over_en_fallback
+    en_yml = <<~YAML
+      ui:
+        js:
+          only_en: "English only"
+          shared: "English shared"
+    YAML
+    tr_yml = <<~YAML
+      ui:
+        js:
+          shared: "Turkish shared"
+    YAML
+    with_temp_locales("en" => en_yml, "tr" => tr_yml) do
+      tr_js = AuditManager::I18n.js_translations("tr")
+      assert_equal %w[tr], tr_js.keys
+      assert_equal "Turkish shared", tr_js["tr"]["shared"]
+      assert_equal "English only", tr_js["tr"]["only_en"]
+
+      en_js = AuditManager::I18n.js_translations("en")
+      assert_equal %w[en], en_js.keys
+      assert_equal "English shared", en_js["en"]["shared"]
+      assert_equal "English only", en_js["en"]["only_en"]
+    end
   end
 
   def test_i18n_interpolation_keeps_backslashes_and_cross_variable_values

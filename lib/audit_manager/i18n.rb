@@ -82,6 +82,17 @@ module AuditManager
       end
     end
 
+    # JS bridge payload for server-rendered pages: only the active locale,
+    # merged over the English fallback keys so client-side `t()` resolves
+    # every key without embedding all locales in every response.
+    def js_translations(locale = nil)
+      target = normalize_locale(locale) || self.locale
+      en_js = dig_key(translations[DEFAULT_LOCALE], %w[ui js]) || {}
+      active_js = dig_key(translations[target], %w[ui js]) || {}
+      merged = target == DEFAULT_LOCALE ? en_js.dup : en_js.merge(active_js)
+      { target => merged }
+    end
+
     def load_locale(loc)
       path = File.join(LOCALES_DIR, "#{loc}.yml")
       return {} unless File.file?(path)
