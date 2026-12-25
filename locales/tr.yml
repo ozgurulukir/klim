@@ -83,6 +83,7 @@ ui:
     saving: "Kaydediliyor…"
     filter: "Filtrele"
     never: "Henüz yok"
+    time_title_format: "%d.%m.%Y %H:%M:%S %:z"
     optional: "(opsiyonel)"
     seconds_short: "sn"
     lines_short: "satır"
@@ -588,3 +589,4 @@ ui:
     log_not_found: "Log dosyası bulunamadı."
     report_forbidden: "Erişim reddedildi veya rapor bulunamadı."
     report_delete_failed: "Rapor silinemedi."
+    report_bulk_delete_too_many: "Tek istekte %{limit} rapordan fazlası silinemez. Düzeltmek için daha az rapor seçin."

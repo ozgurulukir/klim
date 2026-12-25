@@ -83,7 +83,7 @@
     <div class="metric-label"><%= h(t("ui.dashboard.last_run")) %></div>
     <div class="metric-value metric-time">
       <% if @summary["last_run_at"] %>
-        <time data-iso="<%= h(@summary["last_run_at"]) %>" title="<%= h(@summary["last_run_at"]) %>"><%= h(@summary["last_run_at"]) %></time>
+        <time datetime="<%= h(@summary["last_run_at"]) %>" data-iso="<%= h(@summary["last_run_at"]) %>" title="<%= h(format_absolute_time(@summary["last_run_at"])) %>"><%= h(@summary["last_run_at"]) %></time>
       <% else %>
         <span class="muted"><%= h(t("ui.common.never")) %></span>
       <% end %>
@@ -171,7 +171,7 @@
                 <% if last_run %>
                   <span class="badge <%= status_badge_class(last_run["status"]) %>"><%= h(status_label(last_run["status"])) %></span>
                   <div class="subtle-sm">
-                    <time data-iso="<%= h(last_run["timestamp"]) %>" title="<%= h(last_run["timestamp"]) %>"><%= h(last_run["timestamp"]) %></time>
+                    <time datetime="<%= h(last_run["timestamp"]) %>" data-iso="<%= h(last_run["timestamp"]) %>" title="<%= h(format_absolute_time(last_run["timestamp"])) %>"><%= h(last_run["timestamp"]) %></time>
                   </div>
                 <% else %>
                   <span class="muted"><%= h(t("ui.dashboard.no_runs_yet")) %></span>
@@ -267,10 +267,10 @@
         </thead>
         <tbody>
           <% @runs.each do |run| %>
-            <% err_log = inspector.err_log_for_report(run["report_file"]) %>
+            <% err_log = inspector.nonempty_err_log_for_report(run["report_file"]) %>
             <tr>
               <td class="num nowrap">
-                <time data-iso="<%= h(run["timestamp"]) %>" title="<%= h(run["timestamp"]) %>"><%= h(run["timestamp"]) %></time>
+                <time datetime="<%= h(run["timestamp"]) %>" data-iso="<%= h(run["timestamp"]) %>" title="<%= h(format_absolute_time(run["timestamp"])) %>"><%= h(run["timestamp"]) %></time>
               </td>
               <td class="col-job">
                 <div class="cell-title"><%= h(run["job_name"]) %></div>

@@ -100,6 +100,17 @@ module AuditManager
       nil
     end
 
+    # Summary rows only link stderr when there is content; an empty file is
+    # still available (and linked) from the report detail view.
+    def nonempty_err_log_for_report(report_file)
+      path = err_log_for_report(report_file)
+      return nil unless path
+
+      safe_file_size(path).positive? ? path : nil
+    rescue SystemCallError, ArgumentError, EncodingError
+      nil
+    end
+
     def allowed_roots(jobs = [])
       roots = [@config.reports_dir] + jobs.map { |j| j["report_dir"].to_s }
       roots.uniq.filter_map do |dir|

@@ -83,6 +83,7 @@ ui:
     saving: "Saving…"
     filter: "Filter"
     never: "Never"
+    time_title_format: "%Y-%m-%d %H:%M:%S %:z"
     optional: "(optional)"
     seconds_short: "s"
     lines_short: "lines"
@@ -588,3 +589,4 @@ ui:
     log_not_found: "Log file not found."
     report_forbidden: "Access denied or report not found."
     report_delete_failed: "Could not delete report."
+    report_bulk_delete_too_many: "Cannot delete more than %{limit} reports in one request. To fix, select fewer reports."

@@ -589,6 +589,13 @@ class UiSecurityTest < AuditManagerTestCase
     end
   end
 
+  def test_bulk_delete_rejects_batches_above_cap_before_path_validation
+    limit = AuditManager::Web::Routes::Dashboard::MAX_BULK_DELETE_FILES
+    post "/reports/bulk_delete", { "report_files" => ["/etc/passwd"] * (limit + 1) }
+    assert_equal 400, last_response.status
+    assert_includes last_response.body, limit.to_s
+  end
+
   def test_nested_invalid_utf8_query_params_return_400_with_security_headers
     ["/?page[]=ok&page[]=%FF", "/?foo[bar]=%FF", "/?foo[%FF]=val"].each do |path|
       get path

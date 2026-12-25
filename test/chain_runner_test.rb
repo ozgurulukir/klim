@@ -464,6 +464,37 @@ class ChainRunnerTest < AuditManagerTestCase
     assert_empty chain_store.list_runs("utf8-chain")
   end
 
+  def test_chain_store_skips_oversized_run_artifacts_and_handles_list_race
+    create_sample_job("sample-local-audit")
+    chain_store = AuditManager::ChainStore.new(@config)
+    chain_store.save({ "id" => "oversized-chain", "name" => "Oversized", "steps" => ["sample-local-audit"] }, creating: true)
+
+    run_dir = File.join(chain_store.runs_dir("oversized-chain"), "run-1")
+    FileUtils.mkdir_p(run_dir)
+    manifest_path = File.join(run_dir, "manifest.json")
+    File.write(manifest_path, JSON.generate(
+                                {
+                                  "chain_run_id" => "run-1", "started_at" => "2026-01-01",
+                                  "pad" => "x" * AuditManager::ChainStore::MAX_JSON_BYTES
+                                }
+                              ))
+    oversized_latest = File.join(chain_store.chain_dir("oversized-chain"), "latest.json")
+    File.write(oversized_latest, JSON.generate(
+                                   { "chain_run_id" => "run-1", "pad" => "x" * AuditManager::ChainStore::MAX_JSON_BYTES }
+                                 ))
+
+    assert_operator File.size(manifest_path), :>, AuditManager::ChainStore::MAX_JSON_BYTES
+    assert_nil chain_store.read_run("oversized-chain", "run-1")
+    assert_nil chain_store.latest_run("oversized-chain")
+    assert_empty chain_store.list_runs("oversized-chain")
+
+    Dir.stub(:exist?, true) do
+      Dir.stub(:children, ->(*) { raise Errno::ENOENT, "runs vanished" }) do
+        assert_empty chain_store.list_runs("oversized-chain")
+      end
+    end
+  end
+
   def test_chain_delete_refuses_while_chain_run_holds_lock
     create_sample_job("sample-local-audit")
     chain_store = AuditManager::ChainStore.new(@config)

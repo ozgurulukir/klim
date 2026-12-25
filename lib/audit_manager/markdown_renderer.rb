@@ -57,6 +57,29 @@ module AuditManager
     # would emit live markup. Overriding just the figcaption text keeps the
     # attribute path untouched, which avoids double-escaping the alt attribute.
     class EscapedFigcaptionHtmlConverter < Kramdown::Converter::Html
+      def initialize(root, options)
+        super
+        @rendered_abbrev_ids = {}
+      end
+
+      # The parser shares one abbreviation attribute hash across every use, so
+      # emitting its id on each <abbr> would duplicate the id. Keep it on the
+      # first use only; later uses still carry the title and class.
+      def convert_abbreviation(el, _indent)
+        attrs = @root.options[:abbrev_attr][el.value].dup
+        if attrs.key?("id")
+          id = attrs["id"]
+          if @rendered_abbrev_ids.key?(id)
+            attrs.delete("id")
+          else
+            @rendered_abbrev_ids[id] = true
+          end
+        end
+        title = @root.options[:abbrev_defs][el.value]
+        attrs["title"] = title unless title.empty?
+        format_as_span_html("abbr", attrs, el.value)
+      end
+
       def convert_standalone_image(el, indent)
         figure_attr = el.attr.dup
         image_attr = el.children.first.attr.dup

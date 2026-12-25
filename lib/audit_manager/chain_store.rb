@@ -9,6 +9,9 @@ module AuditManager
   class ChainStore
     CHAIN_ID_REGEX = /\A[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\z/
     ALLOWED_HANDOFF_MODES = %w[best_effort strict].freeze
+    # Hand-edited manifests are small; refuse to load oversized ones instead
+    # of buffering an arbitrarily large file before JSON parsing.
+    MAX_JSON_BYTES = 5 * 1024 * 1024
 
     def initialize(config)
       @config = config
@@ -146,7 +149,7 @@ module AuditManager
         read_run(chain_id, run_id)
       end
       manifests.sort_by { |m| m["started_at"].to_s }.reverse
-    rescue ValidationError
+    rescue ValidationError, Errno::ENOENT
       []
     end
 
@@ -169,7 +172,10 @@ module AuditManager
     # inside strings, so validate the raw bytes before parsing to keep
     # undecodable strings out of callers (e.g. list_runs sorting started_at).
     def read_utf8_json(path)
-      raw = File.binread(path).force_encoding(Encoding::UTF_8)
+      raw = File.open(path, "rb") { |file| file.read(MAX_JSON_BYTES + 1) }.to_s
+      return nil if raw.bytesize > MAX_JSON_BYTES
+
+      raw.force_encoding(Encoding::UTF_8)
       return nil unless raw.valid_encoding?
 
       parsed = JSON.parse(raw)

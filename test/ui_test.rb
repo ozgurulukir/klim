@@ -618,7 +618,9 @@ class UiTest < AuditManagerTestCase
     assert_includes last_response.body, "log-level-error"
     assert_includes last_response.body, "/logs/ui-spawn/clear"
     assert_includes last_response.body, '<span class="log-entry-line num" translate="no">#1</span>'
-    assert_includes last_response.body, '<time data-iso="2026-12-15T16:00:00+03:00"'
+    assert_includes last_response.body,
+                    '<time datetime="2026-12-15T16:00:00+03:00" data-iso="2026-12-15T16:00:00+03:00" ' \
+                    'title="2026-12-15 16:00:00 +03:00"'
     assert_includes last_response.body, '<span class="log-line-no num" translate="no">#2</span>'
     assert_includes last_response.body, "data-log-auto-refresh"
     assert_includes last_response.body, 'id="log-poll-state"'
@@ -1288,6 +1290,27 @@ class UiTest < AuditManagerTestCase
     end
   end
 
+  def test_cron_remove_stays_available_when_preview_fails_for_installed_block
+    ok_status = Struct.new(:success?).new(true)
+    AuditManager::AtomicFile.write_text(
+      @config.jobs_file,
+      JSON.generate([{ "id" => "bad\nid", "name" => "Broken", "enabled" => true, "cron_expr" => "0 2 * * *" }])
+    )
+
+    installed_block = "# BEGIN KLIM MANAGED BLOCK\n0 2 * * * /usr/bin/true\n# END KLIM MANAGED BLOCK\n"
+    malformed_block = "# BEGIN KLIM MANAGED BLOCK\n0 2 * * * /usr/bin/true\n"
+    [installed_block, malformed_block].each do |content|
+      Open3.stub(:capture3, ->(*_args, **_kwargs) { [content, "", ok_status] }) do
+        get "/cron"
+        assert_equal 200, last_response.status
+        body = last_response.body
+        assert_includes body, 'badge badge-error">Preview Unavailable'
+        assert_includes body, "Diff unavailable while the generated schedule preview cannot be read."
+        assert_includes body, "/cron/remove"
+      end
+    end
+  end
+
   def test_cron_routes_surface_system_call_errors_instead_of_500
     AuditManager::AtomicFile.stub(:with_lock, ->(*_args, **_kwargs) { raise Errno::EACCES, "Permission denied" }) do
       post "/cron/install"
@@ -1687,6 +1710,43 @@ class UiTest < AuditManagerTestCase
     assert_equal 400, last_response.status
   end
 
+  def test_dashboard_hides_empty_stderr_link_and_localizes_time_titles
+    create_sample_job("stderr-link-job")
+    reports_dir = File.join(@config.data_dir, "reports")
+    FileUtils.mkdir_p(reports_dir)
+    empty_report = File.join(reports_dir, "audit-stderr-link-job-20261220-100000.md")
+    File.write(empty_report, "# Empty stderr\n")
+    empty_err = empty_report.sub(/\.md\z/, ".err.log")
+    File.write(empty_err, "")
+    full_report = File.join(reports_dir, "audit-stderr-link-job-20261221-100000.md")
+    File.write(full_report, "# With stderr\n")
+    full_err = full_report.sub(/\.md\z/, ".err.log")
+    File.write(full_err, "boom\n")
+
+    history = AuditManager::HistoryStore.new(@config)
+    [
+      { "job_id" => "stderr-link-job", "job_name" => "Sample Local Repo Audit", "status" => "error",
+        "timestamp" => "2026-12-20T10:00:00Z", "report_file" => empty_report },
+      { "job_id" => "stderr-link-job", "job_name" => "Sample Local Repo Audit", "status" => "error",
+        "timestamp" => "2026-12-21T10:00:00Z", "report_file" => full_report }
+    ].each { |record| history.append(record) }
+
+    get "/"
+    assert_equal 200, last_response.status
+    body = last_response.body
+    refute_includes body, URI.encode_www_form_component(empty_err)
+    assert_includes body, URI.encode_www_form_component(full_err)
+    assert_includes body,
+                    '<time datetime="2026-12-21T10:00:00Z" data-iso="2026-12-21T10:00:00Z" ' \
+                    'title="2026-12-21 10:00:00 +00:00"'
+
+    get "/?lang=tr"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body,
+                    '<time datetime="2026-12-21T10:00:00Z" data-iso="2026-12-21T10:00:00Z" ' \
+                    'title="21.12.2026 10:00:00 +00:00"'
+  end
+
   def test_dashboard_status_chips_filter_runs_and_row_actions_use_disclosure
     create_sample_job("chip-job")
     history = AuditManager::HistoryStore.new(@config)
@@ -1752,7 +1812,10 @@ class UiTest < AuditManagerTestCase
     assert_equal "1m", formatter.format_duration(60)
     assert_equal "13m 31s", formatter.format_duration(811.49)
     assert_equal "1h 5m 3s", formatter.format_duration(3903.2)
-    assert_equal "24h", formatter.format_duration(Float::MAX)
+    assert_equal "1d", formatter.format_duration(86_400)
+    assert_equal "1d 1h", formatter.format_duration(90_000)
+    assert_equal "1d 1h 1m 1s", formatter.format_duration(90_061)
+    assert_equal "3650d", formatter.format_duration(Float::MAX)
 
     [nil, "", "abc", "12.5", "0x10", -1, -0.1, Float::NAN, Float::INFINITY, -Float::INFINITY, 10**400, { "a" => 1 }].each do |bad|
       assert_nil formatter.format_duration(bad), "expected nil for #{bad.inspect}"

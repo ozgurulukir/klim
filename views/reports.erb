@@ -41,7 +41,7 @@
     <div class="metric-label"><%= h(t("ui.reports.latest_generated")) %></div>
     <div class="metric-value metric-time">
       <% if @latest_report_mtime %>
-        <time data-iso="<%= h(@latest_report_mtime) %>" title="<%= h(@latest_report_mtime) %>"><%= h(@latest_report_mtime) %></time>
+        <time datetime="<%= h(@latest_report_mtime) %>" data-iso="<%= h(@latest_report_mtime) %>" title="<%= h(format_absolute_time(@latest_report_mtime)) %>"><%= h(@latest_report_mtime) %></time>
       <% else %>
         <span class="muted"><%= h(t("ui.common.never")) %></span>
       <% end %>
@@ -149,7 +149,7 @@
               </td>
               <td class="num nowrap"><%= h(format_bytes(rep["size"])) %></td>
               <td class="num nowrap">
-                <time data-iso="<%= h(rep["mtime"]) %>" title="<%= h(rep["mtime"]) %>"><%= h(rep["mtime"]) %></time>
+                <time datetime="<%= h(rep["mtime"]) %>" data-iso="<%= h(rep["mtime"]) %>" title="<%= h(format_absolute_time(rep["mtime"])) %>"><%= h(rep["mtime"]) %></time>
               </td>
               <td class="col-actions">
                 <div class="actions actions-nowrap">

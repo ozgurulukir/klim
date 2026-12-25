@@ -53,6 +53,10 @@ module AuditManager
       @report_store.err_log_for_report(report_file)
     end
 
+    def nonempty_err_log_for_report(report_file)
+      @report_store.nonempty_err_log_for_report(report_file)
+    end
+
     def list_reports(roots, jobs: [], runs: [])
       @report_store.list_reports(roots, jobs: jobs, runs: runs)
     end
