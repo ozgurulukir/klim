@@ -2,6 +2,29 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.10.0] - 2026-12-25
+
+### Added
+- **Dedicated Jobs tab & Dashboard Overview/List views:** Moved Jobs into its own `/jobs` tab with summary stats and search/status/repo/agent filters, and added an Overview / List view switcher to the dashboard (`/`) with a KPI health bar, Needs Attention, Repository Health, and Agent Performance panels. Overview mode reads summary, count, and page from a single locked `HistoryStore#dashboard_page` snapshot and uses CSP-compliant native `<progress>` bars without inline styles.
+- **Grouped views across Jobs, Chains & Reports:** Added repo/chain grouping and collapsible cards to Jobs and Chains, repo and job grouping to Reports, and a repo-grouped step picker to the chain form with repo filter and search toolbar, per-step repo/agent/timeout metadata badges with vertical connectors, Basics / Pipeline Steps / Schedule & Handoff fieldsets, auto-slug Chain ID, cron presets, and a collapsible AI chain drafter (expanded when prefilled).
+- **Rack web entry point & DI seams:** Added `config.ru` and `AuditManager::Web::Server.build_app` / `start!` with `DashboardApp.build` to decouple app construction and bind/port validation from class-load time, plus `SecurityHeaders` and `RequestContext` (`X-Request-Id` + `req_id` log correlation) Rack middleware. Unified JSON/HTML error handling through `api_request?` / `render_error` and consolidated `/api/status` and `/api/prompts` into `Web::Routes::API`. Added backward-compatible injection seams for `env`/`dry_run` in `Config`, clock/ID generators in `Runner` and `ChainRunner`, `command_runner` in `ScriptStore` and `Scheduler`, and `spawner` in `UpdateChecker`.
+- **Isolated Linux cron launcher (`cron-run.sh`):** Moved `KLIM_DATA_DIR` and `PATH` out of global crontab assignments into an atomic `0700` per-data-dir POSIX launcher so Klim no longer leaks environment variables into unrelated user cron jobs or hits Vixie cron `MAX_ENVSTR` limits. Existing managed blocks are updated in-place to preserve crontab ordering, warnings fail fast before mutation, and a newly created launcher is rolled back if crontab installation fails.
+
+### Security & Hardening
+- **CLI & history loading:** Lazily initialized CLI stores and runners so `help`, `version`, and `completion` do not create data directories on disk, and streamed filtered CLI history queries through `HistoryStore#filtered_page` instead of loading all records.
+- **Rendering, sanitization & search:** Blocked protocol-relative URLs in `MarkdownRenderer`, stripped invisible Unicode format characters in `LogSanitizer.strip_escape_sequences`, and centralized UTF-8-safe Turkish search folding in `TextNormalizer.fold_search` across dashboard, jobs, and library routes.
+- **Web routes & worktree finalization:** Added allowlisted `ext` support to `POST /api/script-check`, preserved the `/jobs` return path on job toggle/delete/run triggered from `/jobs`, applied `SecurityHeaders` to static assets, 404s, 500s, and early halts, and checked `git diff --name-only` and `git rev-parse --short HEAD` exit statuses in `WorktreeManager#finalize_changes!`.
+- **Bounds & races:** Bounded chain and worktree JSON reads and unified diff hunks during construction, capped bulk report deletion batch size before path validation, handled a `list_runs` directory race, and emitted abbreviation IDs only on first use to prevent duplicate HTML IDs.
+- **Test isolation (#288):** Scrubbed ambient `AUDIT_*` environment variables in shipped script test helpers and direct shipped-script invocations so tests pass reliably when run inside a Klim job.
+
+### Fixed
+- **Schedule & report robustness:** Reported installed state from scheduler status even when the generated preview fails so cron Remove stays available, and unlinked dangling `.err.log` symlinks cleanly in `ReportStore#delete_report!`.
+- **Duration & timestamp display:** Showed durations over 24h with a days component and a multi-year sanity cap, added `datetime` and localized titles to time tags, and hid empty dashboard stderr links.
+
+### Chore & Tooling
+- **Docs & screenshots:** Updated README screenshots to the current UI.
+- **Tests & CI:** Added coverage for DI seams, Rack middleware, Linux launcher isolation, grouped views, CLI laziness, sanitization, and report/worktree edge cases.
+
 ## [0.9.0] - 2026-12-25
 
 ### Added
