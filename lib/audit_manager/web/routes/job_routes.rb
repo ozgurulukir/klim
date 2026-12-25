@@ -19,6 +19,56 @@ module AuditManager
         end
 
         def self.registered(app)
+          app.get "/jobs" do
+            @page_title = t("ui.jobs.index_title")
+            @all_jobs = job_store.all
+            @running_ids = running_job_ids(@all_jobs)
+            @chain_refs = Hash.new { |hash, key| hash[key] = [] }
+            chain_store.all.each do |chain|
+              chain["steps"].uniq.each { |job_id| @chain_refs[job_id] << chain["name"] }
+            end
+            @summary = history_store.dashboard_summary
+
+            @filter_query = params["q"].to_s.strip
+            raw_status = params["status"].to_s.strip
+            @filter_status = %w[enabled paused running].include?(raw_status) ? raw_status : ""
+            @filter_repo = params["repo"].to_s.strip
+            @filter_agent = params["agent"].to_s.strip
+
+            @available_repos = @all_jobs.map { |j| j["repo_dir"].to_s }.reject(&:empty?).uniq.sort_by { |p| File.basename(p).downcase }
+            @available_agents = @all_jobs.map { |j| (j["agent_type"] || config.default_agent_type).to_s }.reject(&:empty?).uniq.sort
+
+            filtered = @all_jobs
+            case @filter_status
+            when "enabled"
+              filtered = filtered.select { |j| j["enabled"] == true }
+            when "paused"
+              filtered = filtered.reject { |j| j["enabled"] == true }
+            when "running"
+              filtered = filtered.select { |j| @running_ids.include?(j["id"]) }
+            end
+            filtered = filtered.select { |j| j["repo_dir"].to_s == @filter_repo } unless @filter_repo.empty?
+            unless @filter_agent.empty?
+              filtered = filtered.select { |j| (j["agent_type"] || config.default_agent_type).to_s == @filter_agent }
+            end
+            unless @filter_query.empty?
+              fold = ->(text) { text.to_s.downcase.gsub("i\u0307", "i").gsub("ı", "i") }
+              needle = fold.call(@filter_query)
+              filtered = filtered.select do |j|
+                fold.call(j["name"]).include?(needle) ||
+                  fold.call(j["id"]).include?(needle) ||
+                  fold.call(j["repo_dir"]).include?(needle)
+              end
+            end
+
+            @jobs = filtered
+            @enabled_count = @all_jobs.count { |j| j["enabled"] == true }
+            @paused_count = @all_jobs.size - @enabled_count
+            @notice = params["notice"]
+            @error = params["error"]
+            erb :jobs
+          end
+
           app.get "/jobs/new" do
             @page_title = t("ui.jobs.new_title")
             @creating = true

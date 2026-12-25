@@ -3,15 +3,18 @@
     <h1><%= h(t("ui.dashboard.heading")) %></h1>
     <p class="page-subtitle"><%= h(t("ui.dashboard.subtitle")) %></p>
   </div>
-  <% enabled_count = @jobs.count { |j| j["enabled"] == true } %>
-  <% bulk_attrs = enabled_count.positive? ? "" : %( disabled title="#{h(t("ui.jobs.error_no_enabled"))}") %>
+  <% bulk_attrs = @enabled_jobs_count.positive? ? "" : %( disabled title="#{h(t("ui.jobs.error_no_enabled"))}") %>
   <div class="actions">
+    <div class="view-switcher" role="group" aria-label="<%= h(t("ui.js.view_mode")) %>">
+      <a href="/" class="view-switch-btn<%= @view_mode == "overview" ? " is-active" : "" %>"<%= @view_mode == "overview" ? ' aria-current="page"' : "" %>><%= h(t("ui.dashboard.view_overview")) %></a>
+      <a href="/?view=list" class="view-switch-btn<%= @view_mode == "list" ? " is-active" : "" %>"<%= @view_mode == "list" ? ' aria-current="page"' : "" %>><%= h(t("ui.dashboard.view_list")) %></a>
+    </div>
     <form action="/jobs/run-all" method="post" class="inline-form">
       <input type="hidden" name="dry_run" value="1">
-      <button type="submit" class="btn btn-secondary"<%= bulk_attrs %>><%= h(t("ui.dashboard.dry_run_all_count", count: enabled_count)) %></button>
+      <button type="submit" class="btn btn-secondary"<%= bulk_attrs %>><%= h(t("ui.dashboard.dry_run_all_count", count: @enabled_jobs_count)) %></button>
     </form>
     <form action="/jobs/run-all" method="post" class="inline-form">
-      <button type="submit" class="btn btn-primary"<%= bulk_attrs %>><%= h(t("ui.dashboard.run_all_count", count: enabled_count)) %></button>
+      <button type="submit" class="btn btn-primary"<%= bulk_attrs %>><%= h(t("ui.dashboard.run_all_count", count: @enabled_jobs_count)) %></button>
     </form>
   </div>
 </div>
@@ -48,12 +51,23 @@
 
 <section class="metrics-strip" aria-label="<%= h(t("ui.dashboard.title")) %>">
   <div class="metric-item">
-    <div class="metric-label"><%= h(t("ui.dashboard.total_runs")) %></div>
-    <div class="metric-value num"><%= @summary["total"] %></div>
+    <div class="metric-label"><%= h(t("ui.dashboard.success_rate")) %></div>
+    <div class="metric-value num<%= @success_rate.nil? ? "" : (@success_rate >= 90 ? " text-ok" : (@success_rate >= 70 ? " text-warn" : " text-err")) %>">
+      <%= @success_rate.nil? ? "—" : "#{@success_rate}%" %>
+    </div>
+    <div class="metric-sub num"><%= @summary["ok"] %> / <%= @summary["total"] %> <%= h(t("ui.dashboard.succeeded").downcase) %></div>
+    <% unless @success_rate.nil? %>
+      <progress class="health-progress<%= @success_rate >= 90 ? " is-ok" : (@success_rate >= 70 ? " is-warn" : " is-err") %>" value="<%= @success_rate %>" max="100" aria-hidden="true"></progress>
+    <% end %>
   </div>
   <div class="metric-item">
-    <div class="metric-label"><%= h(t("ui.dashboard.succeeded")) %></div>
-    <div class="metric-value num text-ok"><%= @summary["ok"] %></div>
+    <div class="metric-label"><%= h(t("ui.dashboard.active_fleet")) %></div>
+    <div class="metric-value num">
+      <a href="/jobs" class="metric-link"><%= @enabled_jobs_count %><span class="metric-denom"> / <%= @jobs.size %></span></a>
+    </div>
+    <div class="metric-sub">
+      <a href="/jobs"><%= h(t("ui.dashboard.manage_jobs")) %></a> · <a href="/chains"><%= @chains.size %> <%= h(t("nav.chains").downcase) %></a>
+    </div>
   </div>
   <div class="metric-item">
     <div class="metric-label"><%= h(t("ui.dashboard.errors_breakdown")) %></div>
@@ -78,6 +92,7 @@
   <div class="metric-item">
     <div class="metric-label"><%= h(t("ui.dashboard.avg_duration")) %></div>
     <div class="metric-value num"><%= h(format_duration(@summary["avg_duration_sec"]) || "—") %></div>
+    <div class="metric-sub num"><%= @summary["total"] %> <%= h(t("ui.dashboard.total_runs").downcase) %></div>
   </div>
   <div class="metric-item">
     <div class="metric-label"><%= h(t("ui.dashboard.last_run")) %></div>
@@ -91,262 +106,341 @@
   </div>
 </section>
 
-<section class="panel" aria-labelledby="jobs-heading">
-  <div class="panel-header">
-    <div>
-      <h2 id="jobs-heading"><%= h(t("ui.dashboard.jobs_heading")) %> <span class="count-pill num"><%= @jobs.size %></span></h2>
-    </div>
-  </div>
-
-  <% if @jobs.empty? %>
-    <div class="empty-state">
-      <p class="empty-title"><%= h(t("ui.dashboard.no_jobs_title")) %></p>
-      <p class="muted"><%= h(t("ui.dashboard.no_jobs_desc")) %></p>
-      <a class="btn btn-primary" href="/jobs/new"><%= h(t("nav.new_job")) %></a>
-    </div>
-  <% else %>
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th scope="col"><%= h(t("ui.dashboard.col_job")) %></th>
-            <th scope="col"><%= h(t("ui.dashboard.col_status")) %></th>
-            <th scope="col"><%= h(t("ui.dashboard.col_repo")) %></th>
-            <th scope="col"><%= h(t("ui.dashboard.col_source")) %></th>
-            <th scope="col"><%= h(t("ui.dashboard.col_schedule")) %></th>
-            <th scope="col"><%= h(t("ui.dashboard.col_last_run")) %></th>
-            <th scope="col" class="col-actions"><%= h(t("ui.dashboard.col_actions")) %></th>
-          </tr>
-        </thead>
-        <tbody>
-          <% @jobs.each do |job| %>
-            <% last_run = @summary["last_by_job"][job["id"]] %>
-            <% running = @running_ids.include?(job["id"]) %>
-            <% latest_report = inspector.latest_report_path(job) %>
-            <tr class="<%= job["enabled"] ? "" : "is-paused" %>">
-              <td class="col-job">
-                <div class="cell-title"><%= h(job["name"]) %></div>
-                <code class="subtle code-nowrap" translate="no"><%= h(job["id"]) %></code>
-              </td>
-              <td>
-                <div class="status-stack">
-                  <form action="/jobs/<%= h(job["id"]) %>/toggle" method="post" class="inline-form">
-                    <button
-                      type="submit"
-                      class="badge-btn <%= job["enabled"] ? "badge-ok" : "badge-neutral" %>"
-                      aria-pressed="<%= job["enabled"] ? "true" : "false" %>"
-                      title="<%= h(job["enabled"] ? t("status.click_to_pause") : t("status.click_to_enable")) %>">
-                      <span class="status-dot" aria-hidden="true"></span>
-                      <%= job["enabled"] ? h(t("status.enabled")) : h(t("status.paused")) %>
-                    </button>
-                  </form>
-                  <% if running %>
-                    <span class="badge badge-running"><span class="pulse-dot-sm" aria-hidden="true"></span><%= h(t("status.running")) %></span>
-                  <% end %>
-                </div>
-              </td>
-              <td>
-                <% repo_label = job["repo_dir"].to_s.empty? ? "—" : File.basename(job["repo_dir"].to_s) %>
-                <code class="path-code" translate="no" title="<%= h(job["repo_dir"]) %>"><%= h(repo_label) %></code>
-              </td>
-              <td>
-                <div class="chip-list">
-                  <span class="badge badge-running" translate="no"><%= h(job["agent_type"] || config.default_agent_type) %></span>
-                  <span class="badge badge-neutral"><%= h(source_type_label(job["source_type"])) %></span>
-                  <% if job["workspace_mode"] == "worktree_autonomous" %>
-                    <span class="badge badge-warn" translate="no">worktree_autonomous</span>
-                  <% elsif job["workspace_mode"] == "worktree_write" %>
-                    <span class="badge badge-ok" translate="no">worktree_write</span>
-                  <% end %>
-                </div>
-                <% unless job["source_type"] == "prompt" || job["script_path"].to_s.empty? %>
-                  <div class="path-sub" translate="no" title="<%= h(job["script_path"]) %>"><%= h(File.basename(job["script_path"].to_s)) %></div>
-                <% end %>
-              </td>
-              <td class="num nowrap">
-                <code class="code-nowrap" translate="no"><%= h(job["cron_expr"]) %></code>
-                <div class="subtle-sm"><%= h(job["timeout_sec"]) %>&nbsp;<%= h(t("ui.common.seconds_short")) %> <%= h(t("ui.common.limit")) %></div>
-              </td>
-              <td class="nowrap">
-                <% if last_run %>
-                  <span class="badge <%= status_badge_class(last_run["status"]) %>"><%= h(status_label(last_run["status"])) %></span>
-                  <div class="subtle-sm">
-                    <time datetime="<%= h(last_run["timestamp"]) %>" data-iso="<%= h(last_run["timestamp"]) %>" title="<%= h(format_absolute_time(last_run["timestamp"])) %>"><%= h(last_run["timestamp"]) %></time>
-                  </div>
-                <% else %>
-                  <span class="muted"><%= h(t("ui.dashboard.no_runs_yet")) %></span>
-                <% end %>
-                <% if (latest_report_url = report_url(latest_report)) %>
-                  <div class="report-links">
-                    <a href="<%= h(latest_report_url) %>"><%= h(t("ui.dashboard.latest_report")) %></a>
-                  </div>
-                <% end %>
-              </td>
-              <td class="col-actions">
-                <div class="actions actions-nowrap">
-                  <form action="/jobs/<%= h(job["id"]) %>/run" method="post" class="inline-form">
-                    <button type="submit" class="btn btn-primary btn-sm"><%= h(t("ui.dashboard.run_now")) %></button>
-                  </form>
-                  <details class="row-actions-menu">
-                    <summary class="btn btn-secondary btn-sm" aria-label="<%= h(t("ui.dashboard.row_actions", name: job["name"])) %>"><span aria-hidden="true">⋯</span></summary>
-                    <div class="row-actions-panel">
-                      <form action="/jobs/<%= h(job["id"]) %>/run" method="post" class="inline-form">
-                        <input type="hidden" name="dry_run" value="1">
-                        <button type="submit" class="btn btn-secondary btn-sm"><%= h(t("ui.dashboard.dry_run")) %></button>
-                      </form>
-                      <a class="btn btn-secondary btn-sm" href="/jobs/<%= h(job["id"]) %>/edit"><%= h(t("ui.common.edit")) %></a>
-                      <a class="btn btn-ghost btn-sm" href="/jobs/new?clone_from=<%= URI.encode_www_form_component(job["id"]) %>"><%= h(t("ui.dashboard.duplicate")) %></a>
-                      <% chain_names = @chain_refs.fetch(job["id"], []) %>
-                      <% delete_msg = chain_names.empty? ? t("ui.dashboard.confirm_delete_job", name: job["name"]) : t("ui.dashboard.confirm_delete_job_chained", name: job["name"], chains: chain_names.join(", ")) %>
-                      <form action="/jobs/<%= h(job["id"]) %>/delete" method="post" class="inline-form" data-confirm="<%= h(delete_msg) %>">
-                        <button type="submit" class="btn btn-danger-ghost btn-sm"><%= h(t("ui.common.delete")) %></button>
-                      </form>
-                    </div>
-                  </details>
-                </div>
-              </td>
-            </tr>
-          <% end %>
-        </tbody>
-      </table>
-    </div>
-  <% end %>
-</section>
-
-<section class="panel" aria-labelledby="history-heading">
-  <div class="panel-header">
-    <div>
-      <h2 id="history-heading"><%= h(t("ui.dashboard.recent_runs")) %> <span class="count-pill num"><%= @total_filtered_runs %></span></h2>
-    </div>
-    <form action="/" method="get" class="filter-form">
-      <select name="job_id" aria-label="<%= h(t("ui.dashboard.col_job")) %>">
-        <option value=""><%= h(t("ui.common.all_jobs")) %></option>
-        <% @jobs.each do |job| %>
-          <option value="<%= h(job["id"]) %>" <%= @filter_job_id == job["id"] ? "selected" : "" %>><%= h(job["name"]) %> (<%= h(job["id"]) %>)</option>
-        <% end %>
-      </select>
-      <select name="status" aria-label="<%= h(t("ui.dashboard.col_status")) %>">
-        <option value=""><%= h(t("ui.common.all_statuses")) %></option>
-        <% %w[ok error timeout skipped_locked].each do |st| %>
-          <option value="<%= st %>" <%= @filter_status == st ? "selected" : "" %>><%= h(status_label(st)) %> (<%= st %>)</option>
-        <% end %>
-      </select>
-      <select name="per_page" aria-label="<%= h(t("ui.dashboard.per_page_label")) %>">
-        <% [25, 50, 100].each do |n| %>
-          <option value="<%= n %>" <%= @per_page == n ? "selected" : "" %>><%= n %></option>
-        <% end %>
-      </select>
-      <% unless @sort == "time" %><input type="hidden" name="sort" value="<%= h(@sort) %>"><% end %>
-      <% unless @sort_dir == "desc" %><input type="hidden" name="sort_dir" value="<%= h(@sort_dir) %>"><% end %>
-      <button type="submit" class="btn btn-secondary btn-sm"><%= h(t("ui.common.filter")) %></button>
-      <% unless @filter_job_id.empty? && @filter_status.empty? %>
-        <a class="btn btn-ghost btn-sm" href="/"><%= h(t("ui.dashboard.clear_filters")) %></a>
-      <% end %>
-    </form>
-  </div>
-
-  <% if @runs.empty? %>
-    <div class="empty-state">
-      <p class="empty-title"><%= h(t("ui.dashboard.no_runs_title")) %></p>
-      <p class="muted"><%= h(t("ui.dashboard.no_runs_desc")) %></p>
-    </div>
-  <% else %>
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <%= dashboard_sort_header("time", t("ui.dashboard.col_time")) %>
-            <th scope="col"><%= h(t("ui.dashboard.col_job")) %></th>
-            <th scope="col"><%= h(t("ui.dashboard.col_repo")) %></th>
-            <%= dashboard_sort_header("duration", t("ui.dashboard.col_duration"), extra_class: "num") %>
-            <th scope="col" class="num"><%= h(t("ui.dashboard.col_exit")) %></th>
-            <th scope="col"><%= h(t("ui.dashboard.col_status")) %></th>
-            <th scope="col"><%= h(t("ui.dashboard.col_commit")) %></th>
-            <th scope="col"><%= h(t("ui.dashboard.col_report")) %></th>
-          </tr>
-        </thead>
-        <tbody>
-          <% @runs.each do |run| %>
-            <% err_log = inspector.nonempty_err_log_for_report(run["report_file"]) %>
-            <tr>
-              <td class="num nowrap">
+<% if @view_mode == "overview" %>
+  <% unless @attention_runs.empty? %>
+    <section class="panel panel-attention" aria-labelledby="attention-heading">
+      <div class="panel-header">
+        <div>
+          <h2 id="attention-heading"><%= h(t("ui.dashboard.needs_attention")) %> <span class="count-pill num"><%= @attention_runs.size %></span></h2>
+        </div>
+        <a href="/?view=list&status=error" class="btn btn-ghost btn-sm"><%= h(t("ui.dashboard.view_all_failures")) %></a>
+      </div>
+      <div class="attention-list">
+        <% @attention_runs.each do |run| %>
+          <% err_log = inspector.nonempty_err_log_for_report(run["report_file"]) %>
+          <div class="attention-row">
+            <div class="attention-main">
+              <span class="badge <%= status_badge_class(run["status"]) %>"><%= h(status_label(run["status"])) %></span>
+              <strong><%= h(run["job_name"]) %></strong>
+              <code class="subtle code-nowrap" translate="no"><%= h(run["job_id"]) %></code>
+              <% unless run["repo_dir"].to_s.empty? %>
+                <code class="path-code" translate="no"><%= h(File.basename(run["repo_dir"].to_s)) %></code>
+              <% end %>
+            </div>
+            <div class="attention-meta">
+              <span class="subtle-sm num">
                 <time datetime="<%= h(run["timestamp"]) %>" data-iso="<%= h(run["timestamp"]) %>" title="<%= h(format_absolute_time(run["timestamp"])) %>"><%= h(run["timestamp"]) %></time>
-              </td>
-              <td class="col-job">
-                <div class="cell-title"><%= h(run["job_name"]) %></div>
-                <div class="chip-list">
-                  <code class="subtle code-nowrap" translate="no"><%= h(run["job_id"]) %></code>
-                  <% if run["agent_type"] %>
-                    <span class="badge badge-neutral" translate="no"><%= h(run["agent_type"]) %></span>
-                  <% end %>
-                </div>
-              </td>
-              <td>
-                <% run_repo_label = run["repo_dir"].to_s.empty? ? "—" : File.basename(run["repo_dir"].to_s) %>
-                <code class="path-code" translate="no" title="<%= h(run["repo_dir"]) %>"><%= h(run_repo_label) %></code>
-              </td>
-              <td class="num nowrap"><%= h(format_duration(run["duration_sec"]) || "—") %></td>
-              <td class="num"><code translate="no"><%= run["exit_code"].nil? ? "—" : h(run["exit_code"]) %></code></td>
-              <td>
-                <div class="status-stack">
-                  <span class="badge <%= status_badge_class(run["status"]) %>"><%= h(status_label(run["status"])) %></span>
-                  <% if run["dirty_tree"] %>
-                    <span class="status-note"><%= h(t("status.dirty_tree")) %></span>
-                  <% end %>
-                  <% if run["worktree_branch"] %>
-                    <span class="status-note" translate="no" title="<%= h("#{run["worktree_branch"]} (#{run["changed_files_count"]} files)") %>">worktree: <%= h(run["changed_files_count"]) %>f</span>
-                  <% end %>
-                </div>
-              </td>
-              <td>
-                <% if run.dig("commit", "hash") %>
-                  <code translate="no"><%= h(run.dig("commit", "hash")) %></code>
-                  <div class="commit-msg" title="<%= h(run.dig("commit", "message").to_s) %>"><%= h(run.dig("commit", "message").to_s[0, 56]) %></div>
-                <% else %>
-                  <span class="muted">—</span>
-                <% end %>
-              </td>
-              <td class="nowrap">
-                <% if run["report_file"] && (report_link_url = report_url(run["report_file"])) %>
-                  <div class="report-links">
-                    <a href="<%= h(report_link_url) %>">HTML</a>
-                    <span class="link-sep" aria-hidden="true">·</span>
-                    <a href="<%= h(report_url(run["report_file"], raw: true)) %>"><%= h(t("ui.dashboard.raw")) %></a>
-                    <% if err_log && (err_link_url = report_url(err_log, raw: true)) %>
-                      <span class="link-sep" aria-hidden="true">·</span>
-                      <a href="<%= h(err_link_url) %>" class="text-err">stderr</a>
-                    <% end %>
-                  </div>
-                <% else %>
-                  <span class="muted">—</span>
-                <% end %>
-              </td>
-            </tr>
-          <% end %>
-        </tbody>
-      </table>
-    </div>
-    <% if @total_filtered_runs > 0 %>
-      <% from_idx = ((@page - 1) * @per_page) + 1 %>
-      <% to_idx = [(@page * @per_page), @total_filtered_runs].min %>
-      <nav class="pagination-bar" aria-label="<%= h(t("ui.js.pagination")) %>">
-        <span class="subtle-sm num"><%= h(t("ui.dashboard.showing_range", from: from_idx, to: to_idx, total: @total_filtered_runs)) %></span>
-        <% if @total_pages > 1 %>
-          <div class="actions">
-            <% if @page > 1 %>
-              <a class="btn btn-secondary btn-sm" href="<%= h(dashboard_page_url(@page - 1)) %>"><%= h(t("ui.dashboard.prev_page")) %></a>
-            <% else %>
-              <span class="btn btn-secondary btn-sm is-disabled" aria-disabled="true"><%= h(t("ui.dashboard.prev_page")) %></span>
-            <% end %>
-            <span class="subtle-sm num"><%= h(t("ui.dashboard.page_of", page: @page, total: @total_pages)) %></span>
-            <% if @page < @total_pages %>
-              <a class="btn btn-secondary btn-sm" href="<%= h(dashboard_page_url(@page + 1)) %>"><%= h(t("ui.dashboard.next_page")) %></a>
-            <% else %>
-              <span class="btn btn-secondary btn-sm is-disabled" aria-disabled="true"><%= h(t("ui.dashboard.next_page")) %></span>
-            <% end %>
+              </span>
+              <% if run["report_file"] && (report_link_url = report_url(run["report_file"])) %>
+                <a class="btn btn-secondary btn-sm" href="<%= h(report_link_url) %>">HTML</a>
+              <% end %>
+              <% if err_log && (err_link_url = report_url(err_log, raw: true)) %>
+                <a class="btn btn-danger-ghost btn-sm" href="<%= h(err_link_url) %>">stderr</a>
+              <% end %>
+            </div>
           </div>
         <% end %>
-      </nav>
-    <% end %>
+      </div>
+    </section>
   <% end %>
-</section>
+
+  <div class="dashboard-grid">
+    <section class="panel" aria-labelledby="repo-health-heading">
+      <div class="panel-header">
+        <div>
+          <h2 id="repo-health-heading"><%= h(t("ui.dashboard.repo_health")) %> <span class="count-pill num"><%= @repo_health.size %></span></h2>
+        </div>
+        <a href="/jobs" class="btn btn-ghost btn-sm"><%= h(t("ui.dashboard.manage_jobs")) %></a>
+      </div>
+      <% if @repo_health.empty? %>
+        <div class="empty-state">
+          <p class="empty-title"><%= h(t("ui.dashboard.no_jobs_title")) %></p>
+          <p class="muted"><%= h(t("ui.dashboard.no_jobs_desc")) %></p>
+          <a class="btn btn-primary" href="/jobs/new"><%= h(t("nav.new_job")) %></a>
+        </div>
+      <% else %>
+        <div class="breakdown-list">
+          <% @repo_health.each do |repo| %>
+            <div class="breakdown-row">
+              <div class="breakdown-head">
+                <a href="/jobs?repo=<%= URI.encode_www_form_component(repo["repo_dir"]) %>" class="breakdown-title" title="<%= h(repo["repo_dir"]) %>">
+                  <code class="path-code" translate="no"><%= h(repo["label"]) %></code>
+                </a>
+                <div class="breakdown-stats num">
+                  <span><%= repo["enabled_count"] %>/<%= repo["jobs_count"] %> <%= h(t("ui.dashboard.jobs_short")) %></span>
+                  <span class="link-sep" aria-hidden="true">·</span>
+                  <span><%= repo["runs_count"] %> <%= h(t("ui.dashboard.runs_short")) %></span>
+                  <% if repo["last_status"] %>
+                    <span class="badge <%= status_badge_class(repo["last_status"]) %>"><%= h(status_label(repo["last_status"])) %></span>
+                  <% end %>
+                </div>
+              </div>
+              <% if repo["success_rate"] %>
+                <div class="breakdown-bar-row">
+                  <progress class="health-progress<%= repo["success_rate"] >= 90 ? " is-ok" : (repo["success_rate"] >= 70 ? " is-warn" : " is-err") %>" value="<%= repo["success_rate"] %>" max="100" aria-hidden="true"></progress>
+                  <span class="subtle-sm num"><%= repo["success_rate"] %>%</span>
+                </div>
+              <% end %>
+            </div>
+          <% end %>
+        </div>
+      <% end %>
+    </section>
+
+    <section class="panel" aria-labelledby="agent-breakdown-heading">
+      <div class="panel-header">
+        <div>
+          <h2 id="agent-breakdown-heading"><%= h(t("ui.dashboard.agent_breakdown")) %> <span class="count-pill num"><%= @agent_breakdown.size %></span></h2>
+        </div>
+        <a href="/system" class="btn btn-ghost btn-sm"><%= h(t("nav.system")) %></a>
+      </div>
+      <% if @agent_breakdown.empty? %>
+        <div class="empty-state">
+          <p class="empty-title"><%= h(t("ui.dashboard.no_runs_title")) %></p>
+          <p class="muted"><%= h(t("ui.dashboard.no_runs_desc")) %></p>
+        </div>
+      <% else %>
+        <div class="breakdown-list">
+          <% @agent_breakdown.each do |entry| %>
+            <div class="breakdown-row">
+              <div class="breakdown-head">
+                <a href="/jobs?agent=<%= URI.encode_www_form_component(entry["agent"]) %>" class="breakdown-title">
+                  <span class="badge badge-running" translate="no"><%= h(entry["agent"]) %></span>
+                </a>
+                <div class="breakdown-stats num">
+                  <span><%= entry["jobs_count"] %> <%= h(t("ui.dashboard.jobs_short")) %></span>
+                  <span class="link-sep" aria-hidden="true">·</span>
+                  <span><%= entry["runs_count"] %> <%= h(t("ui.dashboard.runs_short")) %></span>
+                  <% if entry["avg_duration_sec"] %>
+                    <span class="link-sep" aria-hidden="true">·</span>
+                    <span><%= h(format_duration(entry["avg_duration_sec"])) %></span>
+                  <% end %>
+                </div>
+              </div>
+              <% if entry["success_rate"] %>
+                <div class="breakdown-bar-row">
+                  <progress class="health-progress<%= entry["success_rate"] >= 90 ? " is-ok" : (entry["success_rate"] >= 70 ? " is-warn" : " is-err") %>" value="<%= entry["success_rate"] %>" max="100" aria-hidden="true"></progress>
+                  <span class="subtle-sm num"><%= entry["success_rate"] %>%</span>
+                </div>
+              <% end %>
+            </div>
+          <% end %>
+        </div>
+      <% end %>
+    </section>
+  </div>
+
+  <section class="panel" aria-labelledby="recent-activity-heading">
+    <div class="panel-header">
+      <div>
+        <h2 id="recent-activity-heading"><%= h(t("ui.dashboard.recent_runs")) %> <span class="count-pill num"><%= @summary["total"] %></span></h2>
+      </div>
+      <div class="actions">
+        <a href="/?view=list" class="btn btn-secondary btn-sm"><%= h(t("ui.dashboard.view_all_runs")) %></a>
+      </div>
+    </div>
+
+    <% if @recent_activity.empty? %>
+      <div class="empty-state">
+        <p class="empty-title"><%= h(t("ui.dashboard.no_runs_title")) %></p>
+        <p class="muted"><%= h(t("ui.dashboard.no_runs_desc")) %></p>
+      </div>
+    <% else %>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col"><%= h(t("ui.dashboard.col_time")) %></th>
+              <th scope="col"><%= h(t("ui.dashboard.col_job")) %></th>
+              <th scope="col"><%= h(t("ui.dashboard.col_repo")) %></th>
+              <th scope="col" class="num"><%= h(t("ui.dashboard.col_duration")) %></th>
+              <th scope="col"><%= h(t("ui.dashboard.col_status")) %></th>
+              <th scope="col"><%= h(t("ui.dashboard.col_report")) %></th>
+            </tr>
+          </thead>
+          <tbody>
+            <% @recent_activity.each do |run| %>
+              <% err_log = inspector.nonempty_err_log_for_report(run["report_file"]) %>
+              <tr>
+                <td class="num nowrap">
+                  <time datetime="<%= h(run["timestamp"]) %>" data-iso="<%= h(run["timestamp"]) %>" title="<%= h(format_absolute_time(run["timestamp"])) %>"><%= h(run["timestamp"]) %></time>
+                </td>
+                <td class="col-job">
+                  <div class="cell-title"><%= h(run["job_name"]) %></div>
+                  <div class="chip-list">
+                    <code class="subtle code-nowrap" translate="no"><%= h(run["job_id"]) %></code>
+                    <% if run["agent_type"] %>
+                      <span class="badge badge-neutral" translate="no"><%= h(run["agent_type"]) %></span>
+                    <% end %>
+                  </div>
+                </td>
+                <td>
+                  <% run_repo_label = run["repo_dir"].to_s.empty? ? "—" : File.basename(run["repo_dir"].to_s) %>
+                  <code class="path-code" translate="no" title="<%= h(run["repo_dir"]) %>"><%= h(run_repo_label) %></code>
+                </td>
+                <td class="num nowrap"><%= h(format_duration(run["duration_sec"]) || "—") %></td>
+                <td>
+                  <span class="badge <%= status_badge_class(run["status"]) %>"><%= h(status_label(run["status"])) %></span>
+                </td>
+                <td class="nowrap">
+                  <% if run["report_file"] && (report_link_url = report_url(run["report_file"])) %>
+                    <div class="report-links">
+                      <a href="<%= h(report_link_url) %>">HTML</a>
+                      <span class="link-sep" aria-hidden="true">·</span>
+                      <a href="<%= h(report_url(run["report_file"], raw: true)) %>"><%= h(t("ui.dashboard.raw")) %></a>
+                      <% if err_log && (err_link_url = report_url(err_log, raw: true)) %>
+                        <span class="link-sep" aria-hidden="true">·</span>
+                        <a href="<%= h(err_link_url) %>" class="text-err">stderr</a>
+                      <% end %>
+                    </div>
+                  <% else %>
+                    <span class="muted">—</span>
+                  <% end %>
+                </td>
+              </tr>
+            <% end %>
+          </tbody>
+        </table>
+      </div>
+    <% end %>
+  </section>
+<% else %>
+  <section class="panel" aria-labelledby="history-heading">
+    <div class="panel-header">
+      <div>
+        <h2 id="history-heading"><%= h(t("ui.dashboard.recent_runs")) %> <span class="count-pill num"><%= @total_filtered_runs %></span></h2>
+      </div>
+      <form action="/" method="get" class="filter-form">
+        <input type="hidden" name="view" value="list">
+        <select name="job_id" aria-label="<%= h(t("ui.dashboard.col_job")) %>">
+          <option value=""><%= h(t("ui.common.all_jobs")) %></option>
+          <% @jobs.each do |job| %>
+            <option value="<%= h(job["id"]) %>" <%= @filter_job_id == job["id"] ? "selected" : "" %>><%= h(job["name"]) %> (<%= h(job["id"]) %>)</option>
+          <% end %>
+        </select>
+        <select name="status" aria-label="<%= h(t("ui.dashboard.col_status")) %>">
+          <option value=""><%= h(t("ui.common.all_statuses")) %></option>
+          <% %w[ok error timeout skipped_locked].each do |st| %>
+            <option value="<%= st %>" <%= @filter_status == st ? "selected" : "" %>><%= h(status_label(st)) %> (<%= st %>)</option>
+          <% end %>
+        </select>
+        <select name="per_page" aria-label="<%= h(t("ui.dashboard.per_page_label")) %>">
+          <% [25, 50, 100].each do |n| %>
+            <option value="<%= n %>" <%= @per_page == n ? "selected" : "" %>><%= n %></option>
+          <% end %>
+        </select>
+        <% unless @sort == "time" %><input type="hidden" name="sort" value="<%= h(@sort) %>"><% end %>
+        <% unless @sort_dir == "desc" %><input type="hidden" name="sort_dir" value="<%= h(@sort_dir) %>"><% end %>
+        <button type="submit" class="btn btn-secondary btn-sm"><%= h(t("ui.common.filter")) %></button>
+        <% unless @filter_job_id.empty? && @filter_status.empty? %>
+          <a class="btn btn-ghost btn-sm" href="/?view=list"><%= h(t("ui.dashboard.clear_filters")) %></a>
+        <% end %>
+      </form>
+    </div>
+
+    <% if @runs.empty? %>
+      <div class="empty-state">
+        <p class="empty-title"><%= h(t("ui.dashboard.no_runs_title")) %></p>
+        <p class="muted"><%= h(t("ui.dashboard.no_runs_desc")) %></p>
+      </div>
+    <% else %>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <%= dashboard_sort_header("time", t("ui.dashboard.col_time")) %>
+              <th scope="col"><%= h(t("ui.dashboard.col_job")) %></th>
+              <th scope="col"><%= h(t("ui.dashboard.col_repo")) %></th>
+              <%= dashboard_sort_header("duration", t("ui.dashboard.col_duration"), extra_class: "num") %>
+              <th scope="col" class="num"><%= h(t("ui.dashboard.col_exit")) %></th>
+              <th scope="col"><%= h(t("ui.dashboard.col_status")) %></th>
+              <th scope="col"><%= h(t("ui.dashboard.col_commit")) %></th>
+              <th scope="col"><%= h(t("ui.dashboard.col_report")) %></th>
+            </tr>
+          </thead>
+          <tbody>
+            <% @runs.each do |run| %>
+              <% err_log = inspector.nonempty_err_log_for_report(run["report_file"]) %>
+              <tr>
+                <td class="num nowrap">
+                  <time datetime="<%= h(run["timestamp"]) %>" data-iso="<%= h(run["timestamp"]) %>" title="<%= h(format_absolute_time(run["timestamp"])) %>"><%= h(run["timestamp"]) %></time>
+                </td>
+                <td class="col-job">
+                  <div class="cell-title"><%= h(run["job_name"]) %></div>
+                  <div class="chip-list">
+                    <code class="subtle code-nowrap" translate="no"><%= h(run["job_id"]) %></code>
+                    <% if run["agent_type"] %>
+                      <span class="badge badge-neutral" translate="no"><%= h(run["agent_type"]) %></span>
+                    <% end %>
+                  </div>
+                </td>
+                <td>
+                  <% run_repo_label = run["repo_dir"].to_s.empty? ? "—" : File.basename(run["repo_dir"].to_s) %>
+                  <code class="path-code" translate="no" title="<%= h(run["repo_dir"]) %>"><%= h(run_repo_label) %></code>
+                </td>
+                <td class="num nowrap"><%= h(format_duration(run["duration_sec"]) || "—") %></td>
+                <td class="num"><code translate="no"><%= run["exit_code"].nil? ? "—" : h(run["exit_code"]) %></code></td>
+                <td>
+                  <div class="status-stack">
+                    <span class="badge <%= status_badge_class(run["status"]) %>"><%= h(status_label(run["status"])) %></span>
+                    <% if run["dirty_tree"] %>
+                      <span class="status-note"><%= h(t("status.dirty_tree")) %></span>
+                    <% end %>
+                    <% if run["worktree_branch"] %>
+                      <span class="status-note" translate="no" title="<%= h("#{run["worktree_branch"]} (#{run["changed_files_count"]} files)") %>">worktree: <%= h(run["changed_files_count"]) %>f</span>
+                    <% end %>
+                  </div>
+                </td>
+                <td>
+                  <% if run.dig("commit", "hash") %>
+                    <code translate="no"><%= h(run.dig("commit", "hash")) %></code>
+                    <div class="commit-msg" title="<%= h(run.dig("commit", "message").to_s) %>"><%= h(run.dig("commit", "message").to_s[0, 56]) %></div>
+                  <% else %>
+                    <span class="muted">—</span>
+                  <% end %>
+                </td>
+                <td class="nowrap">
+                  <% if run["report_file"] && (report_link_url = report_url(run["report_file"])) %>
+                    <div class="report-links">
+                      <a href="<%= h(report_link_url) %>">HTML</a>
+                      <span class="link-sep" aria-hidden="true">·</span>
+                      <a href="<%= h(report_url(run["report_file"], raw: true)) %>"><%= h(t("ui.dashboard.raw")) %></a>
+                      <% if err_log && (err_link_url = report_url(err_log, raw: true)) %>
+                        <span class="link-sep" aria-hidden="true">·</span>
+                        <a href="<%= h(err_link_url) %>" class="text-err">stderr</a>
+                      <% end %>
+                    </div>
+                  <% else %>
+                    <span class="muted">—</span>
+                  <% end %>
+                </td>
+              </tr>
+            <% end %>
+          </tbody>
+        </table>
+      </div>
+      <% if @total_filtered_runs > 0 %>
+        <% from_idx = ((@page - 1) * @per_page) + 1 %>
+        <% to_idx = [(@page * @per_page), @total_filtered_runs].min %>
+        <nav class="pagination-bar" aria-label="<%= h(t("ui.js.pagination")) %>">
+          <span class="subtle-sm num"><%= h(t("ui.dashboard.showing_range", from: from_idx, to: to_idx, total: @total_filtered_runs)) %></span>
+          <% if @total_pages > 1 %>
+            <div class="actions">
+              <% if @page > 1 %>
+                <a class="btn btn-secondary btn-sm" href="<%= h(dashboard_page_url(@page - 1)) %>"><%= h(t("ui.dashboard.prev_page")) %></a>
+              <% else %>
+                <span class="btn btn-secondary btn-sm is-disabled" aria-disabled="true"><%= h(t("ui.dashboard.prev_page")) %></span>
+              <% end %>
+              <span class="subtle-sm num"><%= h(t("ui.dashboard.page_of", page: @page, total: @total_pages)) %></span>
+              <% if @page < @total_pages %>
+                <a class="btn btn-secondary btn-sm" href="<%= h(dashboard_page_url(@page + 1)) %>"><%= h(t("ui.dashboard.next_page")) %></a>
+              <% else %>
+                <span class="btn btn-secondary btn-sm is-disabled" aria-disabled="true"><%= h(t("ui.dashboard.next_page")) %></span>
+              <% end %>
+            </div>
+          <% end %>
+        </nav>
+      <% end %>
+    <% end %>
+  </section>
+<% end %>

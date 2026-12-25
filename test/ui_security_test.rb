@@ -676,7 +676,7 @@ class UiSecurityTest < AuditManagerTestCase
       creating: true
     )
 
-    get "/"
+    get "/jobs"
     assert_equal 200, last_response.status
     body = last_response.body
     assert_includes body, 'id="confirm-dialog"'

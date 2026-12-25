@@ -347,8 +347,9 @@ module AuditManager
         dashboard_url(sort: column, sort_dir: next_dir, page: 1)
       end
 
-      def dashboard_url(sort: @sort, sort_dir: @sort_dir, page: nil, status: @filter_status)
+      def dashboard_url(sort: @sort, sort_dir: @sort_dir, page: nil, status: @filter_status, view: @view_mode)
         q = []
+        q << "view=#{URI.encode_www_form_component(view.to_s)}" if view && view != "overview"
         q << "job_id=#{URI.encode_www_form_component(@filter_job_id)}" unless @filter_job_id.to_s.empty?
         q << "status=#{URI.encode_www_form_component(status)}" unless status.to_s.empty?
         q << "per_page=#{@per_page}" unless @per_page == 25
@@ -361,7 +362,100 @@ module AuditManager
       # Clicking the active status chip clears the status filter while keeping
       # the job and sort parameters and resetting pagination to the first page.
       def status_chip_url(status)
-        dashboard_url(status: @filter_status == status ? nil : status, page: 1)
+        next_status = @filter_status == status ? nil : status
+        dashboard_url(status: next_status, page: 1, view: next_status ? "list" : @view_mode)
+      end
+
+      def build_repo_health(jobs, recent_runs)
+        by_repo = {}
+        jobs.each do |job|
+          repo = job["repo_dir"].to_s
+          next if repo.empty?
+
+          entry = by_repo[repo] ||= {
+            "repo_dir" => repo,
+            "label" => File.basename(repo),
+            "jobs_count" => 0,
+            "enabled_count" => 0,
+            "runs_count" => 0,
+            "ok_count" => 0,
+            "last_status" => nil,
+            "last_run_at" => nil
+          }
+          entry["jobs_count"] += 1
+          entry["enabled_count"] += 1 if job["enabled"] == true
+        end
+
+        recent_runs.each do |run|
+          repo = run["repo_dir"].to_s
+          next if repo.empty?
+
+          entry = by_repo[repo] ||= {
+            "repo_dir" => repo,
+            "label" => File.basename(repo),
+            "jobs_count" => 0,
+            "enabled_count" => 0,
+            "runs_count" => 0,
+            "ok_count" => 0,
+            "last_status" => nil,
+            "last_run_at" => nil
+          }
+          entry["runs_count"] += 1
+          entry["ok_count"] += 1 if run["status"] == "ok"
+          if entry["last_run_at"].nil?
+            entry["last_run_at"] = run["timestamp"]
+            entry["last_status"] = run["status"]
+          end
+        end
+
+        by_repo.each_value do |entry|
+          entry["success_rate"] = entry["runs_count"].positive? ? ((entry["ok_count"].to_f / entry["runs_count"]) * 100).round(0) : nil
+        end
+        by_repo.values.sort_by { |e| [-e["runs_count"], -e["jobs_count"], e["label"].downcase] }.first(8)
+      end
+
+      def build_agent_breakdown(jobs, recent_runs)
+        by_agent = {}
+        jobs.each do |job|
+          agent = (job["agent_type"] || config.default_agent_type).to_s
+          next if agent.empty?
+
+          entry = by_agent[agent] ||= {
+            "agent" => agent,
+            "jobs_count" => 0,
+            "runs_count" => 0,
+            "ok_count" => 0,
+            "duration_sum" => 0.0,
+            "duration_count" => 0
+          }
+          entry["jobs_count"] += 1
+        end
+
+        recent_runs.each do |run|
+          agent = run["agent_type"].to_s
+          next if agent.empty?
+
+          entry = by_agent[agent] ||= {
+            "agent" => agent,
+            "jobs_count" => 0,
+            "runs_count" => 0,
+            "ok_count" => 0,
+            "duration_sum" => 0.0,
+            "duration_count" => 0
+          }
+          entry["runs_count"] += 1
+          entry["ok_count"] += 1 if run["status"] == "ok"
+          if run["duration_sec"].is_a?(Numeric)
+            entry["duration_sum"] += run["duration_sec"].to_f
+            entry["duration_count"] += 1
+          end
+        end
+
+        by_agent.each_value do |entry|
+          entry["success_rate"] = entry["runs_count"].positive? ? ((entry["ok_count"].to_f / entry["runs_count"]) * 100).round(0) : nil
+          entry["avg_duration_sec"] = entry["duration_count"].positive? ? (entry["duration_sum"] / entry["duration_count"]).round(1) : nil
+        end
+        by_agent.values.sort_by { |e| [-e["runs_count"], -e["jobs_count"], e["agent"]] }
       end
 
       def dashboard_sort_header(column, label, extra_class: "")

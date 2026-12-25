@@ -34,25 +34,37 @@ module AuditManager
           app.get "/" do
             @page_title = t("ui.dashboard.title")
             @jobs = job_store.all
+            @chains = chain_store.all
             @running_ids = running_job_ids(@jobs)
-            @chain_refs = Hash.new { |hash, key| hash[key] = [] }
-            chain_store.all.each do |chain|
-              chain["steps"].uniq.each { |job_id| @chain_refs[job_id] << chain["name"] }
-            end
             @filter_job_id = params["job_id"].to_s.strip
             raw_status = params["status"].to_s.strip
             @filter_status = %w[ok error timeout skipped_locked].include?(raw_status) ? raw_status : ""
             @sort = %w[time duration].include?(params["sort"].to_s) ? params["sort"].to_s : "time"
             @sort_dir = %w[asc desc].include?(params["sort_dir"].to_s) ? params["sort_dir"].to_s : "desc"
 
+            has_list_query = !@filter_job_id.empty? || !@filter_status.empty? ||
+                             params.key?("page") || params.key?("per_page") ||
+                             params.key?("sort") || params.key?("sort_dir")
+            raw_view = params["view"].to_s.strip
+            @view_mode =
+              if %w[overview list].include?(raw_view)
+                raw_view
+              elsif has_list_query
+                "list"
+              else
+                "overview"
+              end
+
             @per_page = [25, 50, 100].include?(params["per_page"].to_i) ? params["per_page"].to_i : 25
             requested_page = [params["page"].to_i, 1].max
 
             # One locked read keeps the summary, filtered count and visible page
             # on the same history snapshot even when a run appends concurrently.
+            page_limit = @view_mode == "overview" ? 200 : @per_page
+            page_offset = @view_mode == "overview" ? 0 : (requested_page - 1) * @per_page
             @total_filtered_runs, @runs = history_store.dashboard_page(
-              limit: @per_page,
-              offset: (requested_page - 1) * @per_page,
+              limit: page_limit,
+              offset: page_offset,
               job_id: @filter_job_id,
               status: @filter_status,
               sort: @sort,
@@ -63,6 +75,16 @@ module AuditManager
             end
             @total_pages = [(@total_filtered_runs.to_f / @per_page).ceil, 1].max
             @page = requested_page.clamp(1, @total_pages)
+
+            @enabled_jobs_count = @jobs.count { |j| j["enabled"] == true }
+            @success_rate = @summary["total"].to_i.positive? ? ((@summary["ok"].to_f / @summary["total"]) * 100).round(1) : nil
+
+            if @view_mode == "overview"
+              @recent_activity = @runs.first(8)
+              @attention_runs = @runs.select { |r| %w[error timeout].include?(r["status"]) }.first(5)
+              @repo_health = build_repo_health(@jobs, @runs)
+              @agent_breakdown = build_agent_breakdown(@jobs, @runs)
+            end
 
             @notice = params["notice"]
             @error = params["error"]

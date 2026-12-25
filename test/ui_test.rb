@@ -94,10 +94,14 @@ class UiTest < AuditManagerTestCase
 
     AuditManager::Runner.new(config: @config).run_job("filter-job")
 
-    # Dashboard shows latest report link, stderr link, and filters work
-    get "/", { "job_id" => "filter-job", "status" => "ok" }
+    # Jobs page shows latest report link; Dashboard list view shows stderr link and filters work
+    get "/jobs"
     assert_equal 200, last_response.status
     assert_includes last_response.body, "Latest Report"
+    assert_includes last_response.body, "Filter Test Job"
+
+    get "/", { "job_id" => "filter-job", "status" => "ok" }
+    assert_equal 200, last_response.status
     assert_includes last_response.body, "stderr"
     assert_includes last_response.body, "Filter Test Job"
 
@@ -110,6 +114,10 @@ class UiTest < AuditManagerTestCase
     File.open(lock_path, File::RDWR | File::CREAT, 0o644) do |f|
       assert f.flock(File::LOCK_EX | File::LOCK_NB)
       get "/"
+      assert_equal 200, last_response.status
+      assert_includes last_response.body, "live-poll-banner"
+
+      get "/jobs"
       assert_equal 200, last_response.status
       assert_includes last_response.body, "Running"
       assert_includes last_response.body, "live-poll-banner"
@@ -416,10 +424,13 @@ class UiTest < AuditManagerTestCase
     assert_predicate last_response, :ok?
     assert_includes last_response.body, 'value="claude" selected'
 
-    # Dashboard Dry-Run All, Duplicate, and pagination controls
+    # Dashboard Dry-Run All and Jobs page Duplicate controls
     get "/?per_page=25&page=1"
     assert_predicate last_response, :ok?
     assert_includes last_response.body, "Dry-Run All"
+
+    get "/jobs"
+    assert_predicate last_response, :ok?
     assert_includes last_response.body, "Duplicate"
 
     # Localized 404 errors (EN default vs TR)
@@ -443,7 +454,7 @@ class UiTest < AuditManagerTestCase
                                                  "steps" => %w[ui-step-a ui-step-b], "handoff_mode" => "best_effort",
                                                  "stop_on_error" => true }, creating: true)
 
-    get "/"
+    get "/jobs"
     assert_includes last_response.body, "It is used by these chains, which will stop running until edited: UI Broken."
     assert job_store.delete("ui-step-a")
 
@@ -653,7 +664,7 @@ class UiTest < AuditManagerTestCase
     assert_equal 200, last_response.status
     assert_includes last_response.body, 'value="worktree_autonomous"'
 
-    get "/"
+    get "/jobs"
     assert_equal 200, last_response.status
     assert_includes last_response.body, 'class="badge badge-warn" translate="no">worktree_autonomous</span>'
   end
@@ -1509,7 +1520,7 @@ class UiTest < AuditManagerTestCase
       last_response.body.scan(/class="cell-title">([^<]+)</).flatten
     end
 
-    get "/"
+    get "/?view=list"
     assert_equal 200, last_response.status
     assert_includes last_response.body, 'aria-sort="descending"'
     assert_equal %w[job-c job-b job-a], row_ids.call, "default sort must be newest first"
@@ -1518,7 +1529,7 @@ class UiTest < AuditManagerTestCase
     assert_equal 200, last_response.status
     assert_equal %w[job-b job-c job-a], row_ids.call, "duration desc must put the longest run first"
     assert_match(/<th scope="col" class="sortable-col num" aria-sort="descending">/, last_response.body)
-    assert_includes last_response.body, "/?sort=duration&amp;sort_dir=asc"
+    assert_includes last_response.body, "/?view=list&amp;sort=duration&amp;sort_dir=asc"
 
     get "/?sort=duration&sort_dir=asc"
     assert_equal 200, last_response.status
@@ -1531,7 +1542,7 @@ class UiTest < AuditManagerTestCase
 
     get "/?job_id=job-b&sort=duration&sort_dir=asc"
     assert_equal 200, last_response.status
-    assert_includes last_response.body, 'href="/?job_id=job-b&amp;sort=duration"'
+    assert_includes last_response.body, 'href="/?view=list&amp;job_id=job-b&amp;sort=duration"'
 
     get "/?sort=unknown&sort_dir=unknown"
     assert_equal 200, last_response.status
@@ -1559,7 +1570,7 @@ class UiTest < AuditManagerTestCase
     report_path = File.join(@config.reports_dir, "scope-20261224-120000.md")
     File.write(report_path, "# Scope Report\n")
 
-    ["/", "/chains", "/chains/scope-chain/runs", "/prompts", "/scripts", "/reports", "/system"].each do |path|
+    ["/jobs", "/chains", "/chains/scope-chain/runs", "/prompts", "/scripts", "/reports", "/system"].each do |path|
       get path
       assert_equal 200, last_response.status, "expected #{path} to render"
       headers = last_response.body.scan(/<th\b[^>]*>/)
@@ -1760,33 +1771,39 @@ class UiTest < AuditManagerTestCase
 
     get "/"
     assert_equal 200, last_response.status
-    assert_includes last_response.body, 'href="/?status=error"'
-    assert_includes last_response.body, 'href="/?status=timeout"'
-    assert_includes last_response.body, 'href="/?status=skipped_locked"'
-    assert_match(%r{<a class="chip text-err"\s+href="/\?status=error".*?<span class="num">2</span>}m,
+    assert_includes last_response.body, 'href="/?view=list&amp;status=error"'
+    assert_includes last_response.body, 'href="/?view=list&amp;status=timeout"'
+    assert_includes last_response.body, 'href="/?view=list&amp;status=skipped_locked"'
+    assert_match(%r{<a class="chip text-err"\s+href="/\?view=list&amp;status=error".*?<span class="num">2</span>}m,
                  last_response.body, "unfiltered chip counts must include other jobs")
+
+    get "/?view=list"
+    assert_equal 200, last_response.status
     assert_includes last_response.body, 'class="status-note">dirty tree</span>'
     assert_includes last_response.body, 'class="status-note" translate="no"'
     assert_includes last_response.body, "worktree: 5f"
     refute_includes last_response.body, 'class="badge badge-warn">dirty tree</span>'
+
+    get "/jobs"
+    assert_equal 200, last_response.status
     assert_includes last_response.body, '<details class="row-actions-menu">'
     assert_includes last_response.body, 'aria-label="More actions for Sample Local Repo Audit"'
     assert_includes last_response.body, 'data-confirm="Delete job &#39;Sample Local Repo Audit&#39;?"'
 
     get "/?job_id=chip-job"
     assert_equal 200, last_response.status
-    assert_match(%r{<a class="chip text-err"\s+href="/\?job_id=chip-job&amp;status=error".*?<span class="num">1</span>}m,
+    assert_match(%r{<a class="chip text-err"\s+href="/\?view=list&amp;job_id=chip-job&amp;status=error".*?<span class="num">1</span>}m,
                  last_response.body, "chip counts must respect the active job filter")
 
     get "/?status=error"
     assert_equal 200, last_response.status
-    assert_match(%r{<a class="chip text-err is-active"\s+href="/"\s+aria-current="true"}, last_response.body,
+    assert_match(%r{<a class="chip text-err is-active"\s+href="/\?view=list"\s+aria-current="true"}, last_response.body,
                  "active status chip must toggle the status filter off")
     assert_includes last_response.body, "dirty tree"
 
     get "/?job_id=chip-job&status=error"
     assert_equal 200, last_response.status
-    assert_includes last_response.body, 'href="/?job_id=chip-job"',
+    assert_includes last_response.body, 'href="/?view=list&amp;job_id=chip-job"',
                     "clearing the status filter must keep the job filter"
 
     get "/?status=timeout"
@@ -1794,7 +1811,7 @@ class UiTest < AuditManagerTestCase
     assert_includes last_response.body, "Timed Out"
     refute_includes last_response.body, "dirty tree"
 
-    get "/?status=bogus"
+    get "/?view=list&status=bogus"
     assert_equal 200, last_response.status
     assert_includes last_response.body, "Timed Out", "unknown status must fall back to no filter"
     assert_includes last_response.body, "dirty tree", "unknown status must fall back to no filter"
@@ -2073,5 +2090,65 @@ class UiTest < AuditManagerTestCase
     assert_includes tr_body, 'chain-meta-label">Politika</span>'
     assert_includes tr_body, "Harici agent&#39;ı çalıştırmadan adımları simüle eder"
     assert_includes tr_body, "Kayıtlı koşumları ve adım handoff&#39;larını inceleyin."
+  end
+
+  def test_jobs_tab_filters_and_dashboard_overview_vs_list_views
+    job_store = AuditManager::JobStore.new(@config)
+    job_store.save(
+      { "id" => "alpha-job", "name" => "Alpha Audit", "enabled" => true, "repo_dir" => @repo_dir,
+        "source_type" => "prompt", "agent_type" => "claude", "audit_prompt" => "Check alpha", "timeout_sec" => 60 },
+      creating: true
+    )
+    job_store.save(
+      { "id" => "beta-job", "name" => "Beta Review", "enabled" => false, "repo_dir" => @repo_dir,
+        "source_type" => "prompt", "agent_type" => "codex", "audit_prompt" => "Check beta", "timeout_sec" => 60 },
+      creating: true
+    )
+
+    history = AuditManager::HistoryStore.new(@config)
+    history.append(
+      { "job_id" => "alpha-job", "job_name" => "Alpha Audit", "repo_dir" => @repo_dir,
+        "agent_type" => "claude", "status" => "ok", "timestamp" => "2026-12-24T10:00:00Z", "duration_sec" => 45.0 }
+    )
+    history.append(
+      { "job_id" => "beta-job", "job_name" => "Beta Review", "repo_dir" => @repo_dir,
+        "agent_type" => "codex", "status" => "error", "timestamp" => "2026-12-24T11:00:00Z", "duration_sec" => 12.0 }
+    )
+
+    # Dashboard overview mode (default)
+    get "/"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, 'class="view-switcher"'
+    assert_includes last_response.body, "Repository Health"
+    assert_includes last_response.body, "Agent Performance"
+    assert_includes last_response.body, "Needs Attention"
+    assert_includes last_response.body, "50.0%"
+
+    # Dashboard list mode
+    get "/?view=list"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, 'name="view" value="list"'
+    refute_includes last_response.body, "Repository Health"
+
+    # Dedicated Jobs tab with filters
+    get "/jobs"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "Alpha Audit"
+    assert_includes last_response.body, "Beta Review"
+
+    get "/jobs?status=enabled"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "Alpha Audit"
+    refute_includes last_response.body, "Beta Review"
+
+    get "/jobs?agent=codex"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "Beta Review"
+    refute_includes last_response.body, "Alpha Audit"
+
+    get "/jobs?q=alpha"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "Alpha Audit"
+    refute_includes last_response.body, "Beta Review"
   end
 end
