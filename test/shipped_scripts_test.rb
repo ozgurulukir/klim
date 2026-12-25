@@ -187,7 +187,7 @@ class ShippedScriptsTest < AuditManagerTestCase
     skip "bash is required to test default_agent_runner.sh" unless path_dirs.any? { |dir| File.executable?(File.join(dir, "bash")) }
 
     script = File.expand_path("../bin/default_agent_runner.sh", __dir__)
-    env = { "AUDIT_AGENT_TYPE" => "bad\e[31mRED\nFAKE", "AUDIT_REPO_DIR" => @tmp_dir }
+    env = scrubbed_audit_env("AUDIT_AGENT_TYPE" => "bad\e[31mRED\nFAKE", "AUDIT_REPO_DIR" => @tmp_dir)
 
     _out, err, status = Open3.capture3(env, "bash", script)
     assert_equal 2, status.exitstatus
@@ -204,7 +204,7 @@ class ShippedScriptsTest < AuditManagerTestCase
     skip "bash is required to test sample_file_audit.sh" unless path_dirs.any? { |dir| File.executable?(File.join(dir, "bash")) }
 
     script = File.expand_path("../examples/sample_file_audit.sh", __dir__)
-    env = { "AUDIT_REPO_DIR" => @repo_dir, "AUDIT_DRY_RUN" => "1" }
+    env = scrubbed_audit_env("AUDIT_REPO_DIR" => @repo_dir, "AUDIT_DRY_RUN" => "1")
 
     out, _err, status = Open3.capture3(env, "bash", script)
     assert_predicate status, :success?, "expected clean-repo dry run to exit 0"
@@ -324,12 +324,12 @@ class ShippedScriptsTest < AuditManagerTestCase
     File.write(fake_bin, "#!/usr/bin/env bash\nprintf 'ARG<%s>\\n' \"$@\"\n")
     File.chmod(0o755, fake_bin)
 
-    env = {
+    env = scrubbed_audit_env(
       "AUDIT_AGENT_TYPE" => "custom", "AUDIT_AGENT_BIN" => fake_bin,
       "AUDIT_REPO_DIR" => @repo_dir, "AUDIT_PROMPT" => "base prompt",
       "AUDIT_AGENT_ARGS" => '--add-dir "/path with space"',
       "KLIM_CHAIN_PROMPT_SUFFIX" => "CHAIN-SUFFIX-MARKER"
-    }
+    )
     out, err, st = Open3.capture3(env, "bash", File.join(@config.root_dir, "bin", "default_agent_runner.sh"), chdir: @repo_dir)
     assert_predicate st, :success?, err
     assert_includes out, "ARG</path with space>"
@@ -342,10 +342,10 @@ class ShippedScriptsTest < AuditManagerTestCase
     File.write(fake_bin, "#!/usr/bin/env bash\nprintf 'ARG<%s>\\n' \"$@\"\n")
     File.chmod(0o755, fake_bin)
 
-    env = {
+    env = scrubbed_audit_env(
       "AUDIT_AGENT_TYPE" => "codex", "AUDIT_AGENT_BIN" => fake_bin,
       "AUDIT_REPO_DIR" => @repo_dir, "AUDIT_PROMPT" => "-leading-dash prompt"
-    }
+    )
     out, err, st = Open3.capture3(env, "bash", File.join(@config.root_dir, "examples", "sample_file_audit.sh"), chdir: @repo_dir)
     assert_predicate st, :success?, err
     assert_includes out, "ARG<-->"
@@ -1009,7 +1009,35 @@ class ShippedScriptsTest < AuditManagerTestCase
                  "PS script leaked the inert hooks dir"
   end
 
+  def test_shipped_script_helpers_scrub_ambient_audit_env_vars
+    saved = ENV["AUDIT_JOB_NAME"]
+    ENV["AUDIT_JOB_NAME"] = "Ambient Klim Job"
+    env = { "AUDIT_DRY_RUN" => "1", "AUDIT_AGENT_BIN" => "echo", "AUDIT_AGENT_TYPE" => "custom",
+            "AUDIT_REPO_DIR" => @repo_dir }
+
+    out, err, status = run_bash_script("bin/default_agent_runner.sh", env)
+    assert_predicate status, :success?, "bash scrubbed env: #{err}"
+    assert out.start_with?("# Repo Job (Dry-Run Report)"), "ambient AUDIT_JOB_NAME leaked: #{out.lines.first}"
+
+    out, err, status = run_bash_script("bin/default_agent_runner.sh", env.merge("AUDIT_JOB_NAME" => "Explicit Job"))
+    assert_predicate status, :success?, "bash explicit env: #{err}"
+    assert out.start_with?("# Explicit Job (Dry-Run Report)"), "explicit AUDIT_JOB_NAME not applied: #{out.lines.first}"
+
+    if powershell_test_bin
+      out, err, status = run_powershell_script("bin/default_agent_runner.ps1", env)
+      assert_predicate status, :success?, "PS scrubbed env: #{err}"
+      assert out.start_with?("# Repo Job (Dry-Run Report)"), "ambient AUDIT_JOB_NAME leaked into PS: #{out.lines.first}"
+    end
+  ensure
+    saved.nil? ? ENV.delete("AUDIT_JOB_NAME") : ENV["AUDIT_JOB_NAME"] = saved
+  end
+
   private
+
+  def scrubbed_audit_env(env = {})
+    cleared = ENV.keys.select { |key| key.start_with?("AUDIT_") }.to_h { |key| [key, nil] }
+    cleared.merge(env)
+  end
 
   def find_test_tool(name)
     names = Gem.win_platform? ? [name, "#{name}.exe", "#{name}.cmd", "#{name}.bat"] : [name]
@@ -1077,8 +1105,13 @@ class ShippedScriptsTest < AuditManagerTestCase
     File.binwrite(normalized, File.binread(source).gsub("\r\n", "\n"))
 
     lines = ["#!/usr/bin/env bash"]
+    lines << 'for klim_audit_var in $(compgen -v AUDIT_); do unset "$klim_audit_var"; done'
     lines << "export KLIM_TEST_SCRIPT='#{normalized.gsub("'", "'\\\\''")}'" if msys_bash?
     env.each do |key, value|
+      if value.nil?
+        lines << "unset #{key}"
+        next
+      end
       val = wsl_bash? && value.is_a?(String) && value.match?(%r{\A[A-Za-z]:[\\/]}) ? bash_path(value) : value
       lines << "export #{key}='#{val.to_s.gsub("'", "'\\\\''")}'"
     end
@@ -1104,7 +1137,7 @@ class ShippedScriptsTest < AuditManagerTestCase
     driver = File.join(@tmp_dir, "bash-driver-#{File.basename(rel_path, ".sh")}.sh")
     File.binwrite(driver, "#{lines.join("\n")}\n")
 
-    Open3.capture3(bin, driver, chdir: chdir)
+    Open3.capture3(scrubbed_audit_env, bin, driver, chdir: chdir)
   end
 
   def powershell_test_bin
@@ -1120,7 +1153,7 @@ class ShippedScriptsTest < AuditManagerTestCase
     skip "powershell.exe or pwsh is required to test shipped Windows scripts" unless bin
 
     script = File.expand_path("../#{rel_path}", __dir__)
-    Open3.capture3(env, bin, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, chdir: chdir)
+    Open3.capture3(scrubbed_audit_env(env), bin, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, chdir: chdir)
   end
 
   def create_probe_repo(name, bare: false, detached: false, commit: true)
