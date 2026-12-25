@@ -1276,6 +1276,27 @@ class WorktreeTest < AuditManagerTestCase
     assert_path_exists bad_manifest
   end
 
+  def test_gc_skips_oversized_manifest_without_deleting_worktree
+    @config.ensure_directories!
+    name = "oversizemeta001"
+    entry = File.join(@config.worktrees_dir, name)
+    FileUtils.mkdir_p(entry)
+    manifest_path = File.join(@config.worktree_meta_dir, "#{name}.json")
+    File.write(manifest_path, JSON.generate(
+                                {
+                                  "job_id" => "gc-oversize", "worktree_dir" => entry, "repo_dir" => @repo_dir,
+                                  "pad" => "x" * AuditManager::WorktreeGC::MAX_META_BYTES
+                                }
+                              ))
+
+    gc = AuditManager::WorktreeGC.new(@config)
+    assert_nil gc.send(:read_meta, name, entry)
+    summary = gc.run
+    assert_includes summary["skipped_unknown"], name
+    assert Dir.exist?(entry), "oversized manifest must never authorize deleting its worktree"
+    assert_path_exists manifest_path
+  end
+
   def test_gc_invalid_utf8_filenames_are_skipped_scrubbed_and_never_deleted
     @config.ensure_directories!
     # ASCII-8BIT-forced names simulate LANG=C, where Dir.children tags

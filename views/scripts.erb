@@ -71,7 +71,7 @@
               <td class="num nowrap">
                 <div><%= sc["size"] %>&nbsp;B</div>
                 <div class="subtle-sm">
-                  <time data-iso="<%= h(sc["mtime"]) %>" title="<%= h(sc["mtime"]) %>"><%= h(sc["mtime"]) %></time>
+                  <time datetime="<%= h(sc["mtime"]) %>" data-iso="<%= h(sc["mtime"]) %>" title="<%= h(format_absolute_time(sc["mtime"])) %>"><%= h(sc["mtime"]) %></time>
                 </div>
               </td>
               <td class="col-actions">

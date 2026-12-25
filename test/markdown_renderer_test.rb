@@ -478,11 +478,24 @@ class MarkdownRendererTest < AuditManagerTestCase
     # so `A  B` and `A B` share one IAL hash and must get a single suffix.
     out = r.render("# Foo\n\n*[A B]: desc\n{: #foo}\n\nA  B and A B\n")
     assert_includes out, "<h1 id=\"user-content-foo\">Foo</h1>"
-    assert_equal 2, out.scan("<abbr id=\"user-content-foo-1\" title=\"desc\">").length
+    assert_equal 1, out.scan("<abbr id=\"user-content-foo-1\" title=\"desc\">").length
+    assert_includes out, "<abbr title=\"desc\">A B</abbr>"
     refute_includes out, "user-content-foo-1-1"
     ids = out.scan(/id="([^"]+)"/).flatten
-    assert_equal 3, ids.length
+    assert_equal 2, ids.length
     assert_equal 2, ids.uniq.length
+  end
+
+  def test_markdown_renderer_emits_abbreviation_id_only_on_first_use
+    r = AuditManager::MarkdownRenderer
+
+    out = r.render("*[A B]: desc\n{: #foo}\n\nA B and A B again, [jump](#foo)\n")
+    assert_equal 1, out.scan("<abbr id=\"user-content-foo\" title=\"desc\">A B</abbr>").length
+    assert_equal 1, out.scan("<abbr title=\"desc\">A B</abbr>").length
+    assert_includes out, "href=\"#user-content-foo\""
+    refute_includes out, "<abbr id=\"user-content-foo\" title=\"desc\">A B</abbr> and <abbr id="
+    ids = out.scan(/id="([^"]+)"/).flatten
+    assert_equal ids.uniq, ids
   end
 
   def test_markdown_renderer_ignores_unused_element_abbreviation_ials_as_fragment_targets

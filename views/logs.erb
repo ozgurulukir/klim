@@ -129,7 +129,7 @@
               </span>
               <% if entry[:timestamp] && !entry[:timestamp].empty? %>
                 <span class="log-entry-time num" translate="no">
-                  <time data-iso="<%= h(entry[:timestamp]) %>" title="<%= h(entry[:timestamp]) %>"><%= h(short_time.empty? ? entry[:timestamp] : short_time) %></time>
+                  <time datetime="<%= h(entry[:timestamp]) %>" data-iso="<%= h(entry[:timestamp]) %>" title="<%= h(format_absolute_time(entry[:timestamp])) %>"><%= h(short_time.empty? ? entry[:timestamp] : short_time) %></time>
                 </span>
               <% end %>
               <span class="log-entry-main">

@@ -46,7 +46,7 @@
               <td class="nowrap"><span class="badge <%= status_badge_class(run["status"]) %>"><%= h(status_label(run["status"])) %></span></td>
               <td class="num nowrap"><%= h(format_duration(run["duration_sec"]) || "—") %></td>
               <td><code translate="no"><%= h(run["stop_reason"] || "—") %></code></td>
-              <td class="nowrap"><time data-iso="<%= h(run["started_at"]) %>" title="<%= h(run["started_at"]) %>"><%= h(run["started_at"]) %></time></td>
+              <td class="nowrap"><time datetime="<%= h(run["started_at"]) %>" data-iso="<%= h(run["started_at"]) %>" title="<%= h(format_absolute_time(run["started_at"])) %>"><%= h(run["started_at"]) %></time></td>
             </tr>
           <% end %>
         </tbody>

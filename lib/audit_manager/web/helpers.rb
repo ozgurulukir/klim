@@ -2,6 +2,7 @@
 
 require "json"
 require "rbconfig"
+require "time"
 require "uri"
 
 module AuditManager
@@ -10,6 +11,9 @@ module AuditManager
       SAFE_HTTP_METHODS = %w[GET HEAD OPTIONS].freeze
       LOOPBACK_HOSTS = %w[127.0.0.1 localhost ::1 [::1]].freeze
       MAX_JSON_BODY_BYTES = 2 * 1024 * 1024
+      # Durations above a few years are treated as corrupt values; chain totals
+      # legitimately exceed a day, so the guard must not clamp at 24 hours.
+      MAX_DISPLAY_DURATION_SEC = 10 * 365 * 24 * 60 * 60
 
       def h(text)
         Rack::Utils.escape_html(text.to_s)
@@ -282,9 +286,10 @@ module AuditManager
       end
 
       # One compact duration format across dashboard, chains, runs and logs:
-      # 12.4s for sub-minute values, "13m 31s" / "1h 5m 3s" for longer ones.
-      # Returns nil for missing or non-Numeric values (including numeric
-      # strings, matching HistoryStore#valid_duration) so callers show "—".
+      # 12.4s for sub-minute values, "13m 31s" / "1h 5m 3s" / "1d 1h 3m" for
+      # longer ones. Returns nil for missing or non-Numeric values (including
+      # numeric strings, matching HistoryStore#valid_duration) so callers
+      # show "—".
       def format_duration(seconds)
         return nil unless seconds.is_a?(Numeric)
 
@@ -296,16 +301,28 @@ module AuditManager
         return nil unless value&.finite? && value >= 0
         return "0.0s" if value.zero?
 
-        rounded = [value.round, AuditManager::Config::MAX_TIMEOUT_SEC].min
+        rounded = [value.round, MAX_DISPLAY_DURATION_SEC].min
         return format("%.1fs", value) if rounded < 60
 
         hours, remainder = rounded.divmod(3600)
+        days, hours = hours.divmod(24)
         minutes, secs = remainder.divmod(60)
         parts = []
+        parts << "#{days}d" if days.positive?
         parts << "#{hours}h" if hours.positive?
-        parts << "#{minutes}m" if minutes.positive? || hours.zero?
+        parts << "#{minutes}m" if minutes.positive? || (days.zero? && hours.zero?)
         parts << "#{secs}s" if secs.positive? || parts.empty?
         parts.join(" ")
+      end
+
+      # Server-rendered absolute title for <time>, localized to the active UI
+      # locale and carrying the same offset as the ISO value. Falls back to the
+      # raw text when the timestamp cannot be parsed.
+      def format_absolute_time(iso)
+        raw = iso.to_s
+        Time.iso8601(raw).strftime(t("ui.common.time_title_format"))
+      rescue ArgumentError, TypeError
+        raw
       end
 
       def dashboard_page_url(page_num)

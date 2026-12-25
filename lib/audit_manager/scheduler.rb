@@ -121,7 +121,7 @@ module AuditManager
     # Compares the generated preview with the current scheduler status and
     # returns the state rendered on the schedule page plus the unified diff.
     def install_state(preview: self.preview, current: status, truncated_note: nil)
-      return { state: :error, diff: nil } unless current[:ok] && preview[:ok]
+      return { state: :error, diff: nil, installed: false } unless current[:ok]
 
       if backend == :crontab
         current_block = managed_block(current[:content])
@@ -129,24 +129,35 @@ module AuditManager
           # A begin marker without its end (hand edit) must not read as
           # "not installed": markers are present, so report the malformed
           # block as unavailable instead of claiming no block exists.
-          return { state: :error, diff: nil, malformed_block: true } if managed_marker_present?(current[:content])
+          if managed_marker_present?(current[:content])
+            return { state: :error, diff: nil, malformed_block: true, installed: true }
+          end
 
-          return { state: :not_installed, diff: nil }
+          return { state: :error, diff: nil, installed: false } unless preview[:ok]
+
+          return { state: :not_installed, diff: nil, installed: false }
         end
 
+        # Preview health must not hide an installed block: the Remove action
+        # only needs scheduler state, not the generated preview.
+        return { state: :error, diff: nil, installed: true } unless preview[:ok]
+
         preview_block = managed_block(preview[:stdout])
-        return { state: :error, diff: nil } unless preview_block
+        return { state: :error, diff: nil, installed: true } unless preview_block
 
         diff = self.class.unified_diff(current_block, preview_block, truncated_note: truncated_note)
         state = diff.empty? ? :up_to_date : :differs
-        { state: state, diff: diff }
+        { state: state, diff: diff, installed: true }
       else
         # launchd/schtasks previews are plist XML or CLI commands rather than a
         # crontab managed block. Detect installed entries via platform markers
         # and skip the line diff instead of comparing unrelated formats.
         marker = backend == :launchd ? LAUNCHD_PREFIX : "\\#{WINDOWS_FOLDER}\\"
-        state = TextNormalizer.to_utf8(current[:content]).include?(marker) ? :installed_other : :not_installed
-        { state: state, diff: nil }
+        installed = TextNormalizer.to_utf8(current[:content]).include?(marker)
+        return { state: :error, diff: nil, installed: installed } unless preview[:ok]
+
+        state = installed ? :installed_other : :not_installed
+        { state: state, diff: nil, installed: installed }
       end
     end
 
@@ -209,8 +220,23 @@ module AuditManager
     private_class_method :lcs_ops
 
     def self.build_unified_hunks(ops, context:, truncated_note: nil)
-      changed = ops.each_index.reject { |idx| ops[idx][0] == :equal }
-      return [] if changed.empty?
+      ranges = []
+      ops.each_index do |idx|
+        next unless ops[idx][0] != :equal
+
+        from = [idx - context, 0].max
+        to = [idx + context, ops.size - 1].min
+        if ranges.empty? || from > ranges.last[1] + 1
+          ranges << [from, to]
+        else
+          ranges.last[1] = to
+        end
+      end
+      return [] if ranges.empty?
+
+      total_lines = 2 + ranges.sum { |from, to| 1 + (to - from + 1) }
+      truncated = total_lines > DIFF_MAX_LINES
+      shown = truncated ? DIFF_MAX_LINES - 1 : total_lines
 
       old_before = [0]
       new_before = [0]
@@ -220,20 +246,11 @@ module AuditManager
         new_before << (new_before.last + (op == :delete ? 0 : 1))
       end
 
-      ranges = []
-      changed.each do |idx|
-        from = [idx - context, 0].max
-        to = [idx + context, ops.size - 1].min
-        if ranges.empty? || from > ranges.last[1] + 1
-          ranges << [from, to]
-        else
-          ranges.last[1] = to
-        end
-      end
-
       prefixes = { equal: " ", delete: "-", add: "+" }
       lines = ["--- current", "+++ preview"]
       ranges.each do |from, to|
+        break if lines.size >= shown
+
         old_count = old_before[to + 1] - old_before[from]
         new_count = new_before[to + 1] - new_before[from]
         # Unified-diff headers name the line before an empty range, so a
@@ -241,15 +258,19 @@ module AuditManager
         old_start = old_count.zero? ? old_before[from] : old_before[from] + 1
         new_start = new_count.zero? ? new_before[from] : new_before[from] + 1
         lines << "@@ -#{old_start},#{old_count} +#{new_start},#{new_count} @@"
-        ops[from..to].each { |entry| lines << "#{prefixes[entry[0]]}#{entry[1]}" }
-      end
-      return lines if lines.size <= DIFF_MAX_LINES
+        (from..to).each do |idx|
+          break if lines.size >= shown
 
-      shown = DIFF_MAX_LINES - 1
+          entry = ops[idx]
+          lines << "#{prefixes[entry[0]]}#{entry[1]}"
+        end
+      end
+      return lines unless truncated
+
       template = truncated_note || "... diff truncated (showing %{shown} of %{total} lines) ..."
-      values = { "shown" => shown.to_s, "total" => lines.size.to_s }
+      values = { "shown" => shown.to_s, "total" => total_lines.to_s }
       note = template.gsub(/%\{(\w+)\}/) { |match| values.fetch(match[2...-1], match) }
-      lines.first(shown) + [note]
+      lines + [note]
     end
     private_class_method :build_unified_hunks
 

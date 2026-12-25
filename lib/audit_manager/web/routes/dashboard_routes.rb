@@ -7,6 +7,8 @@ module AuditManager
   module Web
     module Routes
       module Dashboard
+        MAX_BULK_DELETE_FILES = 500
+
         def self.registered(app)
           app.get "/lang/:locale" do
             loc = AuditManager::I18n.normalize_locale(params["locale"]) || AuditManager::I18n::DEFAULT_LOCALE
@@ -173,6 +175,9 @@ module AuditManager
             unless files.is_a?(Array) && !files.empty? && files.all?(String)
               halt 400, t("ui.errors.report_delete_failed")
             end
+            if files.size > MAX_BULK_DELETE_FILES
+              halt 400, t("ui.errors.report_bulk_delete_too_many", limit: MAX_BULK_DELETE_FILES)
+            end
 
             safe_paths = files.map do |requested|
               path = resolve_safe_report_path(requested)
@@ -236,7 +241,9 @@ module AuditManager
             @cron_state = state_info[:state]
             @cron_diff = (state_info[:diff] || []).join("\n")
             @cron_malformed_block = state_info[:malformed_block] == true
-            @cron_installed = %i[up_to_date differs installed_other].include?(@cron_state) || @cron_malformed_block
+            @cron_installed = state_info[:installed] == true ||
+                              %i[up_to_date differs installed_other].include?(@cron_state) ||
+                              @cron_malformed_block
             @excluded_paused_jobs = begin
               job_store.all.count { |job| job["enabled"] != true }
             rescue SystemCallError, AuditManager::ValidationError

@@ -18,6 +18,8 @@ module AuditManager
     # not claim a lock) is only reaped once it is this old, so a live but
     # unprotected dir is never deleted prematurely.
     NO_HOOKS_ORPHAN_GRACE_SECONDS = 300
+    # Refuse to load an oversized hand-edited manifest instead of buffering it.
+    MAX_META_BYTES = 5 * 1024 * 1024
 
     def initialize(config)
       @config = config
@@ -335,7 +337,10 @@ module AuditManager
       # JSON.parse accepts invalid UTF-8 inside JSON strings; validate the raw
       # bytes before parsing so one corrupt manifest is skipped instead of
       # raising Encoding::CompatibilityError from .strip and aborting the sweep.
-      raw = File.binread(path).force_encoding(Encoding::UTF_8)
+      raw = File.open(path, "rb") { |file| file.read(MAX_META_BYTES + 1) }.to_s
+      return nil if raw.bytesize > MAX_META_BYTES
+
+      raw.force_encoding(Encoding::UTF_8)
       return nil unless raw.valid_encoding?
 
       parsed = JSON.parse(raw)

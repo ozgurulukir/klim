@@ -9,7 +9,7 @@
       <% end %>
       <% if @report_mtime %>
         <span class="meta-dot" aria-hidden="true">·</span>
-        <time data-iso="<%= h(@report_mtime) %>" title="<%= h(@report_mtime) %>"><%= h(@report_mtime) %></time>
+        <time datetime="<%= h(@report_mtime) %>" data-iso="<%= h(@report_mtime) %>" title="<%= h(format_absolute_time(@report_mtime)) %>"><%= h(@report_mtime) %></time>
       <% end %>
     </p>
   </div>

@@ -92,7 +92,7 @@
                 <div><%= lines_count %> <%= h(t("ui.common.lines_short")) %> · <%= pr["content"].to_s.length %> <%= h(t("ui.common.chars_short")) %></div>
                 <% if pr["updated_at"] %>
                   <div class="subtle-sm">
-                    <time data-iso="<%= h(pr["updated_at"]) %>" title="<%= h(pr["updated_at"]) %>"><%= h(pr["updated_at"]) %></time>
+                    <time datetime="<%= h(pr["updated_at"]) %>" data-iso="<%= h(pr["updated_at"]) %>" title="<%= h(format_absolute_time(pr["updated_at"])) %>"><%= h(pr["updated_at"]) %></time>
                   </div>
                 <% end %>
               </td>
