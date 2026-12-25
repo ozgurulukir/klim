@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+- **Dashboard history & i18n payload (#293):** `HistoryStore#dashboard_page` now tallies the summary, job-scoped status counts, filtered total, and page slice in a single reverse pass (sorted views collect the filtered set in the same pass), and `views/layout.erb` embeds only the active locale's JS translations merged over the English fallback via `I18n.js_translations`.
+- **SSOT deduplication (#291):** `CLICommands#cmd_doctor` delegates to `SystemInspector#doctor_report`; bounded UTF-8 JSON reading lives in `AtomicFile.read_utf8_json`; `WorktreeManager.canonical_candidate` is shared with `WorktreeGC`; resource-ID validation and case-insensitive clash checks live in the new `ResourceId` module used by all stores.
+- **Agent command previews (#292):** `AgentRegistry` profiles carry a declarative `preview_spec` (shipped to the job form via `all_with_status`) and `public/app.js` renders live previews generically from it, mirroring `build_command` and the shipped runner scripts instead of hardcoding per-agent flags.
+- **Web layer decomposition (#290):** `Web::Helpers` split into `SecurityHelpers`, `FormattingHelpers`, `UrlHelpers`, `AnalyticsHelpers`, and `ProcessHelpers` submodules, and log parsing/report-path validation extracted from dashboard routes into `AuditManager::Web::LogParser` (route entry points kept as delegators).
+
 ## [0.10.0] - 2026-12-25
 
 ### Added
