@@ -610,8 +610,7 @@ module AuditManager
     # ids come from hand-editable JSON, not from JobStore validation.
     def valid_scheduled_id?(item, kind, platform)
       id = item["id"]
-      regex = kind == :chain ? ChainStore::CHAIN_ID_REGEX : JobStore::JOB_ID_REGEX
-      return true if id.is_a?(String) && id.valid_encoding? && id.match?(regex)
+      return true if ResourceId.valid?(id)
 
       (@schedule_warnings ||= []) << LogSanitizer.sanitize_message(
         "Skipped #{kind} with invalid id '#{id}' while rendering #{platform} schedule."
@@ -934,8 +933,7 @@ module AuditManager
     # of aborting the valid ones.
     def launchd_plist_path(item, kind)
       id = item["id"]
-      regex = kind == :chain ? ChainStore::CHAIN_ID_REGEX : JobStore::JOB_ID_REGEX
-      return nil unless id.is_a?(String) && id.valid_encoding? && id.match?(regex)
+      return nil unless ResourceId.valid?(id)
 
       suffix = kind == :chain ? "chain.#{id}" : id
       File.join(launch_agents_dir, "#{LAUNCHD_PREFIX}.#{suffix}.plist")

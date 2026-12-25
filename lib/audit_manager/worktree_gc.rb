@@ -19,7 +19,7 @@ module AuditManager
     # unprotected dir is never deleted prematurely.
     NO_HOOKS_ORPHAN_GRACE_SECONDS = 300
     # Refuse to load an oversized hand-edited manifest instead of buffering it.
-    MAX_META_BYTES = 5 * 1024 * 1024
+    MAX_META_BYTES = AtomicFile::MAX_JSON_BYTES
 
     def initialize(config)
       @config = config
@@ -296,7 +296,7 @@ module AuditManager
       return false if File.symlink?(path)
 
       root = File.realpath(@config.worktrees_dir)
-      candidate = canonical_candidate(path)
+      candidate = WorktreeManager.canonical_candidate(path)
       candidate.start_with?("#{root}#{File::SEPARATOR}")
     rescue SystemCallError
       false
@@ -307,7 +307,7 @@ module AuditManager
       return false unless File.file?(path)
 
       root = File.realpath(@config.worktree_meta_dir)
-      candidate = canonical_candidate(path)
+      candidate = WorktreeManager.canonical_candidate(path)
       candidate.start_with?("#{root}#{File::SEPARATOR}")
     rescue SystemCallError
       false
@@ -320,40 +320,21 @@ module AuditManager
       safe_worktree_path?(entry) ? entry : nil
     end
 
-    # Canonicalizes a (possibly not-yet-existing) path by resolving the
-    # existing parent, so symlinked data dirs compare correctly on both sides.
-    def canonical_candidate(path)
-      expanded = File.expand_path(path)
-      real_parent = File.realpath(File.dirname(expanded))
-      File.join(real_parent, File.basename(expanded))
-    rescue SystemCallError
-      expanded
-    end
-
     def read_meta(name, entry)
       path = File.join(@config.worktree_meta_dir, "#{name}.json")
       return nil unless safe_manifest_path?(path)
 
-      # JSON.parse accepts invalid UTF-8 inside JSON strings; validate the raw
-      # bytes before parsing so one corrupt manifest is skipped instead of
-      # raising Encoding::CompatibilityError from .strip and aborting the sweep.
-      raw = File.open(path, "rb") { |file| file.read(MAX_META_BYTES + 1) }.to_s
-      return nil if raw.bytesize > MAX_META_BYTES
-
-      raw.force_encoding(Encoding::UTF_8)
-      return nil unless raw.valid_encoding?
-
-      parsed = JSON.parse(raw)
-      return nil unless parsed.is_a?(Hash)
-      return nil unless parsed["job_id"].to_s.valid_encoding? && parsed["job_id"].to_s.match?(JobStore::JOB_ID_REGEX)
+      parsed = AtomicFile.read_utf8_json(path, max_bytes: MAX_META_BYTES)
+      return nil unless parsed
+      return nil unless ResourceId.valid?(parsed["job_id"].to_s)
 
       worktree_dir = parsed["worktree_dir"].to_s
       return nil unless worktree_dir.valid_encoding?
       return nil if worktree_dir.strip.empty?
-      return nil unless canonical_candidate(worktree_dir) == canonical_candidate(entry)
+      return nil unless WorktreeManager.canonical_candidate(worktree_dir) == WorktreeManager.canonical_candidate(entry)
 
       parsed
-    rescue JSON::ParserError, SystemCallError, EncodingError, ArgumentError
+    rescue SystemCallError, EncodingError, ArgumentError
       nil
     end
 

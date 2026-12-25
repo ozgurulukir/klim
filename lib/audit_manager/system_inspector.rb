@@ -19,7 +19,7 @@ module AuditManager
     end
 
     def job_running?(job_id)
-      return false unless job_id.to_s.valid_encoding? && job_id.to_s.match?(JobStore::JOB_ID_REGEX)
+      return false unless ResourceId.valid?(job_id.to_s)
 
       lock_path = File.join(@config.locks_dir, "#{job_id}.lock")
       return :unknown if File.symlink?(lock_path)

@@ -38,6 +38,18 @@ module AuditManager
       branch.to_s.match?(KLIM_BRANCH_REGEX)
     end
 
+    # Canonicalizes a (possibly not-yet-existing) path by resolving the
+    # existing parent directory, so symlinked data dirs compare correctly
+    # on both sides instead of realpath-root vs unresolved-candidate
+    # mismatches. Shared with WorktreeGC.
+    def self.canonical_candidate(path)
+      expanded = File.expand_path(path)
+      real_parent = File.realpath(File.dirname(expanded))
+      File.join(real_parent, File.basename(expanded))
+    rescue SystemCallError
+      expanded
+    end
+
     # An empty directory is the only portable way to point hooksPath at "no
     # hooks"; a missing path makes git fall back to the default hooks dir.
     # Dir.mktmpdir creates a private (0700) unpredictable directory, so
@@ -173,7 +185,7 @@ module AuditManager
     # changes locally on that isolated branch, removes the worktree directory (and
     # deletes newly created branches if no changes were made), and returns a summary hash.
     def with_isolated_worktree(repo_dir:, job_id:, timestamp_tag:, base_ref: "HEAD", continue_branch: nil)
-      unless job_id.to_s.valid_encoding? && job_id.to_s.match?(JobStore::JOB_ID_REGEX)
+      unless ResourceId.valid?(job_id.to_s)
         raise ValidationError, "Cannot create worktree because job_id '#{LogSanitizer.sanitize_message(job_id)}' is invalid."
       end
       unless timestamp_tag.to_s.valid_encoding? && timestamp_tag.to_s.match?(SAFE_TAG_REGEX)
@@ -526,22 +538,10 @@ module AuditManager
 
     def ensure_within_worktrees_dir!(path)
       root = File.realpath(@config.worktrees_dir)
-      candidate = canonical_candidate(path)
+      candidate = self.class.canonical_candidate(path)
       return if candidate.start_with?("#{root}#{File::SEPARATOR}")
 
       raise ValidationError, "Cannot use worktree path outside '#{root}'."
-    end
-
-    # Canonicalizes a (possibly not-yet-existing) path by resolving the
-    # parent directory, so symlinked data dirs compare correctly on both
-    # sides instead of realpath-root vs unresolved-candidate mismatches.
-    def canonical_candidate(path)
-      expanded = File.expand_path(path)
-      parent = File.dirname(expanded)
-      real_parent = File.realpath(parent)
-      File.join(real_parent, File.basename(expanded))
-    rescue SystemCallError
-      expanded
     end
 
     def remove_worktree_dir!(worktree_path)

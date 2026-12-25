@@ -55,7 +55,7 @@ module AuditManager
 
     def validate_chain_id!(chain_id)
       text = chain_id.to_s
-      return if text.valid_encoding? && text.match?(ChainStore::CHAIN_ID_REGEX)
+      return if ResourceId.valid?(text)
 
       raise ValidationError, "Cannot run chain '#{LogSanitizer.sanitize_message(chain_id)}' because its ID is invalid. To fix, use letters, numbers, hyphens (-), or underscores (_) in #{@config.chains_file}."
     end
@@ -115,7 +115,7 @@ module AuditManager
     end
 
     def resolve_step_dir!(run_dir, step_index, job_id)
-      unless job_id.to_s.valid_encoding? && job_id.to_s.match?(JobStore::JOB_ID_REGEX)
+      unless ResourceId.valid?(job_id.to_s)
         raise ValidationError, "Cannot execute chain step because job_id '#{LogSanitizer.sanitize_message(job_id)}' is invalid."
       end
 

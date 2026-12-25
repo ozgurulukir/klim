@@ -3,10 +3,11 @@
 require "json"
 require "fileutils"
 require "pathname"
+require_relative "resource_id"
 
 module AuditManager
   class JobStore
-    JOB_ID_REGEX = /\A[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\z/
+    JOB_ID_REGEX = ResourceId::PATTERN
     ALLOWED_SOURCE_TYPES = %w[prompt inline file].freeze
     ALLOWED_WORKSPACE_MODES = %w[read_only worktree_write worktree_autonomous].freeze
     # report_dir is server-controlled. Persisting a client-supplied value
@@ -68,7 +69,7 @@ module AuditManager
           end
 
           if idx.nil?
-            clash = jobs.find { |j| same_id_ignoring_case?(j["id"], job["id"]) }
+            clash = ResourceId.clash_for(jobs, job["id"])
             if clash
               raise ValidationError, "Cannot save job '#{job["id"]}' because it conflicts with existing job '#{clash["id"]}' on case-insensitive filesystems. To fix, choose a different job ID."
             end
@@ -216,8 +217,7 @@ module AuditManager
     end
 
     def normalize_and_validate(attrs, inline_script:)
-      raw_id = attrs["id"]
-      id = raw_id.is_a?(String) && raw_id.valid_encoding? ? raw_id.strip : raw_id.to_s
+      id = ResourceId.normalize(attrs["id"])
       validate_job_id!(id)
 
       name = require_present!(attrs["name"], "Cannot save job because name is empty. To fix, enter a job name.")
@@ -387,7 +387,7 @@ module AuditManager
     # migrated file exists. No filesystem mutation happens on a read; the
     # copy/delete lives in migrate_legacy_inline_scripts_locked!.
     def rewrite_legacy_inline_path!(job)
-      return unless job["source_type"] == "inline" && job["id"].to_s.valid_encoding? && job["id"].to_s.match?(JOB_ID_REGEX)
+      return unless job["source_type"] == "inline" && ResourceId.valid?(job["id"].to_s)
 
       legacy = legacy_script_path_for(job["id"])
       current = script_path_for(job["id"])
@@ -401,7 +401,7 @@ module AuditManager
     end
 
     def migrate_record_inline_script!(job)
-      return unless job.is_a?(Hash) && job["source_type"] == "inline" && job["id"].to_s.valid_encoding? && job["id"].to_s.match?(JOB_ID_REGEX)
+      return unless job.is_a?(Hash) && job["source_type"] == "inline" && ResourceId.valid?(job["id"].to_s)
 
       legacy = legacy_script_path_for(job["id"])
       current = script_path_for(job["id"])
@@ -458,14 +458,7 @@ module AuditManager
     end
 
     def validate_job_id!(job_id)
-      return if job_id.is_a?(String) && job_id.valid_encoding? && job_id.match?(JOB_ID_REGEX)
-
-      raise ValidationError, "Cannot use job ID '#{LogSanitizer.sanitize_message(job_id)}' because it contains invalid characters. To fix, use only letters, digits, '-' or '_'."
-    end
-
-    def same_id_ignoring_case?(left, right)
-      left.is_a?(String) && left.valid_encoding? &&
-        right.is_a?(String) && right.valid_encoding? && left.casecmp?(right)
+      ResourceId.validate!(job_id, label: "job ID")
     end
 
     def parse_bool(val)

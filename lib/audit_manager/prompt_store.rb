@@ -3,11 +3,12 @@
 require "json"
 require "fileutils"
 require "time"
+require_relative "resource_id"
 
 module AuditManager
   # Manages reusable task prompts stored atomically in data/prompts.json.
   class PromptStore
-    PROMPT_ID_REGEX = /\A[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\z/
+    PROMPT_ID_REGEX = ResourceId::PATTERN
 
     def initialize(config)
       @config = config
@@ -42,9 +43,7 @@ module AuditManager
         end
 
         if idx.nil?
-          clash = prompts.find do |p|
-            p["id"].is_a?(String) && p["id"].valid_encoding? && p["id"].casecmp?(prompt["id"])
-          end
+          clash = ResourceId.clash_for(prompts, prompt["id"])
           if clash
             raise ValidationError, "Cannot save prompt '#{prompt["id"]}' because it conflicts with existing prompt '#{clash["id"]}'. To fix, choose a different prompt ID."
           end
@@ -78,8 +77,7 @@ module AuditManager
     private
 
     def normalize_and_validate(attrs)
-      raw_id = attrs["id"]
-      id = raw_id.is_a?(String) && raw_id.valid_encoding? ? raw_id.strip : raw_id.to_s
+      id = ResourceId.normalize(attrs["id"])
       validate_id!(id)
 
       title = attrs["title"].to_s.strip
@@ -102,9 +100,7 @@ module AuditManager
     end
 
     def validate_id!(prompt_id)
-      return if prompt_id.is_a?(String) && prompt_id.valid_encoding? && prompt_id.match?(PROMPT_ID_REGEX)
-
-      raise ValidationError, "Cannot use prompt ID '#{LogSanitizer.sanitize_message(prompt_id)}' because it contains invalid characters. To fix, use only letters, digits, '-' or '_'."
+      ResourceId.validate!(prompt_id, label: "prompt ID")
     end
 
     def write_prompts!(prompts)

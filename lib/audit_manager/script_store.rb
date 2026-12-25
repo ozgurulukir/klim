@@ -3,11 +3,12 @@
 require "fileutils"
 require "open3"
 require "tempfile"
+require_relative "resource_id"
 
 module AuditManager
   # Manages executable bash scripts stored under data/scripts/.
   class ScriptStore
-    SCRIPT_NAME_REGEX = /\A[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\z/
+    SCRIPT_NAME_REGEX = ResourceId::PATTERN
 
     def initialize(config, command_runner: ->(*args, **kwargs) { Open3.capture3(*args, **kwargs) })
       @config = config
@@ -216,9 +217,7 @@ module AuditManager
     end
 
     def validate_name!(name)
-      return if name.is_a?(String) && name.valid_encoding? && name.match?(SCRIPT_NAME_REGEX)
-
-      raise ValidationError, "Cannot use script name '#{LogSanitizer.sanitize_message(name)}' because it contains invalid characters. To fix, use only letters, digits, '-' or '_'."
+      ResourceId.validate!(name, label: "script name")
     end
 
     def case_insensitive_script_entry(name)
@@ -228,7 +227,7 @@ module AuditManager
         next unless entry.valid_encoding?
         next unless [".sh", ".ps1"].include?(File.extname(entry).downcase(:ascii))
 
-        File.basename(entry, File.extname(entry)).casecmp?(name)
+        ResourceId.same_ignoring_case?(File.basename(entry, File.extname(entry)), name)
       end
     end
 
