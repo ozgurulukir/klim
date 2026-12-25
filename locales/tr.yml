@@ -463,6 +463,12 @@ ui:
     notice_bulk_deleted: "%{count} rapor silindi."
     notice_bulk_deleted_partial: "%{total} rapordan %{deleted} tanesi silindi (bazıları kaldırılamadı)."
     confirm_delete: "'%{name}' raporu silinsin mi?"
+    group_label: "Raporları grupla"
+    group_none: "Tümü"
+    group_repo: "Repoya Göre"
+    group_job: "İşe Göre"
+    group_reports_count: "%{count} rapor"
+    unassigned_job: "İşi belirsiz"
   system:
     title: "Sistem & Agent'lar"
     heading: "Sistem Tanılama & Agent'lar"

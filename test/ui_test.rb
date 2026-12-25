@@ -2211,5 +2211,23 @@ class UiTest < AuditManagerTestCase
     assert_includes last_response.body, 'class="panel job-group"'
     assert_includes last_response.body, "Multi-Repo Chains"
     assert_includes last_response.body, "Nightly Pipeline"
+
+    # Reports view Group by Repo & Group by Job
+    FileUtils.mkdir_p(@config.reports_dir)
+    File.write(File.join(@config.reports_dir, "audit-step-one-20260401-010000.md"), "# Step One Report\n")
+    File.write(File.join(@config.reports_dir, "audit-step-two-20260401-020000.md"), "# Step Two Report\n")
+
+    get "/reports?group=repo"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, 'class="panel job-group"'
+    assert_includes last_response.body, 'data-job-groups-action="expand"'
+    assert_includes last_response.body, "repo-alpha"
+    assert_includes last_response.body, "repo-beta"
+
+    get "/reports?group=job"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, 'class="panel job-group"'
+    assert_includes last_response.body, "Step One"
+    assert_includes last_response.body, "Step Two"
   end
 end

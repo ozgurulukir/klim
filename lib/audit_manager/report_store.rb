@@ -321,6 +321,7 @@ module AuditManager
         "mtime_epoch" => stat.mtime.to_f,
         "job_id" => inferred_job_id,
         "job_name" => run&.dig("job_name") || job&.dig("name"),
+        "repo_dir" => run&.dig("repo_dir") || job&.dig("repo_dir"),
         "status" => run&.dig("status"),
         "agent_type" => run&.dig("agent_type") || job&.dig("agent_type"),
         "err_log" => err_log,

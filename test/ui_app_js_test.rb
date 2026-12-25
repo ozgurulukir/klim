@@ -838,7 +838,11 @@ class UiAppJsTest < AuditManagerTestCase
           if (sel === "[data-bulk-delete-btn]") return deleteBtn;
           return null;
         },
-        querySelectorAll: function (sel) { return sel === "[data-report-file-checkbox]" ? boxes : []; }
+        querySelectorAll: function (sel) {
+          if (sel === "[data-report-file-checkbox]") return boxes;
+          if (sel === "[data-reports-select-all]") return [selectAll];
+          return [];
+        }
       };
       eval(code);
       initReportsBulkActions();

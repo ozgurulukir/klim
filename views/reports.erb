@@ -49,20 +49,30 @@
   </div>
 </section>
 
-<section class="panel" aria-labelledby="reports-heading">
-  <div class="panel-header">
-    <div>
+<% grouped_view = @group_by != "none" && !@reports.empty? %>
+<section class="panel<%= grouped_view ? " panel-controls-only" : "" %>" aria-labelledby="reports-heading">
+  <div class="panel-header jobs-panel-header">
+    <div class="jobs-header-left">
       <h2 id="reports-heading"><%= h(t("ui.reports.archive_heading")) %> <span class="count-pill num"><%= @total_filtered_reports %></span></h2>
+      <div class="view-switcher" role="group" aria-label="<%= h(t("ui.reports.group_label")) %>">
+        <a class="view-switch-btn<%= @group_by == "none" ? " is-active" : "" %>" href="<%= h(reports_url(page: 1, group: "none")) %>"<%= @group_by == "none" ? ' aria-current="page"' : "" %>><%= h(t("ui.reports.group_none")) %></a>
+        <a class="view-switch-btn<%= @group_by == "repo" ? " is-active" : "" %>" href="<%= h(reports_url(page: 1, group: "repo")) %>"<%= @group_by == "repo" ? ' aria-current="page"' : "" %>><%= h(t("ui.reports.group_repo")) %></a>
+        <a class="view-switch-btn<%= @group_by == "job" ? " is-active" : "" %>" href="<%= h(reports_url(page: 1, group: "job")) %>"<%= @group_by == "job" ? ' aria-current="page"' : "" %>><%= h(t("ui.reports.group_job")) %></a>
+      </div>
     </div>
     <div class="actions">
       <form id="reports-bulk-delete-form" action="/reports/bulk_delete" method="post" class="inline-form" data-confirm="<%= h(t("ui.reports.confirm_bulk_delete")) %>">
         <input type="hidden" name="q" value="<%= h(@filter_query) %>">
         <input type="hidden" name="job_id" value="<%= h(@filter_job_id) %>">
+        <input type="hidden" name="group" value="<%= h(@group_by) %>">
         <input type="hidden" name="per_page" value="<%= @per_page %>">
         <input type="hidden" name="page" value="<%= @page %>">
         <button type="submit" class="btn btn-danger-ghost btn-sm" disabled data-bulk-delete-btn><%= h(t("ui.reports.bulk_delete")) %></button>
       </form>
       <form action="/reports" method="get" class="filter-form">
+        <% if @group_by != "none" %>
+          <input type="hidden" name="group" value="<%= h(@group_by) %>">
+        <% end %>
         <input type="search" name="q" value="<%= h(@filter_query) %>" aria-label="<%= h(t("ui.reports.search_placeholder")) %>" placeholder="<%= h(t("ui.reports.search_placeholder")) %>" autocomplete="off" spellcheck="false" class="filter-search-input">
         <select name="job_id" aria-label="<%= h(t("ui.dashboard.col_job")) %>">
           <option value=""><%= h(t("ui.common.all_jobs")) %></option>
@@ -77,7 +87,7 @@
         </select>
         <button type="submit" class="btn btn-secondary btn-sm"><%= h(t("ui.common.filter")) %></button>
         <% unless @filter_job_id.empty? && @filter_query.empty? %>
-          <a class="btn btn-ghost btn-sm" href="/reports"><%= h(t("ui.dashboard.clear_filters")) %></a>
+          <a class="btn btn-ghost btn-sm" href="<%= h(@group_by == "none" ? "/reports" : "/reports?group=#{h(@group_by)}") %>"><%= h(t("ui.dashboard.clear_filters")) %></a>
         <% end %>
       </form>
     </div>
@@ -92,81 +102,11 @@
       <% else %>
         <p class="empty-title"><%= h(t("ui.reports.empty_filtered_title")) %></p>
         <p class="muted"><%= h(t("ui.reports.empty_filtered_desc")) %></p>
-        <a class="btn btn-secondary" href="/reports"><%= h(t("ui.dashboard.clear_filters")) %></a>
+        <a class="btn btn-secondary" href="<%= h(@group_by == "none" ? "/reports" : "/reports?group=#{h(@group_by)}") %>"><%= h(t("ui.dashboard.clear_filters")) %></a>
       <% end %>
     </div>
-  <% else %>
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th scope="col" class="col-select">
-              <input type="checkbox" data-reports-select-all aria-label="<%= h(t("ui.reports.select_all")) %>">
-            </th>
-            <th scope="col"><%= h(t("ui.reports.col_file")) %></th>
-            <th scope="col"><%= h(t("ui.reports.col_status")) %></th>
-            <th scope="col" class="num"><%= h(t("ui.reports.col_size")) %></th>
-            <th scope="col"><%= h(t("ui.reports.col_updated")) %></th>
-            <th scope="col" class="col-actions"><%= h(t("ui.reports.col_actions")) %></th>
-          </tr>
-        </thead>
-        <tbody>
-          <% @reports.each do |rep| %>
-            <tr>
-              <td class="col-select">
-                <input type="checkbox" name="report_files[]" value="<%= h(rep["path"]) %>" form="reports-bulk-delete-form" data-report-file-checkbox aria-label="<%= h(t("ui.reports.select_report", name: rep["filename"])) %>">
-              </td>
-              <td class="col-job">
-                <div class="cell-title-row">
-                  <a class="report-title-link" href="<%= h(report_url(rep["path"])) %>" translate="no"><%= h(rep["filename"]) %></a>
-                  <% if rep["is_latest"] %>
-                    <span class="badge badge-neutral"><%= h(t("ui.reports.latest_badge")) %></span>
-                  <% end %>
-                </div>
-                <div class="chip-list">
-                  <% if rep["job_name"] %>
-                    <span class="subtle-sm"><%= h(rep["job_name"]) %></span>
-                  <% end %>
-                  <% if rep["job_id"] %>
-                    <code class="subtle code-nowrap" translate="no"><%= h(rep["job_id"]) %></code>
-                  <% end %>
-                  <% if rep["agent_type"] %>
-                    <span class="badge badge-neutral" translate="no"><%= h(rep["agent_type"]) %></span>
-                  <% end %>
-                </div>
-              </td>
-              <td>
-                <div class="status-stack">
-                  <% if rep["status"] %>
-                    <span class="badge <%= status_badge_class(rep["status"]) %>"><%= h(status_label(rep["status"])) %></span>
-                  <% else %>
-                    <span class="muted">—</span>
-                  <% end %>
-                  <% if rep["err_log"] && rep["err_log_size"].to_i.positive? %>
-                    <a href="<%= h(report_url(rep["err_log"], raw: true)) %>" class="badge badge-neutral" translate="no"><%= h(t("ui.reports.stderr_badge", size: format_bytes(rep["err_log_size"]))) %></a>
-                  <% end %>
-                </div>
-              </td>
-              <td class="num nowrap"><%= h(format_bytes(rep["size"])) %></td>
-              <td class="num nowrap">
-                <time datetime="<%= h(rep["mtime"]) %>" data-iso="<%= h(rep["mtime"]) %>" title="<%= h(format_absolute_time(rep["mtime"])) %>"><%= h(rep["mtime"]) %></time>
-              </td>
-              <td class="col-actions">
-                <div class="actions actions-nowrap">
-                  <a class="btn btn-primary btn-sm" href="<%= h(report_url(rep["path"])) %>"><%= h(t("ui.reports.html")) %></a>
-                  <a class="btn btn-secondary btn-sm" href="<%= h(report_url(rep["path"], raw: true)) %>"><%= h(t("ui.reports.raw")) %></a>
-                  <a class="btn btn-secondary btn-sm" href="<%= h(report_url(rep["path"], download: true)) %>"><%= h(t("ui.reports.download")) %></a>
-                  <form action="/reports/delete" method="post" class="inline-form" data-confirm="<%= h(t("ui.reports.confirm_delete", name: rep["filename"])) %>">
-                    <input type="hidden" name="file" value="<%= h(rep["path"]) %>">
-                    <button type="submit" class="btn btn-danger-ghost btn-sm"><%= h(t("ui.common.delete")) %></button>
-                  </form>
-                </div>
-              </td>
-            </tr>
-          <% end %>
-        </tbody>
-      </table>
-    </div>
+  <% elsif !grouped_view %>
+    <%= erb :_reports_table, layout: false, locals: { reports_list: @reports } %>
     <% if @total_filtered_reports > 0 %>
       <% from_idx = ((@page - 1) * @per_page) + 1 %>
       <% to_idx = [(@page * @per_page), @total_filtered_reports].min %>
@@ -191,3 +131,62 @@
     <% end %>
   <% end %>
 </section>
+
+<% if grouped_view %>
+  <div class="job-groups-bar">
+    <span class="subtle-sm num"><%= h(t("ui.jobs.groups_count", count: @report_groups.size)) %></span>
+    <div class="actions">
+      <button type="button" class="btn btn-ghost btn-sm" data-job-groups-action="expand"><%= h(t("ui.jobs.expand_all")) %></button>
+      <button type="button" class="btn btn-ghost btn-sm" data-job-groups-action="collapse"><%= h(t("ui.jobs.collapse_all")) %></button>
+    </div>
+  </div>
+  <div class="job-groups-stack">
+    <% @report_groups.each do |group| %>
+      <details class="panel job-group" open>
+        <summary class="job-group-summary">
+          <div class="job-group-title">
+            <span class="job-group-chevron" aria-hidden="true">▸</span>
+            <% if group["kind"] == "repo" && !group["subtitle"].to_s.empty? %>
+              <code class="path-code" translate="no" title="<%= h(group["subtitle"]) %>"><%= h(group["title"]) %></code>
+              <span class="subtle-sm job-group-path" translate="no"><%= h(group["subtitle"]) %></span>
+            <% elsif group["kind"] == "job" && !group["subtitle"].to_s.empty? %>
+              <span class="job-group-name"><%= h(group["title"]) %></span>
+              <code class="subtle code-nowrap" translate="no"><%= h(group["subtitle"]) %></code>
+            <% else %>
+              <span class="job-group-name"><%= h(group["title"]) %></span>
+            <% end %>
+          </div>
+          <div class="job-group-meta">
+            <span class="subtle-sm num"><%= h(format_bytes(group["total_bytes"])) %></span>
+            <span class="count-pill num"><%= h(t("ui.reports.group_reports_count", count: group["reports"].size)) %></span>
+          </div>
+        </summary>
+        <div class="job-group-body">
+          <%= erb :_reports_table, layout: false, locals: { reports_list: group["reports"] } %>
+        </div>
+      </details>
+    <% end %>
+  </div>
+  <% if @total_filtered_reports > 0 %>
+    <% from_idx = ((@page - 1) * @per_page) + 1 %>
+    <% to_idx = [(@page * @per_page), @total_filtered_reports].min %>
+    <nav class="pagination-bar" aria-label="<%= h(t("ui.js.pagination")) %>">
+      <span class="subtle-sm num"><%= h(t("ui.dashboard.showing_range", from: from_idx, to: to_idx, total: @total_filtered_reports)) %></span>
+      <% if @total_pages > 1 %>
+        <div class="actions">
+          <% if @page > 1 %>
+            <a class="btn btn-secondary btn-sm" href="<%= h(reports_page_url(@page - 1)) %>"><%= h(t("ui.dashboard.prev_page")) %></a>
+          <% else %>
+            <span class="btn btn-secondary btn-sm is-disabled" aria-disabled="true"><%= h(t("ui.dashboard.prev_page")) %></span>
+          <% end %>
+          <span class="subtle-sm num"><%= h(t("ui.dashboard.page_of", page: @page, total: @total_pages)) %></span>
+          <% if @page < @total_pages %>
+            <a class="btn btn-secondary btn-sm" href="<%= h(reports_page_url(@page + 1)) %>"><%= h(t("ui.dashboard.next_page")) %></a>
+          <% else %>
+            <span class="btn btn-secondary btn-sm is-disabled" aria-disabled="true"><%= h(t("ui.dashboard.next_page")) %></span>
+          <% end %>
+        </div>
+      <% end %>
+    </nav>
+  <% end %>
+<% end %>

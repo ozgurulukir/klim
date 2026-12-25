@@ -463,6 +463,12 @@ ui:
     notice_bulk_deleted: "Deleted %{count} reports."
     notice_bulk_deleted_partial: "Deleted %{deleted} of %{total} reports (some could not be removed)."
     confirm_delete: "Delete report '%{name}'?"
+    group_label: "Group reports"
+    group_none: "All"
+    group_repo: "By Repo"
+    group_job: "By Job"
+    group_reports_count: "%{count} reports"
+    unassigned_job: "Unassigned job"
   system:
     title: "System & Agents"
     heading: "System Diagnostics & Agents"

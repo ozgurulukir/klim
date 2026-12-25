@@ -120,6 +120,7 @@ module AuditManager
 
               @filter_job_id = params["job_id"].to_s.strip
               @filter_query = params["q"].to_s.strip
+              @group_by = %w[none repo job].include?(params["group"]) ? params["group"] : "none"
               @per_page = [25, 50, 100].include?(params["per_page"].to_i) ? params["per_page"].to_i : 25
 
               filtered = all_reports
@@ -142,6 +143,7 @@ module AuditManager
               requested_page = [params["page"].to_i, 1].max
               @page = requested_page.clamp(1, @total_pages)
               @reports = filtered.slice((@page - 1) * @per_page, @per_page) || []
+              @report_groups = build_report_groups(@reports, group_by: @group_by)
               @notice = params["notice"]
               @error = params["error"]
               return erb :reports
@@ -210,6 +212,7 @@ module AuditManager
 
             @filter_query = params["q"].to_s.strip
             @filter_job_id = params["job_id"].to_s.strip
+            @group_by = %w[none repo job].include?(params["group"]) ? params["group"] : "none"
             @per_page = [25, 50, 100].include?(params["per_page"].to_i) ? params["per_page"].to_i : 25
             @page = [params["page"].to_i, 1].max
             return_path = reports_url(page: @page)

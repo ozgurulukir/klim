@@ -1,0 +1,71 @@
+<div class="table-wrap">
+  <table>
+    <thead>
+      <tr>
+        <th scope="col" class="col-select">
+          <input type="checkbox" data-reports-select-all aria-label="<%= h(t("ui.reports.select_all")) %>">
+        </th>
+        <th scope="col"><%= h(t("ui.reports.col_file")) %></th>
+        <th scope="col"><%= h(t("ui.reports.col_status")) %></th>
+        <th scope="col" class="num"><%= h(t("ui.reports.col_size")) %></th>
+        <th scope="col"><%= h(t("ui.reports.col_updated")) %></th>
+        <th scope="col" class="col-actions"><%= h(t("ui.reports.col_actions")) %></th>
+      </tr>
+    </thead>
+    <tbody>
+      <% reports_list.each do |rep| %>
+        <tr>
+          <td class="col-select">
+            <input type="checkbox" name="report_files[]" value="<%= h(rep["path"]) %>" form="reports-bulk-delete-form" data-report-file-checkbox aria-label="<%= h(t("ui.reports.select_report", name: rep["filename"])) %>">
+          </td>
+          <td class="col-job">
+            <div class="cell-title-row">
+              <a class="report-title-link" href="<%= h(report_url(rep["path"])) %>" translate="no"><%= h(rep["filename"]) %></a>
+              <% if rep["is_latest"] %>
+                <span class="badge badge-neutral"><%= h(t("ui.reports.latest_badge")) %></span>
+              <% end %>
+            </div>
+            <div class="chip-list">
+              <% if rep["job_name"] %>
+                <span class="subtle-sm"><%= h(rep["job_name"]) %></span>
+              <% end %>
+              <% if rep["job_id"] %>
+                <code class="subtle code-nowrap" translate="no"><%= h(rep["job_id"]) %></code>
+              <% end %>
+              <% if rep["agent_type"] %>
+                <span class="badge badge-neutral" translate="no"><%= h(rep["agent_type"]) %></span>
+              <% end %>
+            </div>
+          </td>
+          <td>
+            <div class="status-stack">
+              <% if rep["status"] %>
+                <span class="badge <%= status_badge_class(rep["status"]) %>"><%= h(status_label(rep["status"])) %></span>
+              <% else %>
+                <span class="muted">—</span>
+              <% end %>
+              <% if rep["err_log"] && rep["err_log_size"].to_i.positive? %>
+                <a href="<%= h(report_url(rep["err_log"], raw: true)) %>" class="badge badge-neutral" translate="no"><%= h(t("ui.reports.stderr_badge", size: format_bytes(rep["err_log_size"]))) %></a>
+              <% end %>
+            </div>
+          </td>
+          <td class="num nowrap"><%= h(format_bytes(rep["size"])) %></td>
+          <td class="num nowrap">
+            <time datetime="<%= h(rep["mtime"]) %>" data-iso="<%= h(rep["mtime"]) %>" title="<%= h(format_absolute_time(rep["mtime"])) %>"><%= h(rep["mtime"]) %></time>
+          </td>
+          <td class="col-actions">
+            <div class="actions actions-nowrap">
+              <a class="btn btn-primary btn-sm" href="<%= h(report_url(rep["path"])) %>"><%= h(t("ui.reports.html")) %></a>
+              <a class="btn btn-secondary btn-sm" href="<%= h(report_url(rep["path"], raw: true)) %>"><%= h(t("ui.reports.raw")) %></a>
+              <a class="btn btn-secondary btn-sm" href="<%= h(report_url(rep["path"], download: true)) %>"><%= h(t("ui.reports.download")) %></a>
+              <form action="/reports/delete" method="post" class="inline-form" data-confirm="<%= h(t("ui.reports.confirm_delete", name: rep["filename"])) %>">
+                <input type="hidden" name="file" value="<%= h(rep["path"]) %>">
+                <button type="submit" class="btn btn-danger-ghost btn-sm"><%= h(t("ui.common.delete")) %></button>
+              </form>
+            </div>
+          </td>
+        </tr>
+      <% end %>
+    </tbody>
+  </table>
+</div>

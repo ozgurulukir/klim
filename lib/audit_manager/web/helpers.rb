@@ -333,8 +333,9 @@ module AuditManager
         reports_url(page: page_num)
       end
 
-      def reports_url(page: nil)
+      def reports_url(page: nil, group: @group_by)
         q = []
+        q << "group=#{URI.encode_www_form_component(group.to_s)}" if group && group != "none"
         q << "q=#{URI.encode_www_form_component(@filter_query)}" unless @filter_query.to_s.empty?
         q << "job_id=#{URI.encode_www_form_component(@filter_job_id)}" unless @filter_job_id.to_s.empty?
         q << "per_page=#{@per_page}" unless @per_page == 25
@@ -724,6 +725,62 @@ module AuditManager
             "subtitle" => kind == "repo" ? key : "",
             "chains" => list,
             "enabled_count" => list.count { |c| c["enabled"] == true }
+          }
+        end
+      end
+
+      def build_report_groups(reports, group_by:)
+        case group_by
+        when "repo"
+          build_repo_report_groups(reports)
+        when "job"
+          build_job_report_groups(reports)
+        else
+          []
+        end
+      end
+
+      def build_repo_report_groups(reports)
+        grouped = reports.group_by { |rep| rep["repo_dir"].to_s }
+        sorted_keys = grouped.keys.sort_by do |repo|
+          repo.empty? ? [1, "", ""] : [0, File.basename(repo).downcase, repo.downcase]
+        end
+
+        sorted_keys.map do |repo|
+          list = grouped[repo]
+          {
+            "key" => repo.empty? ? "unassigned" : repo,
+            "kind" => "repo",
+            "title" => repo.empty? ? t("ui.jobs.unassigned_repo") : File.basename(repo),
+            "subtitle" => repo,
+            "reports" => list,
+            "total_bytes" => list.sum { |r| r["size"].to_i }
+          }
+        end
+      end
+
+      def build_job_report_groups(reports)
+        grouped = reports.group_by { |rep| rep["job_id"].to_s }
+        sorted_keys = grouped.keys.sort_by do |job_id|
+          if job_id.empty?
+            [1, "", ""]
+          else
+            first = grouped[job_id].first
+            label = (first["job_name"] || job_id).to_s.downcase
+            [0, label, job_id.downcase]
+          end
+        end
+
+        sorted_keys.map do |job_id|
+          list = grouped[job_id]
+          first = list.first
+          {
+            "key" => job_id.empty? ? "unassigned" : job_id,
+            "kind" => "job",
+            "title" => job_id.empty? ? t("ui.reports.unassigned_job") : (first["job_name"] || job_id),
+            "subtitle" => job_id,
+            "reports" => list,
+            "total_bytes" => list.sum { |r| r["size"].to_i }
           }
         end
       end
