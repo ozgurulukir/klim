@@ -1219,6 +1219,67 @@
     var pendingSuggestedJobs = [];
     var pendingPlannedSteps = [];
 
+    function updateStepMeta(row) {
+      if (!row || typeof row.querySelector !== "function") return;
+      var sel = row.querySelector("select.chain-step-select");
+      var meta = row.querySelector("[data-chain-step-meta]");
+      if (!sel || !meta) return;
+      var opt = sel.options && sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex] : null;
+      if (!opt || !opt.value) {
+        meta.innerHTML = "";
+        meta.hidden = true;
+        return;
+      }
+      var repo = opt.getAttribute("data-repo") || "";
+      var agent = opt.getAttribute("data-agent") || "";
+      var timeout = opt.getAttribute("data-timeout") || "";
+      meta.innerHTML = "";
+      [
+        repo ? { text: repo, cls: "badge badge-neutral" } : null,
+        agent ? { text: agent, cls: "badge badge-accent" } : null,
+        timeout ? { text: timeout + "s", cls: "badge badge-neutral" } : null
+      ].forEach(function (item) {
+        if (!item) return;
+        var span = document.createElement("span");
+        span.className = item.cls;
+        span.textContent = item.text;
+        meta.appendChild(span);
+      });
+      meta.hidden = meta.childNodes.length === 0;
+    }
+
+    function applyStepFiltersToSelect(sel) {
+      if (!sel || !sel.options) return;
+      var repoEl = document.getElementById("chain-step-repo-filter");
+      var searchEl = document.getElementById("chain-step-search");
+      var repoFilter = repoEl ? repoEl.value : "";
+      var query = searchEl ? searchEl.value.trim().toLowerCase() : "";
+      var currentVal = sel.value;
+
+      Array.prototype.forEach.call(sel.options, function (opt) {
+        if (!opt.value) {
+          opt.hidden = false;
+          return;
+        }
+        var optRepo = opt.getAttribute("data-repo") || "";
+        var matchesRepo = !repoFilter || optRepo === repoFilter;
+        var matchesQuery = !query || (opt.textContent || "").toLowerCase().indexOf(query) >= 0;
+        opt.hidden = !(matchesRepo && matchesQuery) && opt.value !== currentVal;
+      });
+
+      var groups = sel.querySelectorAll ? sel.querySelectorAll("optgroup") : [];
+      Array.prototype.forEach.call(groups, function (grp) {
+        var opts = grp.querySelectorAll ? grp.querySelectorAll("option") : [];
+        var anyVisible = Array.prototype.some.call(opts, function (o) { return !o.hidden; });
+        grp.hidden = !anyVisible;
+      });
+    }
+
+    function applyStepFilters() {
+      var selects = document.querySelectorAll("#chain-steps-container select.chain-step-select");
+      Array.prototype.forEach.call(selects, applyStepFiltersToSelect);
+    }
+
     function renumber() {
       var rows = document.querySelectorAll("#chain-steps-container .chain-step-row");
       rows.forEach(function (row, idx) {
@@ -1248,6 +1309,7 @@
           sel.id = "chain-step-select-" + idx;
           sel.setAttribute("aria-label", t("ui.js.chain_step_select", { step: n }));
         }
+        updateStepMeta(row);
       });
     }
 
@@ -1256,7 +1318,10 @@
       if (!tpl) return;
       var clone = tpl.content.firstElementChild.cloneNode(true);
       var sel = clone.querySelector("select");
-      if (sel) sel.value = "";
+      if (sel) {
+        sel.value = "";
+        applyStepFiltersToSelect(sel);
+      }
       container.appendChild(clone);
       renumber();
       if (sel) sel.dispatchEvent(new Event("change", { bubbles: true }));
@@ -1298,8 +1363,16 @@
       renumber();
     }
 
+    function repoBaseName(repoPath) {
+      var cleaned = String(repoPath || "").trim().replace(/[\\/]+$/, "");
+      if (!cleaned) return "other";
+      var parts = cleaned.split(/[\\/]/);
+      return parts[parts.length - 1] || "other";
+    }
+
     function appendJobOption(job) {
       var label = job.name + " (" + job.id + " · " + job.agent_type + ")";
+      var repo = repoBaseName(job.repo_dir || job.repo_path);
       var tpl = document.getElementById("chain-step-template");
       var selects = Array.prototype.slice.call(document.querySelectorAll("#chain-steps-container select.chain-step-select"));
       if (tpl) {
@@ -1312,9 +1385,40 @@
           var opt = document.createElement("option");
           opt.value = job.id;
           opt.textContent = label;
-          sel.appendChild(opt);
+          opt.setAttribute("data-repo", repo);
+          opt.setAttribute("data-agent", job.agent_type || "");
+          if (job.timeout_sec) opt.setAttribute("data-timeout", String(job.timeout_sec));
+          opt.setAttribute("data-job-id", job.id);
+          var group = null;
+          if (sel.querySelectorAll) {
+            var groups = sel.querySelectorAll("optgroup");
+            for (var gi = 0; gi < groups.length; gi += 1) {
+              if (groups[gi].getAttribute("data-repo-group") === repo) {
+                group = groups[gi];
+                break;
+              }
+            }
+            if (!group && groups.length > 0) {
+              group = document.createElement("optgroup");
+              group.label = repo;
+              group.setAttribute("data-repo-group", repo);
+              sel.appendChild(group);
+            }
+          }
+          (group || sel).appendChild(opt);
         }
       });
+      var repoFilter = document.getElementById("chain-step-repo-filter");
+      if (repoFilter && repoFilter.options) {
+        var hasRepo = Array.prototype.some.call(repoFilter.options, function (o) { return o.value === repo; });
+        if (!hasRepo) {
+          var rOpt = document.createElement("option");
+          rOpt.value = repo;
+          rOpt.textContent = repo;
+          repoFilter.appendChild(rOpt);
+        }
+      }
+      applyStepFilters();
     }
 
     function renderSuggestedJobs(jobs, plannedSteps) {
@@ -1459,6 +1563,54 @@
       if (removeBtn) removeStep(removeBtn);
     });
 
+    container.addEventListener("change", function (e) {
+      if (!e.target || !e.target.closest) return;
+      var row = e.target.closest(".chain-step-row");
+      if (row) updateStepMeta(row);
+    });
+
+    var repoFilterEl = document.getElementById("chain-step-repo-filter");
+    if (repoFilterEl) repoFilterEl.addEventListener("change", applyStepFilters);
+
+    var searchFilterEl = document.getElementById("chain-step-search");
+    if (searchFilterEl) searchFilterEl.addEventListener("input", applyStepFilters);
+
+    var chainIdEl = document.getElementById("chain_id");
+    var chainNameEl = document.getElementById("chain_name");
+    var chainIdTouched = Boolean(chainIdEl && chainIdEl.value.trim() !== "");
+    if (chainIdEl && !chainIdEl.readOnly && chainNameEl) {
+      chainIdEl.addEventListener("input", function () {
+        chainIdTouched = chainIdEl.value.trim() !== "";
+      });
+      chainNameEl.addEventListener("input", function () {
+        if (!chainIdTouched) {
+          chainIdEl.value = window.klimSlugify(chainNameEl.value);
+          clearFieldValidity(chainIdEl, false);
+        }
+      });
+    }
+
+    var chainCronEl = document.getElementById("chain_cron");
+    var cronPresetBtns = document.querySelectorAll("[data-cron-preset]");
+    function syncCronPresets() {
+      if (!chainCronEl) return;
+      var val = chainCronEl.value.trim();
+      Array.prototype.forEach.call(cronPresetBtns, function (btn) {
+        btn.classList.toggle("is-active", (btn.getAttribute("data-cron-preset") || "") === val);
+      });
+    }
+    if (chainCronEl && cronPresetBtns.length > 0) {
+      Array.prototype.forEach.call(cronPresetBtns, function (btn) {
+        btn.addEventListener("click", function () {
+          chainCronEl.value = btn.getAttribute("data-cron-preset") || "";
+          clearFieldValidity(chainCronEl);
+          syncCronPresets();
+        });
+      });
+      chainCronEl.addEventListener("input", syncCronPresets);
+      syncCronPresets();
+    }
+
     var addBtn = document.getElementById("chain-add-step-btn");
     if (addBtn) addBtn.addEventListener("click", addStep);
 
@@ -1476,10 +1628,18 @@
       var stopEl = document.querySelector('input[name="stop_on_error"]');
       var enabledEl = document.querySelector('input[name="enabled"]');
 
-      if (idEl && !idEl.readOnly && d.id) { idEl.value = d.id; clearFieldValidity(idEl); }
+      if (idEl && !idEl.readOnly && d.id) {
+        chainIdTouched = true;
+        idEl.value = d.id;
+        clearFieldValidity(idEl);
+      }
       if (nameEl && d.name) { nameEl.value = d.name; clearFieldValidity(nameEl); }
       if (descEl && typeof d.description === "string") { descEl.value = d.description; clearFieldValidity(descEl); }
-      if (cronEl && typeof d.cron_expr === "string") { cronEl.value = d.cron_expr; clearFieldValidity(cronEl); }
+      if (cronEl && typeof d.cron_expr === "string") {
+        cronEl.value = d.cron_expr;
+        clearFieldValidity(cronEl);
+        syncCronPresets();
+      }
       if (handoffEl && d.handoff_mode) { handoffEl.value = d.handoff_mode; clearFieldValidity(handoffEl); }
       if (stopEl && typeof d.stop_on_error === "boolean") { stopEl.checked = d.stop_on_error; clearFieldValidity(stopEl); }
       if (enabledEl && typeof d.enabled === "boolean") { enabledEl.checked = d.enabled; clearFieldValidity(enabledEl); }

@@ -16,7 +16,8 @@
 <% end %>
 
 <% if @creating %>
-  <section id="ai-draft-panel" class="panel ai-draft-panel" aria-labelledby="ai-draft-heading"
+  <details id="ai-draft-panel" class="panel ai-draft-panel ai-draft-collapsible" aria-labelledby="ai-draft-heading"
+           <%= @prefill_intent.to_s.empty? ? "" : "open" %>
            data-msg-empty="<%= h(t("ui.chains.ai_draft_empty_intent")) %>"
            data-msg-loading="<%= h(t("ui.chains.ai_draft_loading")) %>"
            data-msg-waiting="<%= h(t("ui.chains.ai_draft_waiting", timeout: config.draft_timeout_sec)) %>"
@@ -24,15 +25,18 @@
            data-msg-missing="<%= h(t("ui.chains.ai_draft_missing_jobs")) %>"
            data-msg-creating-jobs="<%= h(t("ui.chains.ai_draft_creating_jobs")) %>"
            data-msg-jobs-created="<%= h(t("ui.chains.ai_draft_jobs_created")) %>">
-    <div class="panel-header">
-      <div>
-        <h2 id="ai-draft-heading"><%= h(t("ui.chains.ai_draft_heading")) %></h2>
-        <p class="field-hint"><%= h(t("ui.chains.ai_draft_subtitle")) %></p>
+    <summary class="ai-draft-summary">
+      <div class="ai-draft-summary-title">
+        <span class="job-group-chevron" aria-hidden="true">&#9656;</span>
+        <div>
+          <h2 id="ai-draft-heading"><%= h(t("ui.chains.ai_draft_heading")) %></h2>
+          <p class="field-hint"><%= h(t("ui.chains.ai_draft_subtitle")) %></p>
+        </div>
       </div>
       <span class="badge badge-neutral" translate="no">klim-chain-draft</span>
-    </div>
+    </summary>
 
-    <div class="form-stack">
+    <div class="form-stack ai-draft-body">
       <div class="field">
         <label for="ai_draft_intent"><%= h(t("ui.chains.ai_draft_intent_label")) %></label>
         <textarea id="ai_draft_intent" rows="2" placeholder="<%= h(t("ui.chains.ai_draft_placeholder")) %>"><%= h(@prefill_intent.to_s) %></textarea>
@@ -78,116 +82,174 @@
         <div id="ai-draft-suggested-list" class="ai-suggested-list"></div>
       </div>
     </div>
-  </section>
+  </details>
 <% end %>
+
+<%
+  jobs_by_repo = @jobs.group_by do |job|
+    rp = job["repo_dir"].to_s.strip
+    rp.empty? ? "other" : File.basename(rp)
+  end
+  sorted_repos = jobs_by_repo.keys.sort_by(&:downcase)
+%>
 
 <section class="panel">
   <form method="post" action="<%= @creating ? "/chains" : "/chains/#{h(@chain["id"])}" %>" class="job-form" data-track-dirty data-submitting-label="<%= h(t("ui.common.saving")) %>">
-    <div class="form-row">
-      <div class="field">
-        <label for="chain_id"><%= h(t("ui.chains.field_id")) %></label>
-        <input id="chain_id" name="id" type="text" required autocomplete="off" spellcheck="false" pattern="[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}"
-               value="<%= h(@chain["id"]) %>" <%= @creating ? "" : "readonly" %>
-               placeholder="security-second-opinion">
-        <small class="field-hint"><%= h(t("ui.chains.hint_id")) %></small>
-      </div>
-
-      <div class="field">
-        <label for="chain_name"><%= h(t("ui.chains.field_name")) %></label>
-        <input id="chain_name" name="name" type="text" required autocomplete="off" value="<%= h(@chain["name"]) %>"
-               placeholder="Security Audit -> Second Opinion">
-      </div>
-    </div>
-
-    <div class="field">
-      <label for="chain_description"><%= h(t("ui.chains.field_description")) %></label>
-      <input id="chain_description" name="description" type="text" autocomplete="off" value="<%= h(@chain["description"]) %>"
-             placeholder="<%= h(t("ui.chains.placeholder_description")) %>">
-    </div>
-
-    <div class="field">
-      <label for="chain-step-select-0"><%= h(t("ui.chains.field_steps")) %></label>
-      <small class="field-hint"><%= h(t("ui.chains.hint_steps")) %></small>
-
-      <% if @jobs.empty? %>
-        <div class="alert alert-warn" role="status"><%= h(t("ui.chains.no_jobs_warning")) %></div>
-      <% end %>
-      <template id="chain-step-template">
-        <div class="chain-step-row">
-          <span class="chain-step-num">1</span>
-          <select name="steps[]" id="chain-step-select-__INDEX__" data-chain-step-select class="chain-step-select"
-                  aria-label="<%= h(t("ui.js.chain_step_select", step: 1)) %>" required>
-            <option value=""><%= h(t("ui.chains.select_job_placeholder")) %></option>
-            <% @jobs.each do |job| %>
-              <option value="<%= h(job["id"]) %>">
-                <%= h("#{job["name"]} (#{job["id"]} · #{job["agent_type"]})") %>
-              </option>
-            <% end %>
-          </select>
-          <button type="button" class="btn btn-secondary btn-sm" data-chain-move="-1"
-                  aria-label="<%= h(t("ui.js.chain_move_up", step: 1)) %>" title="<%= h(t("ui.js.chain_move_up", step: 1)) %>">↑</button>
-          <button type="button" class="btn btn-secondary btn-sm" data-chain-move="1"
-                  aria-label="<%= h(t("ui.js.chain_move_down", step: 1)) %>" title="<%= h(t("ui.js.chain_move_down", step: 1)) %>">↓</button>
-          <button type="button" class="btn btn-danger-ghost btn-sm" data-chain-remove
-                  aria-label="<%= h(t("ui.js.chain_remove", step: 1)) %>" title="<%= h(t("ui.js.chain_remove", step: 1)) %>">×</button>
+    <fieldset class="form-section">
+      <legend><%= h(t("ui.chains.section_basics")) %></legend>
+      <div class="form-row">
+        <div class="field">
+          <label for="chain_name"><%= h(t("ui.chains.field_name")) %></label>
+          <input id="chain_name" name="name" type="text" required autocomplete="off" value="<%= h(@chain["name"]) %>"
+                 placeholder="Security Audit -> Second Opinion">
         </div>
-      </template>
-      <div id="chain-steps-container" class="chain-steps-builder">
-        <% initial_steps = @chain["steps"].empty? ? [""] : @chain["steps"] %>
-        <% initial_steps.each_with_index do |selected_job_id, idx| %>
-          <div class="chain-step-row">
-            <span class="chain-step-num"><%= idx + 1 %></span>
-            <select name="steps[]" id="chain-step-select-<%= idx %>" data-chain-step-select class="chain-step-select"
-                    aria-label="<%= h(t("ui.js.chain_step_select", step: idx + 1)) %>" required>
-              <option value=""<%= selected_job_id.to_s.empty? ? " selected" : "" %>><%= h(t("ui.chains.select_job_placeholder")) %></option>
-              <% @jobs.each do |job| %>
-                <option value="<%= h(job["id"]) %>"<%= job["id"] == selected_job_id ? " selected" : "" %>>
-                  <%= h("#{job["name"]} (#{job["id"]} · #{job["agent_type"]})") %>
-                </option>
+
+        <div class="field">
+          <label for="chain_id"><%= h(t("ui.chains.field_id")) %></label>
+          <input id="chain_id" name="id" type="text" required autocomplete="off" spellcheck="false" pattern="[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}"
+                 value="<%= h(@chain["id"]) %>" <%= @creating ? "" : "readonly" %>
+                 placeholder="security-second-opinion">
+          <small class="field-hint"><%= h(t("ui.chains.hint_id")) %></small>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="chain_description"><%= h(t("ui.chains.field_description")) %></label>
+        <input id="chain_description" name="description" type="text" autocomplete="off" value="<%= h(@chain["description"]) %>"
+               placeholder="<%= h(t("ui.chains.placeholder_description")) %>">
+      </div>
+    </fieldset>
+
+    <fieldset class="form-section">
+      <legend><%= h(t("ui.chains.section_steps")) %></legend>
+      <div class="field">
+        <label for="chain-step-select-0"><%= h(t("ui.chains.field_steps")) %></label>
+        <small class="field-hint"><%= h(t("ui.chains.hint_steps")) %></small>
+
+        <% if @jobs.empty? %>
+          <div class="alert alert-warn" role="status"><%= h(t("ui.chains.no_jobs_warning")) %></div>
+        <% elsif @jobs.size > 5 %>
+          <div class="chain-steps-toolbar">
+            <select id="chain-step-repo-filter" class="chain-step-repo-filter" aria-label="<%= h(t("ui.chains.filter_repo_label")) %>">
+              <option value=""><%= h(t("ui.chains.filter_repo_all")) %> (<%= @jobs.size %>)</option>
+              <% sorted_repos.each do |repo_name| %>
+                <option value="<%= h(repo_name) %>"><%= h("#{repo_name} (#{jobs_by_repo[repo_name].size})") %></option>
               <% end %>
             </select>
-            <button type="button" class="btn btn-secondary btn-sm" data-chain-move="-1"
-                    aria-label="<%= h(t("ui.js.chain_move_up", step: idx + 1)) %>" title="<%= h(t("ui.js.chain_move_up", step: idx + 1)) %>">↑</button>
-            <button type="button" class="btn btn-secondary btn-sm" data-chain-move="1"
-                    aria-label="<%= h(t("ui.js.chain_move_down", step: idx + 1)) %>" title="<%= h(t("ui.js.chain_move_down", step: idx + 1)) %>">↓</button>
-            <button type="button" class="btn btn-danger-ghost btn-sm" data-chain-remove
-                    aria-label="<%= h(t("ui.js.chain_remove", step: idx + 1)) %>" title="<%= h(t("ui.js.chain_remove", step: idx + 1)) %>">×</button>
+            <input id="chain-step-search" type="search" class="chain-step-search" autocomplete="off"
+                   aria-label="<%= h(t("ui.chains.filter_jobs_label")) %>"
+                   placeholder="<%= h(t("ui.chains.filter_jobs_placeholder")) %>">
           </div>
         <% end %>
-      </div>
-      <div class="helper-bar">
-        <button type="button" id="chain-add-step-btn" class="btn btn-secondary btn-sm"><%= h(t("ui.chains.btn_add_step")) %></button>
-      </div>
-    </div>
 
-    <div class="form-row">
-      <div class="field">
-        <label for="chain_cron"><%= h(t("ui.chains.field_cron")) %></label>
-        <input id="chain_cron" name="cron_expr" type="text" autocomplete="off" spellcheck="false" value="<%= h(@chain["cron_expr"]) %>" placeholder="0 3 * * *">
-        <small class="field-hint"><%= h(t("ui.chains.hint_cron")) %></small>
+        <template id="chain-step-template">
+          <div class="chain-step-row">
+            <span class="chain-step-num">1</span>
+            <div class="chain-step-main">
+              <select name="steps[]" id="chain-step-select-__INDEX__" data-chain-step-select class="chain-step-select"
+                      aria-label="<%= h(t("ui.js.chain_step_select", step: 1)) %>" required>
+                <option value=""><%= h(t("ui.chains.select_job_placeholder")) %></option>
+                <% sorted_repos.each do |repo_name| %>
+                  <optgroup label="<%= h(repo_name) %>" data-repo-group="<%= h(repo_name) %>">
+                    <% jobs_by_repo[repo_name].each do |job| %>
+                      <option value="<%= h(job["id"]) %>"
+                              data-repo="<%= h(repo_name) %>"
+                              data-agent="<%= h(job["agent_type"]) %>"
+                              data-timeout="<%= h(job["timeout_sec"]) %>"
+                              data-job-id="<%= h(job["id"]) %>">
+                        <%= h("#{job["name"]} (#{job["id"]} · #{job["agent_type"]})") %>
+                      </option>
+                    <% end %>
+                  </optgroup>
+                <% end %>
+              </select>
+              <div class="chain-step-meta" data-chain-step-meta hidden></div>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" data-chain-move="-1"
+                    aria-label="<%= h(t("ui.js.chain_move_up", step: 1)) %>" title="<%= h(t("ui.js.chain_move_up", step: 1)) %>">↑</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-chain-move="1"
+                    aria-label="<%= h(t("ui.js.chain_move_down", step: 1)) %>" title="<%= h(t("ui.js.chain_move_down", step: 1)) %>">↓</button>
+            <button type="button" class="btn btn-danger-ghost btn-sm" data-chain-remove
+                    aria-label="<%= h(t("ui.js.chain_remove", step: 1)) %>" title="<%= h(t("ui.js.chain_remove", step: 1)) %>">×</button>
+          </div>
+        </template>
+        <div id="chain-steps-container" class="chain-steps-builder">
+          <% initial_steps = @chain["steps"].empty? ? [""] : @chain["steps"] %>
+          <% initial_steps.each_with_index do |selected_job_id, idx| %>
+            <div class="chain-step-row">
+              <span class="chain-step-num"><%= idx + 1 %></span>
+              <div class="chain-step-main">
+                <select name="steps[]" id="chain-step-select-<%= idx %>" data-chain-step-select class="chain-step-select"
+                        aria-label="<%= h(t("ui.js.chain_step_select", step: idx + 1)) %>" required>
+                  <option value=""<%= selected_job_id.to_s.empty? ? " selected" : "" %>><%= h(t("ui.chains.select_job_placeholder")) %></option>
+                  <% sorted_repos.each do |repo_name| %>
+                    <optgroup label="<%= h(repo_name) %>" data-repo-group="<%= h(repo_name) %>">
+                      <% jobs_by_repo[repo_name].each do |job| %>
+                        <option value="<%= h(job["id"]) %>"<%= job["id"] == selected_job_id ? " selected" : "" %>
+                                data-repo="<%= h(repo_name) %>"
+                                data-agent="<%= h(job["agent_type"]) %>"
+                                data-timeout="<%= h(job["timeout_sec"]) %>"
+                                data-job-id="<%= h(job["id"]) %>">
+                          <%= h("#{job["name"]} (#{job["id"]} · #{job["agent_type"]})") %>
+                        </option>
+                      <% end %>
+                    </optgroup>
+                  <% end %>
+                </select>
+                <div class="chain-step-meta" data-chain-step-meta hidden></div>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" data-chain-move="-1"
+                      aria-label="<%= h(t("ui.js.chain_move_up", step: idx + 1)) %>" title="<%= h(t("ui.js.chain_move_up", step: idx + 1)) %>">↑</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-chain-move="1"
+                      aria-label="<%= h(t("ui.js.chain_move_down", step: idx + 1)) %>" title="<%= h(t("ui.js.chain_move_down", step: idx + 1)) %>">↓</button>
+              <button type="button" class="btn btn-danger-ghost btn-sm" data-chain-remove
+                      aria-label="<%= h(t("ui.js.chain_remove", step: idx + 1)) %>" title="<%= h(t("ui.js.chain_remove", step: idx + 1)) %>">×</button>
+            </div>
+          <% end %>
+        </div>
+        <div class="helper-bar">
+          <button type="button" id="chain-add-step-btn" class="btn btn-secondary btn-sm"><%= h(t("ui.chains.btn_add_step")) %></button>
+        </div>
+      </div>
+    </fieldset>
+
+    <fieldset class="form-section">
+      <legend><%= h(t("ui.chains.section_schedule")) %></legend>
+      <div class="form-row">
+        <div class="field">
+          <label for="chain_cron"><%= h(t("ui.chains.field_cron")) %></label>
+          <input id="chain_cron" name="cron_expr" type="text" autocomplete="off" spellcheck="false" value="<%= h(@chain["cron_expr"]) %>" placeholder="0 3 * * *">
+          <div class="cron-presets" role="group" aria-label="<%= h(t("ui.chains.field_cron")) %>">
+            <button type="button" class="cron-preset-btn" data-cron-preset=""><%= h(t("ui.chains.cron_preset_manual")) %></button>
+            <button type="button" class="cron-preset-btn" data-cron-preset="0 3 * * *"><%= h(t("ui.chains.cron_preset_daily")) %></button>
+            <button type="button" class="cron-preset-btn" data-cron-preset="0 2 * * 1-5"><%= h(t("ui.chains.cron_preset_weekdays")) %></button>
+            <button type="button" class="cron-preset-btn" data-cron-preset="0 */6 * * *"><%= h(t("ui.chains.cron_preset_every_6h")) %></button>
+          </div>
+          <small class="field-hint"><%= h(t("ui.chains.hint_cron")) %></small>
+        </div>
+
+        <div class="field">
+          <label for="chain_handoff_mode"><%= h(t("ui.chains.field_handoff_mode")) %></label>
+          <select id="chain_handoff_mode" name="handoff_mode">
+            <option value="best_effort"<%= @chain["handoff_mode"] == "best_effort" ? " selected" : "" %>><%= h(t("ui.chains.handoff_best_effort")) %></option>
+            <option value="strict"<%= @chain["handoff_mode"] == "strict" ? " selected" : "" %>><%= h(t("ui.chains.handoff_strict")) %></option>
+          </select>
+          <small class="field-hint"><%= h(t("ui.chains.hint_handoff_mode")) %></small>
+        </div>
       </div>
 
-      <div class="field">
-        <label for="chain_handoff_mode"><%= h(t("ui.chains.field_handoff_mode")) %></label>
-        <select id="chain_handoff_mode" name="handoff_mode">
-          <option value="best_effort"<%= @chain["handoff_mode"] == "best_effort" ? " selected" : "" %>><%= h(t("ui.chains.handoff_best_effort")) %></option>
-          <option value="strict"<%= @chain["handoff_mode"] == "strict" ? " selected" : "" %>><%= h(t("ui.chains.handoff_strict")) %></option>
-        </select>
-        <small class="field-hint"><%= h(t("ui.chains.hint_handoff_mode")) %></small>
+      <div class="form-row">
+        <label class="checkbox-label">
+          <input type="checkbox" name="stop_on_error"<%= @chain["stop_on_error"] ? " checked" : "" %>>
+          <span><%= h(t("ui.chains.field_stop_on_error")) %></span>
+        </label>
+
+        <label class="checkbox-label">
+          <input type="checkbox" name="enabled"<%= @chain["enabled"] ? " checked" : "" %>>
+          <span><%= h(t("ui.chains.field_enabled")) %></span>
+        </label>
       </div>
-    </div>
-
-    <div class="form-row">
-      <label class="checkbox-label">
-        <input type="checkbox" name="stop_on_error"<%= @chain["stop_on_error"] ? " checked" : "" %>>
-        <span><%= h(t("ui.chains.field_stop_on_error")) %></span>
-      </label>
-
-      <label class="checkbox-label">
-        <input type="checkbox" name="enabled"<%= @chain["enabled"] ? " checked" : "" %>>
-        <span><%= h(t("ui.chains.field_enabled")) %></span>
-      </label>
-    </div>
+    </fieldset>
 
     <div class="form-actions">
       <button type="submit" class="btn btn-primary">

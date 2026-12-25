@@ -1053,6 +1053,7 @@ tr.is-paused:focus-within td .chain-pipeline {
 }
 
 .field input[type="text"],
+.field input[type="search"],
 .field input[type="number"],
 .field select,
 .field textarea,
@@ -2397,20 +2398,159 @@ textarea.prose-input {
   font-family: var(--font-mono);
 }
 
+.chain-steps-toolbar {
+  display: grid;
+  grid-template-columns: minmax(170px, 220px) 1fr;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0 10px;
+}
+
 .chain-steps-builder {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 
 .chain-step-row {
+  position: relative;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
 }
 
-.chain-step-select {
+.chain-step-row .chain-step-num {
+  margin-top: 10px;
+}
+
+.chain-step-row .btn-sm {
+  height: 38px;
+  min-width: 34px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.chain-step-row + .chain-step-row::before {
+  content: "";
+  position: absolute;
+  left: 8px;
+  top: -12px;
+  width: 2px;
+  height: 16px;
+  background: var(--border-strong, var(--border));
+  border-radius: 1px;
+}
+
+.chain-step-main {
   flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.chain-step-select {
+  width: 100%;
+  height: 38px;
+}
+
+.chain-step-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.chain-step-meta[hidden] {
+  display: none;
+}
+
+@media (max-width: 640px) {
+  .chain-steps-toolbar {
+    grid-template-columns: 1fr;
+  }
+}
+
+.cron-presets {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+
+.cron-preset-btn {
+  padding: 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-subtle, var(--surface));
+  color: var(--ink-muted);
+  font-size: 0.75rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+
+.cron-preset-btn:hover {
+  border-color: var(--accent);
+  color: var(--ink);
+}
+
+.cron-preset-btn.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft, rgba(15, 118, 110, 0.08));
+  color: var(--accent-solid, var(--accent));
+  font-weight: 600;
+}
+
+.ai-draft-collapsible {
+  padding: 0;
+}
+
+.ai-draft-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.ai-draft-summary::-webkit-details-marker {
+  display: none;
+}
+
+.ai-draft-summary-title {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.ai-draft-summary-title .job-group-chevron {
+  margin-top: 3px;
+}
+
+.ai-draft-collapsible[open] > .ai-draft-summary .job-group-chevron {
+  transform: rotate(90deg);
+}
+
+.ai-draft-summary h2 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.ai-draft-summary .field-hint {
+  margin: 2px 0 0;
+}
+
+.ai-draft-body {
+  padding: 0 18px 18px;
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
 }
 
 .chain-run-steps {
