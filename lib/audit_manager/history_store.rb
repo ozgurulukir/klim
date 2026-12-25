@@ -476,7 +476,7 @@ module AuditManager
           last_by_job[jid] = { "status" => parsed["status"], "timestamp" => parsed["timestamp"] }
         end
 
-        job_status_counts[status] += 1 if record_matches_filters?(parsed, job_filter, nil)
+        job_status_counts[status] += 1 if !job_filter.nil? && record_matches_filters?(parsed, job_filter, nil)
         next unless record_matches_filters?(parsed, job_filter, status_filter)
 
         index = total

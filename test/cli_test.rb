@@ -134,6 +134,9 @@ class CliTest < AuditManagerTestCase
     assert_equal 0, code, err
     doc = JSON.parse(out)
     assert_equal AuditManager::VERSION, doc["version"]
+    assert_equal %w[data_dir data_dir_writable git_path host_os installed_agents platform ruby_version
+                    scheduler_available scheduler_backend scheduler_bin update version],
+                 doc.keys.sort, "doctor --json keys must stay stable for scripts"
     assert_equal true, doc["data_dir_writable"]
     assert_includes %w[linux macos windows], doc["platform"]
     assert_includes %w[crontab launchd task_scheduler], doc["scheduler_backend"]

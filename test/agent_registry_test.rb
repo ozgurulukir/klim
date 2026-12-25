@@ -429,7 +429,10 @@ class AgentRegistryTest < AuditManagerTestCase
       end
     end
 
-    # Suppression: a user-supplied isolation flag must drop the injected one.
+    # Suppression: a user-supplied isolation flag must drop the injected
+    # write-mode flag. Read-only pins are unconditional in build_command
+    # (a last-flag-wins override in agent_args must never widen the run),
+    # so the preview must keep showing them even when args carry the flag.
     suppress_args.each do |agent_id, flag|
       spec = reg.preview_spec(agent_id)
       preview = spec_preview_tokens(spec, bin: "bin", model: "", args: flag, repo_dir: "/repo", write_mode: true)
@@ -437,6 +440,12 @@ class AgentRegistryTest < AuditManagerTestCase
                                 agent_args: flag, workspace_mode: "worktree_write", workdir: "/repo")
       assert_equal normalize_preview(built), normalize_preview(preview),
                    "#{agent_id} preview drifted when args suppress the injected flag"
+
+      preview = spec_preview_tokens(spec, bin: "bin", model: "", args: flag, repo_dir: "/repo", write_mode: false)
+      built = reg.build_command(agent_type: agent_id, agent_bin: "bin", prompt: "<prompt>",
+                                agent_args: flag, workspace_mode: "read_only", workdir: "/repo")
+      assert_equal normalize_preview(built), normalize_preview(preview),
+                   "#{agent_id} preview drifted from the unconditional read-only pin in #{flag.inspect}"
     end
   end
 

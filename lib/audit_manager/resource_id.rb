@@ -1,5 +1,8 @@
 # frozen_string_literal: true
 
+require_relative "errors"
+require_relative "log_sanitizer"
+
 module AuditManager
   # Single source of truth for resource-ID format validation and
   # case-insensitive clash detection shared by the job, chain, prompt, and
