@@ -1,0 +1,70 @@
+name: Detect changes
+description: >-
+  Diffs PR base/head to decide whether code changed (anything outside
+  docs/screenshots/**) and which CI matrices to run. Non-PR events and
+  unreachable SHAs fail open to full coverage.
+
+inputs:
+  event-name:
+    required: true
+  pr-base-sha:
+    required: true
+  pr-head-sha:
+    required: true
+
+outputs:
+  code:
+    value: ${{ steps.detect.outputs.code }}
+  os-matrix:
+    value: ${{ steps.detect.outputs.os-matrix }}
+  ruby-matrix:
+    value: ${{ steps.detect.outputs.ruby-matrix }}
+
+runs:
+  using: composite
+  steps:
+    - name: Detect changed files
+      id: detect
+      shell: bash
+      env:
+        EVENT_NAME: ${{ inputs.event-name }}
+        PR_BASE_SHA: ${{ inputs.pr-base-sha }}
+        PR_HEAD_SHA: ${{ inputs.pr-head-sha }}
+      run: |
+        # Defaults cover push/schedule/dispatch: full run, full matrices.
+        # (Screenshot-only pushes never reach the caller: paths-ignore.)
+        code=true
+        platform=true
+        os_matrix='["ubuntu-latest","macos-latest","windows-latest"]'
+        ruby_matrix='["3.2","3.3","3.4"]'
+
+        if [ "$EVENT_NAME" = "pull_request" ]; then
+          ruby_matrix='["3.2","3.4"]'
+          files=$(git diff --name-only "$PR_BASE_SHA" "$PR_HEAD_SHA" 2>/dev/null) || files=""
+          if [ -z "$files" ]; then
+            # Empty diff or unreachable SHAs (fork PRs): fail open to the
+            # platform matrix so coverage is never silently skipped.
+            os_matrix='["ubuntu-latest","windows-latest"]'
+          else
+            code=false
+            platform=false
+            while IFS= read -r f; do
+              case "$f" in
+                docs/screenshots/*) continue ;;
+                *) code=true ;;
+              esac
+              case "$f" in
+                bin/*.ps1|lib/audit_manager/scheduler.rb|lib/audit_manager/platform.rb|lib/audit_manager/process_runner.rb|test/shipped_scripts_test.rb|.github/workflows/ci.yml) platform=true ;;
+              esac
+            done <<< "$files"
+            if [ "$platform" = "true" ]; then
+              os_matrix='["ubuntu-latest","windows-latest"]'
+            else
+              os_matrix='["ubuntu-latest"]'
+            fi
+          fi
+        fi
+
+        echo "code=$code" >> "$GITHUB_OUTPUT"
+        echo "os-matrix=$os_matrix" >> "$GITHUB_OUTPUT"
+        echo "ruby-matrix=$ruby_matrix" >> "$GITHUB_OUTPUT"

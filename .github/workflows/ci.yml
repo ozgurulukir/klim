@@ -3,14 +3,56 @@ name: CI
 on:
   push:
     branches: [master, main]
+    paths-ignore:
+      - "docs/screenshots/**"
   pull_request:
+  # Weekly full-matrix run: PRs use the narrowed matrices below, so the
+  # complete OS/Ruby coverage lands here and on every master push.
+  schedule:
+    - cron: "30 5 * * 1"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+# Superseded PR runs are cancelled; push/schedule runs queue instead of
+# cancelling each other.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  lint:
+  # Skips the heavy jobs on screenshot-only PRs and picks the PR matrices
+  # (see .github/actions/detect-changes). The gate job below always
+  # reports, so requiring "CI gate" in branch protection never leaves a
+  # forever-pending check.
+  changes:
+    name: Detect changes
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.detect.outputs.code }}
+      os-matrix: ${{ steps.detect.outputs.os-matrix }}
+      ruby-matrix: ${{ steps.detect.outputs.ruby-matrix }}
+    steps:
+      - name: Checkout (full history for diff)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Detect changed files
+        id: detect
+        uses: ./.github/actions/detect-changes
+        with:
+          event-name: ${{ github.event_name }}
+          pr-base-sha: ${{ github.event.pull_request.base.sha }}
+          pr-head-sha: ${{ github.event.pull_request.head.sha }}
+
+  lint:
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -24,29 +66,8 @@ jobs:
       - name: Run RuboCop
         run: bundle exec rubocop
 
-  # The full Minitest suite assumes POSIX file modes/symlinks and POSIX
-  # shell semantics, so it runs across all Ruby versions on Ubuntu only.
-  # Cross-platform coverage is provided by the os-smoke job below, which
-  # exercises all three scheduler backends and parses the shipped .ps1
-  # runner on Linux, macOS, and Windows without installing real schedules.
-  test:
-    runs-on: ubuntu-latest
-    env:
-      BUNDLE_WITHOUT: development
-    strategy:
-      fail-fast: false
-      matrix:
-        ruby-version: ["3.2", "3.3", "3.4"]
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Set up Ruby
-        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1
-        with:
-          ruby-version: ${{ matrix.ruby-version }}
-          bundler-cache: true
-
+      # Version-independent checks live here once instead of repeating in
+      # every Ruby-matrix leg of the test job.
       # Use `bundle exec ruby` rather than a bare `ruby`: setup-ruby's
       # bundler-cache installs gems into vendor/bundle, so later steps need
       # Bundler's load path to find dependencies such as kramdown. Use
@@ -72,21 +93,54 @@ jobs:
             echo "pwsh not available on this runner; skipping PowerShell parse."
           fi
 
-      - name: Run test suite
-        run: bundle exec ruby test/audit_manager_test.rb
-
       - name: Build gem
         run: bundle exec gem build klim.gemspec
 
-  os-smoke:
-    name: OS smoke (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+  # The full Minitest suite assumes POSIX file modes/symlinks and POSIX
+  # shell semantics, so it runs on Ubuntu only. The changes job picks the
+  # Ruby matrix: minimum + latest on PRs, full version set on pushes and
+  # the weekly schedule. Cross-platform coverage comes from os-smoke.
+  test:
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     env:
       BUNDLE_WITHOUT: development
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        ruby-version: ${{ fromJSON(needs.changes.outputs.ruby-matrix) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1
+        with:
+          ruby-version: ${{ matrix.ruby-version }}
+          bundler-cache: true
+
+      - name: Run test suite
+        run: bundle exec ruby test/audit_manager_test.rb
+
+  os-smoke:
+    name: OS smoke (${{ matrix.os }})
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      BUNDLE_WITHOUT: development
+    strategy:
+      fail-fast: false
+      # The changes job picks the OS matrix: PRs get the ubuntu leg only
+      # (its preview smoke already simulates all three OS backends),
+      # plus windows when platform files changed; the full matrix —
+      # including the Windows-only .cmd/.ps1 dispatch tests — runs on
+      # master pushes, the weekly schedule, and manual dispatch.
+      matrix:
+        os: ${{ fromJSON(needs.changes.outputs.os-matrix) }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -107,7 +161,7 @@ jobs:
           export KLIM_DATA_DIR="$data_dir" AUDIT_DATA_DIR="$data_dir" KLIM_NO_UPDATE_CHECK=1
           bundle exec ruby -Ilib -e 'require "audit_manager"; c = AuditManager::Config.new(data_dir: ENV.fetch("KLIM_DATA_DIR")); c.bootstrap!; AuditManager::JobStore.new(c).save({"id" => "smoke-job", "name" => "Smoke Job", "repo_dir" => Dir.pwd, "source_type" => "inline", "timeout_sec" => 60, "enabled" => true, "cron_expr" => "0 2 * * *"}, inline_script: "#!/usr/bin/env bash\necho smoke\n", creating: true); [:linux, :macos, :windows].each { |os| r = AuditManager::Scheduler.new(c, os: os).preview; abort("#{os} preview failed: #{r[:stderr]}") unless r[:ok] && !r[:stdout].strip.empty?; puts "#{os}: #{r[:backend]} preview OK" }'
 
-      # Same platform-aware split as the test job: pwsh is the default
+      # Same platform-aware split as the lint job: pwsh is the default
       # shell on Windows, bash is used on Unix with an availability guard.
       - name: Parse shipped PowerShell runner (Unix)
         if: runner.os != 'Windows'
@@ -151,3 +205,39 @@ jobs:
           run_selected test_windows_runner_fails_closed_for_bare_cmd_shim_without_ps1_sibling
           run_selected test_windows_cmd_script_executes_paths_with_metacharacters
           run_selected test_windows_runner_ps51_fails_closed_for_ps1_shims_without_double_dash_and_trailing_dot_cmd
+
+  # Always reports exactly one check for branch protection: passes when
+  # every needed job succeeded or was skipped (screenshot-only PRs),
+  # fails on any failure/cancellation. The changes job must succeed.
+  gate:
+    name: CI gate
+    needs: [changes, lint, test, os-smoke]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require success or skip
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          LINT_RESULT: ${{ needs.lint.result }}
+          TEST_RESULT: ${{ needs.test.result }}
+          SMOKE_RESULT: ${{ needs.os-smoke.result }}
+        run: |
+          status=0
+          check() {
+            case "$2" in
+              success) ;;
+              skipped)
+                if [ "$1" = "changes" ]; then
+                  echo "changes: skipped (expected success)"
+                  status=1
+                fi
+                ;;
+              *) echo "$1: $2"; status=1 ;;
+            esac
+          }
+          check changes "$CHANGES_RESULT"
+          check lint "$LINT_RESULT"
+          check test "$TEST_RESULT"
+          check os-smoke "$SMOKE_RESULT"
+          exit "$status"

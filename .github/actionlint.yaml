@@ -1,0 +1,7 @@
+# SC2016 fires on the single-quoted pwsh -Command strings in ci.yml;
+# bash must not expand the PowerShell $variables there, so it is a
+# known false positive.
+paths:
+  .github/workflows/ci.yml:
+    ignore:
+      - 'shellcheck reported issue in this script: SC2016:.+'

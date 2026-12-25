@@ -3,6 +3,8 @@ name: CodeQL
 on:
   push:
     branches: [master]
+    paths-ignore:
+      - "docs/screenshots/**"
   pull_request:
     branches: [master]
   schedule:
@@ -11,9 +13,38 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  # Skips analysis on screenshot-only PRs (see .github/actions/detect-changes).
+  # The gate job below always reports, so requiring "CodeQL gate" in
+  # branch protection never leaves a forever-pending check.
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.detect.outputs.code }}
+    steps:
+      - name: Checkout (full history for diff)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Detect changed files
+        id: detect
+        uses: ./.github/actions/detect-changes
+        with:
+          event-name: ${{ github.event_name }}
+          pr-base-sha: ${{ github.event.pull_request.base.sha }}
+          pr-head-sha: ${{ github.event.pull_request.head.sha }}
+
   analyze:
     name: Analyze (${{ matrix.language }})
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -45,3 +76,26 @@ jobs:
         uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           category: "/language:${{ matrix.language }}"
+
+  # Always reports exactly one check for branch protection: passes when
+  # changes succeeded and analyze succeeded or was skipped
+  # (screenshot-only PRs), fails on any failure/cancellation.
+  gate:
+    name: CodeQL gate
+    needs: [changes, analyze]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require success or skip
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          ANALYZE_RESULT: ${{ needs.analyze.result }}
+        run: |
+          status=0
+          [ "$CHANGES_RESULT" = "success" ] || { echo "changes: $CHANGES_RESULT"; status=1; }
+          case "$ANALYZE_RESULT" in
+            success|skipped) ;;
+            *) echo "analyze: $ANALYZE_RESULT"; status=1 ;;
+          esac
+          exit "$status"
