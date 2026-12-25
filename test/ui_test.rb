@@ -1936,17 +1936,17 @@ class UiTest < AuditManagerTestCase
       body = last_response.body
       assert_includes body, 'badge badge-neutral">Not Installed'
       assert_includes body, "No managed block installed yet."
-      assert_includes body, '<details class="cron-path-details">'
-      assert_includes body, "<summary>Show PATH</summary>"
+      refute_includes body, '<details class="cron-path-details">'
       assert_includes body, "1 paused job(s) not included in the generated preview."
       assert_includes body, "1 disabled scheduled chain(s) not included in the generated preview."
       refute_includes body, "/cron/remove"
-      # PATH must not show inline in the visible preview, regardless of the
-      # host PATH value (data-copy-text and the collapsed details legitimately
-      # carry the full PATH line).
+      # PATH and KLIM_DATA_DIR must not leak into the crontab preview block;
+      # they are isolated inside the per-data-dir cron-run.sh launcher.
       visible_preview = body[%r{<pre id="cron-preview-code"[^>]*>(.*?)</pre>}m, 1].to_s
       refute_empty visible_preview
       refute_includes visible_preview, "PATH="
+      refute_includes visible_preview, "KLIM_DATA_DIR="
+      assert_includes visible_preview, "cron-run.sh"
     end
 
     # Identical managed block: up to date, no diff.
@@ -1969,7 +1969,7 @@ class UiTest < AuditManagerTestCase
       assert_includes body, 'badge badge-warn">Differs from Preview'
       assert_includes body, "-0 3 * * *"
       assert_includes body, "+0 2 * * *"
-      assert_includes body, "@@ -1,5 +1,5 @@"
+      assert_includes body, "@@ -1,3 +1,3 @@"
       assert_includes body, "/cron/remove"
     end
 

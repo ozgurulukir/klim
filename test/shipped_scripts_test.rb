@@ -162,14 +162,15 @@ class ShippedScriptsTest < AuditManagerTestCase
     # The shell script now delegates to the Ruby scheduler, which is the
     # single source of truth: invalid cron_expr falls back to the default,
     # the block is compact, and unsupported names are sanitized.
-    assert_equal 6, block_lines.count
+    assert_equal 4, block_lines.count
     refute_includes out, "\n0 0 * * * curl"
     refute_includes out, "\n* * * * * curl"
     refute_includes out, "\u2028"
     refute_includes out, "\u2029"
     assert_includes out, "#{AuditManager::Config::DEFAULT_CRON_EXPR} "
     assert_includes out, "*/30 * * * * "
-    assert_includes out, "KLIM_DATA_DIR=#{cron_data_dir}"
+    assert_includes out, File.join(cron_data_dir, "cron-run.sh")
+    refute_includes out, "KLIM_DATA_DIR="
 
     # The delegated preview refuses to render when an env/path value would
     # inject a newline into the crontab block.

@@ -13,7 +13,9 @@ class SchedulerTest < AuditManagerTestCase
     linux_prev = linux_sched.preview
     assert linux_prev[:ok]
     assert_includes linux_prev[:stdout], "# BEGIN KLIM MANAGED BLOCK"
-    assert_includes linux_prev[:stdout], "KLIM_DATA_DIR=#{@config.data_dir}"
+    assert_includes linux_prev[:stdout], File.join(@config.data_dir, "cron-run.sh")
+    refute_includes linux_prev[:stdout], "KLIM_DATA_DIR="
+    refute_includes linux_prev[:stdout], "PATH="
     assert_includes linux_prev[:stdout], "sample-local-audit"
 
     # macOS launchd plist
@@ -58,7 +60,7 @@ class SchedulerTest < AuditManagerTestCase
 
     block = AuditManager::Scheduler.new(@config, os: :linux).preview[:stdout]
     refute_includes block, "curl evil"
-    assert_equal 6, block.lines.count
+    assert_equal 4, block.lines.count
     assert_includes block, "#{AuditManager::Config::DEFAULT_CRON_EXPR} "
     assert_includes block, "*/30 * * * * "
   end
@@ -727,17 +729,78 @@ class SchedulerTest < AuditManagerTestCase
               "cron_expr" => "0 2 * * *", "source_type" => "prompt", "agent_type" => "agy" }
     File.write(@config.jobs_file, JSON.generate(jobs))
 
-    write_result = { ok: true, exit_code: 0, stdout: "Updated user crontab.\n", stderr: "",
-                     backend: :crontab, platform: :linux }
+    write_called = false
     scheduler = AuditManager::Scheduler.new(@config, os: :linux)
     scheduler.stub(:read_user_crontab, { ok: true, content: "" }) do
-      scheduler.stub(:write_user_crontab, ->(_content) { write_result }) do
+      scheduler.stub(:write_user_crontab, lambda { |_content|
+        write_called = true
+        raise "must not write crontab on invalid id"
+      }) do
         result = scheduler.install!
         refute result[:ok]
         assert_equal 1, result[:exit_code]
         assert_includes result[:stderr], "invalid id"
+        refute write_called, "install_linux! must fail fast without mutating user crontab"
+        refute_path_exists scheduler.send(:linux_launcher_path), "install_linux! must not write launcher when failing fast"
       end
     end
+  end
+
+  def test_install_linux_writes_isolated_launcher_and_replaces_block_in_place
+    @config.bootstrap!
+    create_sample_job("sample-local-audit")
+    scheduler = AuditManager::Scheduler.new(@config, os: :linux)
+
+    existing_crontab = <<~CRON
+      MAILTO=user@example.com
+      0 9 * * * /usr/local/bin/before-klim
+
+      # BEGIN KLIM MANAGED BLOCK
+      0 1 * * * '/old/launcher' 'run' 'old-job' >> '/old/cron.log' 2>&1
+      # END KLIM MANAGED BLOCK
+
+      SHELL=/bin/bash
+      30 18 * * * /usr/local/bin/after-klim
+    CRON
+
+    written = nil
+    scheduler.stub(:read_user_crontab, { ok: true, content: existing_crontab }) do
+      scheduler.stub(:write_user_crontab, lambda { |content|
+        written = content
+        { ok: true, exit_code: 0, stdout: "Updated user crontab.\n", stderr: "", backend: :crontab, platform: :linux }
+      }) do
+        res = scheduler.install!
+        assert res[:ok], res[:stderr]
+      end
+    end
+
+    refute_nil written
+    refute_includes written, "KLIM_DATA_DIR="
+    refute_includes written, "PATH="
+    assert_operator written.index("before-klim"), :<, written.index("# BEGIN KLIM MANAGED BLOCK")
+    assert_operator written.index("# END KLIM MANAGED BLOCK"), :<, written.index("SHELL=/bin/bash")
+    assert_operator written.index("SHELL=/bin/bash"), :<, written.index("after-klim")
+    assert_includes written, "cron-run.sh"
+
+    launcher_path = scheduler.send(:linux_launcher_path)
+    assert_path_exists launcher_path
+    assert_equal 0o700, File.stat(launcher_path).mode & 0o777
+    launcher_text = File.read(launcher_path)
+    assert_includes launcher_text, "#!/bin/sh\n"
+    assert_includes launcher_text, "export KLIM_DATA_DIR="
+    assert_includes launcher_text, "export PATH="
+    assert_includes launcher_text, '"$@"'
+
+    # remove! cleans up the launcher as well
+    scheduler.stub(:read_user_crontab, { ok: true, content: written }) do
+      scheduler.stub(:write_user_crontab, lambda { |_content|
+        { ok: true, exit_code: 0, stdout: "Updated user crontab.\n", stderr: "", backend: :crontab, platform: :linux }
+      }) do
+        rem = scheduler.remove!
+        assert rem[:ok], rem[:stderr]
+      end
+    end
+    refute_path_exists launcher_path
   end
 
   def test_preview_and_install_windows_report_invalid_id_warnings
@@ -1584,9 +1647,11 @@ class SchedulerTest < AuditManagerTestCase
     @config.stub(:data_dir, pct_dir) do
       create_sample_job("sample-local-audit")
       block = scheduler.preview[:stdout]
-      assert_includes block.lines, "KLIM_DATA_DIR=#{pct_dir}\n"
-      refute_includes block, "100\\%dir\""
+      refute_includes block, "KLIM_DATA_DIR="
+      assert_includes block, "100\\%dir/cron-run.sh"
       assert_includes block, "100\\%dir/logs/cron.log"
+      launcher = scheduler.send(:linux_launcher_content)
+      assert_includes launcher, "export KLIM_DATA_DIR='#{pct_dir}'"
     end
     err = assert_raises(AuditManager::ValidationError) { scheduler.send(:cron_env_value, "bad\nvalue") }
     assert_includes err.message, "control characters"
@@ -2135,6 +2200,37 @@ class SchedulerTest < AuditManagerTestCase
     refute_includes mac_status[:content], "com.apple.other"
 
     assert_equal [["crontab", "-l"], ["launchctl", "list"]], calls.map(&:first)
+  end
+
+  def test_scheduler_linux_install_removes_orphan_launcher_on_fresh_install_failure
+    create_sample_job("sample-local-audit")
+    scheduler = AuditManager::Scheduler.new(@config, os: :linux)
+    launcher_path = File.join(@config.data_dir, "cron-run.sh")
+    refute_path_exists launcher_path
+
+    failed_write = lambda do |_content|
+      { ok: false, exit_code: 1, stdout: "", stderr: "crontab write failed", backend: :crontab, platform: :linux }
+    end
+
+    # Fresh install failure must not leave an orphan cron-run.sh behind.
+    scheduler.stub(:read_user_crontab, { ok: true, content: "" }) do
+      scheduler.stub(:write_user_crontab, failed_write) do
+        result = scheduler.install!
+        refute result[:ok]
+        assert_includes result[:stderr], "crontab write failed"
+      end
+    end
+    refute_path_exists launcher_path
+
+    # Update failure when cron-run.sh already existed must keep it intact.
+    File.write(launcher_path, "#!/bin/sh\n")
+    scheduler.stub(:read_user_crontab, { ok: true, content: "" }) do
+      scheduler.stub(:write_user_crontab, failed_write) do
+        result = scheduler.install!
+        refute result[:ok]
+      end
+    end
+    assert_path_exists launcher_path
   end
 
   private

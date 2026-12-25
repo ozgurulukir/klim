@@ -17,6 +17,7 @@ module AuditManager
     CRON_END = "# END KLIM MANAGED BLOCK"
     LEGACY_CRON_BEGIN = "# BEGIN AGY-AUDIT-MANAGER"
     LEGACY_CRON_END = "# END AGY-AUDIT-MANAGER"
+    LINUX_LAUNCHER_NAME = "cron-run.sh"
     LAUNCHD_PREFIX = "io.klim"
     WINDOWS_FOLDER = "Klim"
     WINDOWS_LAUNCHERS_DIR = "launchers"
@@ -555,18 +556,47 @@ module AuditManager
       Config::DEFAULT_CRON_EXPR
     end
 
+    def linux_launcher_path
+      File.join(@config.data_dir, LINUX_LAUNCHER_NAME)
+    end
+
+    def linux_launcher_content
+      data_dir = cron_env_value(@config.data_dir)
+      path_val = cron_env_value(ENV.fetch("PATH", DEFAULT_POSIX_PATH))
+      [
+        "#!/bin/sh",
+        "export KLIM_DATA_DIR=#{shell_quote_posix(data_dir)}",
+        "export PATH=#{shell_quote_posix(path_val)}",
+        "exec #{shell_quote_posix(RbConfig.ruby)} #{shell_quote_posix(klim_executable)} \"$@\""
+      ].join("\n") + "\n"
+    end
+
+    def write_linux_launcher
+      @config.ensure_directories!
+      path = linux_launcher_path
+      AtomicFile.write_text(path, linux_launcher_content, mode: 0o700)
+      path
+    end
+
+    def remove_linux_launcher
+      FileUtils.rm_f(linux_launcher_path)
+    end
+
     def render_linux_block
-      lines = [
-        CRON_BEGIN,
-        "KLIM_DATA_DIR=#{cron_env_value(@config.data_dir)}",
-        "PATH=#{cron_env_value(ENV.fetch("PATH", DEFAULT_POSIX_PATH))}"
-      ]
+      # Validate env values upfront so preview fails closed on control chars
+      # even though they live in the per-data-dir launcher instead of global
+      # crontab assignments (which would leak into unrelated user jobs).
+      cron_env_value(@config.data_dir)
+      cron_env_value(ENV.fetch("PATH", DEFAULT_POSIX_PATH))
+
+      lines = [CRON_BEGIN]
+      launcher = linux_launcher_path
       log_file = File.join(@config.logs_dir, "cron.log")
       scheduled_items.each do |item, kind|
         next unless valid_scheduled_id?(item, kind, :linux)
 
         expr = validated_cron_expr(item["cron_expr"], item: item, kind: kind)
-        argv = kind == :chain ? chain_command_argv(item["id"]) : job_command_argv(item["id"])
+        argv = kind == :chain ? [launcher, "chains", "run", item["id"]] : [launcher, "run", item["id"]]
         # "%" is a newline delimiter in crontab command fields: escaping it
         # keeps hand-edited paths containing % from injecting extra lines.
         cmd = argv.map { |a| escape_cron_percent(shell_quote_posix(a)) }.join(" ")
@@ -600,10 +630,8 @@ module AuditManager
       @cron_warnings ||= []
     end
 
-    # Rejects CR/LF and control characters in env assignments. Values with
-    # spaces are fine because the assignment is a single crontab line. Vixie
-    # cron copies environment values literally; only the command field treats
-    # '%' as a newline delimiter, so env values must not be escaped.
+    # Rejects CR/LF and control characters fail-closed in env values that are
+    # exported inside cron-run.sh via shell_quote_posix.
     def cron_env_value(raw)
       text = raw.to_s
       if text.match?(/[\r\n\u2028\u2029\p{Cc}]/)
@@ -659,15 +687,18 @@ module AuditManager
         content = validate_crontab_utf8!(crontab[:content], "read the user crontab")
         @schedule_warnings = []
         @cron_warnings = []
-        cleaned = strip_managed_block(content)
         block = render_linux_block
-        updated = cleaned.strip.empty? ? block : "#{cleaned.rstrip}\n\n#{block}"
-        result = write_user_crontab(updated)
-        result[:stderr] = [result[:stderr], *schedule_warnings, *cron_warnings].reject { |s| s.to_s.strip.empty? }.join("\n")
         unless schedule_warnings.empty?
-          result[:ok] = false
-          result[:exit_code] = 1
+          stderr = (schedule_warnings + cron_warnings).reject { |s| s.to_s.strip.empty? }.join("\n")
+          return { ok: false, exit_code: 1, stdout: "", stderr: stderr, backend: :crontab, platform: :linux }
         end
+
+        updated = replace_or_append_managed_block(content, block)
+        launcher_existed = File.exist?(linux_launcher_path)
+        write_linux_launcher
+        result = write_user_crontab(updated)
+        remove_linux_launcher if !result[:ok] && !launcher_existed
+        result[:stderr] = [result[:stderr], *cron_warnings].reject { |s| s.to_s.strip.empty? }.join("\n")
         result
       end
     rescue SystemCallError, ValidationError, EncodingError, ArgumentError => e
@@ -680,7 +711,9 @@ module AuditManager
         return crontab_read_failure(crontab) unless crontab[:ok]
 
         content = validate_crontab_utf8!(crontab[:content], "read the user crontab")
-        write_user_crontab(strip_managed_block(content))
+        result = write_user_crontab(strip_managed_block(content))
+        remove_linux_launcher if result[:ok]
+        result
       end
     rescue SystemCallError, ValidationError, EncodingError, ArgumentError => e
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :crontab, platform: :linux }
@@ -752,6 +785,33 @@ module AuditManager
       }
     rescue SystemCallError, ValidationError, EncodingError, ArgumentError => e
       { ok: false, exit_code: 1, stdout: "", stderr: e.message, backend: :crontab, platform: :linux }
+    end
+
+    # Replaces the existing managed block in-place so surrounding user crontab
+    # entries and env assignments (MAILTO, SHELL, PATH) keep their exact order.
+    # Appends only when no managed block is present yet.
+    def replace_or_append_managed_block(text, block)
+      lines = text.each_line.to_a
+      ranges = managed_block_ranges(lines)
+      return text.strip.empty? ? block : "#{text.rstrip}\n\n#{block}" if ranges.empty?
+
+      replacement = block.each_line.to_a
+      first_range = ranges.first
+      extra_ranges = ranges[1..] || []
+      out = []
+      idx = 0
+      while idx < lines.length
+        if idx == first_range.begin
+          out.concat(replacement)
+          idx = first_range.end + 1
+        elsif (extra = extra_ranges.find { |r| r.begin == idx })
+          idx = extra.end + 1
+        else
+          out << lines[idx]
+          idx += 1
+        end
+      end
+      out.join
     end
 
     # An unmatched or out-of-order marker must not swallow unrelated lines:
