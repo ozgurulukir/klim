@@ -524,6 +524,8 @@ class WorktreeTest < AuditManagerTestCase
 
       out
     end
+    git.call("config", "user.name", "Test User")
+    git.call("config", "user.email", "test@example.local")
     File.write(File.join(sha256_repo, "README.md"), "# SHA-256 Repo\n")
     git.call("add", "README.md")
     git.call("commit", "-m", "Initial commit")
