@@ -221,6 +221,28 @@ class WorktreeTest < AuditManagerTestCase
     assert_includes prompt, "push to THIS isolated branch"
     assert_includes prompt, "Do NOT force-push"
     assert_includes prompt, "main`/`master"
+    # Trailer/identity guidance is opt-in (default OFF): by default Klim says
+    # nothing about trailers or commit identity, so an operator's own global
+    # agent instructions keep applying.
+    refute_includes prompt, "Co-Authored-By:"
+    refute_includes prompt, "Signed-off-by:"
+  end
+
+  def test_contextual_prompt_no_commit_trailers_opt_in
+    runner = AuditManager::Runner.new(config: @config)
+    git_info = { "commit" => { "hash" => "abc1234", "message" => "init" }, "dirty_tree" => false }
+    worktree = { path: @repo_dir, branch: "klim/auto-pr/20261215-a1b2", base_commit: "abc1234" }
+
+    ENV["KLIM_NO_COMMIT_TRAILERS"] = "1"
+    prompt = runner.send(
+      :build_contextual_prompt, "Resolve #12 and open PR", @repo_dir, git_info,
+      worktree: worktree, workspace_mode: "worktree_write"
+    )
+    assert_includes prompt, "Do NOT add `Co-Authored-By:`"
+    assert_includes prompt, "Signed-off-by:"
+    assert_includes prompt, "do NOT change the repository's commit identity"
+  ensure
+    ENV.delete("KLIM_NO_COMMIT_TRAILERS")
   end
 
   def test_worktree_manager_continue_branch_reuses_and_protects_klim_branch

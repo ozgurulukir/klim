@@ -428,6 +428,15 @@ module AuditManager
     def build_contextual_prompt(prompt, repo_dir, git_info, worktree: nil, workspace_mode: Config::DEFAULT_WORKSPACE_MODE)
       commit_hash = git_info.dig("commit", "hash") || "N/A"
       commit_msg = git_info.dig("commit", "message").to_s
+      # Trailer/commit-identity rules are opt-in (default OFF): an operator's
+      # own global agent instructions (e.g. a personal AGENTS.md) may require
+      # `Co-Authored-By:` trailers, and Klim must not override that. Only
+      # operators who explicitly set KLIM_NO_COMMIT_TRAILERS=1 get the ban
+      # sentence appended; by default the prompt says nothing about trailers
+      # or commit identity.
+      trailer_rule = if %w[1 true yes on].include?(ENV["KLIM_NO_COMMIT_TRAILERS"].to_s.strip.downcase)
+                       " Do NOT add `Co-Authored-By:` / `Signed-off-by:` (or other) trailers to your commits, and do NOT change the repository's commit identity (`git config user.name`/`user.email`)."
+                     end.to_s
       if worktree && WorktreeManager.autonomous_mode?(workspace_mode)
         branch_note = worktree[:reused_branch] ? " (continued chain branch)" : ""
         <<~PROMPT
@@ -438,7 +447,7 @@ module AuditManager
           - Worktree Directory (cwd): #{repo_dir}
           - Isolated Branch: #{worktree[:branch]}#{branch_note}
           - Base Commit: #{commit_hash} #{commit_msg}
-          - Rules: You may edit files, run tests, commit, push to THIS isolated branch (`#{worktree[:branch]}`), and open/update/merge pull requests via `gh`/`glab` when requested by the task. Do NOT force-push (`git push --force`), do NOT push directly to `main`/`master` or the default branch, do NOT run `git reset --hard`, and do NOT modify files outside this directory. Do NOT add `Co-Authored-By:` / `Signed-off-by:` (or other) trailers to your commits, and do NOT change the repository's commit identity (`git config user.name`/`user.email`): Klim also never changes commit identity or adds trailers. Klim will commit any remaining uncommitted changes on this branch.
+          - Rules: You may edit files, run tests, commit, push to THIS isolated branch (`#{worktree[:branch]}`), and open/update/merge pull requests via `gh`/`glab` when requested by the task. Do NOT force-push (`git push --force`), do NOT push directly to `main`/`master` or the default branch, do NOT run `git reset --hard`, and do NOT modify files outside this directory.#{trailer_rule} Klim will commit any remaining uncommitted changes on this branch.
         PROMPT
       elsif worktree
         <<~PROMPT
@@ -449,7 +458,7 @@ module AuditManager
           - Worktree Directory (cwd): #{repo_dir}
           - Isolated Branch: #{worktree[:branch]}
           - Base Commit: #{commit_hash} #{commit_msg}
-          - Rules: You may edit files and run tests inside this isolated worktree. Do NOT run `git push`, `git reset --hard`, or modify files outside this directory. Do NOT add `Co-Authored-By:` / `Signed-off-by:` (or other) trailers to your commits, and do NOT change the repository's commit identity (`git config user.name`/`user.email`): Klim also never changes commit identity or adds trailers. Klim will commit any changes on this isolated branch for human review.
+          - Rules: You may edit files and run tests inside this isolated worktree. Do NOT run `git push`, `git reset --hard`, or modify files outside this directory.#{trailer_rule} Klim will commit any changes on this isolated branch for human review.
         PROMPT
       else
         <<~PROMPT
