@@ -212,9 +212,7 @@ module AuditManager
     end
 
     def canonical_path(path)
-      File.realpath(path)
-    rescue SystemCallError
-      File.expand_path(path)
+      WorktreeManager.canonical_path(path)
     end
 
     # A bad repository must not abort the run before any report/history

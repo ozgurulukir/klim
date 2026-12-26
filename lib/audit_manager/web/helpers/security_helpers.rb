@@ -1,10 +1,17 @@
 # frozen_string_literal: true
 
+require "uri"
+
 module AuditManager
   module Web
     module Helpers
       # CSRF/origin checks and request-encoding guards for the dashboard.
+      # Self-contained: the HTTP-method/host constants live here (not in the
+      # core Helpers module) so this submodule loads standalone; the core
+      # module re-exports them as aliases.
       module SecurityHelpers
+        SAFE_HTTP_METHODS = %w[GET HEAD OPTIONS].freeze
+        LOOPBACK_HOSTS = %w[127.0.0.1 localhost ::1 [::1]].freeze
         def verify_same_origin!
           return if SAFE_HTTP_METHODS.include?(request.request_method)
 

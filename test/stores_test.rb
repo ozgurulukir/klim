@@ -899,4 +899,48 @@ class StoresTest < AuditManagerTestCase
     assert_equal false, bad[:ok]
     assert_includes bad[:error], "syntax error"
   end
+
+  def test_resource_id_boundaries_normalize_edge_cases_and_message_wording
+    assert AuditManager::ResourceId.valid?("a" * 64), "exactly 64 characters must be valid"
+    assert AuditManager::ResourceId.valid?("a"), "a single character must be valid"
+    refute AuditManager::ResourceId.valid?("a" * 65)
+    refute AuditManager::ResourceId.valid?("-leading-dash")
+    refute AuditManager::ResourceId.valid?("_leading_underscore")
+    refute AuditManager::ResourceId.valid?("")
+    refute AuditManager::ResourceId.valid?(123)
+
+    assert_equal "", AuditManager::ResourceId.normalize(nil)
+    assert_equal "jobx", AuditManager::ResourceId.normalize(:jobx)
+    invalid = "bad\xFFid".dup.force_encoding(Encoding::UTF_8)
+    normalized = AuditManager::ResourceId.normalize(invalid)
+    assert_equal invalid.bytes, normalized.bytes, "invalid-UTF-8 input falls back to to_s for the validation error"
+    refute AuditManager::ResourceId.valid?(normalized)
+
+    ["a" * 65, "-bad", ""].each do |bad_id|
+      err = assert_raises(AuditManager::ValidationError) { AuditManager::ResourceId.validate!(bad_id, label: "chain ID") }
+      assert_includes err.message, "Cannot use chain ID"
+      assert_includes err.message, "1-64 characters"
+      assert_includes err.message, "starting with a letter or digit"
+    end
+
+    # The legacy store constants stay pinned to the single source of truth.
+    assert_same AuditManager::ResourceId::PATTERN, AuditManager::JobStore::JOB_ID_REGEX
+    assert_same AuditManager::ResourceId::PATTERN, AuditManager::ChainStore::CHAIN_ID_REGEX
+    assert_same AuditManager::ResourceId::PATTERN, AuditManager::PromptStore::PROMPT_ID_REGEX
+    assert_same AuditManager::ResourceId::PATTERN, AuditManager::ScriptStore::SCRIPT_NAME_REGEX
+  end
+
+  def test_atomic_file_load_records_refuses_oversized_store_file
+    oversized = File.join(@tmp_dir, "oversized.json")
+    File.binwrite(oversized, "x" * (AuditManager::AtomicFile::MAX_JSON_BYTES + 1))
+    err = assert_raises(AuditManager::ValidationError) do
+      AuditManager::AtomicFile.load_records(oversized, "jobs.json")
+    end
+    assert_includes err.message, "exceeds #{AuditManager::AtomicFile::MAX_JSON_BYTES} bytes"
+    assert_includes err.message, "will not overwrite"
+
+    normal = File.join(@tmp_dir, "normal.json")
+    File.write(normal, JSON.generate([{ "id" => "a" }]))
+    assert_equal [{ "id" => "a" }], AuditManager::AtomicFile.load_records(normal, "jobs.json")
+  end
 end

@@ -50,9 +50,12 @@ class CompletionsTest < AuditManagerTestCase
     assert_equal %w[en tr], bash_completion_candidates(bash, ["klim", "jobs", "--lang", ""])
     assert_includes bash_completion_candidates(bash, ["klim", "--lang", "tr", ""]), "jobs"
     assert_includes bash_completion_candidates(bash, ["klim", "--lang=tr", ""]), "jobs"
-    assert_equal %w[list show create delete enable disable],
+    assert_equal %w[list show create update delete enable disable],
                  bash_completion_candidates(bash, ["klim", "jobs", "--lang", "tr", ""])
     assert_includes bash_completion_candidates(bash, ["klim", "jobs", "--lang", "tr", "create", ""]), "--name"
+    assert_includes bash_completion_candidates(bash, ["klim", "jobs", "update", "--"]), "--confirm-workspace-mode"
+    assert_includes bash_completion_candidates(bash, ["klim", "chains", "update", "--"]), "--stop-on-error"
+    assert_includes bash_completion_candidates(bash, ["klim", "prompts", "update", "--"]), "--dry-run"
 
     # Value-taking options own the next token even when they have no candidates.
     %w[--id --name --cron --timeout --title --steps --limit --host --port].each do |flag|
@@ -82,7 +85,7 @@ class CompletionsTest < AuditManagerTestCase
       assert_equal %w[en tr], results["klim jobs --lang "]
       assert_includes results["klim --lang tr "], "jobs"
       assert_includes results["klim --lang=tr "], "jobs"
-      assert_equal %w[list show create delete enable disable], results["klim jobs --lang tr "]
+      assert_equal %w[list show create update delete enable disable], results["klim jobs --lang tr "]
       assert_includes results["klim jobs --lang tr create "], "--name"
       assert_equal %w[agy claude], results["klim jobs create --agent "]
       assert_equal %w[j1 j2], results["klim run -- "]
@@ -109,7 +112,7 @@ class CompletionsTest < AuditManagerTestCase
     assert_includes zsh_completion_behavior(zsh, ["klim", "--lang=tr", ""]).join("\n"),
                     "--lang:Set locale (en, tr)"
     assert_includes zsh_completion_behavior(zsh, ["klim", "jobs", "--lang", "tr", ""]),
-                    "DESCRIBE:jobs subcommand:list show create delete enable disable"
+                    "DESCRIBE:jobs subcommand:list show create update delete enable disable"
     assert_empty zsh_completion_behavior(zsh, ["klim", "--", ""])
   end
 
@@ -123,7 +126,7 @@ class CompletionsTest < AuditManagerTestCase
     assert_includes fish_completion_candidates(fish, "klim --lang tr "), "jobs"
     assert_includes fish_completion_candidates(fish, "klim --lang=tr "), "jobs"
     jobs_subcommands = fish_completion_candidates(fish, "klim jobs --lang tr ")
-    %w[create delete disable enable list show].each do |subcommand|
+    %w[create delete disable enable list show update].each do |subcommand|
       assert_includes jobs_subcommands, subcommand
     end
     refute_includes fish_completion_candidates(fish, "klim -- "), "--lang"
@@ -133,7 +136,7 @@ class CompletionsTest < AuditManagerTestCase
   def test_completion_scripts_match_cli_surface
     bash = AuditManager::Completions.generate("bash")
     assert_includes bash, "COMPREPLY"
-    assert_includes bash, 'compgen -W "list show create delete enable disable run runs"'
+    assert_includes bash, 'compgen -W "list show create update delete enable disable run runs"'
     refute_includes bash, "CURRENT"
     refute_includes bash, "_describe"
 
@@ -155,6 +158,7 @@ class CompletionsTest < AuditManagerTestCase
       all dry-run json no-update-check check context-report id name repo agent bin model args source
       workspace script inline-file prompt prompt-id cron timeout report-dir disabled title description
       content file job status limit path host port steps handoff continue-on-error lang
+      confirm-workspace-mode enabled stop-on-error
     ]
     declared_flags.each do |flag|
       scripts.each do |shell, script|

@@ -51,6 +51,16 @@ module AuditManager
       expanded
     end
 
+    # Full-realpath variant for paths that are expected to exist (repo dirs
+    # compared by Runner/ChainRunner): a symlinked leaf resolves too, unlike
+    # `canonical_candidate`, which intentionally leaves the leaf unresolved
+    # for not-yet-existing paths. Both fall back to the expanded path.
+    def self.canonical_path(path)
+      File.realpath(path)
+    rescue SystemCallError
+      File.expand_path(path)
+    end
+
     # An empty directory is the only portable way to point hooksPath at "no
     # hooks"; a missing path makes git fall back to the default hooks dir.
     # Dir.mktmpdir creates a private (0700) unpredictable directory, so

@@ -1212,4 +1212,180 @@ class CliTest < AuditManagerTestCase
     records = JSON.parse(out)
     assert_equal(%w[2026-12-25T10:04:00Z 2026-12-25T10:03:00Z], records.map { |r| r["timestamp"] })
   end
+
+  def test_cli_jobs_update_changes_only_passed_fields
+    create_sample_job("update-job")
+    before = AuditManager::JobStore.new(@config).find("update-job")
+
+    code, out, err = run_cli(["jobs", "update", "update-job", "--prompt", "Updated prompt text", "--json"])
+    assert_equal 0, code, err
+    updated = JSON.parse(out)
+    assert_equal "Updated prompt text", updated["audit_prompt"]
+    assert_equal before.except("audit_prompt"), updated.except("audit_prompt")
+
+    code, out, err = run_cli(["jobs", "update", "update-job", "--name", "Renamed Job"])
+    assert_equal 0, code, err
+    assert_includes out, "Updated job 'update-job'"
+    assert_equal "Renamed Job", AuditManager::JobStore.new(@config).find("update-job")["name"]
+  end
+
+  def test_cli_update_without_change_flag_and_unknown_ids_exit_two
+    create_sample_job("update-job")
+    AuditManager::PromptStore.new(@config).save({ "id" => "update-prompt", "title" => "T", "content" => "C" })
+    AuditManager::ChainStore.new(@config).save({ "id" => "update-chain", "name" => "C", "steps" => ["update-job"] })
+
+    [%w[jobs update update-job], %w[chains update update-chain], %w[prompts update update-prompt]].each do |argv|
+      code, _out, err = run_cli(argv)
+      assert_equal 2, code, argv.inspect
+      assert_includes err, "no change was given"
+    end
+
+    [%w[jobs update missing --prompt x], %w[chains update missing --description x], %w[prompts update missing --title x]].each do |argv|
+      code, _out, err = run_cli(argv)
+      assert_equal 2, code, argv.inspect
+      assert_includes err, "not found"
+      refute_includes err, "Traceback"
+    end
+  end
+
+  def test_cli_jobs_update_validates_args_workspace_consent_and_dry_run
+    create_sample_job("update-job")
+    store = AuditManager::JobStore.new(@config)
+
+    code, _out, err = run_cli(["jobs", "update", "update-job", "--args", "--yolo"])
+    assert_equal 2, code, err
+    assert_includes err, "sandbox/approval override flag '--yolo'"
+    assert_equal "", store.find("update-job")["agent_args"]
+
+    code, _out, err = run_cli(["jobs", "update", "update-job", "--workspace", "worktree_write"])
+    assert_equal 2, code, err
+    assert_includes err, "--confirm-workspace-mode"
+    assert_equal "read_only", store.find("update-job")["workspace_mode"]
+
+    code, out, err = run_cli(["jobs", "update", "update-job", "--workspace", "worktree_write", "--confirm-workspace-mode", "--dry-run", "--json"])
+    assert_equal 0, code, err
+    assert_equal "worktree_write", JSON.parse(out)["workspace_mode"]
+    assert_equal "read_only", store.find("update-job")["workspace_mode"], "dry-run must not write"
+
+    code, _out, err = run_cli(["jobs", "update", "update-job", "--workspace", "worktree_write", "--confirm-workspace-mode"])
+    assert_equal 0, code, err
+    assert_equal "worktree_write", store.find("update-job")["workspace_mode"]
+  end
+
+  def test_cli_jobs_update_running_job_lock_fails_cleanly_without_writing
+    create_sample_job("update-job")
+    jobs_file = @config.jobs_file
+    before = File.read(jobs_file)
+
+    lock_path = File.join(@config.locks_dir, "update-job.lock")
+    File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |lock_file|
+      lock_file.flock(File::LOCK_EX)
+      code, out, err = run_cli(["jobs", "update", "update-job", "--prompt", "Should not save"])
+      assert_equal 2, code, err
+      assert_empty out
+      assert_includes err, "currently running"
+      assert_equal 1, err.lines.size, "locked update must be one clean line, no backtrace: #{err.inspect}"
+    end
+    assert_equal before, File.read(jobs_file)
+  end
+
+  def test_cli_jobs_update_prompt_id_and_mutual_exclusion
+    create_sample_job("update-job")
+    AuditManager::PromptStore.new(@config).save({ "id" => "saved-prompt", "title" => "Saved", "content" => "Saved body" })
+
+    code, _out, err = run_cli(["jobs", "update", "update-job", "--prompt", "x", "--prompt-id", "saved-prompt"])
+    assert_equal 2, code, err
+    assert_includes err, "both define the job prompt"
+
+    code, _out, err = run_cli(["jobs", "update", "update-job", "--prompt-id", "missing-prompt"])
+    assert_equal 2, code, err
+    assert_includes err, "Prompt 'missing-prompt' not found"
+
+    code, out, err = run_cli(["jobs", "update", "update-job", "--prompt-id", "saved-prompt", "--json"])
+    assert_equal 0, code, err
+    assert_equal "Saved body\n", JSON.parse(out)["audit_prompt"]
+  end
+
+  def test_cli_jobs_update_source_transitions_and_inline_file
+    store = AuditManager::JobStore.new(@config)
+    store.save({
+                 "id" => "inline-job", "name" => "Inline", "enabled" => true, "repo_dir" => @repo_dir,
+                 "source_type" => "inline", "agent_type" => "agy", "timeout_sec" => 60
+               }, inline_script: "#!/usr/bin/env bash\necho one\n", creating: true)
+    script_path = store.script_path_for("inline-job")
+    assert_equal "#!/usr/bin/env bash\necho one\n", File.read(script_path)
+
+    # Unrelated edit keeps the stored inline script body.
+    code, _out, err = run_cli(["jobs", "update", "inline-job", "--name", "Inline Renamed"])
+    assert_equal 0, code, err
+    assert_equal "#!/usr/bin/env bash\necho one\n", File.read(script_path)
+
+    # --inline-file replaces the body and implies --source inline.
+    replacement = File.join(@tmp_dir, "replacement.sh")
+    File.write(replacement, "#!/usr/bin/env bash\necho two\n")
+    code, _out, err = run_cli(["jobs", "update", "inline-job", "--inline-file", replacement])
+    assert_equal 0, code, err
+    assert_equal "#!/usr/bin/env bash\necho two\n", File.read(script_path)
+
+    # --inline-file with an explicit non-inline source is rejected pre-write.
+    code, _out, err = run_cli(["jobs", "update", "inline-job", "--inline-file", replacement, "--source", "file"])
+    assert_equal 2, code, err
+    assert_includes err, "--inline-file requires --source inline"
+    assert_equal "#!/usr/bin/env bash\necho two\n", File.read(script_path)
+
+    # An empty inline body fails validation and leaves the record intact.
+    empty = File.join(@tmp_dir, "empty.sh")
+    File.write(empty, "")
+    code, _out, err = run_cli(["jobs", "update", "inline-job", "--inline-file", empty])
+    assert_equal 2, code, err
+    assert_equal "#!/usr/bin/env bash\necho two\n", File.read(script_path)
+    assert_equal "Inline Renamed", store.find("inline-job")["name"]
+
+    # Leaving inline removes the stored script.
+    code, _out, err = run_cli(["jobs", "update", "inline-job", "--source", "prompt", "--prompt", "Now a prompt job"])
+    assert_equal 0, code, err
+    assert_equal "prompt", store.find("inline-job")["source_type"]
+    refute_path_exists script_path
+
+    # --script implies --source file.
+    shared = File.join(@tmp_dir, "shared.sh")
+    File.write(shared, "#!/usr/bin/env bash\necho shared\n")
+    code, _out, err = run_cli(["jobs", "update", "inline-job", "--script", shared])
+    assert_equal 0, code, err
+    updated = store.find("inline-job")
+    assert_equal "file", updated["source_type"]
+    assert_equal File.expand_path(shared), updated["script_path"]
+  end
+
+  def test_cli_chains_and_prompts_update_leave_history_and_runs_untouched
+    create_sample_job("update-job")
+    create_sample_job("update-job-2")
+    chain_store = AuditManager::ChainStore.new(@config)
+    chain_store.save({ "id" => "update-chain", "name" => "Chain", "steps" => ["update-job"], "description" => "old" })
+    manifest_path = File.join(@config.chains_dir, "update-chain", "runs", "run-1", "manifest.json")
+    FileUtils.mkdir_p(File.dirname(manifest_path))
+    File.write(manifest_path, "{\"sentinel\":true}\n")
+
+    code, out, err = run_cli(["chains", "update", "update-chain", "--description", "new desc", "--dry-run", "--json"])
+    assert_equal 0, code, err
+    assert_equal "new desc", JSON.parse(out)["description"]
+    assert_equal "old", chain_store.find("update-chain")["description"], "dry-run must not write"
+
+    code, out, err = run_cli(["chains", "update", "update-chain", "--description", "new desc", "--steps", "update-job,update-job-2", "--cron", "30 4 * * *", "--json"])
+    assert_equal 0, code, err
+    updated_chain = JSON.parse(out)
+    assert_equal "new desc", updated_chain["description"]
+    assert_equal %w[update-job update-job-2], updated_chain["steps"]
+    assert_equal "30 4 * * *", updated_chain["cron_expr"]
+    assert_equal "{\"sentinel\":true}\n", File.read(manifest_path), "chain update must not touch run manifests"
+
+    prompt_store = AuditManager::PromptStore.new(@config)
+    prompt_store.save({ "id" => "update-prompt", "title" => "Old", "content" => "Old body", "description" => "keep" })
+    code, out, err = run_cli(["prompts", "update", "update-prompt", "--title", "New", "--content", "New body", "--json"])
+    assert_equal 0, code, err
+    updated_prompt = JSON.parse(out)
+    assert_equal "New", updated_prompt["title"]
+    assert_equal "New body\n", updated_prompt["content"]
+    assert_equal "keep", updated_prompt["description"]
+  end
 end

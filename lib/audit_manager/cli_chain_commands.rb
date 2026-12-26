@@ -14,13 +14,14 @@ module AuditManager
       when "list", "ls"   then chains_list(args)
       when "show"         then chains_show(args)
       when "create"       then chains_create(args)
+      when "update"       then chains_update(args)
       when "delete", "rm" then chains_delete(args)
       when "enable"       then chains_toggle(args, true)
       when "disable"      then chains_toggle(args, false)
       when "run"          then chains_run(args)
       when "runs"         then chains_runs(args)
       else
-        raise ValidationError, "Unknown chains subcommand '#{action}'. Expected: list, show, create, delete, enable, disable, run, runs."
+        raise ValidationError, "Unknown chains subcommand '#{action}'. Expected: list, show, create, update, delete, enable, disable, run, runs."
       end
     end
 
@@ -101,6 +102,70 @@ module AuditManager
         @stdout.puts JSON.pretty_generate(chain)
       else
         @stdout.puts "Created chain '#{chain["id"]}' (#{chain["steps"].join(" -> ")})."
+      end
+      0
+    end
+
+    # Read-modify-write edit of a saved chain definition. Only chains.json
+    # is rewritten; historical run manifests under chains/<id>/runs/ are
+    # never touched by an update.
+    def chains_update(args)
+      opts = {}
+      dry_run = false
+      json_mode = false
+
+      parser = build_option_parser("Usage: klim chains update <CHAIN_ID> [options]") do |o|
+        o.on("--name NAME", "Display name") { |v| opts["name"] = v }
+        o.on("--description DESC", "Optional description") { |v| opts["description"] = v }
+        o.on("--steps LIST", "Comma-separated ordered job IDs (e.g. audit,review)") { |v| opts["steps"] = v }
+        o.on("--cron EXPR", "Optional 5-field cron schedule") { |v| opts["cron_expr"] = v }
+        o.on("--handoff MODE", "Handoff mode: best_effort (default) or strict") { |v| opts["handoff_mode"] = v }
+        o.on("--stop-on-error", "Stop the chain when a step fails") { opts["stop_on_error"] = true }
+        o.on("--continue-on-error", "Continue remaining steps even if a step fails") { opts["stop_on_error"] = false }
+        o.on("--disabled", "Pause chain") { opts["enabled"] = false }
+        o.on("--enabled", "Enable chain") { opts["enabled"] = true }
+        o.on("-n", "--dry-run", "Print the merged record without writing") { dry_run = true }
+        o.on("-j", "--json", "Emit JSON output") { json_mode = true }
+      end
+      rest = parser.parse!(args)
+      raise ValidationError, "Unexpected arguments: #{rest.drop(1).join(" ")}" if rest.length > 1
+
+      chain_id = rest.first
+      raise ValidationError, "Cannot update chain because CHAIN_ID is missing. Usage: klim chains update <CHAIN_ID>." if chain_id.to_s.empty?
+
+      existing = chain_store.find(chain_id)
+      raise ValidationError, "Chain '#{chain_id}' was not found." unless existing
+
+      if opts.empty?
+        raise ValidationError,
+              "Cannot update chain '#{chain_id}' because no change was given. To fix, pass at least one field flag such as --description, --steps, or --disabled."
+      end
+
+      merged = existing.merge(opts)
+      merged["id"] = existing["id"]
+
+      if dry_run
+        if json_mode
+          @stdout.puts JSON.pretty_generate(merged)
+        else
+          @stdout.puts "ID:            #{merged["id"]}"
+          @stdout.puts "Name:          #{merged["name"]}"
+          @stdout.puts "Enabled:       #{merged["enabled"]}"
+          steps_display = merged["steps"].is_a?(Array) ? merged["steps"].join(" -> ") : merged["steps"].to_s
+          @stdout.puts "Steps:         #{steps_display}"
+          @stdout.puts "Cron:          #{merged["cron_expr"].to_s.empty? ? "(none)" : merged["cron_expr"]}"
+          @stdout.puts "Handoff Mode:  #{merged["handoff_mode"]}"
+          @stdout.puts "Stop on Error: #{merged["stop_on_error"]}"
+          @stdout.puts "Description:   #{merged["description"]}" unless merged["description"].to_s.empty?
+        end
+        return 0
+      end
+
+      chain = chain_store.save(merged, creating: false)
+      if json_mode
+        @stdout.puts JSON.pretty_generate(chain)
+      else
+        @stdout.puts "Updated chain '#{chain["id"]}' (#{chain["steps"].join(" -> ")})."
       end
       0
     end

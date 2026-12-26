@@ -13,9 +13,9 @@ Global option: `--lang <en|tr>` (or `KLIM_LANG=en|tr`). Default is canonical Eng
 | `klim run [JOB_ID]` | Run one job or all enabled jobs | `--all`, `--dry-run`, `--json` |
 | `klim status` | Show summary metrics and active data directory | `--json` |
 | `klim doctor` | Diagnose OS, Ruby, data dir, Git, scheduler, and agents | `--json`, `--no-update-check` |
-| `klim jobs <action>` | Manage jobs (`list`, `show`, `create`, `delete`, `enable`, `disable`) | `--id`, `--name`, `--repo`, `--agent`, `--prompt-id`, `--source`, `--json` (all actions) |
-| `klim chains <action>` | Manage and run linear job chains (`list`, `show`, `create`, `delete`, `enable`, `disable`, `run`, `runs`) | `--id`, `--name`, `--steps`, `--cron`, `--handoff`, `--continue-on-error`, `--dry-run`, `--json` (all actions) |
-| `klim prompts <action>` | Manage reusable prompts (`list`, `show`, `create`, `delete`) | `--id`, `--title`, `--content`, `--file`, `--json` (all actions) |
+| `klim jobs <action>` | Manage jobs (`list`, `show`, `create`, `update`, `delete`, `enable`, `disable`) | `--id`, `--name`, `--repo`, `--agent`, `--prompt-id`, `--source`, `--workspace`, `--confirm-workspace-mode`, `--dry-run`, `--json` (all actions) |
+| `klim chains <action>` | Manage and run linear job chains (`list`, `show`, `create`, `update`, `delete`, `enable`, `disable`, `run`, `runs`) | `--id`, `--name`, `--steps`, `--cron`, `--handoff`, `--stop-on-error`, `--continue-on-error`, `--dry-run`, `--json` (all actions) |
+| `klim prompts <action>` | Manage reusable prompts (`list`, `show`, `create`, `update`, `delete`) | `--id`, `--title`, `--content`, `--file`, `--dry-run`, `--json` (all actions) |
 | `klim agents` | List supported headless agents and local installation status | `--json` |
 | `klim history` | Inspect run history | `--job`, `--status`, `--limit`, `--json` |
 | `klim reports [JOB_ID]` | Print latest report content or list report paths | `--path` |
@@ -28,7 +28,7 @@ Global option: `--lang <en|tr>` (or `KLIM_LANG=en|tr`). Default is canonical Eng
 ### JSON output contracts
 
 - `klim run --json` emits NDJSON: one compact JSON object per executed job (one line each), and empty stdout when no jobs ran. `--all` runs every enabled job sequentially and emits one line per job.
-- All other `--json` commands emit a single pretty-printed JSON value: an object for single-record commands (`status`, `doctor`, `version`, `jobs show|create|delete|enable|disable`, `chains show|create|delete|enable|disable|run`, `prompts show|create|delete`, `gc`), and an array (`[]` when empty) for list commands (`jobs list`, `chains list`, `chains runs`, `prompts list`, `agents`, `history`).
+- All other `--json` commands emit a single pretty-printed JSON value: an object for single-record commands (`status`, `doctor`, `version`, `jobs show|create|update|delete|enable|disable`, `chains show|create|update|delete|enable|disable|run`, `prompts show|create|update|delete`, `gc`), and an array (`[]` when empty) for list commands (`jobs list`, `chains list`, `chains runs`, `prompts list`, `agents`, `history`).
 - `--json` is accepted by every action of `jobs`, `chains`, and `prompts`, including `delete`, `enable`, and `disable`.
 
 ### Exit codes
@@ -41,7 +41,8 @@ Global option: `--lang <en|tr>` (or `KLIM_LANG=en|tr`). Default is canonical Eng
 
 - `--version` / `-v` is global-only; subcommands reject it with exit code `2` (use `klim version` or `klim --version`).
 - Numeric options (`--timeout`, `--limit`, `--port`) accept decimal digits only (base 10): `0x10` is rejected and `010` means `10`, not `8`.
-- `--prompt-id` and `--prompt` are mutually exclusive in `klim jobs create`; unknown options and extra positional arguments are rejected with exit code `2`.
+- `--prompt-id` and `--prompt` are mutually exclusive in `klim jobs create` and `klim jobs update`; unknown options and extra positional arguments are rejected with exit code `2`.
+- `klim jobs|chains|prompts update <id>` edits a saved record in place: flags that are not passed leave the stored field untouched, and passing no change flag is a usage error (exit `2`). `--dry-run` prints the merged record without writing; `--json` prints the saved record. A workspace-mode escalation requires `--confirm-workspace-mode`, `--args` is validated against the agent-arg denylist, and updating a running job fails cleanly with exit `2` and no write. `--inline-file` implies `--source inline` and `--script` implies `--source file` (leaving `inline` removes the stored script, as in the web form); unlike the web form, the CLI can set `report_dir` because it runs on the operator's own machine. Chain updates never touch historical run manifests under `chains/<id>/runs/`.
 
 ## HTTP endpoints (`klim ui`, default `http://127.0.0.1:4567`)
 

@@ -13,9 +13,9 @@ Global seçenek: `--lang <en|tr>` (veya `KLIM_LANG=en|tr`). Varsayılan dil kano
 | `klim run [JOB_ID]` | Tek bir işi veya tüm aktif işleri çalıştır | `--all`, `--dry-run`, `--json` |
 | `klim status` | Özet metrikleri ve aktif veri dizinini göster | `--json` |
 | `klim doctor` | OS, Ruby, veri dizini, Git, zamanlayıcı ve agent durumunu kontrol et | `--json`, `--no-update-check` |
-| `klim jobs <action>` | İş yönetimi (`list`, `show`, `create`, `delete`, `enable`, `disable`) | `--id`, `--name`, `--repo`, `--agent`, `--prompt-id`, `--source`, `--json` (tüm eylemler) |
-| `klim chains <action>` | Lineer iş zincirlerini yönetme ve çalıştırma (`list`, `show`, `create`, `delete`, `enable`, `disable`, `run`, `runs`) | `--id`, `--name`, `--steps`, `--cron`, `--handoff`, `--continue-on-error`, `--dry-run`, `--json` (tüm eylemler) |
-| `klim prompts <action>` | Yeniden kullanılabilir prompt yönetimi (`list`, `show`, `create`, `delete`) | `--id`, `--title`, `--content`, `--file`, `--json` (tüm eylemler) |
+| `klim jobs <action>` | İş yönetimi (`list`, `show`, `create`, `update`, `delete`, `enable`, `disable`) | `--id`, `--name`, `--repo`, `--agent`, `--prompt-id`, `--source`, `--workspace`, `--confirm-workspace-mode`, `--dry-run`, `--json` (tüm eylemler) |
+| `klim chains <action>` | Lineer iş zincirlerini yönetme ve çalıştırma (`list`, `show`, `create`, `update`, `delete`, `enable`, `disable`, `run`, `runs`) | `--id`, `--name`, `--steps`, `--cron`, `--handoff`, `--stop-on-error`, `--continue-on-error`, `--dry-run`, `--json` (tüm eylemler) |
+| `klim prompts <action>` | Yeniden kullanılabilir prompt yönetimi (`list`, `show`, `create`, `update`, `delete`) | `--id`, `--title`, `--content`, `--file`, `--dry-run`, `--json` (tüm eylemler) |
 | `klim agents` | Desteklenen headless agent'ları ve yerel kurulum durumlarını listele | `--json` |
 | `klim history` | Koşum geçmişini incele | `--job`, `--status`, `--limit`, `--json` |
 | `klim reports [JOB_ID]` | Son rapor içeriğini yazdır veya rapor yollarını listele | `--path` |
@@ -28,7 +28,7 @@ Global seçenek: `--lang <en|tr>` (veya `KLIM_LANG=en|tr`). Varsayılan dil kano
 ### JSON Çıktı Kontratları
 
 - `klim run --json` NDJSON üretir: çalıştırılan her iş için tek satırda tek kompakt JSON nesnesi; çalıştırılacak iş yoksa stdout boş kalır. `--all` tüm aktif işleri sırayla çalıştırır ve her iş için bir satır yazar.
-- Diğer tüm `--json` komutları tek bir biçimlendirilmiş JSON değeri üretir: tek kayıt komutlarında nesne (`status`, `doctor`, `version`, `jobs show|create|delete|enable|disable`, `chains show|create|delete|enable|disable|run`, `prompts show|create|delete`, `gc`), liste komutlarında dizi (boşsa `[]`) (`jobs list`, `chains list`, `chains runs`, `prompts list`, `agents`, `history`).
+- Diğer tüm `--json` komutları tek bir biçimlendirilmiş JSON değeri üretir: tek kayıt komutlarında nesne (`status`, `doctor`, `version`, `jobs show|create|update|delete|enable|disable`, `chains show|create|update|delete|enable|disable|run`, `prompts show|create|update|delete`, `gc`), liste komutlarında dizi (boşsa `[]`) (`jobs list`, `chains list`, `chains runs`, `prompts list`, `agents`, `history`).
 - `--json`, `jobs`, `chains` ve `prompts` komutlarının `delete`, `enable` ve `disable` dahil tüm eylemleri tarafından kabul edilir.
 
 ### Çıkış Kodları
@@ -41,7 +41,8 @@ Global seçenek: `--lang <en|tr>` (veya `KLIM_LANG=en|tr`). Varsayılan dil kano
 
 - `--version` / `-v` yalnızca global seçenektir; alt komutlar bunu `2` çıkış koduyla reddeder (`klim version` veya `klim --version` kullanın).
 - Sayısal seçenekler (`--timeout`, `--limit`, `--port`) yalnızca onluk basamak kabul eder (taban 10): `0x10` reddedilir, `010` ise `8` değil `10` anlamına gelir.
-- `klim jobs create` içinde `--prompt-id` ve `--prompt` birlikte kullanılamaz; bilinmeyen seçenekler ve fazla konumsal argümanlar `2` çıkış koduyla reddedilir.
+- `klim jobs create` ve `klim jobs update` içinde `--prompt-id` ve `--prompt` birlikte kullanılamaz; bilinmeyen seçenekler ve fazla konumsal argümanlar `2` çıkış koduyla reddedilir.
+- `klim jobs|chains|prompts update <id>` kaydedilmiş bir kaydı yerinde düzenler: verilmeyen bayraklar saklanan alanı değiştirmez ve hiçbir değişiklik bayrağı vermemek kullanım hatasıdır (çıkış `2`). `--dry-run` birleştirilmiş kaydı yazmadan basar; `--json` kaydedilmiş kaydı basar. Çalışma alanı modu yükseltmesi `--confirm-workspace-mode` gerektirir, `--args` agent-arg yasak listesine karşı doğrulanır ve çalışmakta olan bir işi güncellemek yazma olmadan temiz bir şekilde `2` çıkış koduyla başarısız olur. `--inline-file`, `--source inline` anlamına gelir ve `--script`, `--source file` anlamına gelir (`inline` modundan çıkmak saklanan betiği kaldırır, web formundaki gibi); web formunun aksine CLI, operatörün kendi makinesinde çalıştığı için `report_dir` ayarlayabilir. Zincir güncellemeleri `chains/<id>/runs/` altındaki geçmiş koşum manifestlerine asla dokunmaz.
 
 ## HTTP Uç Noktaları (`klim ui`, varsayılan `http://127.0.0.1:4567`)
 

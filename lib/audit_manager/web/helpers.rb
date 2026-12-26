@@ -14,12 +14,12 @@ require_relative "helpers/process_helpers"
 module AuditManager
   module Web
     module Helpers
-      SAFE_HTTP_METHODS = %w[GET HEAD OPTIONS].freeze
-      LOOPBACK_HOSTS = %w[127.0.0.1 localhost ::1 [::1]].freeze
+      # Compatibility aliases: the canonical constants live in the submodules
+      # that use them so each helper file loads standalone.
+      SAFE_HTTP_METHODS = SecurityHelpers::SAFE_HTTP_METHODS
+      LOOPBACK_HOSTS = SecurityHelpers::LOOPBACK_HOSTS
+      MAX_DISPLAY_DURATION_SEC = FormattingHelpers::MAX_DISPLAY_DURATION_SEC
       MAX_JSON_BODY_BYTES = 2 * 1024 * 1024
-      # Durations above a few years are treated as corrupt values; chain totals
-      # legitimately exceed a day, so the guard must not clamp at 24 hours.
-      MAX_DISPLAY_DURATION_SEC = 10 * 365 * 24 * 60 * 60
 
       include SecurityHelpers
       include FormattingHelpers

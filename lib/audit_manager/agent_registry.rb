@@ -18,7 +18,6 @@ module AuditManager
         "label" => "AGY (Antigravity CLI)",
         "default_bin" => "agy",
         "description" => "Antigravity non-interactive print mode (--disable-slash-commands -p=<prompt>).",
-        "command_preview" => 'agy --disable-slash-commands [--mode accept-edits] [--model MODEL] [ARGS] -p="<prompt>"',
         "preview_spec" => {
           "prefix" => ["--disable-slash-commands"].freeze,
           "model_flag" => "--model",
@@ -34,7 +33,6 @@ module AuditManager
         "label" => "Claude Code CLI",
         "default_bin" => "claude",
         "description" => "Anthropic Claude Code non-interactive print mode (-p -- <prompt>).",
-        "command_preview" => 'claude [--permission-mode acceptEdits] [--model MODEL] [ARGS] -p -- "<prompt>"',
         "preview_spec" => {
           "prefix" => [].freeze,
           "model_flag" => "--model",
@@ -50,7 +48,6 @@ module AuditManager
         "label" => "OpenAI Codex CLI",
         "default_bin" => "codex",
         "description" => "Codex non-interactive sandbox mode (exec -s read-only or workspace-write).",
-        "command_preview" => 'codex exec -s read-only [--model MODEL] [ARGS] -- "<prompt>"',
         "preview_spec" => {
           "prefix" => ["exec"].freeze,
           "model_flag" => "--model",
@@ -71,7 +68,6 @@ module AuditManager
         "label" => "OpenCode CLI",
         "default_bin" => "opencode",
         "description" => "OpenCode single-shot headless execution (run).",
-        "command_preview" => 'opencode run [--model PROVIDER/MODEL] [ARGS] -- "<prompt>"',
         "preview_spec" => {
           "prefix" => ["run"].freeze,
           "model_flag" => "--model",
@@ -86,7 +82,6 @@ module AuditManager
         "label" => "Gemini CLI",
         "default_bin" => "gemini",
         "description" => "Google Gemini CLI non-interactive print mode (-p).",
-        "command_preview" => 'gemini [--approval-mode auto_edit] [--model MODEL] [ARGS] -p "<prompt>"',
         "preview_spec" => {
           "prefix" => [].freeze,
           "model_flag" => "--model",
@@ -102,7 +97,6 @@ module AuditManager
         "label" => "Custom Headless Agent",
         "default_bin" => "",
         "description" => "Any custom CLI command (binary + extra args + prompt).",
-        "command_preview" => '<agent_bin> [ARGS] "<prompt>"',
         "preview_spec" => {
           "prefix" => [].freeze,
           "model_flag" => nil,
@@ -151,11 +145,39 @@ module AuditManager
     module_function
 
     def valid?(agent_type)
-      ALLOWED_IDS.include?(agent_type.to_s)
+      ALLOWED_IDS.include?(agent_type.to_s.strip)
     end
 
     def profile(agent_type)
-      PROFILES[agent_type.to_s] || PROFILES[Config::DEFAULT_AGENT_TYPE]
+      PROFILES[agent_type.to_s.strip] || PROFILES[Config::DEFAULT_AGENT_TYPE]
+    end
+
+    # Human-readable command shape for the system page, derived from the
+    # same `preview_spec` that drives the job-form preview and mirrors
+    # `build_command`, so the write-mode and read-only isolation flags it
+    # shows can never drift from what a run actually passes. Optional
+    # components render bracketed; the sandbox renders both mode values.
+    def command_preview(agent_type)
+      spec = preview_spec(agent_type)
+      bin = default_bin_for(agent_type)
+      chosen = agent_type.to_s.strip
+      bin = "<agent_bin>" if bin.empty? || (!chosen.empty? && !PROFILES.key?(chosen))
+      components = {
+        "prefix" => Array(spec["prefix"]),
+        "model" => spec["model_flag"] ? ["[#{spec["model_flag"]} MODEL]"] : [],
+        "args" => ["[ARGS]"],
+        "write_mode" => spec["write_mode_flag"] ? ["[#{Array(spec["write_mode_flag"]).join(" ")}]"] : [],
+        "read_only" => spec["read_only_flag"] ? ["[#{Array(spec["read_only_flag"]).join(" ")}]"] : [],
+        "sandbox" => [],
+        "dir" => [],
+        "prompt" => Array(spec["prompt_args"])
+      }
+      if (sandbox = spec["sandbox"]) && sandbox["flag"]
+        components["sandbox"] = ["[#{sandbox["flag"]} #{sandbox["write_value"]} | #{sandbox["flag"]} #{sandbox["read_only_value"]}]"]
+      end
+      components["dir"] = ["[#{spec["dir_flag"]} DIR]"] if spec["dir_flag"]
+      order = spec["order"] || %w[prefix model args write_mode read_only sandbox dir prompt]
+      ([bin] + order.flat_map { |name| components[name] || [] }).join(" ")
     end
 
     def default_bin_for(agent_type)
@@ -189,6 +211,7 @@ module AuditManager
         item.merge(
           "label" => localized_label,
           "description" => I18n.t("agents.#{id}"),
+          "command_preview" => command_preview(id),
           "installed" => !resolved.nil?,
           "resolved_path" => resolved
         )
@@ -206,7 +229,7 @@ module AuditManager
 
       # Isolation flags are appended after extra args so a last-flag-wins
       # agent cannot be reconfigured by job data even if validation is bypassed.
-      case agent_type.to_s
+      case agent_type.to_s.strip
       when "agy"
         cmd = [bin, "--disable-slash-commands"]
         cmd += ["--model", model] unless model.empty?
@@ -282,7 +305,7 @@ module AuditManager
     # suppress the isolation flags build_command appends as a last line of
     # defence.
     def short_value_flags_for(agent_type)
-      AGENT_SHORT_VALUE_FLAGS.fetch(agent_type.to_s, SHORT_VALUE_FLAGS)
+      AGENT_SHORT_VALUE_FLAGS.fetch(agent_type.to_s.strip, SHORT_VALUE_FLAGS)
     end
 
     def expand_short_flags(token, agent_type: nil)
@@ -347,7 +370,7 @@ module AuditManager
     # Per-agent short-flag meanings: only meaningful when agent_type is a
     # known profile; nil/custom keep the prior conservative behavior.
     def dangerous_short_flag?(flag, agent_type)
-      type = agent_type.to_s
+      type = agent_type.to_s.strip
       case flag
       when "-y" then true
       when "-c" then !%w[claude agy opencode].include?(type)
@@ -362,7 +385,7 @@ module AuditManager
       if long_style_flag?(flag)
         name = normalize_long_flag(flag)
         dangerous_long_flag?(flag) ||
-          (name == "profile" && agent_type.to_s == "codex")
+          (name == "profile" && agent_type.to_s.strip == "codex")
       else
         dangerous_short_flag?(flag, agent_type) ||
           (DANGEROUS_ARG_FLAGS.include?(flag) && !%w[-c -a -s -y].include?(flag))

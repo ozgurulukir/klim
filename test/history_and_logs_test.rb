@@ -805,6 +805,122 @@ class HistoryAndLogsTest < AuditManagerTestCase
     assert_equal %w[short long negative string-duration no-duration], ids.call("asc")
   end
 
+  def test_dashboard_page_sorted_views_clamp_out_of_range_offset_to_final_page
+    history = AuditManager::HistoryStore.new(@config)
+    [
+      { "job_id" => "a", "status" => "ok", "timestamp" => "t1", "duration_sec" => 3.0 },
+      { "job_id" => "b", "status" => "ok", "timestamp" => "t2", "duration_sec" => 1.0 },
+      { "job_id" => "c", "status" => "ok", "timestamp" => "t3", "duration_sec" => 2.0 }
+    ].each { |record| history.append(record) }
+
+    total, entries = history.dashboard_page(limit: 2, offset: 99, sort: "duration", sort_dir: "desc")
+    assert_equal 3, total
+    assert_equal %w[b], entries.map { |r| r["job_id"] }, "duration-sorted offset past the end clamps to the final page"
+
+    total, entries = history.dashboard_page(limit: 2, offset: 99, sort: "time", sort_dir: "asc")
+    assert_equal 3, total
+    assert_equal %w[c], entries.map { |r| r["job_id"] }, "time-asc offset past the end clamps to the final page"
+  end
+
+  def test_dashboard_page_false_filters_behave_as_no_filter
+    history = AuditManager::HistoryStore.new(@config)
+    [
+      { "job_id" => "a", "status" => "ok", "timestamp" => "t1" },
+      { "job_id" => "b", "status" => "error", "timestamp" => "t2" }
+    ].each { |record| history.append(record) }
+
+    total, entries = history.dashboard_page(limit: 10, job_id: false)
+    assert_equal 2, total
+    assert_equal(%w[t2 t1], entries.map { |r| r["timestamp"] })
+
+    total, entries = history.dashboard_page(limit: 10, status: false)
+    assert_equal 2, total
+    assert_equal(%w[t2 t1], entries.map { |r| r["timestamp"] })
+  end
+
+  def test_dashboard_page_non_positive_limit_returns_empty_without_yielding
+    history = AuditManager::HistoryStore.new(@config)
+    history.append({ "job_id" => "a", "status" => "ok" })
+
+    yielded = false
+    total, entries = history.dashboard_page(limit: 0) { yielded = true }
+    assert_equal 0, total
+    assert_empty entries
+    refute yielded, "limit <= 0 short-circuits before any scan, so the block must not run"
+  end
+
+  def test_dashboard_page_missing_file_yields_empty_summary
+    FileUtils.rm_f(@config.history_file)
+    history = AuditManager::HistoryStore.new(@config)
+
+    yielded_summary = nil
+    yielded_counts = nil
+    total, entries = history.dashboard_page(limit: 5) do |summary, status_counts|
+      yielded_summary = summary
+      yielded_counts = status_counts
+    end
+    assert_equal 0, total
+    assert_empty entries
+    assert_equal 0, yielded_summary["total"]
+    assert_nil yielded_summary["last_run_at"]
+    assert_equal 0, yielded_counts["ok"]
+  end
+
+  def test_dashboard_page_summary_tolerates_corrupt_lines_and_missing_fields
+    history = AuditManager::HistoryStore.new(@config)
+    File.open(@config.history_file, "w") do |f|
+      f.puts JSON.generate({ "job_id" => "a", "status" => "ok", "timestamp" => "t1", "duration_sec" => 2.0 })
+      f.puts "not json"
+      f.puts "123"
+      f.puts JSON.generate({ "foo" => 1 })
+      f.puts JSON.generate({ "job_id" => "b", "status" => "error", "timestamp" => "t2", "duration_sec" => "9" })
+    end
+
+    yielded_summary = nil
+    total, entries = history.dashboard_page(limit: 10) { |summary, _counts| yielded_summary = summary }
+    assert_equal 3, total, "only hash records count; corrupt/non-object lines are skipped"
+    assert_equal 3, yielded_summary["total"]
+    assert_equal 1, yielded_summary["ok"]
+    assert_equal 1, yielded_summary["error"]
+    assert_in_delta 2.0, yielded_summary["avg_duration_sec"], 0.001, "only numeric durations average"
+    assert_equal %w[a b], yielded_summary["last_by_job"].keys.sort
+    assert_equal 3, entries.size
+  end
+
+  def test_dashboard_page_warm_cache_matches_snapshot_summary
+    history = AuditManager::HistoryStore.new(@config)
+    [
+      { "job_id" => "a", "status" => "ok", "timestamp" => "t1", "duration_sec" => 1.0 },
+      { "job_id" => "b", "status" => "error", "timestamp" => "t2", "duration_sec" => 3.0 },
+      { "job_id" => "a", "status" => "ok", "timestamp" => "t3", "duration_sec" => 2.0 }
+    ].each { |record| history.append(record) }
+
+    warmed_summary = history.dashboard_summary
+    snapshot = history.status_snapshot
+    assert_equal 3, snapshot[:total]
+
+    yielded_summary = nil
+    yielded_counts = nil
+    total, entries = history.dashboard_page(limit: 2, offset: 0) do |summary, status_counts|
+      yielded_summary = summary
+      yielded_counts = status_counts
+    end
+    assert_equal snapshot[:total], total
+    assert_equal warmed_summary["total"], yielded_summary["total"]
+    assert_equal warmed_summary["ok"], yielded_summary["ok"]
+    assert_equal warmed_summary["error"], yielded_summary["error"]
+    assert_equal warmed_summary["avg_duration_sec"], yielded_summary["avg_duration_sec"]
+    assert_equal warmed_summary["last_by_job"], yielded_summary["last_by_job"]
+    assert_equal warmed_summary["ok"], yielded_counts["ok"]
+    assert_equal(%w[t3 t2], entries.map { |r| r["timestamp"] })
+
+    # A later append invalidates the cache; the next page must reflect it.
+    history.append({ "job_id" => "a", "status" => "timeout", "timestamp" => "t4" })
+    total, entries = history.dashboard_page(limit: 1, offset: 0)
+    assert_equal 4, total
+    assert_equal(%w[t4], entries.map { |r| r["timestamp"] })
+  end
+
   def test_log_sanitizer_strip_escape_sequences_removes_invisible_format_chars
     raw = "\e[31mred\e[0m\n\tok\u202Espoof\u2066\uFEFF\u200B\u200D\u200C"
     cleaned = AuditManager::LogSanitizer.strip_escape_sequences(raw)

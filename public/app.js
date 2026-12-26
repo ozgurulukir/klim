@@ -12,6 +12,55 @@
       .slice(0, 64);
   };
 
+  // BEGIN agent preview assembly (pure; shared by the job form and node tests)
+  window.klimHasFlagInArgs = function (rawArgs, flags) {
+    if (!rawArgs) return false;
+    var tokens = rawArgs.trim().split(/\s+/);
+    return tokens.some(function (tok) {
+      var head = tok.split("=")[0];
+      var names = [];
+      if (head.indexOf("--") === 0) {
+        names = [head];
+      } else if (/^-[A-Za-z]/.test(head)) {
+        names = [head];
+        if (head.length > 2) names.push(head.slice(0, 2));
+      }
+      return names.some(function (name) { return flags.indexOf(name) !== -1; });
+    });
+  };
+
+  // Renders the job-form command preview from an AgentRegistry preview_spec.
+  // opts: { bin, model, args, repoDir, writeMode }. No DOM access, so the
+  // test suite can execute this exact assembly under node.
+  window.klimBuildCommandPreview = function (spec, opts) {
+    spec = spec || {};
+    opts = opts || {};
+    var hasFlag = window.klimHasFlagInArgs;
+    var components = {
+      prefix: spec.prefix || [],
+      model: spec.model_flag && opts.model ? [spec.model_flag, opts.model] : [],
+      args: opts.args ? [opts.args] : [],
+      write_mode: opts.writeMode && spec.write_mode_flag && !hasFlag(opts.args, spec.write_mode_suppress_flags || []) ? spec.write_mode_flag : [],
+      read_only: !opts.writeMode && spec.read_only_flag ? spec.read_only_flag : [],
+      sandbox: [],
+      dir: [],
+      prompt: spec.prompt_args || ['"<prompt>"']
+    };
+    if (spec.sandbox && spec.sandbox.flag && (!opts.writeMode || !hasFlag(opts.args, spec.sandbox.suppress_flags || []))) {
+      components.sandbox = [spec.sandbox.flag, opts.writeMode ? spec.sandbox.write_value : spec.sandbox.read_only_value];
+    }
+    if (spec.dir_flag && opts.repoDir && !hasFlag(opts.args, spec.dir_suppress_flags || [])) {
+      components.dir = [spec.dir_flag, opts.repoDir];
+    }
+    var order = spec.order || ["prefix", "model", "args", "write_mode", "read_only", "sandbox", "dir", "prompt"];
+    var parts = [opts.bin];
+    order.forEach(function (name) {
+      (components[name] || []).forEach(function (tok) { parts.push(tok); });
+    });
+    return parts;
+  };
+  // END agent preview assembly
+
   // Client-side strings. There is no global t() in the browser, so these
   // mirror the ui.js.* keys from locales/en.yml and locales/tr.yml and are
   // selected using the locale carried by the <html> element.
@@ -715,22 +764,6 @@
     var promptPresets = parseJsonAttribute("data-prompt-presets");
     var i18n = parseJsonAttribute("data-i18n");
 
-    function hasFlagInArgs(rawArgs, flags) {
-      if (!rawArgs) return false;
-      var tokens = rawArgs.trim().split(/\s+/);
-      return tokens.some(function (tok) {
-        var head = tok.split("=")[0];
-        var names = [];
-        if (head.indexOf("--") === 0) {
-          names = [head];
-        } else if (/^-[A-Za-z]/.test(head)) {
-          names = [head];
-          if (head.length > 2) names.push(head.slice(0, 2));
-        }
-        return names.some(function (name) { return flags.indexOf(name) !== -1; });
-      });
-    }
-
     function updateCommandPreview() {
       var type = document.getElementById("agent_type").value;
       var bin = document.getElementById("agent_bin").value.trim() || (agentProfiles[type] && agentProfiles[type].default_bin) || "<agent_bin>";
@@ -744,30 +777,12 @@
       if (!previewEl) return;
 
       // Previews are rendered from the backend AgentRegistry preview_spec
-      // (carried in data-agent-profiles); no per-agent flags live here.
+      // (carried in data-agent-profiles) by the pure assembly above; no
+      // per-agent flags live here.
       var spec = (agentProfiles[type] && agentProfiles[type].preview_spec) || {};
-      var components = {
-        prefix: spec.prefix || [],
-        model: spec.model_flag && model ? [spec.model_flag, model] : [],
-        args: args ? [args] : [],
-        write_mode: writeMode && spec.write_mode_flag && !hasFlagInArgs(args, spec.write_mode_suppress_flags || []) ? spec.write_mode_flag : [],
-        read_only: !writeMode && spec.read_only_flag ? spec.read_only_flag : [],
-        sandbox: [],
-        dir: [],
-        prompt: spec.prompt_args || ['"<prompt>"']
-      };
-      if (spec.sandbox && spec.sandbox.flag && (!writeMode || !hasFlagInArgs(args, spec.sandbox.suppress_flags || []))) {
-        components.sandbox = [spec.sandbox.flag, writeMode ? spec.sandbox.write_value : spec.sandbox.read_only_value];
-      }
-      if (spec.dir_flag && repoDir && !hasFlagInArgs(args, spec.dir_suppress_flags || [])) {
-        components.dir = [spec.dir_flag, repoDir];
-      }
-      var order = spec.order || ["prefix", "model", "args", "write_mode", "read_only", "sandbox", "dir", "prompt"];
-      var parts = [bin];
-      order.forEach(function (name) {
-        (components[name] || []).forEach(function (tok) { parts.push(tok); });
-      });
-      previewEl.textContent = parts.join(" ");
+      previewEl.textContent = window.klimBuildCommandPreview(spec, {
+        bin: bin, model: model, args: args, repoDir: repoDir, writeMode: writeMode
+      }).join(" ");
     }
 
     function onAgentTypeChange(updateBin) {

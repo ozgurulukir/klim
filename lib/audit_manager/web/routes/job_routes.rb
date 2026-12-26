@@ -6,16 +6,9 @@ module AuditManager
   module Web
     module Routes
       module Jobs
-        WORKSPACE_MODE_RANK = {
-          "read_only" => 0,
-          "worktree_write" => 1,
-          "worktree_autonomous" => 2
-        }.freeze
-
+        # Delegates to JobStore (the shared SSOT also used by the CLI).
         def self.requires_workspace_consent?(requested_mode, previous_mode:)
-          requested_rank = WORKSPACE_MODE_RANK.fetch(requested_mode.to_s.strip, 0)
-          previous_rank = WORKSPACE_MODE_RANK.fetch(previous_mode.to_s.strip, 0)
-          requested_rank > 0 && requested_rank > previous_rank
+          AuditManager::JobStore.requires_workspace_consent?(requested_mode, previous_mode: previous_mode)
         end
 
         def self.return_path(referer)

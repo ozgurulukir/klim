@@ -206,9 +206,7 @@ module AuditManager
     end
 
     def canonical_path(path)
-      File.realpath(path)
-    rescue SystemCallError
-      File.expand_path(path)
+      WorktreeManager.canonical_path(path)
     end
 
     def resolve_prev_worktree(step_job, prev_step, latest_worktree_by_repo)
