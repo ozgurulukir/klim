@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- **Worktree finalize commit identity:** Klim's own leftover-changes commit no longer substitutes a hardcoded `Klim Bot <klim@localhost>` identity; it now uses the target repo's own git configuration (local > global `user.name`/`user.email`, honoring `GIT_AUTHOR_*`/`GIT_COMMITTER_*` env), and the agent prompts forbid agents from adding `Co-Authored-By:`/`Signed-off-by:` trailers or changing the repo identity. Operators who need a dedicated bot identity for scheduled runs can pin one via the new `KLIM_COMMIT_USER_NAME` / `KLIM_COMMIT_USER_EMAIL` env vars (see `docs/config-reference.md`).
+
 ## [0.11.0] - 2026-12-26
 
 ### Added

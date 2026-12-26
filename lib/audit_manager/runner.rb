@@ -438,7 +438,7 @@ module AuditManager
           - Worktree Directory (cwd): #{repo_dir}
           - Isolated Branch: #{worktree[:branch]}#{branch_note}
           - Base Commit: #{commit_hash} #{commit_msg}
-          - Rules: You may edit files, run tests, commit, push to THIS isolated branch (`#{worktree[:branch]}`), and open/update/merge pull requests via `gh`/`glab` when requested by the task. Do NOT force-push (`git push --force`), do NOT push directly to `main`/`master` or the default branch, do NOT run `git reset --hard`, and do NOT modify files outside this directory. Klim will commit any remaining uncommitted changes on this branch.
+          - Rules: You may edit files, run tests, commit, push to THIS isolated branch (`#{worktree[:branch]}`), and open/update/merge pull requests via `gh`/`glab` when requested by the task. Do NOT force-push (`git push --force`), do NOT push directly to `main`/`master` or the default branch, do NOT run `git reset --hard`, and do NOT modify files outside this directory. Do NOT add `Co-Authored-By:` / `Signed-off-by:` (or other) trailers to your commits, and do NOT change the repository's commit identity (`git config user.name`/`user.email`): Klim also never changes commit identity or adds trailers. Klim will commit any remaining uncommitted changes on this branch.
         PROMPT
       elsif worktree
         <<~PROMPT
@@ -449,7 +449,7 @@ module AuditManager
           - Worktree Directory (cwd): #{repo_dir}
           - Isolated Branch: #{worktree[:branch]}
           - Base Commit: #{commit_hash} #{commit_msg}
-          - Rules: You may edit files and run tests inside this isolated worktree. Do NOT run `git push`, `git reset --hard`, or modify files outside this directory. Klim will commit any changes on this isolated branch for human review.
+          - Rules: You may edit files and run tests inside this isolated worktree. Do NOT run `git push`, `git reset --hard`, or modify files outside this directory. Do NOT add `Co-Authored-By:` / `Signed-off-by:` (or other) trailers to your commits, and do NOT change the repository's commit identity (`git config user.name`/`user.email`): Klim also never changes commit identity or adds trailers. Klim will commit any changes on this isolated branch for human review.
         PROMPT
       else
         <<~PROMPT

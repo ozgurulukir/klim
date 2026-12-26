@@ -671,6 +671,43 @@ class WorktreeTest < AuditManagerTestCase
     assert_includes files_out.lines.map(&:strip), "agent_new.txt"
   end
 
+  def test_worktree_finalize_commit_uses_repo_identity
+    # Klim's finalize commit must carry the target repo's own configured
+    # identity (here the fixture's local user.name/user.email), never a
+    # Klim-substituted author.
+    manager = AuditManager::WorktreeManager.new(@config)
+    result = manager.with_isolated_worktree(repo_dir: @repo_dir, job_id: "identity-repo-job",
+                                            timestamp_tag: "20261222-180000") do |wt|
+      File.write(File.join(wt[:path], "identity.txt"), "identity\n")
+    end
+
+    assert_equal ["identity.txt"], result["changed_files"]
+    ident_out, _err, ident_st = Open3.capture3("git", "log", "-1", "--format=%an|%ae|%cn|%ce",
+                                               result["branch"], chdir: @repo_dir)
+    assert_predicate ident_st, :success?
+    assert_equal "Test User|test@example.local|Test User|test@example.local", ident_out.strip
+  end
+
+  def test_worktree_finalize_commit_honors_env_identity_override
+    # An operator may pin a dedicated bot identity for scheduled runs via
+    # KLIM_COMMIT_USER_NAME / KLIM_COMMIT_USER_EMAIL; each applies independently.
+    ENV["KLIM_COMMIT_USER_NAME"] = "Klim Bot"
+    ENV["KLIM_COMMIT_USER_EMAIL"] = "klim@localhost"
+    manager = AuditManager::WorktreeManager.new(@config)
+    result = manager.with_isolated_worktree(repo_dir: @repo_dir, job_id: "identity-env-job",
+                                            timestamp_tag: "20261222-190000") do |wt|
+      File.write(File.join(wt[:path], "identity.txt"), "identity\n")
+    end
+
+    ident_out, _err, ident_st = Open3.capture3("git", "log", "-1", "--format=%an|%ae|%cn|%ce",
+                                               result["branch"], chdir: @repo_dir)
+    assert_predicate ident_st, :success?
+    assert_equal "Klim Bot|klim@localhost|Klim Bot|klim@localhost", ident_out.strip
+  ensure
+    ENV.delete("KLIM_COMMIT_USER_NAME")
+    ENV.delete("KLIM_COMMIT_USER_EMAIL")
+  end
+
   def test_worktree_cleanup_failure_does_not_mask_original_error
     wm = AuditManager::WorktreeManager.new(@config)
     cleanup_boom = ->(*) { raise "cleanup exploded" }

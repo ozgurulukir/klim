@@ -33,6 +33,7 @@ $env:KLIM_DATA_DIR = "$env:LOCALAPPDATA\klim"
 | `KLIM_NO_UPDATE_CHECK` | tanımlı değil | `lib/audit_manager/update_checker.rb` | `1` (`true`/`yes`/`on`) olduğunda RubyGems güncelleme kontrollerini ve CLI/UI bildirimlerini devre dışı bırakır. |
 | `KLIM_INLINE_REPORT_MAX_BYTES` | `16384` | `lib/audit_manager/config.rb` | Agent prompt'una eklenen `context_report_path` rapor gövdesini sınırlar; `Config` tarafından okunur ve özel betikler tarafından devralınır. Geçersiz veya pozitif olmayan değerler varsayılan sınıra döner. |
 | `KLIM_DRAFT_TIMEOUT_SEC` | `120` | `lib/audit_manager/config.rb` | Salt-okunur yerel agent ile AI form taslağı oluşturma zaman aşımı (`AgentDrafter`, saniye, `1..86400`). Geçersiz veya aralık dışı değerler varsayılana döner. |
+| `KLIM_COMMIT_USER_NAME` / `KLIM_COMMIT_USER_EMAIL` | tanımlı değil | `lib/audit_manager/worktree_manager.rb` | Yalnızca Klim'in kendi finalize commit'inde kullanılan (bir `worktree_write`/`worktree_autonomous` koşumunun sonunda kalan commit edilmemiş değişiklikler için) opsiyonel commit kimliği sabitleme. Varsayılan olarak bu commit hedef deponun kendi git yapılandırmasını kullanır (yerel > global `user.name`/`user.email` veya `GIT_AUTHOR_*`/`GIT_COMMITTER_*` ortamı); Klim asla kendi yazar kimliğini yerine koymaz ve trailer eklemez. Bunları yalnızca planlı koşumların özel bir bot kimliğiyle commit atması gerektiğinde ayarlayın; her değişken bağımsız uygulanır (boş değerler yok sayılır). |
 
 ## Runner tarafından betiklere aktarılan değişkenler
 

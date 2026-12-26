@@ -31,6 +31,7 @@ $env:KLIM_DATA_DIR = "$env:LOCALAPPDATA\klim"
 | `KLIM_NO_UPDATE_CHECK` | unset | When `1` (`true`/`yes`/`on`), disables RubyGems update checks and CLI/UI update notices. |
 | `KLIM_INLINE_REPORT_MAX_BYTES` | `16384` | Caps inlined `context_report_path` report bodies appended to agent prompts; read by `Config` and inherited by custom scripts. Invalid/non-positive values fall back to the default. |
 | `KLIM_DRAFT_TIMEOUT_SEC` | `120` | Timeout in seconds for read-only local-agent AI form drafting (`AgentDrafter`); accepts `1..86400`. Invalid/out-of-range values fall back to the default. |
+| `KLIM_COMMIT_USER_NAME` / `KLIM_COMMIT_USER_EMAIL` | unset | Optional commit identity pin used ONLY for Klim's own finalize commit (leftover uncommitted changes at the end of a `worktree_write`/`worktree_autonomous` run in `WorktreeManager#finalize_changes!`). By default that commit uses the target repo's own git configuration (local > global `user.name`/`user.email`, or `GIT_AUTHOR_*`/`GIT_COMMITTER_*` env); Klim never substitutes its own author and never adds trailers. Set these only when scheduled runs must commit under a dedicated bot identity; each variable applies independently (blank values are ignored). |
 
 ## Script environment variables (`inline` and `file` modes)
 
