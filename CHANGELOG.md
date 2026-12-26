@@ -4,8 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-26
+
+### Added
+- **Per-job `base_ref` for isolated worktrees (#301):** Opt-in `base_ref` on `klim jobs create`/`update` (`--base-ref`), the web job form, and `/api/jobs` lets worktree jobs cut their `klim/<job_id>/<ts>` branch from a chosen revspec (branch, remote-tracking ref such as `origin/main`, tag, or commit) instead of implicitly stacking on `HEAD`. Save-time validation mirrors `git check-ref-format` and run-time resolution uses inert `rev-parse --verify` (Klim never fetches; unresolvable refs fail with a fetch hint). Branch priority is continued chain branch > previous step's worktree branch > `base_ref` > `HEAD`, so chain stacking stays unchanged. The effective ref and its source are recorded as `worktree_base_ref` / `worktree_base_source` in history, shown in the report Worktree Summary and the agent prompt, and exported as `AUDIT_BASE_REF` for script jobs.
+
 ### Changed
-- **Worktree finalize commit identity:** Klim's own leftover-changes commit no longer substitutes a hardcoded `Klim Bot <klim@localhost>` identity; it now uses the target repo's own git configuration (local > global `user.name`/`user.email`, honoring `GIT_AUTHOR_*`/`GIT_COMMITTER_*` env). Operators who need a dedicated bot identity for scheduled runs can pin one via the new `KLIM_COMMIT_USER_NAME` / `KLIM_COMMIT_USER_EMAIL` env vars, and can additionally opt into a no-trailers agent prompt rule (forbidding `Co-Authored-By:`/`Signed-off-by:` trailers and repo identity changes) via `KLIM_NO_COMMIT_TRAILERS=1` — trailer/identity guidance stays off by default so personal global agent instructions keep applying (see `docs/config-reference.md`).
+- **Worktree finalize commit identity (#302):** Klim's own leftover-changes commit no longer substitutes a hardcoded `Klim Bot <klim@localhost>` identity; it now uses the target repo's own git configuration (local > global `user.name`/`user.email`, honoring `GIT_AUTHOR_*`/`GIT_COMMITTER_*` env). Operators who need a dedicated bot identity for scheduled runs can pin one via the new `KLIM_COMMIT_USER_NAME` / `KLIM_COMMIT_USER_EMAIL` env vars, and can additionally opt into a no-trailers agent prompt rule (forbidding `Co-Authored-By:`/`Signed-off-by:` trailers and repo identity changes) via `KLIM_NO_COMMIT_TRAILERS=1` — trailer/identity guidance stays off by default so personal global agent instructions keep applying (see `docs/config-reference.md`).
+- **Scheduler decomposition (#299):** `AuditManager::Scheduler` remains the public facade while cron validation, LCS diffing, and Linux/macOS/Windows backends move into `Scheduler::CronParser`, `Scheduler::UnifiedDiff`, `Scheduler::CrontabBackend`, `Scheduler::LaunchdBackend`, and `Scheduler::TaskSchedulerBackend`, with component-level tests.
+- **Dashboard asset modularization (#299):** `public/app.js` and `public/style.css` are split into ordered `public/js/*.js` modules and `public/css/*.css` partials loaded from `views/layout.erb` without a bundler, preserving execution and cascade order and per-module strict mode.
 
 ## [0.11.0] - 2026-12-26
 
