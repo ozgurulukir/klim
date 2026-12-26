@@ -1,4 +1,10 @@
-"use strict";
+(function () {
+  "use strict";
+
+  var KlimUI = window.KlimUI || (window.KlimUI = {});
+  var clearFieldValidity = KlimUI.clearFieldValidity;
+  var checkScriptSyntax = KlimUI.checkScriptSyntax;
+  var bindAiDraft = KlimUI.bindAiDraft;
 
   // 14. Script form: templates, bash syntax check, AI draft fill.
   function initScriptForm() {
@@ -58,3 +64,5 @@
     }, "/api/scripts/draft");
   }
 
+  KlimUI.initScriptForm = initScriptForm;
+})();

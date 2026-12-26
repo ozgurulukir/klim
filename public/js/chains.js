@@ -1,4 +1,10 @@
-"use strict";
+(function () {
+  "use strict";
+
+  var KlimUI = window.KlimUI || (window.KlimUI = {});
+  var t = KlimUI.t;
+  var clearFieldValidity = KlimUI.clearFieldValidity;
+  var bindAiDraft = KlimUI.bindAiDraft;
 
   // 15. Chain form: step builder plus AI draft / suggested jobs.
   function initChainForm() {
@@ -444,3 +450,5 @@
     }, "/api/chains/draft");
   }
 
+  KlimUI.initChainForm = initChainForm;
+})();

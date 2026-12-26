@@ -1,4 +1,8 @@
-"use strict";
+(function () {
+  "use strict";
+
+  var KlimUI = window.KlimUI || (window.KlimUI = {});
+  var t = KlimUI.t;
 
   // 1. Format <time data-iso="..."> using user's locale via Intl.DateTimeFormat
   // with relative wording for recent timestamps; the full ISO date stays in title.
@@ -185,3 +189,10 @@
     });
   }
 
+  KlimUI.formatTimestamps = formatTimestamps;
+  KlimUI.initAlerts = initAlerts;
+  KlimUI.initCopyButtons = initCopyButtons;
+  KlimUI.initDirtyForms = initDirtyForms;
+  KlimUI.initSubmitFeedback = initSubmitFeedback;
+  KlimUI.initCodeTextareas = initCodeTextareas;
+})();

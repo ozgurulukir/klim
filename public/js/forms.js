@@ -1,4 +1,7 @@
-"use strict";
+(function () {
+  "use strict";
+
+  var KlimUI = window.KlimUI || (window.KlimUI = {});
 
   // Shared bash syntax check for the job and script forms.
   // msgs: { checking, ok, err, fail }
@@ -94,3 +97,6 @@
       });
   }
 
+  KlimUI.checkScriptSyntax = checkScriptSyntax;
+  KlimUI.bindAiDraft = bindAiDraft;
+})();

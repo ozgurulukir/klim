@@ -14,8 +14,74 @@ class UiAppJsTest < AuditManagerTestCase
     assert_equal 0, scripts.index("/js/core.js"), "core helpers must load first"
     scripts.each do |src|
       content = File.read(File.expand_path("../public#{src}", __dir__))
-      assert_match(/\A(?:\(function \(\) \{\n  )?"use strict";\n/, content,
-                   "#{src} must enable strict mode like the original IIFE")
+      assert_match(/\A\(function \(\) \{\n  "use strict";\n\n/, content,
+                   "#{src} must isolate declarations in a strict-mode IIFE")
+      assert_match(/\}\)\(\);\s*\z/, content, "#{src} must close its module IIFE")
+    end
+  end
+
+  def test_js_modules_do_not_leak_globals_and_bootstrap_uses_namespace
+    skip "node is required to test public/js module isolation" unless host_tool_available?("node")
+
+    layout = File.read(File.expand_path("../views/layout.erb", __dir__))
+    scripts = layout.scan(%r{<script src="(/(?:js/[^"]+|app)\.js)" defer></script>}).flatten
+    expected = %w[
+      t clearFieldValidity checkScriptSyntax bindAiDraft formatTimestamps
+      initAlerts initCopyButtons initDirtyForms initSubmitFeedback initCodeTextareas
+      initLivePolling initTurkishValidation initConfirmForms initPrintButtons
+      initLogs initReportsBulkActions initLogAutoRefresh initJobGroups
+      initJobForm initPromptForm initScriptForm initChainForm initNavToggle
+    ]
+
+    harness = <<~JS
+      var fs = require("fs");
+      var vm = require("vm");
+      var root = process.argv[2];
+      var scripts = JSON.parse(process.argv[3]);
+      var expected = JSON.parse(process.argv[4]);
+      var domReady = null;
+      global.setInterval = function () {};
+      global.window = global;
+      global.document = {
+        addEventListener: function (type, fn) { if (type === "DOMContentLoaded") domReady = fn; },
+        documentElement: { classList: { add: function () {} }, getAttribute: function () { return null; } },
+        getElementById: function () { return null; },
+        querySelector: function () { return null; },
+        querySelectorAll: function () { return []; }
+      };
+      scripts.forEach(function (src) {
+        vm.runInThisContext(fs.readFileSync(root + "/public" + src, "utf8"), { filename: src });
+      });
+      var leaked = expected.filter(function (name) {
+        return Object.prototype.hasOwnProperty.call(global, name);
+      });
+      var exported = expected.filter(function (name) {
+        return typeof global.KlimUI[name] === "function";
+      });
+      var called = [];
+      expected.forEach(function (name) {
+        global.KlimUI[name] = function () { called.push(name); };
+      });
+      domReady();
+      process.stdout.write(JSON.stringify({ leaked: leaked, exported: exported, called: called }));
+    JS
+
+    root = File.expand_path("..", __dir__)
+    expected_calls = %w[
+      initNavToggle formatTimestamps initAlerts initCopyButtons initDirtyForms initSubmitFeedback
+      initCodeTextareas initLivePolling initTurkishValidation initConfirmForms initPrintButtons
+      initLogs initReportsBulkActions initLogAutoRefresh initJobGroups initJobForm initPromptForm
+      initScriptForm initChainForm
+    ]
+    Dir.mktmpdir("klim-js-isolation-") do |dir|
+      harness_path = File.join(dir, "harness.js")
+      File.write(harness_path, harness)
+      out, err, status = Open3.capture3("node", harness_path, root, JSON.generate(scripts), JSON.generate(expected))
+      assert_predicate status, :success?, "node isolation harness failed: #{err}"
+      result = JSON.parse(out)
+      assert_empty result["leaked"], "module declarations must not leak into global scope"
+      assert_equal expected.sort, result["exported"].sort, "every shared helper must be exported on window.KlimUI"
+      assert_equal expected_calls, result["called"], "bootstrap must invoke all initializers in order"
     end
   end
 

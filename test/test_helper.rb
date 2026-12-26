@@ -74,17 +74,20 @@ class AuditManagerTestCase < Minitest::Test
 
   # Reconstructs the dashboard JavaScript source from the ordered script tags
   # in views/layout.erb so behavior tests exercise the real shipped modules.
+  # Each shipped module is wrapped in its own strict-mode IIFE with explicit
+  # window.KlimUI exports; flattening those boundaries into one IIFE lets the
+  # Node harnesses evaluate ordered snippets with the original helper names.
   def app_js_source
     layout = File.read(File.expand_path("../views/layout.erb", __dir__))
     paths = layout.scan(%r{<script src="(/(?:js/[^"]+|app)\.js)" defer></script>}).flatten
     raise "no dashboard scripts declared in layout.erb" if paths.empty?
 
+    namespace_wiring = /\A  (?:var KlimUI = window\.KlimUI \|\| \(window\.KlimUI = \{\}\);|var (?:t|clearFieldValidity|checkScriptSyntax|bindAiDraft) = KlimUI\.\w+;|KlimUI\.\w+ = \w+;)\n/
     body = paths.map do |path|
       content = File.read(File.expand_path("../public#{path}", __dir__))
-      if path == "/app.js"
-        content = content.sub(/\A\(function \(\) \{\n/, "").sub(/\}\)\(\);\s*\z/, "")
-      end
-      content.sub(/\A"use strict";\n\n/, "")
+      content = content.sub(/\A\(function \(\) \{\n  "use strict";\n\n/, "").sub(/\}\)\(\);\s*\z/, "")
+      content = content.lines.grep_v(namespace_wiring).join
+      content.gsub("window.KlimUI.", "")
     end
     "(function () {\n  \"use strict\";\n\n" + body.join + "})();\n"
   end

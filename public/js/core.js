@@ -1,4 +1,7 @@
-"use strict";
+(function () {
+  "use strict";
+
+  var KlimUI = window.KlimUI || (window.KlimUI = {});
 
   // Slugify for id fields (Turkish characters folded to ASCII).
   window.klimSlugify = function (text) {
@@ -167,3 +170,6 @@
     field.dispatchEvent(new Event("change", { bubbles: true }));
   }
 
+  KlimUI.t = t;
+  KlimUI.clearFieldValidity = clearFieldValidity;
+})();

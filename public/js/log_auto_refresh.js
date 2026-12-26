@@ -1,4 +1,8 @@
-"use strict";
+(function () {
+  "use strict";
+
+  var KlimUI = window.KlimUI || (window.KlimUI = {});
+  var t = KlimUI.t;
 
   // 18. Optional auto-refresh for the log workbench. Shares /api/status with
   // the dashboard poll and pauses while a search field is focused so typing
@@ -74,3 +78,5 @@
     });
   }
 
+  KlimUI.initLogAutoRefresh = initLogAutoRefresh;
+})();
