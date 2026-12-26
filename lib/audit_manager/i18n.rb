@@ -87,9 +87,12 @@ module AuditManager
     # every key without embedding all locales in every response.
     def js_translations(locale = nil)
       target = normalize_locale(locale) || self.locale
-      en_js = dig_key(translations[DEFAULT_LOCALE], %w[ui js]) || {}
-      active_js = dig_key(translations[target], %w[ui js]) || {}
+      en_raw = dig_key(translations[DEFAULT_LOCALE], %w[ui js])
+      active_raw = dig_key(translations[target], %w[ui js])
+      en_js = en_raw.is_a?(Hash) ? en_raw : {}
+      active_js = active_raw.is_a?(Hash) ? active_raw : {}
       merged = target == DEFAULT_LOCALE ? en_js.dup : en_js.merge(active_js)
+      merged = merged.transform_values { |v| v.is_a?(String) ? v.dup : v }
       { target => merged }
     end
 

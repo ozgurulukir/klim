@@ -719,7 +719,15 @@
       if (!rawArgs) return false;
       var tokens = rawArgs.trim().split(/\s+/);
       return tokens.some(function (tok) {
-        return flags.some(function (f) { return tok === f || tok.indexOf(f + "=") === 0; });
+        var head = tok.split("=")[0];
+        var names = [];
+        if (head.indexOf("--") === 0) {
+          names = [head];
+        } else if (/^-[A-Za-z]/.test(head)) {
+          names = [head];
+          if (head.length > 2) names.push(head.slice(0, 2));
+        }
+        return names.some(function (name) { return flags.indexOf(name) !== -1; });
       });
     }
 

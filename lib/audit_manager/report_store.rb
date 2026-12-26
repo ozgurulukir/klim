@@ -3,6 +3,7 @@
 require "fileutils"
 require "pathname"
 require_relative "log_sanitizer"
+require_relative "resource_id"
 
 module AuditManager
   # Single source of truth for report persistence, latest-pointer management,

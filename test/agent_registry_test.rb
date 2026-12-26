@@ -372,9 +372,10 @@ class AgentRegistryTest < AuditManagerTestCase
   # Mirrors the generic component assembly in public/app.js so the spec can
   # be checked against build_command without a browser.
   def spec_preview_tokens(spec, bin:, model:, args:, repo_dir:, write_mode:)
+    reg = AuditManager::AgentRegistry
     has_flag = lambda do |flags|
       tokens = args.to_s.strip.split(/\s+/)
-      tokens.any? { |tok| flags.any? { |f| tok == f || tok.start_with?("#{f}=") } }
+      tokens.any? { |tok| reg.normalize_arg_flags(tok).intersect?(flags) }
     end
     components = {
       "prefix" => spec["prefix"] || [],
@@ -447,6 +448,36 @@ class AgentRegistryTest < AuditManagerTestCase
       assert_equal normalize_preview(built), normalize_preview(preview),
                    "#{agent_id} preview drifted from the unconditional read-only pin in #{flag.inspect}"
     end
+
+    # Attached short forms must suppress the injected flags in preview
+    # exactly as in build_command (normalize_arg_flags semantics, mirrored
+    # in public/app.js hasFlagInArgs): `-sfoo` exposes `-s`, `-yolo` exposes
+    # `-y`, and `-C/repo` exposes `-C`.
+    [
+      { agent_id: "codex", args: "-sfoo", repo_dir: "/repo" },
+      { agent_id: "gemini", args: "-yolo", repo_dir: "/repo" },
+      { agent_id: "codex", args: "-C/repo", repo_dir: "/repo" }
+    ].each do |attached|
+      spec = reg.preview_spec(attached[:agent_id])
+      preview = spec_preview_tokens(spec, bin: "bin", model: "", args: attached[:args],
+                                          repo_dir: attached[:repo_dir], write_mode: true)
+      built = reg.build_command(agent_type: attached[:agent_id], agent_bin: "bin", prompt: "<prompt>",
+                                agent_args: attached[:args], workspace_mode: "worktree_write",
+                                workdir: attached[:repo_dir])
+      assert_equal normalize_preview(built), normalize_preview(preview),
+                   "#{attached[:agent_id]} preview drifted for attached-short args #{attached[:args].inspect}"
+    end
+  end
+
+  def test_preview_spec_unknown_agent_uses_custom_shape
+    reg = AuditManager::AgentRegistry
+    assert_equal reg.preview_spec("custom"), reg.preview_spec("bogus")
+
+    spec = reg.preview_spec("bogus")
+    preview = spec_preview_tokens(spec, bin: "bin", model: "", args: "--verbose", repo_dir: "/repo", write_mode: false)
+    built = reg.build_command(agent_type: "bogus", agent_bin: "bin", prompt: "<prompt>",
+                              agent_args: "--verbose", workspace_mode: "read_only", workdir: "/repo")
+    assert_equal normalize_preview(built), normalize_preview(preview)
   end
 
   def test_preview_specs_stay_aligned_with_runner_scripts_and_app_js_has_no_hardcoded_flags
@@ -469,6 +500,8 @@ class AgentRegistryTest < AuditManagerTestCase
         tokens.push(spec["sandbox"]["flag"], spec["sandbox"]["write_value"], spec["sandbox"]["read_only_value"])
         tokens.concat(spec["sandbox"]["suppress_flags"] || [])
       end
+      tokens.concat((spec["prompt_args"] || []).map { |t| t.split("=").first })
+      tokens.reject! { |t| t.include?("<prompt>") || t == "--" }
       tokens.uniq.each do |token|
         assert_includes sh_source, token, "#{agent_id} spec token #{token.inspect} missing from default_agent_runner.sh"
         assert_includes ps_source, token, "#{agent_id} spec token #{token.inspect} missing from default_agent_runner.ps1"
@@ -476,7 +509,9 @@ class AgentRegistryTest < AuditManagerTestCase
     end
 
     app_js = File.read(File.join(root, "public", "app.js"))
-    ["--disable-slash-commands", "--permission-mode", "--approval-mode", "acceptEdits", "workspace-write"].each do |flag|
+    ["--disable-slash-commands", "--permission-mode", "--approval-mode", "acceptEdits", "workspace-write",
+     "--mode", "accept-edits", "dontAsk", "auto_edit", "--settings", "--dir", "read-only", "--sandbox", "--cd",
+     "--yolo", "--dangerously-skip-permissions"].each do |flag|
       refute_includes app_js, flag, "app.js must render previews from AgentRegistry specs, not hardcoded #{flag}"
     end
   end

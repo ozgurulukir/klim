@@ -37,7 +37,7 @@ module AuditManager
     end
 
     def clash_for(records, id)
-      records.find { |record| same_ignoring_case?(record["id"], id) }
+      records.find { |record| record.is_a?(Hash) && same_ignoring_case?(record["id"], id) }
     end
   end
 end

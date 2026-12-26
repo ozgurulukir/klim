@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "rbconfig"
+require_relative "resource_id"
 
 module AuditManager
   # Read-only runtime inspection for job locks, reports, diagnostics, and whitelisted logs.

@@ -4,6 +4,7 @@ require "json"
 require "fileutils"
 require "securerandom"
 require "time"
+require_relative "resource_id"
 
 module AuditManager
   # Executes a linear chain of existing jobs with deterministic structured handoff storage.

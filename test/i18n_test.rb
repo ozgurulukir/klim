@@ -178,6 +178,66 @@ class I18nTest < AuditManagerTestCase
     end
   end
 
+  def test_js_translations_tolerates_non_hash_ui_js
+    en_bad_yml = <<~YAML
+      ui:
+        js: "hello"
+    YAML
+    tr_good_yml = <<~YAML
+      ui:
+        js:
+          shared: "Turkish shared"
+    YAML
+    with_temp_locales("en" => en_bad_yml, "tr" => tr_good_yml) do
+      tr_js = AuditManager::I18n.js_translations("tr")
+      assert_equal %w[tr], tr_js.keys
+      assert_equal "Turkish shared", tr_js["tr"]["shared"]
+
+      en_js = AuditManager::I18n.js_translations("en")
+      assert_equal %w[en], en_js.keys
+      assert_equal({}, en_js["en"])
+    end
+
+    en_good_yml = <<~YAML
+      ui:
+        js:
+          shared: "English shared"
+          only_en: "English only"
+    YAML
+    tr_bad_yml = <<~YAML
+      ui:
+        js: "hello"
+    YAML
+    with_temp_locales("en" => en_good_yml, "tr" => tr_bad_yml) do
+      tr_js = AuditManager::I18n.js_translations("tr")
+      assert_equal %w[tr], tr_js.keys
+      assert_equal "English shared", tr_js["tr"]["shared"]
+      assert_equal "English only", tr_js["tr"]["only_en"]
+    end
+  end
+
+  def test_js_translations_returned_strings_do_not_share_cached_values
+    en_yml = <<~YAML
+      ui:
+        js:
+          shared: "English shared"
+    YAML
+    tr_yml = <<~YAML
+      ui:
+        js:
+          shared: "Turkish shared"
+    YAML
+    with_temp_locales("en" => en_yml, "tr" => tr_yml) do
+      first_tr = AuditManager::I18n.js_translations("tr")
+      first_tr["tr"]["shared"] << " mutated"
+      assert_equal "Turkish shared", AuditManager::I18n.js_translations("tr")["tr"]["shared"]
+
+      first_en = AuditManager::I18n.js_translations("en")
+      first_en["en"]["shared"] << " mutated"
+      assert_equal "English shared", AuditManager::I18n.js_translations("en")["en"]["shared"]
+    end
+  end
+
   def test_i18n_interpolation_keeps_backslashes_and_cross_variable_values
     AuditManager::I18n.with_locale("en") do
       result = AuditManager::I18n.t("ui.jobs.notice_created", name: "Fix a\\1b & %{state}")

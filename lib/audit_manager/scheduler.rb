@@ -5,6 +5,7 @@ require "fileutils"
 require "rbconfig"
 require "cgi"
 require "digest"
+require_relative "resource_id"
 require_relative "text_normalizer"
 
 module AuditManager

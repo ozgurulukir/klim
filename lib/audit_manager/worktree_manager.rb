@@ -8,6 +8,7 @@ require "tmpdir"
 require_relative "atomic_file"
 require_relative "git_inspector"
 require_relative "log_sanitizer"
+require_relative "resource_id"
 
 module AuditManager
   # Manages ephemeral Git worktrees for isolated `worktree_write` and

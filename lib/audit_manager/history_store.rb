@@ -215,17 +215,22 @@ module AuditManager
       requested_offset = [offset.to_i, 0].max
       sorted = sort == "duration" || (sort == "time" && sort_dir == "asc")
       result = nil
+      missing = false
 
       with_shared_lock do
-        unless File.exist?(@config.history_file)
-          yield dashboard_summary(EMPTY_SNAPSHOT), Hash.new(0) if block_given?
-          return [0, []]
-        end
-
-        File.open(@config.history_file, File::RDONLY | File::BINARY) do |file|
-          result = scan_dashboard_page(file, limit, requested_offset, job_filter, status_filter, sorted, sort, sort_dir)
+        if File.exist?(@config.history_file)
+          File.open(@config.history_file, File::RDONLY | File::BINARY) do |file|
+            result = scan_dashboard_page(file, limit, requested_offset, job_filter, status_filter, sorted, sort, sort_dir)
+          end
+        else
+          missing = true
         end
       end
+      if missing
+        yield dashboard_summary(EMPTY_SNAPSHOT), Hash.new(0) if block_given?
+        return [0, []]
+      end
+
       yield result[:summary], result[:status_counts] if block_given?
       [result[:total], result[:entries]]
     rescue Errno::ENOENT
@@ -312,8 +317,9 @@ module AuditManager
       [stat.ino, stat.size, stat.mtime.to_r, stat.ctime.to_r]
     end
 
-    # Shared cached snapshot loader for `status_snapshot`,
-    # `dashboard_summary` and `dashboard_page`; a single scan serves all.
+    # Shared cached snapshot loader for `status_snapshot` and
+    # `dashboard_summary`; `dashboard_page` refreshes the same cache
+    # from its single locked pass instead of calling this.
     def load_snapshot
       return EMPTY_SNAPSHOT unless File.exist?(@config.history_file)
 
@@ -476,8 +482,9 @@ module AuditManager
           last_by_job[jid] = { "status" => parsed["status"], "timestamp" => parsed["timestamp"] }
         end
 
-        job_status_counts[status] += 1 if !job_filter.nil? && record_matches_filters?(parsed, job_filter, nil)
-        next unless record_matches_filters?(parsed, job_filter, status_filter)
+        job_matches = record_matches_filters?(parsed, job_filter, nil)
+        job_status_counts[status] += 1 if !job_filter.nil? && job_matches
+        next unless job_matches && record_matches_filters?(parsed, nil, status_filter)
 
         index = total
         total += 1

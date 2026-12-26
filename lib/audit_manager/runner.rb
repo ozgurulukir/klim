@@ -4,6 +4,7 @@ require "open3"
 require "securerandom"
 require "fileutils"
 require "time"
+require_relative "resource_id"
 
 module AuditManager
   class Runner

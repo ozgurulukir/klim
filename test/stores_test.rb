@@ -774,6 +774,9 @@ class StoresTest < AuditManagerTestCase
     records = [{ "id" => "Audit" }, { "id" => "other" }]
     assert_equal "Audit", AuditManager::ResourceId.clash_for(records, "audit")["id"]
     assert_nil AuditManager::ResourceId.clash_for(records, "missing")
+    mixed_records = [{}, "Audit", 42, { "id" => "Audit" }]
+    assert_equal({ "id" => "Audit" }, AuditManager::ResourceId.clash_for(mixed_records, "audit"))
+    assert_nil AuditManager::ResourceId.clash_for([nil, "Audit", 42, {}], "audit")
     err = assert_raises(AuditManager::ValidationError) { AuditManager::ResourceId.validate!("bad id", label: "job ID") }
     assert_includes err.message, "Cannot use job ID 'bad id'"
   end
@@ -792,6 +795,10 @@ class StoresTest < AuditManagerTestCase
     assert_nil AuditManager::AtomicFile.read_utf8_json(oversized, max_bytes: 16)
 
     assert_nil AuditManager::AtomicFile.read_utf8_json(File.join(@tmp_dir, "missing.json"))
+
+    empty = File.join(@tmp_dir, "empty.json")
+    File.write(empty, "")
+    assert_nil AuditManager::AtomicFile.read_utf8_json(empty)
   end
 
   def test_id_validators_reject_invalid_utf8_with_validation_error

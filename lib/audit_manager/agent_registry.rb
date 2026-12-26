@@ -163,6 +163,9 @@ module AuditManager
     end
 
     def preview_spec(agent_type)
+      chosen = agent_type.to_s.strip
+      return PROFILES["custom"]["preview_spec"] if !chosen.empty? && !PROFILES.key?(chosen)
+
       profile(agent_type)["preview_spec"]
     end
 

@@ -78,7 +78,7 @@ module AuditManager
     # undecodable strings out of callers; oversized or malformed files
     # read as nil instead of raising into unrelated sweeps/listings.
     def read_utf8_json(path, max_bytes: MAX_JSON_BYTES)
-      raw = File.open(path, "rb") { |file| file.read(max_bytes + 1) }.to_s
+      raw = File.open(path, "rb") { |file| file.read(max_bytes + 1) }.to_s.dup
       return nil if raw.bytesize > max_bytes
 
       raw.force_encoding(Encoding::UTF_8)

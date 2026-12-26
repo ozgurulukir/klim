@@ -3,6 +3,7 @@
 require "fileutils"
 require "json"
 require_relative "git_inspector"
+require_relative "resource_id"
 require_relative "text_normalizer"
 require_relative "worktree_manager"
 
