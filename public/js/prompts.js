@@ -1,3 +1,5 @@
+"use strict";
+
   // 13. Prompt form: title -> id slug while creating, AI draft fill.
   function initPromptForm() {
     var form = document.getElementById("prompt-form");

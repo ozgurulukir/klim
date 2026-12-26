@@ -1,3 +1,5 @@
+"use strict";
+
   // 1. Format <time data-iso="..."> using user's locale via Intl.DateTimeFormat
   // with relative wording for recent timestamps; the full ISO date stays in title.
   function formatTimestamps() {

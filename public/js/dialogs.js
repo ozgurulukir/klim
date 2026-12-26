@@ -1,3 +1,5 @@
+"use strict";
+
   // 9. Confirm dialogs: forms carrying data-confirm="message". Capture
   // phase so a declined confirm marks the event prevented before the
   // per-form submit-feedback handler (section 5) sees it.

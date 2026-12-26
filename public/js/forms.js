@@ -1,3 +1,5 @@
+"use strict";
+
   // Shared bash syntax check for the job and script forms.
   // msgs: { checking, ok, err, fail }
   function checkScriptSyntax(contentEl, statusEl, msgs) {

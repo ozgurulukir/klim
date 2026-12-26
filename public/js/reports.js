@@ -1,3 +1,5 @@
+"use strict";
+
   // 17. Report archive bulk selection: select-all checkbox and submit gating.
   function initReportsBulkActions() {
     var selectAlls = Array.prototype.slice.call(document.querySelectorAll("[data-reports-select-all]"));

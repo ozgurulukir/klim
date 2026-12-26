@@ -1,3 +1,5 @@
+"use strict";
+
   // 18. Optional auto-refresh for the log workbench. Shares /api/status with
   // the dashboard poll and pauses while a search field is focused so typing
   // is never interrupted by a reload.

@@ -81,9 +81,10 @@ class AuditManagerTestCase < Minitest::Test
 
     body = paths.map do |path|
       content = File.read(File.expand_path("../public#{path}", __dir__))
-      next content unless path == "/app.js"
-
-      content.sub(/\A\(function \(\) \{\n  "use strict";\n\n/, "").sub(/\}\)\(\);\s*\z/, "")
+      if path == "/app.js"
+        content = content.sub(/\A\(function \(\) \{\n/, "").sub(/\}\)\(\);\s*\z/, "")
+      end
+      content.sub(/\A"use strict";\n\n/, "")
     end
     "(function () {\n  \"use strict\";\n\n" + body.join + "})();\n"
   end

@@ -1,3 +1,5 @@
+"use strict";
+
   // 12. Job form: agent preview, repo inspect, prompt presets, source
   // mode, cron presets, syntax check, AI draft. Server data (agent
   // profiles, prompt presets, i18n strings) rides on the form element

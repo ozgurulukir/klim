@@ -1,3 +1,5 @@
+"use strict";
+
   // 16. Accessible collapsed navigation below 960px. Without JS the toggle
   // stays hidden and the full nav remains visible (progressive enhancement).
   function initNavToggle() {

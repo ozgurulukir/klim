@@ -1,3 +1,5 @@
+"use strict";
+
   // 14. Script form: templates, bash syntax check, AI draft fill.
   function initScriptForm() {
     var form = document.getElementById("script-form");

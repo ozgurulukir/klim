@@ -12,6 +12,11 @@ class UiAppJsTest < AuditManagerTestCase
                  "layout must declare every shipped JS module exactly once"
     assert_equal "/app.js", scripts.last, "bootstrap script must load after all modules"
     assert_equal 0, scripts.index("/js/core.js"), "core helpers must load first"
+    scripts.each do |src|
+      content = File.read(File.expand_path("../public#{src}", __dir__))
+      assert_match(/\A(?:\(function \(\) \{\n  )?"use strict";\n/, content,
+                   "#{src} must enable strict mode like the original IIFE")
+    end
   end
 
   def test_app_js_job_creation_flows_send_consent_and_seed_clone_slug

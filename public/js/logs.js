@@ -1,3 +1,5 @@
+"use strict";
+
   // 11. Unified log workbench: structured/raw mode toggle, synchronized search,
   // wrap toggle, and live match count.
   function initLogs() {

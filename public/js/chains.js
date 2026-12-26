@@ -1,3 +1,5 @@
+"use strict";
+
   // 15. Chain form: step builder plus AI draft / suggested jobs.
   function initChainForm() {
     var container = document.getElementById("chain-steps-container");

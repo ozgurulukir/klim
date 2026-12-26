@@ -1,3 +1,5 @@
+"use strict";
+
   function initJobGroups() {
     var buttons = document.querySelectorAll("[data-job-groups-action]");
     if (!buttons.length) return;
