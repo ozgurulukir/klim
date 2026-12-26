@@ -1272,6 +1272,29 @@ class CliTest < AuditManagerTestCase
     assert_equal "worktree_write", store.find("update-job")["workspace_mode"]
   end
 
+  def test_cli_jobs_create_and_update_base_ref
+    store = AuditManager::JobStore.new(@config)
+
+    code, out, err = run_cli(["jobs", "create", "--id", "base-ref-cli", "--name", "Base Ref CLI",
+                              "--repo", @repo_dir, "--prompt", "hi", "--base-ref", "origin/main", "--json"])
+    assert_equal 0, code, err
+    assert_equal "origin/main", JSON.parse(out)["base_ref"]
+
+    code, out, err = run_cli(["jobs", "update", "base-ref-cli", "--base-ref", "origin/develop", "--json"])
+    assert_equal 0, code, err
+    assert_equal "origin/develop", JSON.parse(out)["base_ref"]
+
+    # Empty string clears back to HEAD semantics.
+    code, _out, err = run_cli(["jobs", "update", "base-ref-cli", "--base-ref", ""])
+    assert_equal 0, code, err
+    assert_equal "", store.find("base-ref-cli")["base_ref"]
+
+    code, _out, err = run_cli(["jobs", "update", "base-ref-cli", "--base-ref", "main@{1}"])
+    assert_equal 2, code, err
+    assert_includes err, "base_ref"
+    assert_equal "", store.find("base-ref-cli")["base_ref"]
+  end
+
   def test_cli_jobs_update_running_job_lock_fails_cleanly_without_writing
     create_sample_job("update-job")
     jobs_file = @config.jobs_file

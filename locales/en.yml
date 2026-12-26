@@ -222,6 +222,8 @@ ui:
     workspace_worktree_write: "Isolated Git Worktree Write (auto-branch klim/<job>/<ts>, local commit, never pushes)"
     workspace_worktree_autonomous: "Autonomous Git Worktree (push klim/... branch & PR/merge via gh/glab; never pushes main/master)"
     hint_workspace_mode: "Use Read-Only for audits/reviews, Isolated Git Worktree Write for local-only fixes, or Autonomous Git Worktree only when you explicitly want remote push/PR/merge automation on isolated klim/... branches."
+    field_base_ref: "Worktree Base Ref (optional)"
+    hint_base_ref: "Ref the isolated klim/... branch is cut from in worktree modes, e.g. origin/main instead of the repo's current HEAD. Leave empty for HEAD. Klim never fetches, so refresh remote-tracking refs yourself. In a chain, steps that follow an earlier worktree step ignore this and stack on that step's branch."
     consent_warn_write: "This job will edit files and commit changes locally on an isolated klim/<job>/<ts> branch. It never pushes to remotes and never touches your active working tree."
     consent_warn_autonomous: "Autonomous mode permits this agent to edit files, push its isolated klim/<job>/<ts> branch to origin, and open/update/merge pull requests via gh/glab. Direct push to main/master and --force remain forbidden."
     consent_label_write: "I understand this job can edit files and create local commits on an isolated klim/... branch."

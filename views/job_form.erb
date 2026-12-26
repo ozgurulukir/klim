@@ -125,6 +125,12 @@
           <option value="worktree_autonomous"<%= @job["workspace_mode"] == "worktree_autonomous" ? " selected" : "" %>><%= h(t("ui.jobs.workspace_worktree_autonomous")) %></option>
         </select>
         <small class="field-hint"><%= h(t("ui.jobs.hint_workspace_mode")) %></small>
+        <div class="field">
+          <label for="base_ref"><%= h(t("ui.jobs.field_base_ref")) %></label>
+          <input id="base_ref" name="base_ref" type="text" autocomplete="off" spellcheck="false"
+                 placeholder="origin/main" value="<%= h(@job["base_ref"]) %>">
+          <small class="field-hint"><%= h(t("ui.jobs.hint_base_ref")) %></small>
+        </div>
         <% current_ws = (@job["workspace_mode"] || AuditManager::Config::DEFAULT_WORKSPACE_MODE).to_s %>
         <% initial_ws = (@initial_workspace_mode || AuditManager::Config::DEFAULT_WORKSPACE_MODE).to_s %>
         <% show_consent = current_ws == "worktree_write" || current_ws == "worktree_autonomous" %>

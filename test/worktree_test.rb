@@ -132,6 +132,67 @@ class WorktreeTest < AuditManagerTestCase
     assert_equal "worktree_write", draft.dig("draft", "workspace_mode")
   end
 
+  def test_worktree_job_base_ref_cuts_branch_from_configured_ref
+    git_env = {
+      "GIT_CONFIG_NOSYSTEM" => "1",
+      "GIT_CONFIG_GLOBAL" => File.join(@repo_dir, ".empty-gitconfig"),
+      "GIT_AUTHOR_NAME" => "Test User",
+      "GIT_AUTHOR_EMAIL" => "test@example.local",
+      "GIT_COMMITTER_NAME" => "Test User",
+      "GIT_COMMITTER_EMAIL" => "test@example.local"
+    }
+    git = lambda do |*args|
+      out, err, status = Open3.capture3(git_env, "git", *args, chdir: @repo_dir)
+      raise "fixture git failed: #{err.strip}" unless status.success?
+
+      out
+    end
+    # HEAD (second commit) gains head_only.txt; base_ref points at the first
+    # commit, so the run must NOT see it. A remote-tracking ref is faked with
+    # update-ref to prove `origin/main` style values resolve verbatim.
+    first_commit = git.call("rev-parse", "HEAD").strip
+    File.write(File.join(@repo_dir, "head_only.txt"), "head only\n")
+    git.call("add", "head_only.txt")
+    git.call("commit", "-m", "head only")
+    git.call("update-ref", "refs/remotes/origin/main", first_commit)
+
+    job_store = AuditManager::JobStore.new(@config)
+    writer_script = <<~SH
+      #!/usr/bin/env bash
+      set -euo pipefail
+      test ! -f head_only.txt
+      test "${AUDIT_BASE_REF}" = "origin/main"
+      echo "BASE=${AUDIT_BASE_REF}" > base_seen.txt
+    SH
+    job_store.save(
+      {
+        "id" => "base-ref-wt-job",
+        "name" => "Base Ref Worktree Job",
+        "repo_dir" => @repo_dir,
+        "workspace_mode" => "worktree_write",
+        "source_type" => "inline",
+        "base_ref" => "origin/main",
+        "timeout_sec" => 30,
+        "enabled" => false
+      },
+      inline_script: writer_script,
+      creating: true
+    )
+
+    rec = AuditManager::Runner.new(config: @config).run_job("base-ref-wt-job")
+    assert_equal "ok", rec["status"]
+    assert_equal "origin/main", rec["worktree_base_ref"]
+    assert_equal "job", rec["worktree_base_source"]
+
+    branch_files, _, st = Open3.capture3("git", "ls-tree", "-r", "--name-only", rec["worktree_branch"], chdir: @repo_dir)
+    assert_predicate st, :success?
+    assert_includes branch_files, "base_seen.txt"
+    refute_includes branch_files, "head_only.txt"
+
+    report_body = File.read(rec["report_file"])
+    assert_includes report_body, "**Base Ref:** `origin/main` (source: job)"
+  end
+
   def test_security_confinement_for_worktree_chain_and_agent_drafter
     wm = AuditManager::WorktreeManager.new(@config)
 

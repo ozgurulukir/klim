@@ -76,6 +76,33 @@ class StoresTest < AuditManagerTestCase
     end
   end
 
+  def test_job_store_persists_and_validates_base_ref
+    store = AuditManager::JobStore.new(@config)
+    base = { "id" => "base-ref-job", "name" => "Base Ref", "repo_dir" => @repo_dir,
+             "source_type" => "prompt", "audit_prompt" => "hi", "timeout_sec" => 30 }
+
+    saved = store.save(base.merge("base_ref" => "origin/main"), creating: true)
+    assert_equal "origin/main", saved["base_ref"]
+    assert_equal "origin/main", store.find("base-ref-job")["base_ref"]
+
+    # Empty means HEAD and must survive a legacy record written before the
+    # field existed (hydrate_defaults backfills "").
+    legacy = JSON.parse(File.read(@config.jobs_file)).first
+    legacy.delete("base_ref")
+    File.write(@config.jobs_file, JSON.generate([legacy]))
+    assert_equal "", store.find("base-ref-job")["base_ref"]
+
+    # Lexical gate mirrors git check-ref-format: option-like, range, reflog,
+    # and operator characters are rejected at save time.
+    ["-main", "a..b", "main@{1}", "main:foo", "main~1", "main^", "a b", "/main", "main/", ".hidden", "a/.b", "a.lock", "a//b"].each do |bad_ref|
+      err = assert_raises(AuditManager::ValidationError, bad_ref) do
+        store.save(base.merge("id" => "bad-ref-job", "base_ref" => bad_ref), creating: true)
+      end
+      assert_includes err.message, "base_ref"
+    end
+    assert_nil store.find("bad-ref-job")
+  end
+
   def test_job_store_script_validation_precedes_workspace_mode
     store = AuditManager::JobStore.new(@config)
     err = assert_raises(AuditManager::ValidationError) do
