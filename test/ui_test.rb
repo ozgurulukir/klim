@@ -711,6 +711,57 @@ class UiTest < AuditManagerTestCase
     assert_equal 302, last_response.status
   end
 
+  def test_ui_job_form_persists_base_ref_and_renders_field
+    store = AuditManager::JobStore.new(@config)
+    store.save({
+                 "id" => "base-form-job",
+                 "name" => "Base Form Job",
+                 "repo_dir" => @repo_dir,
+                 "source_type" => "prompt",
+                 "agent_type" => "claude",
+                 "audit_prompt" => "hi",
+                 "base_ref" => "origin/main",
+                 "timeout_sec" => 30
+               }, creating: true)
+
+    get "/jobs/base-form-job/edit"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, 'id="base_ref"'
+    assert_includes last_response.body, 'value="origin/main"'
+
+    params = {
+      "id" => "base-form-job",
+      "name" => "Base Form Job",
+      "enabled" => "1",
+      "repo_dir" => @repo_dir,
+      "source_type" => "prompt",
+      "agent_type" => "claude",
+      "audit_prompt" => "hi",
+      "workspace_mode" => "read_only",
+      "timeout_sec" => "30",
+      "cron_expr" => "0 2 * * *",
+      "base_ref" => "origin/develop"
+    }
+    post "/jobs/base-form-job", params
+    assert_equal 302, last_response.status
+    assert_equal "origin/develop", store.find("base-form-job")["base_ref"]
+
+    # The JSON API allowlist must carry base_ref too (it would otherwise drop silently).
+    api_payload = JSON.generate({
+                                  "id" => "base-api-job",
+                                  "name" => "Base API Job",
+                                  "repo_dir" => @repo_dir,
+                                  "source_type" => "prompt",
+                                  "audit_prompt" => "hi",
+                                  "base_ref" => "origin/main",
+                                  "timeout_sec" => 30
+                                })
+    header "Content-Type", "application/json"
+    post "/api/jobs", api_payload
+    assert_equal 201, last_response.status
+    assert_equal "origin/main", store.find("base-api-job")["base_ref"]
+  end
+
   def test_ui_chains_renders_resolved_i18n_and_interactive_status_toggle
     job_store = AuditManager::JobStore.new(@config)
     job_store.save({

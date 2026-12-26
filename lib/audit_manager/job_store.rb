@@ -21,6 +21,15 @@ module AuditManager
       "worktree_write" => 1,
       "worktree_autonomous" => 2
     }.freeze
+    # Opt-in worktree base: the revspec the isolated `klim/...` branch is cut
+    # from when no chain step supplies an earlier branch. Mirrors the ref
+    # rules git enforces on branch names (check-ref-format): no leading `-`
+    # (option injection), no `..`/`@{`/control/space characters, no `~`/`^`/
+    # `:`/`?`/`*`/`[`/`\\`, and no component starting with `.`, ending with
+    # `.lock`, or empty. Resolution and the final `rev-parse` happen at run
+    # time in WorktreeManager; this is the save-time lexical gate.
+    BASE_REF_MAX_BYTES = 255
+    BASE_REF_INVALID = /[[:cntrl:] ~^:?*\[\\]|@{|\.\.|\/\/|\A\/|\/\z|\A\.|\/\.|\.lock(?:\/|\z)|\A-/
 
     # Single source of truth for workspace-mode escalation consent, shared by
     # the web form/API and the headless `klim jobs update` command.
@@ -270,6 +279,7 @@ module AuditManager
         "agent_bin" => agent_bin,
         "agent_model" => attrs["agent_model"].to_s.strip,
         "agent_args" => attrs["agent_args"].to_s.strip,
+        "base_ref" => validate_base_ref!(attrs["base_ref"]),
         "audit_prompt" => audit_prompt,
         "context_report_path" => validate_context_report_path!(attrs["context_report_path"]),
         "source_type" => source_type,
@@ -283,6 +293,22 @@ module AuditManager
     # Opt-in: a previously generated report whose Markdown is appended to
     # the prompt. Stored as a path only; resolution/containment happens at
     # run time via ReportStore#resolve_safe_path.
+    # Opt-in: a git revspec (branch, remote-tracking ref, tag, or commit)
+    # the isolated worktree branch is cut from on runs that no chain step
+    # supplies an earlier branch for. Empty means the repo's current HEAD.
+    # Stored as a name only; resolution/containment happens at run time via
+    # WorktreeManager's inert `rev-parse --verify`.
+    def validate_base_ref!(raw)
+      ref = raw.to_s.strip
+      return "" if ref.empty?
+      unless ref.valid_encoding? && ref.bytesize <= BASE_REF_MAX_BYTES && !ref.match?(BASE_REF_INVALID)
+        raise ValidationError, "Cannot save job because base_ref '#{LogSanitizer.sanitize_message(ref)}' is not a valid Git branch, tag, or commit reference. " \
+                               "To fix, use a plain ref such as 'origin/main', 'main', or a commit hash without spaces or revision operators."
+      end
+
+      ref
+    end
+
     def validate_context_report_path!(raw)
       path = raw.to_s.strip
       return "" if path.empty?
@@ -398,7 +424,8 @@ module AuditManager
         "agent_type" => agent_type,
         "agent_bin" => agent_bin,
         "agent_model" => job["agent_model"].to_s,
-        "agent_args" => job["agent_args"].to_s
+        "agent_args" => job["agent_args"].to_s,
+        "base_ref" => job["base_ref"].to_s
       )
       rewrite_legacy_inline_path!(hydrated)
       hydrated

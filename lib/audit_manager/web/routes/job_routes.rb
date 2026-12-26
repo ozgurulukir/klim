@@ -117,6 +117,7 @@ module AuditManager
                 "agent_bin" => agent_bin,
                 "agent_model" => "",
                 "agent_args" => "",
+                "base_ref" => "",
                 "audit_prompt" => selected_prompt ? selected_prompt["content"] : "",
                 "source_type" => Config::DEFAULT_SOURCE_TYPE,
                 "script_path" => "",

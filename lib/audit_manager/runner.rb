@@ -104,13 +104,32 @@ module AuditManager
                       canonical_path(chain_context[:prev_repo_dir]) == canonical_path(job["repo_dir"])
           prev_branch = same_repo ? chain_context[:prev_worktree_branch].to_s.strip : ""
           continue_branch = WorktreeManager.autonomous_mode?(workspace_mode) && WorktreeManager.klim_branch?(prev_branch) ? prev_branch : nil
-          base_ref = !continue_branch && !prev_branch.empty? ? prev_branch : "HEAD"
+          # Base priority: a continued chain branch wins (its commits are the
+          # work), then an earlier step's branch (the chain stacks on it), then
+          # the job's own `base_ref` (e.g. origin/main instead of whatever HEAD
+          # happens to point at), then HEAD. `base_source` records which rule
+          # fired so history/reports can explain a run's starting point.
+          job_base_ref = job["base_ref"].to_s.strip
+          if continue_branch
+            base_ref = continue_branch
+            base_source = "continue"
+          elsif !prev_branch.empty?
+            base_ref = prev_branch
+            base_source = "prev"
+          elsif !job_base_ref.empty?
+            base_ref = job_base_ref
+            base_source = "job"
+          else
+            base_ref = "HEAD"
+            base_source = "head"
+          end
           worktree_result = WorktreeManager.new(@config).with_isolated_worktree(
             repo_dir: job["repo_dir"],
             job_id: job["id"],
             timestamp_tag: timestamp_tag,
             base_ref: base_ref,
-            continue_branch: continue_branch
+            continue_branch: continue_branch,
+            base_source: base_source
           ) do |wt|
             stdout, stderr, exit_code, status = run_script(job, chain_context: chain_context, worktree: wt)
           end
@@ -273,6 +292,7 @@ module AuditManager
         env["AUDIT_WORKTREE_DIR"] = worktree[:path].to_s
         env["AUDIT_WORKTREE_BRANCH"] = worktree[:branch].to_s
         env["AUDIT_SOURCE_REPO_DIR"] = job["repo_dir"].to_s
+        env["AUDIT_BASE_REF"] = worktree[:base_ref].to_s
       end
 
       if chain_context
@@ -437,6 +457,7 @@ module AuditManager
           Isolated Git Worktree Context (workspace_mode: worktree_autonomous):
           - Worktree Directory (cwd): #{repo_dir}
           - Isolated Branch: #{worktree[:branch]}#{branch_note}
+          - Base Ref: #{worktree[:base_ref]}
           - Base Commit: #{commit_hash} #{commit_msg}
           - Rules: You may edit files, run tests, commit, push to THIS isolated branch (`#{worktree[:branch]}`), and open/update/merge pull requests via `gh`/`glab` when requested by the task. Do NOT force-push (`git push --force`), do NOT push directly to `main`/`master` or the default branch, do NOT run `git reset --hard`, and do NOT modify files outside this directory. Klim will commit any remaining uncommitted changes on this branch.
         PROMPT
@@ -448,6 +469,7 @@ module AuditManager
           Isolated Git Worktree Context (workspace_mode: worktree_write):
           - Worktree Directory (cwd): #{repo_dir}
           - Isolated Branch: #{worktree[:branch]}
+          - Base Ref: #{worktree[:base_ref]}
           - Base Commit: #{commit_hash} #{commit_msg}
           - Rules: You may edit files and run tests inside this isolated worktree. Do NOT run `git push`, `git reset --hard`, or modify files outside this directory. Klim will commit any changes on this isolated branch for human review.
         PROMPT
@@ -547,6 +569,7 @@ module AuditManager
             ---
             ## Worktree Summary
             - **Branch:** `#{worktree_result["branch"]}`#{branch_suffix} (`#{worktree_result["base_commit"]}..#{worktree_result["head_commit"]}`)
+            - **Base Ref:** `#{worktree_result["base_ref"]}` (source: #{worktree_result["base_source"]})
             - **Changed Files:** #{worktree_result["changed_files"].size}
             - **Inspect Diff:** `git diff #{worktree_result["base_commit"]}..#{worktree_result["branch"]}`
 
@@ -555,7 +578,11 @@ module AuditManager
             ```
           WT
         elsif worktree_result["kept_branch"] && worktree_result["reused_branch"]
-          "\n---\n## Worktree Summary\n- **Branch:** `#{worktree_result["branch"]}` (continued chain branch preserved; no additional local file changes were committed in this step)\n"
+          base_line = ""
+          unless worktree_result["base_ref"].to_s.strip.empty?
+            base_line = "\n- **Base Ref:** `#{worktree_result["base_ref"]}` (source: #{worktree_result["base_source"]})"
+          end
+          "\n---\n## Worktree Summary\n- **Branch:** `#{worktree_result["branch"]}` (continued chain branch preserved; no additional local file changes were committed in this step)#{base_line}\n"
         else
           "\n---\n## Worktree Summary\n- No file changes were made; temporary worktree and branch were cleaned up.\n"
         end
@@ -583,6 +610,8 @@ module AuditManager
       if worktree_result && worktree_result["kept_branch"]
         record["worktree_branch"] = worktree_result["branch"]
         record["changed_files_count"] = worktree_result["changed_files"].size
+        record["worktree_base_ref"] = worktree_result["base_ref"] unless worktree_result["base_ref"].to_s.strip.empty?
+        record["worktree_base_source"] = worktree_result["base_source"] unless worktree_result["base_source"].to_s.strip.empty?
       end
       if chain_context
         record["chain_id"] = chain_context[:chain_id]
