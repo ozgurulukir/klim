@@ -100,7 +100,7 @@ Birinci adım `klim-handoff` JSON bloğunda `"continue": false` dönerse (örne�
 
 Bir coding agent'ın aktif çalışma ağacınızı bozmadan ve uzak depoya push yapmadan düzeltme uygulayıp yerelde commit etmesini istediğinizde `--workspace worktree_write` kullanın.
 
-1. Git depo kökünü hedefleyen bir `worktree_write` işi oluşturun:
+1. Git depo kökünü hedefleyen bir `worktree_write` işi oluşturun. İzole dalı `HEAD` yerine belirli bir ref'ten kesmek için `--base-ref <revspec>` (örneğin `origin/main`, bir tag veya commit) ekleyin; Klim asla fetch yapmaz, dolayısıyla remote-tracking ref'ler yalnızca son `git fetch` kadar tazedir:
 
 ```bash
 klim jobs create \
@@ -109,6 +109,7 @@ klim jobs create \
   --repo /path/to/project \
   --agent claude \
   --workspace worktree_write \
+  --base-ref origin/main \
   --prompt "Depodaki lint hatalarını ve küçük bugları bul, güvenli düzeltmeleri uygula, testleri çalıştır ve değişiklikleri özetle. Push yapma."
 ```
 

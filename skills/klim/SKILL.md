@@ -51,7 +51,9 @@ Choose `--source` explicitly only when a custom script is needed:
 klim jobs create --id my-repo-audit --name "My Repo Audit" --repo "<repo_path>" --agent claude --prompt "Perform a read-only audit of this repository and summarize key findings in Markdown." --cron "0 2 * * *" --json
 
 # Optional: isolated Git worktree write mode for automated fixes/implementations (commits locally to klim/<job>/<ts>, never pushes)
-klim jobs create --id my-repo-fix --name "My Repo Fix" --repo "<repo_path>" --agent claude --workspace worktree_write --prompt "Fix failing tests in this isolated worktree and run the test suite." --json
+# Add --base-ref <revspec> (e.g. origin/main, tag, or commit) to cut the branch from a specific ref instead of HEAD;
+# Klim never fetches, so remote-tracking refs reflect the last git fetch.
+klim jobs create --id my-repo-fix --name "My Repo Fix" --repo "<repo_path>" --agent claude --workspace worktree_write --base-ref origin/main --prompt "Fix failing tests in this isolated worktree and run the test suite." --json
 # Explicit opt-in for remote push/PR/merge on isolated klim/... branches (reuses branch across chain steps on the same repo):
 klim jobs create --id my-repo-pr --name "My Repo Autonomous PR" --repo "<repo_path>" --agent claude --workspace worktree_autonomous --prompt "Resolve the issue, run tests, push this klim/... branch, and open a draft PR." --json
 

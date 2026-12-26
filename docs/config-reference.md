@@ -52,6 +52,7 @@ When executing a job with `source_type: "inline"` or `"file"`, `Runner` sets `cw
 | `KLIM_CHAIN_ID`, `KLIM_CHAIN_RUN_ID`, `KLIM_CHAIN_STEP_INDEX`, `KLIM_CHAIN_TOTAL_STEPS` | `ChainRunner` | Set only when a job executes as part of a chain |
 | `KLIM_CHAIN_INPUT_FILE`, `KLIM_PREV_JOB_ID`, `KLIM_PREV_STATUS`, `KLIM_PREV_REPORT_FILE`, `KLIM_PREV_HANDOFF_FILE`, `KLIM_PREV_WORKTREE_BRANCH` | `ChainRunner` | Paths and metadata for the previous chain step's input/output artifacts (including `prev_worktree_branch` when the previous step committed changes in `worktree_write` mode) |
 | `AUDIT_WORKSPACE_MODE`, `AUDIT_WORKTREE_DIR`, `AUDIT_WORKTREE_BRANCH`, `AUDIT_SOURCE_REPO_DIR` | `Runner` | Set during execution; worktree variables are populated in both `worktree_write` and `worktree_autonomous` modes |
+| `AUDIT_BASE_REF` | `Runner` (`worktree[:base_ref]`) | Effective worktree base ref for script jobs in worktree modes (continued chain branch > previous step's worktree branch > `base_ref` > `HEAD`) |
 | `KLIM_CHAIN_PROMPT_SUFFIX` | `ChainRunner` | Previous-step context + `klim-handoff` contract appended to script-job prompts |
 
 **Cross-platform script execution (`Runner#resolve_script_command`):**
@@ -78,6 +79,8 @@ Source: `lib/audit_manager/config.rb`
 
 ## Data directory layout
 
+All paths are defined in one place by `AuditManager::Platform.default_data_dir` and `AuditManager::Config`; `Config#bootstrap!` creates the directories and empty `jobs.json` on first run, while other files are written lazily when used:
+
 | Path | Contents |
 |---|---|
 | `<data_dir>/jobs.json` | Configured job definitions |
@@ -93,8 +96,10 @@ Source: `lib/audit_manager/config.rb`
 | `<data_dir>/reports/audit-<id>-YYYYMMDD-HHMMSS.md` | Timestamped Markdown reports |
 | `<data_dir>/reports/audit-<id>-YYYYMMDD-HHMMSS.err.log` | Captured `stderr` (written only when non-empty) |
 | `<data_dir>/reports/latest-<id>.md` | Symlink (or copy fallback on Windows) to latest report |
-| `<data_dir>/locks/<id>.lock` | Per-job non-blocking `flock` lock file |
+| `<data_dir>/locks/<job_id>.lock` | Per-job non-blocking `flock` (`LOCK_EX \| LOCK_NB`) run lock |
+| `<data_dir>/locks/chain-<chain_id>.lock` | Per-chain non-blocking `flock` run lock |
 | `<data_dir>/locks/_worktree_gc.lock` | Exclusive lock serializing `klim gc` runs |
+| `<data_dir>/locks/_jobs_store.lock`, `_prompts_store.lock`, `chains.json.lock`, `_history_store.lock`, `_scripts_store.lock`, `_bootstrap.lock` | Internal store locks serializing atomic JSON writes and first-run bootstrap |
 | `<data_dir>/logs/ui-spawn.log`, `cron.log` | Background UI and scheduled execution logs |
 | `<data_dir>/history.jsonl` | Append-only run history log |
 | `<data_dir>/update_check.json` | 24-hour cached RubyGems latest-version check |

@@ -94,8 +94,8 @@ durumu ve transform-filter (örn. Git LFS) normalizasyonu yok sayılır, bu nede
 - `agent_bin`, `agent_model`, `agent_args` (string, opsiyonel)
 - `source_type` (string, varsayılan `prompt`): `prompt`, `inline` veya `file`
 - `script_path` (string, opsiyonel): `file` için zorunlu, `inline` için otomatik yönetilir, `prompt` için `null`
-- `context_report_path` (opsiyonel): Çalışma anında prompt'a eklenen kayıtlı `.md` raporu (rapor yolu korumasıyla çözümlenir; `KLIM_INLINE_REPORT_MAX_BYTES` ile sınırlanır)
 - `audit_prompt` (string): Agent'a gönderilen prompt metni
+- `context_report_path` (string, opsiyonel): Çalışma anında prompt'a eklenen kayıtlı `.md` raporu (rapor yolu korumasıyla çözümlenir; `KLIM_INLINE_REPORT_MAX_BYTES` ile sınırlanır)
 - `timeout_sec` (integer, varsayılan `300`, aralık `1..86400`)
 - `report_dir` (string, varsayılan `<data_dir>/reports`)
 - `cron_expr` (string, varsayılan `0 2 * * *`)

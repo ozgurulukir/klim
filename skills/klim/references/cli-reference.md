@@ -39,7 +39,7 @@ Scripts are only needed for custom pre/post processing, conditional logic, or no
 
 - **Working directory:** `repo_dir`
 - **Outputs:** `stdout` is saved as the Markdown report; non-empty `stderr` is saved to `.err.log`; exit code `0` marks the run `ok`.
-- **Environment variables:** `AUDIT_JOB_ID`, `AUDIT_JOB_NAME`, `AUDIT_REPO_DIR`, `AUDIT_WORKSPACE_MODE`, `AUDIT_AGENT_TYPE`, `AUDIT_AGENT_BIN`, `AUDIT_AGENT_MODEL`, `AUDIT_AGENT_ARGS`, `AUDIT_PROMPT` (plus `AUDIT_WORKTREE_DIR`, `AUDIT_WORKTREE_BRANCH`, `AUDIT_SOURCE_REPO_DIR` in `worktree_write` and `worktree_autonomous` modes). When running inside a chain, Klim also sets `KLIM_CHAIN_ID`, `KLIM_CHAIN_RUN_ID`, `KLIM_CHAIN_STEP_INDEX`, `KLIM_CHAIN_TOTAL_STEPS`, `KLIM_CHAIN_INPUT_FILE`, `KLIM_PREV_JOB_ID`, `KLIM_PREV_STATUS`, `KLIM_PREV_REPORT_FILE`, `KLIM_PREV_HANDOFF_FILE`, and `KLIM_PREV_WORKTREE_BRANCH`.
+- **Environment variables:** `AUDIT_JOB_ID`, `AUDIT_JOB_NAME`, `AUDIT_REPO_DIR`, `AUDIT_WORKSPACE_MODE`, `AUDIT_AGENT_TYPE`, `AUDIT_AGENT_BIN`, `AUDIT_AGENT_MODEL`, `AUDIT_AGENT_ARGS`, `AUDIT_PROMPT` (plus `AUDIT_BASE_REF`, `AUDIT_WORKTREE_DIR`, `AUDIT_WORKTREE_BRANCH`, `AUDIT_SOURCE_REPO_DIR` in `worktree_write` and `worktree_autonomous` modes). When running inside a chain, Klim also sets `KLIM_CHAIN_ID`, `KLIM_CHAIN_RUN_ID`, `KLIM_CHAIN_STEP_INDEX`, `KLIM_CHAIN_TOTAL_STEPS`, `KLIM_CHAIN_INPUT_FILE`, `KLIM_PREV_JOB_ID`, `KLIM_PREV_STATUS`, `KLIM_PREV_REPORT_FILE`, `KLIM_PREV_HANDOFF_FILE`, and `KLIM_PREV_WORKTREE_BRANCH`.
 - **Cross-platform dispatch:** On Windows, `.ps1` runs via `pwsh -NoProfile -File`, `.bat`/`.cmd` via `cmd.exe /c`, and `.sh` via `bash`.
 
 ## Environment Variables
@@ -48,8 +48,14 @@ Scripts are only needed for custom pre/post processing, conditional logic, or no
 - `AUDIT_DATA_DIR`: Legacy alias for `KLIM_DATA_DIR`, used only when `KLIM_DATA_DIR` is unset or blank.
 - `KLIM_NO_UPDATE_CHECK=1`: Disable RubyGems update checks and CLI/UI update notices (also `klim doctor --no-update-check`).
 - `KLIM_LANG`: `en` (default) or `tr`.
-- `KLIM_UI_HOST` / `KLIM_UI_PORT`: Bind host and port for `klim ui`.
+- `KLIM_UI_HOST` / `KLIM_UI_PORT` (legacy aliases: `AUDIT_UI_HOST`, `AUDIT_UI_PORT`): Bind host (`127.0.0.1`) and port (`4567`) for `klim ui`.
+- `AUDIT_DEFAULT_AGENT_TYPE`: Default headless agent provider for new jobs (`agy` by default; unsupported values are rejected).
+- `AUDIT_DEFAULT_AGENT_BIN` (legacy alias: `AUDIT_DEFAULT_AGY_BIN`): Default agent CLI binary or path (trusted input only; bare executable name or absolute path under `PATH`, the Klim data dir, or the Klim install dir). The legacy alias is honoured when the primary variable is unset or blank.
 - `AUDIT_DRY_RUN=1`: Skip external agent execution and do not execute custom `--source inline`/`--source file` scripts, emitting a synthetic dry-run Markdown report (and a `klim-handoff` JSON block for chain steps). No runner opt-in is provided to execute custom scripts during dry-run.
+- `KLIM_INLINE_REPORT_MAX_BYTES`: Cap inlined `context_report_path` report bodies appended to agent prompts (default `16384`).
+- `KLIM_DRAFT_TIMEOUT_SEC`: Timeout in seconds for read-only local-agent AI form drafting (default `120`, range `1..86400`).
+- `KLIM_COMMIT_USER_NAME` / `KLIM_COMMIT_USER_EMAIL`: Optional commit identity pin used only for Klim's own finalize commit in worktree modes (blank values ignored; by default the target repo's git config applies).
+- `KLIM_NO_COMMIT_TRAILERS=1`: Opt-in prompt rule forbidding `Co-Authored-By:` / `Signed-off-by:` trailers and commit identity changes in worktree agent prompts.
 
 ## Exit Codes
 

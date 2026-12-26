@@ -19,7 +19,7 @@ Klim, root yetkisi olmadan işletim sisteminin yerel kullanıcı zamanlayıcıs�
 
 - **Linux:** Kullanıcı `crontab`'ı (`# BEGIN KLIM MANAGED BLOCK`)
 - **macOS:** `~/Library/LaunchAgents/io.klim.<job_id>.plist` (`launchctl`)
-- **Windows:** Windows Görev Zamanlayıcısı (`schtasks.exe` ile `\Klim\<job_id>`)
+- **Windows:** Windows Görev Zamanlayıcısı (`schtasks.exe` ile `\Klim\klim-job-<job_id>` ve `\Klim\klim-chain-<chain_id>`)
 
 ```bash
 klim schedule preview
@@ -31,7 +31,7 @@ klim schedule remove
 ## Sorun Giderme
 
 - **İş `skipped_locked` ile çıkıyor:** Aynı `job_id` için başka bir koşum `<data_dir>/locks/<job_id>.lock` kilidini tutuyor. Bitmesini bekleyin veya çalışan süreçleri kontrol edin.
-- **İş `timeout` ile çıkıyor:** İşin `timeout_sec` değerini (varsayılan `300` saniye) `<data_dir>/jobs.json` dosyasını düzenleyerek veya `klim ui` içindeki iş düzenleme formundan artırın ya da prompt kapsamını daraltın.
+- **İş `timeout` ile çıkıyor:** İşin `timeout_sec` değerini (varsayılan `300` saniye) önce `--dry-run --json` ile önizleyip `klim jobs update <job_id> --timeout <sec>` komutuyla veya `klim ui` içindeki iş düzenleme formundan artırın ya da prompt kapsamını daraltın.
 - **Agent binary bulunamadı (`exit_code: 127`):** `PATH` çözümlemesini görmek için `klim agents` çalıştırın veya işte `--bin /tam/yol/agent` belirtin.
 - **Windows'ta çıplak `.cmd`/`.bat` agent başarısız oluyor (`exit_code: 2`):** Yanında eşdeğer bir `.ps1` dosyası olmayan `.cmd`/`.bat` sarmalayıcıları, `cmd.exe` çok satırlı prompt'ları veya satır sonu, tırnak, `%`, `!` gibi karakterleri güvenli biçimde taşıyamadığı için kapalı hata (fail closed) verir. `AUDIT_AGENT_BIN` (veya `--bin`) değerini eşdeğer bir `.ps1` sarmalayıcısına (npm/pnpm `.cmd` dosyasının yanına bir tane kurar), yerel bir `.exe` dosyasına veya doğrudan asıl giriş noktasına yönlendirin.
 - **stderr çıktısını inceleme:** `<data_dir>/reports/audit-<id>-<timestamp>.err.log` dosyasını kontrol edin veya `klim ui` içinde `stderr` bağlantısını açın (başarısız worktree finalize commit'lerinin tam git çıktısı burada kesilmeden saklanır).

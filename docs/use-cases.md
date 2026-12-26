@@ -100,7 +100,7 @@ If step 1 emits `"continue": false` inside its `klim-handoff` JSON block (for ex
 
 Use `--workspace worktree_write` when you want a coding agent to apply fixes, run tests, and commit locally without modifying your checked-out working tree or pushing to a remote.
 
-1. Create a `worktree_write` job targeting the Git repository root:
+1. Create a `worktree_write` job targeting the Git repository root. Add `--base-ref <revspec>` (for example `origin/main`, a tag, or a commit) to cut the isolated branch from a specific ref instead of `HEAD`; Klim never fetches, so remote-tracking refs are only as fresh as the last `git fetch`:
 
 ```bash
 klim jobs create \
@@ -109,6 +109,7 @@ klim jobs create \
   --repo /path/to/project \
   --agent claude \
   --workspace worktree_write \
+  --base-ref origin/main \
   --prompt "Inspect the repository for lint errors and small bugs, apply safe fixes, run the test suite, and summarize all changes. Do not push."
 ```
 

@@ -54,6 +54,7 @@ $env:KLIM_DATA_DIR = "$env:LOCALAPPDATA\klim"
 | `KLIM_CHAIN_ID`, `KLIM_CHAIN_RUN_ID`, `KLIM_CHAIN_STEP_INDEX`, `KLIM_CHAIN_TOTAL_STEPS` | `ChainRunner` | Yalnızca iş bir zincirin parçası olarak çalıştığında ayarlanır. |
 | `KLIM_CHAIN_INPUT_FILE`, `KLIM_PREV_JOB_ID`, `KLIM_PREV_STATUS`, `KLIM_PREV_REPORT_FILE`, `KLIM_PREV_HANDOFF_FILE`, `KLIM_PREV_WORKTREE_BRANCH` | `ChainRunner` | Önceki zincir adımının girdi/çıktı yapılarının yolları ve meta verileri (`worktree_write` modunda önceki adım değişiklikleri commit ettiğinde `prev_worktree_branch` dahil). |
 | `AUDIT_WORKSPACE_MODE`, `AUDIT_WORKTREE_DIR`, `AUDIT_WORKTREE_BRANCH`, `AUDIT_SOURCE_REPO_DIR` | `Runner` | Çalıştırma sırasında ayarlanır; worktree değişkenleri hem `worktree_write` hem de `worktree_autonomous` modunda doldurulur. |
+| `AUDIT_BASE_REF` | `Runner` (`worktree[:base_ref]`) | Worktree modlarındaki betik işleri için etkili base ref (devam edilen zincir dalı > önceki adımın worktree dalı > `base_ref` > `HEAD`). |
 | `KLIM_CHAIN_PROMPT_SUFFIX` | `ChainRunner` | Önceki adım bağlamı + betik işlerinin prompt'una eklenen `klim-handoff` sözleşmesi. |
 
 ## Sabit varsayılanlar
@@ -76,7 +77,7 @@ Source: `lib/audit_manager/config.rb`
 
 ## Kullanıcı veri dizini düzeni (`<data_dir>`)
 
-Tüm dosya yolları `AuditManager::Platform.default_data_dir` ve `AuditManager::Config` tarafından tek yerden tanımlanır ve ilk çalıştırmada oluşturulur:
+Tüm yollar `AuditManager::Platform.default_data_dir` ve `AuditManager::Config` tarafından tek yerden tanımlanır; `Config#bootstrap!` ilk çalıştırmada dizinleri ve boş `jobs.json` dosyasını oluşturur, diğer dosyalar ilgili depo/store kullanıldığında tembel (lazy) olarak yazılır:
 
 | Yol | Tür | İçerik |
 |---|---|---|
@@ -93,9 +94,10 @@ Tüm dosya yolları `AuditManager::Platform.default_data_dir` ve `AuditManager::
 | `<data_dir>/reports/audit-<job_id>-YYYYMMDD-HHMMSS.md` | Markdown | Tarihli rapor çıktısı. |
 | `<data_dir>/reports/audit-<job_id>-YYYYMMDD-HHMMSS.err.log` | Düz metin | `stderr` çıktısı (yalnızca boş değilse oluşturulur). |
 | `<data_dir>/reports/latest-<job_id>.md` | Symlink (Windows'ta kopya) | İlgili işin en son üretilen `.md` raporuna işaret eder. |
-| `<data_dir>/locks/<job_id>.lock` | Lock dosyası | İş bazlı `flock` (`LOCK_EX \| LOCK_NB`) çakışma kilidi. |
-| `<data_dir>/locks/_jobs_store.lock` | Lock dosyası | `jobs.json` yazımlarını seri hale getiren kilit. |
+| `<data_dir>/locks/<job_id>.lock` | Lock dosyası | İş bazlı non-blocking `flock` (`LOCK_EX \| LOCK_NB`) koşum kilidi. |
+| `<data_dir>/locks/chain-<chain_id>.lock` | Lock dosyası | Zincir bazlı non-blocking `flock` koşum kilidi. |
 | `<data_dir>/locks/_worktree_gc.lock` | Lock dosyası | `klim gc` koşumlarını seri hale getiren kilit. |
+| `<data_dir>/locks/_jobs_store.lock`, `_prompts_store.lock`, `chains.json.lock`, `_history_store.lock`, `_scripts_store.lock`, `_bootstrap.lock` | Lock dosyaları | Atomik JSON yazımlarını ve ilk çalıştırma bootstrap'ını seri hale getiren dahili depo kilitleri. |
 | `<data_dir>/logs/ui-spawn.log` | Log dosyası | UI üzerinden `Process.spawn` ile tetiklenen koşumların stdout/stderr kaydı. |
 | `<data_dir>/logs/cron.log` | Log dosyası | Zamanlanmış görevlerin çıktı kaydı. |
 | `<data_dir>/history.jsonl` | JSON Lines | Her koşum için tek satır [HistoryRecord](api-and-data-contracts.tr.md#historyrecord-data_dirhistoryjsonl). |
