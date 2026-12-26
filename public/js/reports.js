@@ -1,4 +1,7 @@
-"use strict";
+(function () {
+  "use strict";
+
+  var KlimUI = window.KlimUI || (window.KlimUI = {});
 
   // 17. Report archive bulk selection: select-all checkbox and submit gating.
   function initReportsBulkActions() {
@@ -36,3 +39,5 @@
     syncState();
   }
 
+  KlimUI.initReportsBulkActions = initReportsBulkActions;
+})();

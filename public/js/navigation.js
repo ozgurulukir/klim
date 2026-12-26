@@ -1,4 +1,7 @@
-"use strict";
+(function () {
+  "use strict";
+
+  var KlimUI = window.KlimUI || (window.KlimUI = {});
 
   // 16. Accessible collapsed navigation below 960px. Without JS the toggle
   // stays hidden and the full nav remains visible (progressive enhancement).
@@ -50,3 +53,5 @@
     }
   }
 
+  KlimUI.initNavToggle = initNavToggle;
+})();

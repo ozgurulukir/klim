@@ -1,4 +1,9 @@
-"use strict";
+(function () {
+  "use strict";
+
+  var KlimUI = window.KlimUI || (window.KlimUI = {});
+  var clearFieldValidity = KlimUI.clearFieldValidity;
+  var bindAiDraft = KlimUI.bindAiDraft;
 
   // 13. Prompt form: title -> id slug while creating, AI draft fill.
   function initPromptForm() {
@@ -42,3 +47,5 @@
     }, "/api/prompts/draft");
   }
 
+  KlimUI.initPromptForm = initPromptForm;
+})();

@@ -1,4 +1,10 @@
-"use strict";
+(function () {
+  "use strict";
+
+  var KlimUI = window.KlimUI || (window.KlimUI = {});
+  var clearFieldValidity = KlimUI.clearFieldValidity;
+  var checkScriptSyntax = KlimUI.checkScriptSyntax;
+  var bindAiDraft = KlimUI.bindAiDraft;
 
   // 12. Job form: agent preview, repo inspect, prompt presets, source
   // mode, cron presets, syntax check, AI draft. Server data (agent
@@ -372,3 +378,5 @@
     toggleSourceType();
   }
 
+  KlimUI.initJobForm = initJobForm;
+})();

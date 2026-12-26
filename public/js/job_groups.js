@@ -1,4 +1,7 @@
-"use strict";
+(function () {
+  "use strict";
+
+  var KlimUI = window.KlimUI || (window.KlimUI = {});
 
   function initJobGroups() {
     var buttons = document.querySelectorAll("[data-job-groups-action]");
@@ -13,3 +16,5 @@
     });
   }
 
+  KlimUI.initJobGroups = initJobGroups;
+})();

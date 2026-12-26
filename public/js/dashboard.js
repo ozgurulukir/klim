@@ -1,4 +1,8 @@
-"use strict";
+(function () {
+  "use strict";
+
+  var KlimUI = window.KlimUI || (window.KlimUI = {});
+  var t = KlimUI.t;
 
   // 7. Adaptive live polling on the dashboard. Runs even when no banner is
   // present (i.e. nothing is running yet) so a newly started job is noticed.
@@ -102,3 +106,6 @@
     document.addEventListener("change", clearValidity);
   }
 
+  KlimUI.initLivePolling = initLivePolling;
+  KlimUI.initTurkishValidation = initTurkishValidation;
+})();

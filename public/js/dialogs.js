@@ -1,4 +1,7 @@
-"use strict";
+(function () {
+  "use strict";
+
+  var KlimUI = window.KlimUI || (window.KlimUI = {});
 
   // 9. Confirm dialogs: forms carrying data-confirm="message". Capture
   // phase so a declined confirm marks the event prevented before the
@@ -79,3 +82,6 @@
     });
   }
 
+  KlimUI.initConfirmForms = initConfirmForms;
+  KlimUI.initPrintButtons = initPrintButtons;
+})();

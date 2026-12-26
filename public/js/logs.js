@@ -1,4 +1,7 @@
-"use strict";
+(function () {
+  "use strict";
+
+  var KlimUI = window.KlimUI || (window.KlimUI = {});
 
   // 11. Unified log workbench: structured/raw mode toggle, synchronized search,
   // wrap toggle, and live match count.
@@ -116,3 +119,5 @@
     });
   }
 
+  KlimUI.initLogs = initLogs;
+})();
