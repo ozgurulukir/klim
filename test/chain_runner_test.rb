@@ -263,6 +263,75 @@ class ChainRunnerTest < AuditManagerTestCase
     assert_nil manifest["stop_reason"]
   end
 
+  def test_chain_job_base_ref_applies_to_first_step_only
+    skip "chain base_ref priority is covered on POSIX scripts" if AuditManager::Platform.windows?
+
+    job_store = AuditManager::JobStore.new(@config)
+    chain_store = AuditManager::ChainStore.new(@config)
+    history_store = AuditManager::HistoryStore.new(@config)
+
+    # Step 1 has no earlier branch, so its base_ref (HEAD here, deliberately
+    # not a branch name) must win and be recorded as source "job". Step 2
+    # also declares a base_ref, but the chain stacks on step 1's branch, so
+    # "prev" must win and step 1's file must be visible.
+    step1_script = <<~SH
+      #!/usr/bin/env bash
+      set -euo pipefail
+      echo "from-step-1" > step1.txt
+      test "${AUDIT_BASE_REF}" = "HEAD"
+      echo "# Step 1"
+    SH
+    step2_script = <<~SH
+      #!/usr/bin/env bash
+      set -euo pipefail
+      test -f step1.txt
+      test "${AUDIT_BASE_REF}" = "${KLIM_PREV_WORKTREE_BRANCH}"
+      echo "from-step-2" > step2.txt
+      echo "# Step 2"
+    SH
+
+    job_store.save({
+                     "id" => "base-step-1",
+                     "name" => "Base Step 1",
+                     "enabled" => true,
+                     "repo_dir" => @repo_dir,
+                     "workspace_mode" => "worktree_write",
+                     "source_type" => "inline",
+                     "base_ref" => "HEAD",
+                     "timeout_sec" => 30
+                   }, inline_script: step1_script, creating: true)
+    job_store.save({
+                     "id" => "base-step-2",
+                     "name" => "Base Step 2",
+                     "enabled" => true,
+                     "repo_dir" => @repo_dir,
+                     "workspace_mode" => "worktree_write",
+                     "source_type" => "inline",
+                     "base_ref" => "HEAD",
+                     "timeout_sec" => 30
+                   }, inline_script: step2_script, creating: true)
+
+    chain_store.save({
+                       "id" => "base-ref-chain",
+                       "name" => "Base Ref Chain",
+                       "enabled" => true,
+                       "steps" => ["base-step-1", "base-step-2"],
+                       "handoff_mode" => "best_effort",
+                       "stop_on_error" => true
+                     }, creating: true)
+
+    manifest = AuditManager::ChainRunner.new(config: @config).run_chain("base-ref-chain")
+    assert_equal "ok", manifest["status"]
+
+    records = history_store.all.select { |r| r["chain_id"] == "base-ref-chain" }
+    step1_rec = records.find { |r| r["job_id"] == "base-step-1" }
+    step2_rec = records.find { |r| r["job_id"] == "base-step-2" }
+    assert_equal "HEAD", step1_rec["worktree_base_ref"]
+    assert_equal "job", step1_rec["worktree_base_source"]
+    assert_equal step1_rec["worktree_branch"], step2_rec["worktree_base_ref"]
+    assert_equal "prev", step2_rec["worktree_base_source"]
+  end
+
   def test_chain_runner_preserves_worktree_branch_across_intermediate_read_only_step
     job_store = AuditManager::JobStore.new(@config)
     chain_store = AuditManager::ChainStore.new(@config)

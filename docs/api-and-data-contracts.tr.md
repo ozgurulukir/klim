@@ -13,7 +13,7 @@ Global seçenek: `--lang <en|tr>` (veya `KLIM_LANG=en|tr`). Varsayılan dil kano
 | `klim run [JOB_ID]` | Tek bir işi veya tüm aktif işleri çalıştır | `--all`, `--dry-run`, `--json` |
 | `klim status` | Özet metrikleri ve aktif veri dizinini göster | `--json` |
 | `klim doctor` | OS, Ruby, veri dizini, Git, zamanlayıcı ve agent durumunu kontrol et | `--json`, `--no-update-check` |
-| `klim jobs <action>` | İş yönetimi (`list`, `show`, `create`, `update`, `delete`, `enable`, `disable`) | `--id`, `--name`, `--repo`, `--agent`, `--prompt-id`, `--source`, `--workspace`, `--confirm-workspace-mode`, `--dry-run`, `--json` (tüm eylemler) |
+| `klim jobs <action>` | İş yönetimi (`list`, `show`, `create`, `update`, `delete`, `enable`, `disable`) | `--id`, `--name`, `--repo`, `--agent`, `--prompt-id`, `--source`, `--workspace`, `--base-ref`, `--confirm-workspace-mode`, `--dry-run`, `--json` (tüm eylemler) |
 | `klim chains <action>` | Lineer iş zincirlerini yönetme ve çalıştırma (`list`, `show`, `create`, `update`, `delete`, `enable`, `disable`, `run`, `runs`) | `--id`, `--name`, `--steps`, `--cron`, `--handoff`, `--stop-on-error`, `--continue-on-error`, `--dry-run`, `--json` (tüm eylemler) |
 | `klim prompts <action>` | Yeniden kullanılabilir prompt yönetimi (`list`, `show`, `create`, `update`, `delete`) | `--id`, `--title`, `--content`, `--file`, `--dry-run`, `--json` (tüm eylemler) |
 | `klim agents` | Desteklenen headless agent'ları ve yerel kurulum durumlarını listele | `--json` |
@@ -89,6 +89,7 @@ durumu ve transform-filter (örn. Git LFS) normalizasyonu yok sayılır, bu nede
 - `enabled` (boolean, varsayılan `false`): `klim run --all` ve zamanlayıcıya dahil olma durumu
 - `repo_dir` (string, zorunlu): Hedef yerel depo yolu
 - `workspace_mode` (string, varsayılan `read_only`): `read_only`, `worktree_write` (izole `klim/<job_id>/<ts>` Git worktree dalında çalışır, değişiklikleri yerelde commit eder, asla push yapmaz ve worktree klasörünü temizler) veya `worktree_autonomous` (prompt'u agent'a izole `klim/...` dalını push etmesini ve `gh`/`glab` ile PR açma/güncelleme/birleştirme yapmasını söyler, ancak force-push yapmaması ve doğrudan `main`/`master`'a push etmemesi talimatını verir; bunlar Git düzeyinde zorunlu kılınan kurallar değil, prompt talimatlarıdır; aynı depodaki ardışık `worktree_autonomous` adımları mevcut `klim/...` dalını yeniden kullanır)
+- `base_ref` (string, opsiyonel, varsayılan `""`): Yalnızca worktree modlarında — zincirde önceki adım dal sağlamadığında izole `klim/<job_id>/<ts>` dalının kesileceği revspec (dal, `origin/main` gibi remote-tracking ref, tag veya commit). Boş, deponun geçerli `HEAD`'i anlamına gelir. Çalışma anı önceliği: devam edilen zincir dalı > önceki adımın worktree dalı > `base_ref` > `HEAD`. Klim asla fetch yapmaz; remote-tracking ref yalnızca son `git fetch` kadar tazedir ve çözülemezse koşum ipucuyla başarısız olur. Etkili ref ve kaynağı koşum geçmişine (`worktree_base_ref`, `worktree_base_source`: `continue`, `prev`, `job` veya `head`), raporun Worktree Özetine ve script job'ları için `AUDIT_BASE_REF` ortam değişkenine kaydedilir
 - `agent_type` (string, varsayılan `agy`): `agy`, `claude`, `codex`, `opencode`, `gemini`, `custom`
 - `agent_bin`, `agent_model`, `agent_args` (string, opsiyonel)
 - `source_type` (string, varsayılan `prompt`): `prompt`, `inline` veya `file`
@@ -101,7 +102,7 @@ durumu ve transform-filter (örn. Git LFS) normalizasyonu yok sayılır, bu nede
 
 ### HistoryRecord (`<data_dir>/history.jsonl`)
 
-Satır başına tek JSON nesnesi: `run_id`, `timestamp`, `job_id`, `job_name`, `repo_dir`, `workspace_mode` (her zaman yazılır, varsayılan `read_only`), `agent_type`, `source_type`, `duration_sec`, `exit_code`, `status` (`ok`, `error`, `timeout`, `skipped_locked`), `dirty_tree`, `commit` (`hash`, `message`), `report_file`; worktree dalı korunduğunda `worktree_branch` ve `changed_files_count`; zincir içinde çalıştırıldığında `chain_id`, `chain_run_id`, `step_index`.
+Satır başına tek JSON nesnesi: `run_id`, `timestamp`, `job_id`, `job_name`, `repo_dir`, `workspace_mode` (her zaman yazılır, varsayılan `read_only`), `agent_type`, `source_type`, `duration_sec`, `exit_code`, `status` (`ok`, `error`, `timeout`, `skipped_locked`), `dirty_tree`, `commit` (`hash`, `message`), `report_file`; worktree dalı korunduğunda `worktree_branch`, `changed_files_count`, `worktree_base_ref` ve `worktree_base_source`; zincir içinde çalıştırıldığında `chain_id`, `chain_run_id`, `step_index`.
 
 ### Chain (`<data_dir>/chains.json`)
 

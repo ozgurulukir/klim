@@ -13,7 +13,7 @@ Global option: `--lang <en|tr>` (or `KLIM_LANG=en|tr`). Default is canonical Eng
 | `klim run [JOB_ID]` | Run one job or all enabled jobs | `--all`, `--dry-run`, `--json` |
 | `klim status` | Show summary metrics and active data directory | `--json` |
 | `klim doctor` | Diagnose OS, Ruby, data dir, Git, scheduler, and agents | `--json`, `--no-update-check` |
-| `klim jobs <action>` | Manage jobs (`list`, `show`, `create`, `update`, `delete`, `enable`, `disable`) | `--id`, `--name`, `--repo`, `--agent`, `--prompt-id`, `--source`, `--workspace`, `--confirm-workspace-mode`, `--dry-run`, `--json` (all actions) |
+| `klim jobs <action>` | Manage jobs (`list`, `show`, `create`, `update`, `delete`, `enable`, `disable`) | `--id`, `--name`, `--repo`, `--agent`, `--prompt-id`, `--source`, `--workspace`, `--base-ref`, `--confirm-workspace-mode`, `--dry-run`, `--json` (all actions) |
 | `klim chains <action>` | Manage and run linear job chains (`list`, `show`, `create`, `update`, `delete`, `enable`, `disable`, `run`, `runs`) | `--id`, `--name`, `--steps`, `--cron`, `--handoff`, `--stop-on-error`, `--continue-on-error`, `--dry-run`, `--json` (all actions) |
 | `klim prompts <action>` | Manage reusable prompts (`list`, `show`, `create`, `update`, `delete`) | `--id`, `--title`, `--content`, `--file`, `--dry-run`, `--json` (all actions) |
 | `klim agents` | List supported headless agents and local installation status | `--json` |
@@ -89,6 +89,7 @@ transform-filter (e.g. Git LFS) normalization are ignored for safety, so such re
 - `enabled` (boolean, default `false`): Included in `klim run --all` and scheduler
 - `repo_dir` (string, required): Target local repository path
 - `workspace_mode` (string, default `read_only`): `read_only`, `worktree_write` (runs in an isolated `klim/<job_id>/<ts>` Git worktree branch, commits changes locally, never pushes, cleans up the worktree directory), or `worktree_autonomous` (opt-in isolated worktree mode whose prompt tells the agent it may push the isolated `klim/...` branch and open/update/merge PRs via `gh`/`glab` but must not force-push or push directly to `main`/`master`; these are prompt instructions, not Git-level enforcement; consecutive `worktree_autonomous` steps on the same repo in a chain reuse the existing `klim/...` branch)
+- `base_ref` (string, optional, default `""`): Worktree modes only — the revspec (branch, remote-tracking ref such as `origin/main`, tag, or commit) the isolated `klim/<job_id>/<ts>` branch is cut from when no earlier chain step supplies a branch. Empty means the repo's current `HEAD`. Priority at run time: continued chain branch > previous step's worktree branch > `base_ref` > `HEAD`. Klim never fetches, so a remote-tracking ref is only as fresh as the last `git fetch`; resolution failures fail the run with a hint. The effective ref and its source are recorded in the run history (`worktree_base_ref`, `worktree_base_source`: `continue`, `prev`, `job`, or `head`), the report's Worktree Summary, and the `AUDIT_BASE_REF` env var for script jobs
 - `agent_type` (string, default `agy`): `agy`, `claude`, `codex`, `opencode`, `gemini`, `custom`
 - `agent_bin`, `agent_model`, `agent_args` (string, optional)
 - `source_type` (string, default `prompt`): `prompt`, `inline`, or `file`
@@ -101,7 +102,7 @@ transform-filter (e.g. Git LFS) normalization are ignored for safety, so such re
 
 ### HistoryRecord (`<data_dir>/history.jsonl`)
 
-One JSON object per line: `run_id`, `timestamp`, `job_id`, `job_name`, `repo_dir`, `workspace_mode` (always emitted, defaults to `read_only`), `agent_type`, `source_type`, `duration_sec`, `exit_code`, `status` (`ok`, `error`, `timeout`, `skipped_locked`), `dirty_tree`, `commit` (`hash`, `message`), `report_file`, optional `worktree_branch` and `changed_files_count` (present when the run kept a worktree branch), and optional chain fields (`chain_id`, `chain_run_id`, `step_index`) when executed inside a chain.
+One JSON object per line: `run_id`, `timestamp`, `job_id`, `job_name`, `repo_dir`, `workspace_mode` (always emitted, defaults to `read_only`), `agent_type`, `source_type`, `duration_sec`, `exit_code`, `status` (`ok`, `error`, `timeout`, `skipped_locked`), `dirty_tree`, `commit` (`hash`, `message`), `report_file`, optional `worktree_branch`, `changed_files_count`, `worktree_base_ref`, and `worktree_base_source` (present when the run kept a worktree branch), and optional chain fields (`chain_id`, `chain_run_id`, `step_index`) when executed inside a chain.
 
 ### Chain (`<data_dir>/chains.json`)
 

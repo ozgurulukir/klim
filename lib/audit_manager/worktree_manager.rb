@@ -191,11 +191,16 @@ module AuditManager
     end
 
     # Creates an isolated git worktree on a new branch `klim/<job_id>/<tag>`
-    # (or attaches an existing `klim/...` branch when `continue_branch` is given),
-    # yields { path:, branch:, base_commit:, reused_branch: }, commits any resulting
-    # changes locally on that isolated branch, removes the worktree directory (and
-    # deletes newly created branches if no changes were made), and returns a summary hash.
-    def with_isolated_worktree(repo_dir:, job_id:, timestamp_tag:, base_ref: "HEAD", continue_branch: nil)
+    # cut from `base_ref` (a branch, tag, remote-tracking ref, or commit;
+    # defaults to HEAD), or attaches an existing `klim/...` branch when
+    # `continue_branch` is given (then `base_ref` is ignored and the result
+    # reports the continued branch as its base).
+    # Yields { path:, branch:, base_commit:, reused_branch:, base_ref: },
+    # commits any resulting changes locally on that isolated branch, removes
+    # the worktree directory (and deletes newly created branches if no changes
+    # were made), and returns a summary hash whose "base_ref" is the revspec
+    # the branch was actually cut from (for history/report observability).
+    def with_isolated_worktree(repo_dir:, job_id:, timestamp_tag:, base_ref: "HEAD", continue_branch: nil, base_source: nil)
       unless ResourceId.valid?(job_id.to_s)
         raise ValidationError, "Cannot create worktree because job_id '#{LogSanitizer.sanitize_message(job_id)}' is invalid."
       end
@@ -254,6 +259,8 @@ module AuditManager
         "branch" => branch,
         "kept_branch" => reused_branch,
         "reused_branch" => reused_branch,
+        "base_ref" => reused_branch ? branch : base_ref.to_s.strip,
+        "base_source" => base_source.to_s.strip,
         "base_commit" => base_commit[0, 7],
         "head_commit" => base_commit[0, 7],
         "changed_files" => [],
@@ -263,7 +270,8 @@ module AuditManager
       completed = false
       begin
         write_worktree_meta!(worktree_path, job_id: job_id, branch: branch, repo_dir: repo_dir, timestamp_tag: timestamp_tag)
-        yield({ path: worktree_path, branch: branch, base_commit: base_commit, reused_branch: reused_branch })
+        yield({ path: worktree_path, branch: branch, base_commit: base_commit, reused_branch: reused_branch,
+                base_ref: result["base_ref"] })
         finalize_changes!(worktree_path, base_commit, job_id, timestamp_tag, result)
         completed = true
       ensure
@@ -369,7 +377,8 @@ module AuditManager
 
       base_commit, err, st = git_capture("rev-parse", "--verify", "#{ref}^{commit}", chdir: repo_dir)
       unless st.success?
-        raise ValidationError, "Cannot create worktree because '#{repo_dir}' has no valid commit for '#{ref}': #{err.strip}"
+        hint = ref == "HEAD" ? "" : " To fix, check that the ref exists in '#{repo_dir}' (for a remote-tracking ref such as 'origin/main', run 'git fetch' first; Klim never fetches on its own)."
+        raise ValidationError, "Cannot create worktree because '#{repo_dir}' has no valid commit for '#{ref}': #{err.strip}.#{hint}"
       end
 
       base_commit = base_commit.strip

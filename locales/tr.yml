@@ -222,6 +222,8 @@ ui:
     workspace_worktree_write: "İzole Git Worktree Yazma (otomatik klim/<iş>/<ts> branch, yerel commit, asla push yok)"
     workspace_worktree_autonomous: "Otonom Git Worktree (izole klim/... branch'ine push ve gh/glab ile PR/merge; main/master'a push yok)"
     hint_workspace_mode: "Denetimler için Salt-Okunur, yalnızca yerel düzeltmeler için İzole Git Worktree Yazma, açıkça izole klim/... dalında uzak push/PR/merge otomasyonu istediğinizde Otonom Git Worktree seçin."
+    field_base_ref: "Worktree Taban Ref'i (isteğe bağlı)"
+    hint_base_ref: "Worktree modlarında izole klim/... dalının kesileceği ref; örneğin deponun geçerli HEAD'i yerine origin/main. HEAD için boş bırakın. Klim asla fetch yapmaz; remote-tracking ref'leri kendiniz tazeleyin. Zincirde önceki worktree adımını izleyen adımlar bunu yok sayar ve o adımın dalı üzerine stacked çalışır."
     consent_warn_write: "Bu iş izole klim/<iş>/<ts> dalında dosya düzenler ve yerel commit atar. Uzak depoya asla push yapmaz ve aktif çalışma ağacınıza dokunmaz."
     consent_warn_autonomous: "Otonom mod bu agent'ın dosya düzenlemesine, izole klim/<iş>/<ts> dalını origin'e pushlamasına ve gh/glab ile PR açıp güncellemesine/merge etmesine izin verir. main/master'a doğrudan push ve --force yasak kalır."
     consent_label_write: "Bu işin izole bir klim/... dalında dosya düzenleyip yerel commit atabileceğini anlıyorum."

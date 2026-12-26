@@ -52,6 +52,7 @@ module AuditManager
                 "agent_bin" => raw["agent_bin"],
                 "agent_model" => raw["agent_model"],
                 "agent_args" => raw["agent_args"],
+                "base_ref" => raw["base_ref"],
                 "source_type" => raw["source_type"].to_s.strip.empty? ? Config::DEFAULT_SOURCE_TYPE : raw["source_type"],
                 "audit_prompt" => raw["audit_prompt"],
                 "context_report_path" => raw["context_report_path"],
