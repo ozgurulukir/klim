@@ -95,7 +95,7 @@ npx skills add ozgurulukir/klim --skill klim
 ```
 
 Included skills:
-- `klim` (`skills/klim/SKILL.md`): End-to-end headless CLI operations (`doctor`, `jobs`, `chains`, `klim-handoff`, `worktree_write`, `prompts`, `run`, `reports`, `history`, `--json`, `--dry-run`).
+- `klim` (`skills/klim/SKILL.md`): End-to-end headless CLI operations (`doctor`, `jobs`/`chains`/`prompts` create and in-place `update`, `chains`, `klim-handoff`, `worktree_write`, `run`, `reports`, `history`, `gc`, `--json`, `--dry-run`).
 - `klim-scheduling` (`skills/klim-scheduling/SKILL.md`): User-level cross-platform scheduling for jobs and chains (`crontab`, `launchd`, `schtasks`) and troubleshooting.
 
 ## Documentation

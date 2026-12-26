@@ -1,11 +1,11 @@
 ---
 name: klim
-description: Operates the Klim headless CLI (`klim`) to create, chain, schedule, run, and inspect multi-repo coding-agent jobs, linear job chains (`klim-handoff`), reusable prompts, run history, and Markdown reports across Linux, macOS, and Windows. Use when the user asks to automate repo audits, chain multiple agents (e.g., 2nd opinion / audit-to-action), schedule coding agents (agy, claude, codex, opencode, gemini, custom), run `klim` headless commands, inspect job reports, or diagnose Klim setup.
+description: Operates the Klim headless CLI (`klim`) to create, update, chain, schedule, run, and inspect multi-repo coding-agent jobs, linear job chains (`klim-handoff`), reusable prompts, run history, and Markdown reports across Linux, macOS, and Windows. Use when the user asks to automate repo audits, chain multiple agents (e.g., 2nd opinion / audit-to-action), edit a saved job, chain, or prompt in place, schedule coding agents (agy, claude, codex, opencode, gemini, custom), run `klim` headless commands, inspect job reports, clean up stale worktrees, or diagnose Klim setup.
 license: MIT
 compatibility: Requires Ruby >= 3.2 and the `klim` gem (`gem install klim`).
 metadata:
   author: ozgurulukir
-  version: "0.10.0"
+  version: "0.11.0"
   homepage: https://github.com/ozgurulukir/klim
 ---
 
@@ -124,7 +124,24 @@ klim prompts list --json
 klim prompts show <prompt_id> --json
 klim prompts create --id pr-check --title "PR Check" --content "Review recent changes read-only." --json
 klim prompts delete <prompt_id>
+
+klim chains enable <chain_id>
+klim chains disable <chain_id>
+klim chains delete <chain_id>
 ```
+
+Edit a saved record in place with `update` (only passed flags change; passing no change flag is a usage error):
+
+```bash
+# Preview first: --dry-run validates the merged record exactly like a real save
+klim jobs update <job_id> --cron "15 3 * * *" --dry-run --json
+klim jobs update <job_id> --timeout 600 --json
+klim chains update <chain_id> --handoff strict --json
+klim prompts update <prompt_id> --title "New Title" --json
+```
+
+- An invalid merged value (for example a malformed `--cron`) exits `2` with nothing printed or written; a valid `--dry-run` prints the raw merged record and writes nothing.
+- Escalating `--workspace` on `jobs update` requires `--confirm-workspace-mode`; `--inline-file` implies `--source inline` and `--script` implies `--source file`.
 
 ### Inspect status and history
 
@@ -133,7 +150,18 @@ klim status --json
 klim history --job my-repo-audit --status error --limit 10 --json
 ```
 
+### Clean stale worktrees
+
+Remove ephemeral worktrees left by finished or interrupted runs (review the dry-run summary before removing):
+
+```bash
+klim gc --dry-run --json
+klim gc --json
+```
+
 ### Manage user-level schedules
+
+`klim cron ...` runs the same command as `klim schedule ...` (the two names are aliases).
 
 ```bash
 klim schedule preview
@@ -156,6 +184,7 @@ klim completion pwsh | Out-String | Invoke-Expression
 
 - **Prefer `--json`** on all read/run commands so output is deterministic and easy to parse: `klim run --json` emits NDJSON (one compact JSON object per line; empty stdout when no jobs ran), while other `--json` commands emit one JSON value (object, or array with `[]` when empty for list commands).
 - **Dry-run first (`--dry-run`)** after creating or modifying a job before invoking paid/slow AI CLIs.
+- **Edit records through the CLI:** Change saved jobs, chains, and prompts with `klim jobs|chains|prompts update` (preview with `--dry-run` first); keep the store JSON under `<data_dir>` untouched by hand.
 - **Check exit codes:** `0` = success (or `skipped_locked`), `1` = job or chain run `error`/`timeout`, scheduler failure, unwritable data dir (`doctor`), failed stale worktree removal (`gc`), or no recorded runs for an existing chain (`chains runs`), `2` = invalid usage or `ValidationError`.
 - **Never touch system directories:** Klim operates strictly in the user data directory (`$XDG_DATA_HOME/klim`, `~/Library/Application Support/klim`, `%LOCALAPPDATA%\klim`, or `KLIM_DATA_DIR`).
 - **Keep CLI commands canonical English:** Use `--lang tr` or `KLIM_LANG=tr` only if localized CLI messages/UI are requested; CLI subcommands and flags are always English.

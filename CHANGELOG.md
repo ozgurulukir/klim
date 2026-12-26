@@ -4,10 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-26
+
 ### Added
 - **Headless resource editing (#296):** `klim jobs update`, `klim chains update`, and `klim prompts update` edit saved records in place (flags not passed leave the stored field untouched; no change flag is exit 2), with `--dry-run`/`--json`, agent-args denylist and workspace-consent validation for jobs, inline/file source transitions matching the web form, clean exit-2 failure for a running job, and a CLI-settable `report_dir` (the web form drops it).
 
 ### Changed
+- **Agent skill teaching:** `skills/klim` now teaches in-place `update` edits (including merged-record `--dry-run` validation) and stale-worktree `gc`; `skills/klim-scheduling` routes timeout fixes through `klim jobs update` instead of hand-editing store JSON; both skills note the `cron`/`schedule` alias, and the CLI reference lists `KLIM_NO_UPDATE_CHECK` and the legacy `AUDIT_DATA_DIR` alias.
 - **Deferred #295 nits (#297):** `HistoryStore#dashboard_page` serves the common unfiltered, unsorted page from the warm snapshot cache plus a bounded tail read; `ResourceId` validation messages now state the 1-64 character/start-character rule for every resource type; `AgentRegistry.command_preview` is derived from `preview_spec` (including read-only pins) and agent types are whitespace-normalized consistently; the JS preview assembly is a pure function executed under node in tests and runner-script token checks use boundary matching; web helper submodules are self-contained (constants moved to their consuming submodule, core aliases kept); `WorktreeManager.canonical_path` is the single full-realpath helper shared by both runners; `AtomicFile.load_records` refuses oversized store files instead of buffering them unbounded.
 - **Dashboard history & i18n payload (#293):** `HistoryStore#dashboard_page` now tallies the summary, job-scoped status counts, filtered total, and page slice in a single reverse pass (sorted views collect the filtered set in the same pass), and `views/layout.erb` embeds only the active locale's JS translations merged over the English fallback via `I18n.js_translations`.
 - **SSOT deduplication (#291):** `CLICommands#cmd_doctor` delegates to `SystemInspector#doctor_report`; bounded UTF-8 JSON reading lives in `AtomicFile.read_utf8_json`; `WorktreeManager.canonical_candidate` is shared with `WorktreeGC`; resource-ID validation and case-insensitive clash checks live in the new `ResourceId` module used by all stores.

@@ -1,5 +1,7 @@
 # Klim CLI Reference
 
+`chain` is an alias for `chains`, and `cron` is an alias for `schedule`.
+
 ## Commands
 
 | Command | Flags | Output |
@@ -29,6 +31,8 @@
 | `klim completion <bash\|zsh\|fish\|pwsh>` | — | Shell completion script |
 | `klim version` | `--check`, `--json` | Version string; with `--check`, RubyGems update-check result |
 
+Update `--dry-run` validates the merged record exactly like a real save: invalid values exit `2` with nothing printed or written, while valid previews print the raw merged record and write nothing.
+
 ## Custom Script Contract (`--source inline` / `--source file`)
 
 Scripts are only needed for custom pre/post processing, conditional logic, or non-agent checks; default `--source prompt` invokes the agent directly in Ruby.
@@ -41,6 +45,8 @@ Scripts are only needed for custom pre/post processing, conditional logic, or no
 ## Environment Variables
 
 - `KLIM_DATA_DIR`: Override user data directory.
+- `AUDIT_DATA_DIR`: Legacy alias for `KLIM_DATA_DIR`, used only when `KLIM_DATA_DIR` is unset or blank.
+- `KLIM_NO_UPDATE_CHECK=1`: Disable RubyGems update checks and CLI/UI update notices (also `klim doctor --no-update-check`).
 - `KLIM_LANG`: `en` (default) or `tr`.
 - `KLIM_UI_HOST` / `KLIM_UI_PORT`: Bind host and port for `klim ui`.
 - `AUDIT_DRY_RUN=1`: Skip external agent execution and do not execute custom `--source inline`/`--source file` scripts, emitting a synthetic dry-run Markdown report (and a `klim-handoff` JSON block for chain steps). No runner opt-in is provided to execute custom scripts during dry-run.

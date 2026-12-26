@@ -55,7 +55,7 @@ npx skills add ozgurulukir/klim --skill klim
 ```
 
 Dahil edilen skiller:
-- `klim` (`skills/klim/SKILL.md`): Uçtan uca headless CLI kullanımı (`doctor`, `jobs`, `chains`, `klim-handoff`, `worktree_write`, `prompts`, `run`, `reports`, `history`, `--json`, `--dry-run`).
+- `klim` (`skills/klim/SKILL.md`): Uçtan uca headless CLI kullanımı (`doctor`, `jobs`/`chains`/`prompts` oluşturma ve yerinde `update`, `chains`, `klim-handoff`, `worktree_write`, `run`, `reports`, `history`, `gc`, `--json`, `--dry-run`).
 - `klim-scheduling` (`skills/klim-scheduling/SKILL.md`): İşler ve zincirler için kullanıcı seviyesinde çapraz platform zamanlama (`crontab`, `launchd`, `schtasks`) ve sorun giderme.
 
 ## Dokümantasyon
