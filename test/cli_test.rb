@@ -1388,4 +1388,72 @@ class CliTest < AuditManagerTestCase
     assert_equal "New body\n", updated_prompt["content"]
     assert_equal "keep", updated_prompt["description"]
   end
+
+  def test_cli_update_dry_run_validates_merged_record_before_printing
+    create_sample_job("update-job")
+    job_store = AuditManager::JobStore.new(@config)
+    prompt_store = AuditManager::PromptStore.new(@config)
+    prompt_store.save({ "id" => "update-prompt", "title" => "Old", "content" => "Old body" })
+    chain_store = AuditManager::ChainStore.new(@config)
+    chain_store.save({ "id" => "update-chain", "name" => "Chain", "steps" => ["update-job"] })
+
+    # Invalid merged records must fail dry-run exactly like a real save,
+    # before anything is printed or written.
+    code, out, err = run_cli(["jobs", "update", "update-job", "--cron", "bogus-cron", "--dry-run", "--json"])
+    assert_equal 2, code, err
+    assert_empty out
+    assert_includes err, "cron_expr must have exactly five fields"
+    assert_equal "0 2 * * *", job_store.find("update-job")["cron_expr"]
+
+    code, out, err = run_cli(["chains", "update", "update-chain", "--handoff", "bogus", "--dry-run", "--json"])
+    assert_equal 2, code, err
+    assert_empty out
+    assert_includes err, "handoff_mode 'bogus' is invalid"
+
+    code, out, err = run_cli(["chains", "update", "update-chain", "--cron", "bogus", "--dry-run", "--json"])
+    assert_equal 2, code, err
+    assert_empty out
+    assert_includes err, "cron_expr must have exactly five fields"
+    assert_equal "", chain_store.find("update-chain")["cron_expr"]
+
+    code, out, err = run_cli(["prompts", "update", "update-prompt", "--title", "", "--dry-run", "--json"])
+    assert_equal 2, code, err
+    assert_empty out
+    assert_includes err, "title is empty"
+    assert_equal "Old", prompt_store.find("update-prompt")["title"]
+
+    # Valid dry-runs still succeed, print the raw merged record, and write nothing.
+    code, out, err = run_cli(["jobs", "update", "update-job", "--cron", "15 3 * * *", "--dry-run", "--json"])
+    assert_equal 0, code, err
+    assert_equal "15 3 * * *", JSON.parse(out)["cron_expr"]
+    assert_equal "0 2 * * *", job_store.find("update-job")["cron_expr"], "dry-run must not write"
+
+    code, out, err = run_cli(["chains", "update", "update-chain", "--handoff", "strict", "--dry-run", "--json"])
+    assert_equal 0, code, err
+    assert_equal "strict", JSON.parse(out)["handoff_mode"]
+    assert_equal "best_effort", chain_store.find("update-chain")["handoff_mode"], "dry-run must not write"
+
+    code, out, err = run_cli(["prompts", "update", "update-prompt", "--title", "New Title", "--dry-run", "--json"])
+    assert_equal 0, code, err
+    assert_equal "New Title", JSON.parse(out)["title"]
+    assert_equal "Old", prompt_store.find("update-prompt")["title"], "dry-run must not write"
+
+    # An inline job that keeps its source validates against its stored
+    # script body, matching the real save path.
+    job_store.save({
+                     "id" => "inline-job", "name" => "Inline", "enabled" => true, "repo_dir" => @repo_dir,
+                     "source_type" => "inline", "agent_type" => "agy", "timeout_sec" => 60
+                   }, inline_script: "#!/usr/bin/env bash\necho one\n", creating: true)
+    code, out, err = run_cli(["jobs", "update", "inline-job", "--name", "Inline Renamed", "--dry-run", "--json"])
+    assert_equal 0, code, err
+    assert_equal "Inline Renamed", JSON.parse(out)["name"]
+    assert_equal "Inline", job_store.find("inline-job")["name"], "dry-run must not write"
+
+    empty = File.join(@tmp_dir, "empty.sh")
+    File.write(empty, "")
+    code, out, err = run_cli(["jobs", "update", "inline-job", "--inline-file", empty, "--dry-run", "--json"])
+    assert_equal 2, code, err
+    assert_empty out
+    assert_includes err, "script content is empty"
+  end
 end

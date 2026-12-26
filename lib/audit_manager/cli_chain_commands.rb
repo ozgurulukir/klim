@@ -127,7 +127,7 @@ module AuditManager
         o.on("-n", "--dry-run", "Print the merged record without writing") { dry_run = true }
         o.on("-j", "--json", "Emit JSON output") { json_mode = true }
       end
-      rest = parser.parse!(args)
+      rest = parser.parse(args)
       raise ValidationError, "Unexpected arguments: #{rest.drop(1).join(" ")}" if rest.length > 1
 
       chain_id = rest.first
@@ -145,6 +145,7 @@ module AuditManager
       merged["id"] = existing["id"]
 
       if dry_run
+        chain_store.validate(merged)
         if json_mode
           @stdout.puts JSON.pretty_generate(merged)
         else

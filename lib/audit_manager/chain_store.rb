@@ -66,6 +66,12 @@ module AuditManager
       chain
     end
 
+    # Validation-only entry point so dry-run previews can reject the same
+    # records a real save would, without writing anything.
+    def validate(attrs)
+      normalize_and_validate(attrs)
+    end
+
     def delete(chain_id)
       validate_chain_id!(chain_id)
 

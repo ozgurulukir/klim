@@ -63,6 +63,12 @@ module AuditManager
       prompt
     end
 
+    # Validation-only entry point so dry-run previews can reject the same
+    # records a real save would, without writing anything.
+    def validate(attrs)
+      normalize_and_validate(attrs)
+    end
+
     def delete(prompt_id)
       validate_id!(prompt_id)
 

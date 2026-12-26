@@ -393,15 +393,6 @@ module AuditManager
         AuditManager::AgentDrafter.validate_draft_agent_args!(merged["agent_args"], agent_type: effective_agent)
       end
 
-      if dry_run
-        if json_mode
-          @stdout.puts JSON.pretty_generate(merged)
-        else
-          merged.each { |k, v| @stdout.puts "#{k}: #{v}" }
-        end
-        return 0
-      end
-
       # An inline job that keeps its source keeps its stored script body
       # (or the default template when entering inline, matching the web
       # form); JobStore#save removes the file when leaving inline and
@@ -410,6 +401,20 @@ module AuditManager
       # point surfaces as exit 2 with no backtrace.
       resolved_inline = inline_script
       resolved_inline = job_store.read_inline_script(job_id) if !inline_script_set && merged["source_type"] == "inline"
+
+      if dry_run
+        # Validate the merged record exactly like a real save would, but
+        # keep printing the raw merged record so the preview shape is
+        # unchanged.
+        job_store.validate(merged, inline_script: resolved_inline)
+        if json_mode
+          @stdout.puts JSON.pretty_generate(merged)
+        else
+          merged.each { |k, v| @stdout.puts "#{k}: #{v}" }
+        end
+        return 0
+      end
+
       job = job_store.save(merged, inline_script: resolved_inline, creating: false)
 
       if json_mode
@@ -560,6 +565,7 @@ module AuditManager
       merged["id"] = existing["id"]
 
       if dry_run
+        prompt_store.validate(merged)
         if json_mode
           @stdout.puts JSON.pretty_generate(merged)
         else

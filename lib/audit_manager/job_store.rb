@@ -126,6 +126,12 @@ module AuditManager
       job
     end
 
+    # Validation-only entry point so dry-run previews can reject the same
+    # records a real save would, without writing anything.
+    def validate(attrs, inline_script: nil)
+      normalize_and_validate(attrs, inline_script: inline_script)
+    end
+
     def delete(job_id)
       validate_job_id!(job_id)
 
