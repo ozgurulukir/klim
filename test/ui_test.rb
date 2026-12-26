@@ -1627,7 +1627,7 @@ class UiTest < AuditManagerTestCase
   end
 
   def test_dark_theme_component_overrides_follow_base_rules_in_cascade
-    css = File.read(File.expand_path("../public/style.css", __dir__))
+    css = style_css_source
     dark_blocks = []
     offset = 0
     while (start = css.index("@media (prefers-color-scheme: dark)", offset))
@@ -1673,6 +1673,24 @@ class UiTest < AuditManagerTestCase
     narrow_css = css[/@media \(max-width: 768px\)\s*\{.*?\n\}/m]
     assert_match(/\.js \.nav-toggle\s*\{\s*margin-left:\s*0;\s*align-self:\s*flex-end;/,
                  narrow_css, "narrow nav toggle must align right in a column topbar")
+  end
+
+  def test_modular_frontend_assets_are_served_with_expected_content_types
+    layout = File.read(File.expand_path("../views/layout.erb", __dir__))
+    scripts = layout.scan(%r{<script src="(/[^"]+)" defer></script>}).flatten
+    index = File.read(File.expand_path("../public/style.css", __dir__))
+    imports = index.scan(/@import "([^"]+)";/).flatten
+
+    scripts.each do |src|
+      get src
+      assert_equal 200, last_response.status, "expected script #{src} to be served"
+      assert_includes last_response.headers["Content-Type"], "javascript"
+    end
+    imports.each do |rel|
+      get "/#{rel}"
+      assert_equal 200, last_response.status, "expected stylesheet #{rel} to be served"
+      assert_includes last_response.headers["Content-Type"], "css"
+    end
   end
 
   def test_reports_archive_pagination_stderr_badge_and_bulk_delete

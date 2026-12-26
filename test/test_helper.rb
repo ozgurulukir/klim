@@ -72,6 +72,32 @@ class AuditManagerTestCase < Minitest::Test
     FileUtils.rm_rf(@tmp_dir)
   end
 
+  # Reconstructs the dashboard JavaScript source from the ordered script tags
+  # in views/layout.erb so behavior tests exercise the real shipped modules.
+  def app_js_source
+    layout = File.read(File.expand_path("../views/layout.erb", __dir__))
+    paths = layout.scan(%r{<script src="(/(?:js/[^"]+|app)\.js)" defer></script>}).flatten
+    raise "no dashboard scripts declared in layout.erb" if paths.empty?
+
+    body = paths.map do |path|
+      content = File.read(File.expand_path("../public#{path}", __dir__))
+      if path == "/app.js"
+        content = content.sub(/\A\(function \(\) \{\n/, "").sub(/\}\)\(\);\s*\z/, "")
+      end
+      content.sub(/\A"use strict";\n\n/, "")
+    end
+    "(function () {\n  \"use strict\";\n\n" + body.join + "})();\n"
+  end
+
+  # Concatenates the stylesheets imported by public/style.css in cascade order.
+  def style_css_source
+    index = File.read(File.expand_path("../public/style.css", __dir__))
+    imports = index.scan(/@import\s+"([^"]+)";/).flatten
+    raise "no stylesheets imported by public/style.css" if imports.empty?
+
+    imports.map { |rel| File.read(File.expand_path("../public/#{rel}", __dir__)) }.join
+  end
+
   private
 
   def create_sample_job(id = "sample-local-audit", repo_dir: @repo_dir)

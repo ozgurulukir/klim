@@ -1,0 +1,99 @@
+:root {
+  color-scheme: light;
+  --bg: #F6F7F9;
+  --surface: #FFFFFF;
+  --surface-subtle: #F1F4F8;
+  --border: #DCE2EA;
+  --border-strong: #C4CDD9;
+  --ink: #111827;
+  --ink-muted: #526071;
+  --accent: #0F766E;
+  --accent-hover: #115E59;
+  --accent-soft: #E6F4F1;
+  --accent-solid: #0F766E;
+  --accent-solid-hover: #115E59;
+  --ok: #15803D;
+  --ok-bg: #ECFDF3;
+  --ok-border: #BBF7D0;
+  --err: #B91C1C;
+  --err-bg: #FEF2F2;
+  --err-border: #FECACA;
+  --warn: #B45309;
+  --warn-bg: #FFFBEB;
+  --warn-border: #FDE68A;
+  --locked: #475569;
+  --locked-bg: #F1F5F9;
+  --code-bg: #161E2E;
+  --code-ink: #E6EDF7;
+  --row-hover: #FAFBFD;
+  --empty-bg: #FAFBFD;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --focus-ring: 0 0 0 3px rgba(15, 118, 110, 0.25);
+  --font-sans: "IBM Plex Sans", "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+/* Dark theme: readable surfaces and >= 4.5:1 contrast for status colors. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --bg: #0F1520;
+    --surface: #172030;
+    --surface-subtle: #1E293B;
+    --border: #334155;
+    --border-strong: #475569;
+    --ink: #E6EDF7;
+    --ink-muted: #A8B6C9;
+    --accent: #5EEAD4;
+    --accent-hover: #2DD4BF;
+    --accent-soft: #123B3A;
+    --accent-solid: #0F766E;
+    --accent-solid-hover: #115E59;
+    --ok: #4ADE80;
+    --ok-bg: #123322;
+    --ok-border: #1F5B3B;
+    --err: #FCA5A5;
+    --err-bg: #3B1A1D;
+    --err-border: #7F2A2E;
+    --warn: #FCD34D;
+    --warn-bg: #3A2A12;
+    --warn-border: #78551C;
+    --locked: #CBD5E1;
+    --locked-bg: #263244;
+    --code-bg: #0B111C;
+    --code-ink: #E6EDF7;
+    --row-hover: #223047;
+    --empty-bg: #1E293B;
+    --focus-ring: 0 0 0 3px rgba(94, 234, 212, 0.35);
+  }
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html {
+  -webkit-tap-highlight-color: rgba(15, 118, 110, 0.14);
+}
+
+@media (pointer: fine) {
+  html {
+    overscroll-behavior: none;
+  }
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: 0.9375rem;
+  background: var(--bg);
+  color: var(--ink);
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+
