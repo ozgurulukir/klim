@@ -430,18 +430,23 @@ module AuditManager
         # `git add`: --no-verify alone still lets fsmonitor, filters and
         # non-verify hooks (prepare-commit-msg, post-commit,
         # reference-transaction, post-index-change) execute repo-local code.
-        # Identity and gpgsign overrides travel as pre-subcommand -c options.
+        # The commit identity is the target repo's own git configuration
+        # (local > global user.name/user.email, or GIT_AUTHOR_*/GIT_COMMITTER_*
+        # env): Klim never substitutes its own author on the user's branches.
+        # An operator may still pin an identity for scheduled runs via the
+        # KLIM_COMMIT_USER_NAME / KLIM_COMMIT_USER_EMAIL env vars.
+        commit_git_options = ["-c", "commit.gpgsign=false"]
+        commit_user_name = ENV["KLIM_COMMIT_USER_NAME"].to_s.strip
+        commit_user_email = ENV["KLIM_COMMIT_USER_EMAIL"].to_s.strip
+        commit_git_options.push("-c", "user.name=#{commit_user_name}") unless commit_user_name.empty?
+        commit_git_options.push("-c", "user.email=#{commit_user_email}") unless commit_user_email.empty?
         commit_out, commit_err, commit_st = git_capture(
           "commit", "--no-verify",
           "-m", "klim(#{job_id}): automated changes from run #{timestamp_tag}",
           chdir: worktree_path,
-          git_options: [
-            "-c", "user.name=Klim Bot",
-            "-c", "user.email=klim@localhost",
-            # Autonomous commits must never depend on the user's signing setup:
-            # the branch is isolated and CI/review re-run checks.
-            "-c", "commit.gpgsign=false"
-          ]
+          # Autonomous commits must never depend on the user's signing setup:
+          # the branch is isolated and CI/review re-run checks.
+          git_options: commit_git_options
         )
         unless commit_st.success?
           preserve_and_raise!(result, worktree_path, branch: result["branch"], action: "git commit",
