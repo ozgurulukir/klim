@@ -3,15 +3,15 @@
 require "json"
 require "fileutils"
 require "time"
+require_relative "atomic_file"
+require_relative "resource_id"
 
 module AuditManager
   # Persists linear chain definitions in <data_dir>/chains.json and reads chain run artifacts.
   class ChainStore
-    CHAIN_ID_REGEX = /\A[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\z/
+    CHAIN_ID_REGEX = ResourceId::PATTERN
     ALLOWED_HANDOFF_MODES = %w[best_effort strict].freeze
-    # Hand-edited manifests are small; refuse to load oversized ones instead
-    # of buffering an arbitrarily large file before JSON parsing.
-    MAX_JSON_BYTES = 5 * 1024 * 1024
+    MAX_JSON_BYTES = AtomicFile::MAX_JSON_BYTES
 
     def initialize(config)
       @config = config
@@ -41,9 +41,7 @@ module AuditManager
         end
 
         if idx.nil?
-          clash = chains.find do |c|
-            c["id"].is_a?(String) && c["id"].valid_encoding? && c["id"].casecmp?(chain["id"])
-          end
+          clash = ResourceId.clash_for(chains, chain["id"])
           if clash
             raise ValidationError, "Cannot save chain '#{chain["id"]}' because it conflicts with existing chain '#{clash["id"]}' on case-insensitive filesystems. To fix, choose a different chain ID."
           end
@@ -156,7 +154,7 @@ module AuditManager
     def read_run(chain_id, chain_run_id)
       validate_chain_id!(chain_id)
       run_id = chain_run_id.to_s
-      return nil unless run_id.valid_encoding? && run_id.match?(CHAIN_ID_REGEX)
+      return nil unless ResourceId.valid?(run_id)
 
       manifest_path = File.join(runs_dir(chain_id), run_id, "manifest.json")
       return nil unless File.file?(manifest_path)
@@ -168,25 +166,12 @@ module AuditManager
 
     private
 
-    # Run artifacts are hand-editable JSON; JSON.parse accepts invalid UTF-8
-    # inside strings, so validate the raw bytes before parsing to keep
-    # undecodable strings out of callers (e.g. list_runs sorting started_at).
     def read_utf8_json(path)
-      raw = File.open(path, "rb") { |file| file.read(MAX_JSON_BYTES + 1) }.to_s
-      return nil if raw.bytesize > MAX_JSON_BYTES
-
-      raw.force_encoding(Encoding::UTF_8)
-      return nil unless raw.valid_encoding?
-
-      parsed = JSON.parse(raw)
-      parsed.is_a?(Hash) ? parsed : nil
-    rescue JSON::ParserError, SystemCallError, EncodingError, ArgumentError
-      nil
+      AtomicFile.read_utf8_json(path, max_bytes: MAX_JSON_BYTES)
     end
 
     def normalize_and_validate(attrs)
-      raw_id = attrs["id"]
-      id = raw_id.is_a?(String) && raw_id.valid_encoding? ? raw_id.strip : raw_id.to_s
+      id = ResourceId.normalize(attrs["id"])
       validate_chain_id!(id)
 
       name = attrs["name"].to_s.strip
@@ -246,9 +231,7 @@ module AuditManager
     end
 
     def validate_chain_id!(chain_id)
-      return if chain_id.is_a?(String) && chain_id.valid_encoding? && chain_id.match?(CHAIN_ID_REGEX)
-
-      raise ValidationError, "Cannot use chain_id '#{LogSanitizer.sanitize_message(chain_id)}'. To fix, use 1-64 characters matching [a-zA-Z0-9_-]."
+      ResourceId.validate!(chain_id, label: "chain_id")
     end
 
     def truthy?(val)

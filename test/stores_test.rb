@@ -763,6 +763,44 @@ class StoresTest < AuditManagerTestCase
     assert_equal "hello\nworld\n", cli.send(:read_text_file!, valid_path, "prompt body")
   end
 
+  def test_resource_id_shared_validation_normalize_and_clash
+    assert AuditManager::ResourceId.valid?("job-1_A")
+    refute AuditManager::ResourceId.valid?("bad id")
+    refute AuditManager::ResourceId.valid?("a" * 65)
+    refute AuditManager::ResourceId.valid?(nil)
+    refute AuditManager::ResourceId.valid?(:"job-1")
+    assert_equal "job-1", AuditManager::ResourceId.normalize(" job-1 ")
+    assert_equal "123", AuditManager::ResourceId.normalize(123)
+    records = [{ "id" => "Audit" }, { "id" => "other" }]
+    assert_equal "Audit", AuditManager::ResourceId.clash_for(records, "audit")["id"]
+    assert_nil AuditManager::ResourceId.clash_for(records, "missing")
+    mixed_records = [{}, "Audit", 42, { "id" => "Audit" }]
+    assert_equal({ "id" => "Audit" }, AuditManager::ResourceId.clash_for(mixed_records, "audit"))
+    assert_nil AuditManager::ResourceId.clash_for([nil, "Audit", 42, {}], "audit")
+    err = assert_raises(AuditManager::ValidationError) { AuditManager::ResourceId.validate!("bad id", label: "job ID") }
+    assert_includes err.message, "Cannot use job ID 'bad id'"
+  end
+
+  def test_atomic_file_read_utf8_json_bounds_and_rejects_invalid
+    good = File.join(@tmp_dir, "good.json")
+    File.write(good, JSON.generate({ "a" => 1 }))
+    assert_equal({ "a" => 1 }, AuditManager::AtomicFile.read_utf8_json(good))
+
+    invalid = File.join(@tmp_dir, "invalid.json")
+    File.binwrite(invalid, "{\"a\":\"\xFF\"}".b)
+    assert_nil AuditManager::AtomicFile.read_utf8_json(invalid)
+
+    oversized = File.join(@tmp_dir, "oversized.json")
+    File.write(oversized, JSON.generate({ "pad" => "x" * 64 }))
+    assert_nil AuditManager::AtomicFile.read_utf8_json(oversized, max_bytes: 16)
+
+    assert_nil AuditManager::AtomicFile.read_utf8_json(File.join(@tmp_dir, "missing.json"))
+
+    empty = File.join(@tmp_dir, "empty.json")
+    File.write(empty, "")
+    assert_nil AuditManager::AtomicFile.read_utf8_json(empty)
+  end
+
   def test_id_validators_reject_invalid_utf8_with_validation_error
     bad = "bad\xFFid".dup.force_encoding(Encoding::UTF_8)
     jobs = AuditManager::JobStore.new(@config)

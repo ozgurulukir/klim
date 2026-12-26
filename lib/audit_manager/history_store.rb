@@ -203,51 +203,36 @@ module AuditManager
     end
 
     # Single locked dashboard read returning [total_matching, page_entries].
-    # Unfiltered totals come from the cached snapshot; filtered totals, the
-    # job-scoped status counts and the page are read from the same file handle.
-    # Yields the dashboard summary and status counts derived from that snapshot
-    # so callers see one consistent view even when a run appends concurrently.
+    # One reverse pass tallies the snapshot summary, the job-scoped status
+    # counts, the filtered total and the requested page slice together, so
+    # callers see one consistent view even when a run appends concurrently.
+    # Yields the dashboard summary and status counts derived from that pass.
     def dashboard_page(limit:, offset: 0, job_id: nil, status: nil, sort: nil, sort_dir: nil)
       return [0, []] if limit <= 0
 
       job_filter = blank_filter?(job_id) ? nil : job_id
       status_filter = blank_filter?(status) ? nil : status
-      unfiltered = job_filter.nil? && status_filter.nil?
       requested_offset = [offset.to_i, 0].max
       sorted = sort == "duration" || (sort == "time" && sort_dir == "asc")
-      total = 0
-      entries = []
+      result = nil
+      missing = false
 
       with_shared_lock do
-        unless File.exist?(@config.history_file)
-          if block_given?
-            yield dashboard_summary(EMPTY_SNAPSHOT), Hash.new(0)
-            return [0, entries]
+        if File.exist?(@config.history_file)
+          File.open(@config.history_file, File::RDONLY | File::BINARY) do |file|
+            result = scan_dashboard_page(file, limit, requested_offset, job_filter, status_filter, sorted, sort, sort_dir)
           end
-          return [0, entries]
-        end
-
-        File.open(@config.history_file, File::RDONLY | File::BINARY) do |file|
-          snapshot = load_snapshot_locked(file)
-          status_counts = if block_given?
-                            job_filter.nil? ? snapshot[:counts] : status_counts_in_file(file, job_filter)
-                          end
-          yield dashboard_summary(snapshot), status_counts if block_given?
-
-          total = if unfiltered
-                    snapshot[:total]
-                  else
-                    count_matching_in_file(file, job_filter, status_filter)
-                  end
-          page_offset = total.positive? && requested_offset >= total ? ((total - 1) / limit) * limit : requested_offset
-          entries = if sorted
-                      collect_sorted_page(file, limit, page_offset, job_filter, status_filter, sort, sort_dir)
-                    else
-                      collect_page(file, limit, page_offset, job_filter, status_filter)
-                    end
+        else
+          missing = true
         end
       end
-      [total, entries]
+      if missing
+        yield dashboard_summary(EMPTY_SNAPSHOT), Hash.new(0) if block_given?
+        return [0, []]
+      end
+
+      yield result[:summary], result[:status_counts] if block_given?
+      [result[:total], result[:entries]]
     rescue Errno::ENOENT
       if block_given?
         yield dashboard_summary(EMPTY_SNAPSHOT), Hash.new(0)
@@ -332,8 +317,9 @@ module AuditManager
       [stat.ino, stat.size, stat.mtime.to_r, stat.ctime.to_r]
     end
 
-    # Shared cached snapshot loader for `status_snapshot`,
-    # `dashboard_summary` and `dashboard_page`; a single scan serves all.
+    # Shared cached snapshot loader for `status_snapshot` and
+    # `dashboard_summary`; `dashboard_page` refreshes the same cache
+    # from its single locked pass instead of calling this.
     def load_snapshot
       return EMPTY_SNAPSHOT unless File.exist?(@config.history_file)
 
@@ -452,16 +438,91 @@ module AuditManager
       count
     end
 
-    def status_counts_in_file(file, job_filter)
-      counts = Hash.new(0)
+    # Single reverse pass behind `dashboard_page`: builds the snapshot
+    # summary fields, job-scoped status counts, filtered total and page in
+    # one scan. Sorted views need the full filtered set (bounded by the
+    # store's 5 MB / 5000-record retention); unsorted views keep only the
+    # requested slice plus the last `limit` matches so an out-of-range
+    # offset can still be clamped to the final page after the scan.
+    def scan_dashboard_page(file, limit, requested_offset, job_filter, status_filter, sorted, sort, sort_dir)
+      stamp = file_stamp(file.stat)
+      total_all = 0
+      counts = DASHBOARD_STATUS_COUNTS.dup
+      duration_sum = 0.0
+      duration_count = 0
+      last_run_at = nil
+      last_run_at_set = false
+      last_by_job = {}
+      job_status_counts = Hash.new(0)
+      total = 0
+      entries = []
+      tail_entries = []
+      matching = []
+
       each_line_reverse(file) do |line|
         parsed = parse_record_line(line)
         next unless parsed
-        next unless record_matches_filters?(parsed, job_filter, nil)
 
-        counts[parsed["status"].to_s] += 1
+        total_all += 1
+        unless last_run_at_set
+          last_run_at = parsed["timestamp"]
+          last_run_at_set = true
+        end
+
+        status = parsed["status"].to_s
+        counts[status] += 1 if counts.key?(status)
+
+        if parsed["duration_sec"].is_a?(Numeric)
+          duration_sum += parsed["duration_sec"].to_f
+          duration_count += 1
+        end
+
+        jid = parsed["job_id"]
+        if jid && !last_by_job.key?(jid)
+          last_by_job[jid] = { "status" => parsed["status"], "timestamp" => parsed["timestamp"] }
+        end
+
+        job_matches = record_matches_filters?(parsed, job_filter, nil)
+        job_status_counts[status] += 1 if !job_filter.nil? && job_matches
+        next unless job_matches && record_matches_filters?(parsed, nil, status_filter)
+
+        index = total
+        total += 1
+        if sorted
+          matching << parsed
+        else
+          entries << parsed if index >= requested_offset && entries.size < limit
+          tail_entries << parsed
+          tail_entries.shift while tail_entries.size > limit
+        end
       end
-      counts
+
+      page_offset = total.positive? && requested_offset >= total ? ((total - 1) / limit) * limit : requested_offset
+      entries = if sorted
+                  sort_matching_entries(matching, sort, sort_dir)[page_offset, limit] || []
+                elsif page_offset != requested_offset
+                  tail_offset = total - tail_entries.size
+                  tail_entries[page_offset - tail_offset, limit] || []
+                else
+                  entries
+                end
+
+      snapshot = {
+        total: total_all,
+        last_run_at: last_run_at,
+        counts: counts,
+        duration_sum: duration_sum,
+        duration_count: duration_count,
+        last_by_job: last_by_job
+      }
+      self.class.store_snapshot(File.expand_path(@config.history_file), stamp, snapshot)
+
+      {
+        total: total,
+        entries: entries,
+        summary: dashboard_summary(snapshot),
+        status_counts: job_filter.nil? ? counts : job_status_counts
+      }
     end
 
     def collect_page(file, limit, skip, job_filter, status_filter)
@@ -482,39 +543,27 @@ module AuditManager
       entries
     end
 
-    # Sorting needs the full filtered set (bounded by the store's 5 MB /
-    # 5000-record retention) before slicing a page. Ties keep newest-first
-    # order via the original line index.
-    def collect_sorted_page(file, limit, offset, job_filter, status_filter, sort, sort_dir)
-      matching = []
-      each_line_reverse(file) do |line|
-        parsed = parse_record_line(line)
-        next unless parsed
-        next unless record_matches_filters?(parsed, job_filter, status_filter)
-
-        matching << parsed
+    # Ties keep newest-first order via the original line index.
+    def sort_matching_entries(matching, sort, sort_dir)
+      if sort == "duration"
+        descending = sort_dir != "asc"
+        matching.each_with_index.sort do |(a, ai), (b, bi)|
+          va = valid_duration(a["duration_sec"])
+          vb = valid_duration(b["duration_sec"])
+          cmp = if va && vb
+                  descending ? vb <=> va : va <=> vb
+                elsif va
+                  -1
+                elsif vb
+                  1
+                else
+                  0
+                end
+          cmp.zero? ? ai <=> bi : cmp
+        end.map(&:first)
+      else
+        sort_dir == "asc" ? matching.reverse : matching
       end
-
-      sorted = if sort == "duration"
-                 descending = sort_dir != "asc"
-                 matching.each_with_index.sort do |(a, ai), (b, bi)|
-                   va = valid_duration(a["duration_sec"])
-                   vb = valid_duration(b["duration_sec"])
-                   cmp = if va && vb
-                           descending ? vb <=> va : va <=> vb
-                         elsif va
-                           -1
-                         elsif vb
-                           1
-                         else
-                           0
-                         end
-                   cmp.zero? ? ai <=> bi : cmp
-                 end.map(&:first)
-               else
-                 sort_dir == "asc" ? matching.reverse : matching
-               end
-      sorted[offset, limit] || []
     end
 
     def valid_duration(value)

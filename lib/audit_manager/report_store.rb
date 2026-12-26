@@ -3,6 +3,7 @@
 require "fileutils"
 require "pathname"
 require_relative "log_sanitizer"
+require_relative "resource_id"
 
 module AuditManager
   # Single source of truth for report persistence, latest-pointer management,
@@ -58,8 +59,7 @@ module AuditManager
     end
 
     def latest_report_path(job)
-      return nil unless job.is_a?(Hash) && job["id"].is_a?(String) &&
-                        job["id"].valid_encoding? && job["id"].match?(JobStore::JOB_ID_REGEX)
+      return nil unless job.is_a?(Hash) && ResourceId.valid?(job["id"])
 
       report_dir = resolve_report_dir(job)
       return nil unless Dir.exist?(report_dir)
@@ -265,7 +265,7 @@ module AuditManager
 
     def validate_report_identity!(job, timestamp_tag)
       id = job.is_a?(Hash) ? job["id"] : nil
-      unless id.is_a?(String) && id.valid_encoding? && id.match?(JobStore::JOB_ID_REGEX)
+      unless ResourceId.valid?(id)
         raise ValidationError, "Cannot write report because job id is invalid. To fix, use only letters, digits, '-' or '_' (max 64 chars)."
       end
       return if timestamp_tag.is_a?(String) && timestamp_tag.valid_encoding? && timestamp_tag.match?(TIMESTAMP_TAG_REGEX)
@@ -348,7 +348,7 @@ module AuditManager
       return unless Dir.exist?(dir)
 
       job_id = infer_job_id_from_filename(deleted_basename)
-      if job_id&.valid_encoding? && job_id.match?(JobStore::JOB_ID_REGEX)
+      if ResourceId.valid?(job_id)
         reconcile_job_latest!(dir, job_id, deleted_path)
       end
 

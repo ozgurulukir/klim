@@ -4,6 +4,7 @@ require "open3"
 require "securerandom"
 require "fileutils"
 require "time"
+require_relative "resource_id"
 
 module AuditManager
   class Runner
@@ -64,7 +65,7 @@ module AuditManager
 
     def validate_job_id!(job_id)
       text = job_id.to_s
-      return if text.valid_encoding? && text.match?(JobStore::JOB_ID_REGEX)
+      return if ResourceId.valid?(text)
 
       raise ValidationError, "Cannot run job '#{LogSanitizer.sanitize_message(job_id)}' because its ID is invalid. To fix, use letters, numbers, hyphens (-), or underscores (_) in #{@config.jobs_file}."
     end

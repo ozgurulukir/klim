@@ -6,6 +6,9 @@ require "json"
 module AuditManager
   # Atomic file writes (temp file + rename with cleanup on failure) and exclusive file locking.
   module AtomicFile
+    # Hand-edited JSON artifacts are small; refuse to buffer oversized ones.
+    MAX_JSON_BYTES = 5 * 1024 * 1024
+
     module_function
 
     def write_text(path, content, mode: nil)
@@ -67,6 +70,24 @@ module AuditManager
       raise ValidationError, "Cannot read #{label} because it is corrupt (#{e.message}). To fix, restore #{label} from a backup; Klim will not overwrite it."
     rescue Errno::ENOENT
       []
+    end
+
+    # Bounded UTF-8 JSON object reader for hand-editable artifacts (chain
+    # run manifests, worktree metadata). JSON.parse accepts invalid UTF-8
+    # inside strings, so validate the raw bytes before parsing to keep
+    # undecodable strings out of callers; oversized or malformed files
+    # read as nil instead of raising into unrelated sweeps/listings.
+    def read_utf8_json(path, max_bytes: MAX_JSON_BYTES)
+      raw = File.open(path, "rb") { |file| file.read(max_bytes + 1) }.to_s.dup
+      return nil if raw.bytesize > max_bytes
+
+      raw.force_encoding(Encoding::UTF_8)
+      return nil unless raw.valid_encoding?
+
+      parsed = JSON.parse(raw)
+      parsed.is_a?(Hash) ? parsed : nil
+    rescue JSON::ParserError, SystemCallError, EncodingError, ArgumentError
+      nil
     end
 
     def with_lock(lock_path)

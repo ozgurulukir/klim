@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="<%= h(current_locale) %>" data-locale="<%= h(current_locale) %>"
       data-intl-locale="<%= h(AuditManager::I18n.intl_locale) %>"
-      data-i18n="<%= h(JSON.generate(AuditManager::I18n.translations.transform_values { |v| v.dig("ui", "js") || {} })) %>">
+      data-i18n="<%= h(JSON.generate(AuditManager::I18n.js_translations)) %>">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">

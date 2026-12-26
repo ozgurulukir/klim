@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "rbconfig"
+require_relative "resource_id"
 
 module AuditManager
   # Read-only runtime inspection for job locks, reports, diagnostics, and whitelisted logs.
@@ -19,7 +20,7 @@ module AuditManager
     end
 
     def job_running?(job_id)
-      return false unless job_id.to_s.valid_encoding? && job_id.to_s.match?(JobStore::JOB_ID_REGEX)
+      return false unless ResourceId.valid?(job_id.to_s)
 
       lock_path = File.join(@config.locks_dir, "#{job_id}.lock")
       return :unknown if File.symlink?(lock_path)

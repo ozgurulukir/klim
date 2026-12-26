@@ -774,6 +774,31 @@ class UiTest < AuditManagerTestCase
     assert_in_delta 42.5, summary_entry[:duration_sec], 0.01
   end
 
+  def test_log_parser_parses_json_and_text_entries_without_routing
+    entries = AuditManager::Web::LogParser.parse_log_entries(
+      {
+        total_lines: 3,
+        lines: [
+          JSON.generate("status" => "error", "job_id" => "job-a", "duration_sec" => "12.5", "exit_code" => "3"),
+          "plain text line",
+          "{\"broken\": "
+        ]
+      },
+      AuditManager::ReportStore.new(@config),
+      nil
+    )
+
+    assert_equal 3, entries.size
+    broken_text, text_entry, json_entry = entries
+    assert_equal :text, broken_text[:kind], "malformed JSON falls back to a text entry"
+    assert_equal :text, text_entry[:kind]
+    assert_equal :json, json_entry[:kind]
+    assert_equal "job-a", json_entry[:title]
+    assert_in_delta(12.5, json_entry[:duration_sec])
+    assert_equal 3, json_entry[:exit_code]
+    assert_equal 1, json_entry[:line_number]
+  end
+
   def test_valid_report_path_enforces_allowed_roots_containment
     outside_dir = File.join(@tmp_dir, "outside-reports")
     FileUtils.mkdir_p(outside_dir)

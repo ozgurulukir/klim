@@ -762,6 +762,30 @@ class HistoryAndLogsTest < AuditManagerTestCase
     refute_includes last_response.body, "job-b"
   end
 
+  def test_history_dashboard_page_single_pass_filter_counts_and_clamped_page
+    history = AuditManager::HistoryStore.new(@config)
+    [
+      { "job_id" => "job-a", "status" => "ok", "timestamp" => "t1" },
+      { "job_id" => "job-a", "status" => "error", "timestamp" => "t2" },
+      { "job_id" => "job-b", "status" => "ok", "timestamp" => "t3" },
+      { "job_id" => "job-a", "status" => "ok", "timestamp" => "t4" },
+      { "job_id" => "job-a", "status" => "timeout", "timestamp" => "t5" }
+    ].each { |record| history.append(record) }
+
+    yielded_counts = nil
+    yielded_summary = nil
+    total, entries = history.dashboard_page(limit: 2, offset: 99, job_id: "job-a") do |summary, status_counts|
+      yielded_summary = summary
+      yielded_counts = status_counts
+    end
+
+    assert_equal 4, total
+    assert_equal %w[t2 t1], entries.map { |r| r["timestamp"] }, "out-of-range offset clamps to the final page"
+    assert_equal({ "ok" => 2, "error" => 1, "timeout" => 1 }, yielded_counts.select { |_k, v| v.positive? })
+    assert_equal 5, yielded_summary["total"]
+    assert_equal "t5", yielded_summary["last_run_at"]
+  end
+
   def test_duration_sort_places_invalid_durations_last_in_both_directions
     history = AuditManager::HistoryStore.new(@config)
     [

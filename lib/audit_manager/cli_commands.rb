@@ -130,44 +130,25 @@ module AuditManager
       rest = parser.parse(args)
       raise ValidationError, "Unexpected arguments: #{rest.join(" ")}" unless rest.empty?
 
-      @config.ensure_directories!
-
       sched = Scheduler.new(@config)
-      sched_bin =
-        case sched.backend
-        when :task_scheduler then "schtasks"
-        when :launchd        then "launchctl"
-        else "crontab"
-        end
-
-      agents = AgentRegistry.all_with_status
-      installed_agents = agents.select { |a| a["installed"] }.map { |a| a["id"] }
       update_info = opts[:no_update_check] ? update_checker.cached_status : update_checker.check!(force: false)
 
-      report = {
-        "version" => AuditManager::VERSION,
-        "ruby_version" => RUBY_VERSION,
-        "platform" => Platform.os.to_s,
-        "host_os" => RbConfig::CONFIG["host_os"],
-        "data_dir" => @config.data_dir,
-        "data_dir_writable" => File.writable?(@config.data_dir),
-        "git_path" => AgentRegistry.resolve_binary("git"),
-        "scheduler_backend" => sched.backend.to_s,
-        "scheduler_bin" => sched_bin,
-        "scheduler_available" => !AgentRegistry.resolve_binary(sched_bin).nil?,
+      base_report = SystemInspector.new(@config).doctor_report(scheduler: sched)
+      installed_agents = base_report["agents"].select { |a| a["installed"] }.map { |a| a["id"] }
+      report = base_report.merge(
         "installed_agents" => installed_agents,
         "update" => update_info
-      }
+      )
 
       if opts[:json]
-        @stdout.puts JSON.pretty_generate(report)
+        @stdout.puts JSON.pretty_generate(report.except("agents", "installed_agents_count"))
       else
         @stdout.puts "Klim Doctor (v#{report["version"]})"
         @stdout.puts "  Platform:   #{report["platform"]} (#{report["host_os"]})"
         @stdout.puts "  Ruby:       #{report["ruby_version"]}"
         @stdout.puts "  Data dir:   #{report["data_dir"]} (writable: #{report["data_dir_writable"]})"
         @stdout.puts "  Git:        #{report["git_path"] || "missing"}"
-        @stdout.puts "  Scheduler:  #{report["scheduler_backend"]} (#{sched_bin}: #{report["scheduler_available"] ? "ok" : "missing"})"
+        @stdout.puts "  Scheduler:  #{report["scheduler_backend"]} (#{report["scheduler_bin"]}: #{report["scheduler_available"] ? "ok" : "missing"})"
         @stdout.puts "  Agents:     #{installed_agents.empty? ? "none found in PATH" : installed_agents.join(", ")}"
         @stdout.puts "  Update:     #{format_update_status(update_info)}"
       end
