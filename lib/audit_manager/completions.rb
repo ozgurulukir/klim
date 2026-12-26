@@ -154,9 +154,11 @@ module AuditManager
               ;;
             jobs)
               if [[ ${word_idx} -eq 2 ]]; then
-                COMPREPLY=( $(compgen -W "list show create delete enable disable" -- "${cur}") )
+                COMPREPLY=( $(compgen -W "list show create update delete enable disable" -- "${cur}") )
               elif [[ "${subcmd}" == "create" ]]; then
                 COMPREPLY=( $(compgen -W "--id --name --repo --agent --bin --model --args --source --workspace --script --inline-file --prompt --context-report --prompt-id --cron --timeout --report-dir --disabled --json" -- "${cur}") )
+              elif [[ "${subcmd}" == "update" ]]; then
+                COMPREPLY=( $(compgen -W "--name --repo --agent --bin --model --args --source --workspace --script --inline-file --prompt --context-report --prompt-id --cron --timeout --report-dir --disabled --enabled --confirm-workspace-mode --dry-run --json" -- "${cur}") )
               elif [[ "${subcmd}" == "list" ]]; then
                 COMPREPLY=( $(compgen -W "--json -j" -- "${cur}") )
               elif [[ ${dash_opt} -eq 1 ]]; then
@@ -167,9 +169,11 @@ module AuditManager
               ;;
             chains|chain)
               if [[ ${word_idx} -eq 2 ]]; then
-                COMPREPLY=( $(compgen -W "list show create delete enable disable run runs" -- "${cur}") )
+                COMPREPLY=( $(compgen -W "list show create update delete enable disable run runs" -- "${cur}") )
               elif [[ "${subcmd}" == "create" ]]; then
                 COMPREPLY=( $(compgen -W "--id --name --description --steps --cron --handoff --continue-on-error --disabled --json" -- "${cur}") )
+              elif [[ "${subcmd}" == "update" ]]; then
+                COMPREPLY=( $(compgen -W "--name --description --steps --cron --handoff --stop-on-error --continue-on-error --disabled --enabled --dry-run --json" -- "${cur}") )
               elif [[ "${subcmd}" == "run" && ${dash_opt} -eq 1 ]]; then
                 COMPREPLY=( $(compgen -W "--dry-run --json -n -j" -- "${cur}") )
               elif [[ "${subcmd}" == "runs" && ${dash_opt} -eq 1 ]]; then
@@ -182,9 +186,11 @@ module AuditManager
               ;;
             prompts)
               if [[ ${word_idx} -eq 2 ]]; then
-                COMPREPLY=( $(compgen -W "list show create delete" -- "${cur}") )
+                COMPREPLY=( $(compgen -W "list show create update delete" -- "${cur}") )
               elif [[ "${subcmd}" == "create" ]]; then
                 COMPREPLY=( $(compgen -W "--id --title --description --content --file --json" -- "${cur}") )
+              elif [[ "${subcmd}" == "update" ]]; then
+                COMPREPLY=( $(compgen -W "--title --description --content --file --dry-run --json" -- "${cur}") )
               elif [[ "${subcmd}" == "list" ]]; then
                 COMPREPLY=( $(compgen -W "--json -j" -- "${cur}") )
               elif [[ ${dash_opt} -eq 1 ]]; then
@@ -258,7 +264,7 @@ module AuditManager
             'run:Run a single job or all enabled jobs'
             'status:Show summary metrics and data directory'
             'doctor:Check OS, Ruby, data dir, git, scheduler, and agents'
-            'jobs:Manage jobs (list, show, create, delete, enable, disable)'
+            'jobs:Manage jobs (list, show, create, update, delete, enable, disable)'
             'chains:Manage and run linear job chains'
             'chain:Alias for chains'
             'prompts:Manage reusable prompts'
@@ -378,7 +384,7 @@ module AuditManager
               ;;
             jobs)
               if (( cur_idx == 3 )); then
-                local -a subcmds=(list show create delete enable disable)
+                local -a subcmds=(list show create update delete enable disable)
                 _describe 'jobs subcommand' subcmds
               else
                 case "$subcmd" in
@@ -407,6 +413,31 @@ module AuditManager
                       '--disabled[Create disabled]' \
                       '(-j --json)'{-j,--json}'[Emit JSON output]'
                     ;;
+                  update)
+                    _arguments \
+                      '--name[Display name]:name:' \
+                      '--repo[Target repository directory]:dir:_files -/' \
+                      '--agent[Headless agent]:agent:_klim_agents' \
+                      '--bin[Agent CLI binary]:bin:' \
+                      '--model[Model identifier]:model:' \
+                      '--args[Extra CLI arguments]:args:' \
+                      '--source[Execution source]:source:(prompt inline file)' \
+                      '--workspace[Workspace mode]:mode:(read_only worktree_write worktree_autonomous)' \
+                      '--script[Script path]:file:_files' \
+                      '--inline-file[Inline script file]:file:_files' \
+                      '--prompt[Prompt text]:text:' \
+                      '--context-report[Inline saved report]:file:_files' \
+                      '--prompt-id[Prompt ID]:prompt:_klim_prompts' \
+                      '--cron[Cron expression]:cron:' \
+                      '--timeout[Timeout in seconds]:sec:' \
+                      '--report-dir[Report output directory]:dir:_files -/' \
+                      '--disabled[Disable job]' \
+                      '--enabled[Enable job]' \
+                      '--confirm-workspace-mode[Acknowledge workspace-mode escalation]' \
+                      '(-n --dry-run)'{-n,--dry-run}'[Print merged record without writing]' \
+                      '(-j --json)'{-j,--json}'[Emit JSON output]' \
+                      '1:job:_klim_jobs'
+                    ;;
                   list)
                     _arguments '(-j --json)'{-j,--json}'[Emit JSON output]'
                     ;;
@@ -418,7 +449,7 @@ module AuditManager
               ;;
             chains|chain)
               if (( cur_idx == 3 )); then
-                local -a subcmds=(list show create delete enable disable run runs)
+                local -a subcmds=(list show create update delete enable disable run runs)
                 _describe 'chains subcommand' subcmds
               else
                 case "$subcmd" in
@@ -433,6 +464,21 @@ module AuditManager
                       '--continue-on-error[Continue on step failure]' \
                       '--disabled[Create disabled]' \
                       '(-j --json)'{-j,--json}'[Emit JSON output]'
+                    ;;
+                  update)
+                    _arguments \
+                      '--name[Display name]:name:' \
+                      '--description[Description]:desc:' \
+                      '--steps[Job IDs]:steps:' \
+                      '--cron[Cron expression]:cron:' \
+                      '--handoff[Handoff mode]:mode:(best_effort strict)' \
+                      '--stop-on-error[Stop on step failure]' \
+                      '--continue-on-error[Continue on step failure]' \
+                      '--disabled[Pause chain]' \
+                      '--enabled[Enable chain]' \
+                      '(-n --dry-run)'{-n,--dry-run}'[Print merged record without writing]' \
+                      '(-j --json)'{-j,--json}'[Emit JSON output]' \
+                      '1:chain:_klim_chains'
                     ;;
                   run)
                     _arguments '(-n --dry-run)'{-n,--dry-run}'[Dry-run]' '(-j --json)'{-j,--json}'[Emit JSON output]' '1:chain:_klim_chains'
@@ -451,7 +497,7 @@ module AuditManager
               ;;
             prompts)
               if (( cur_idx == 3 )); then
-                local -a subcmds=(list show create delete)
+                local -a subcmds=(list show create update delete)
                 _describe 'prompts subcommand' subcmds
               else
                 case "$subcmd" in
@@ -466,6 +512,16 @@ module AuditManager
                       '--content[Prompt body]:text:' \
                       '--file[Read prompt body from file]:file:_files' \
                       '(-j --json)'{-j,--json}'[Emit JSON output]'
+                    ;;
+                  update)
+                    _arguments \
+                      '--title[Prompt title]:title:' \
+                      '--description[Short description]:desc:' \
+                      '--content[Prompt body]:text:' \
+                      '--file[Read prompt body from file]:file:_files' \
+                      '(-n --dry-run)'{-n,--dry-run}'[Print merged record without writing]' \
+                      '(-j --json)'{-j,--json}'[Emit JSON output]' \
+                      '1:prompt:_klim_prompts'
                     ;;
                   list)
                     _arguments '(-j --json)'{-j,--json}'[Emit JSON output]'
@@ -594,8 +650,8 @@ module AuditManager
         complete -c klim -n "__fish_seen_subcommand_from version" -s j -l json -d "Emit JSON output"
 
         # jobs
-        complete -c klim -n "__fish_seen_subcommand_from jobs; and not __fish_seen_subcommand_from list show create delete enable disable" -a "list show create delete enable disable"
-        complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from show delete enable disable" -a "(klim __complete jobs 2>/dev/null)"
+        complete -c klim -n "__fish_seen_subcommand_from jobs; and not __fish_seen_subcommand_from list show create update delete enable disable" -a "list show create update delete enable disable"
+        complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from show update delete enable disable" -a "(klim __complete jobs 2>/dev/null)"
         complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from create" -l id -r -d "Unique job ID"
         complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from create" -l name -r -d "Display name"
         complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from create" -l repo -r -a "(__fish_complete_directories)" -d "Target repo dir"
@@ -614,11 +670,31 @@ module AuditManager
         complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from create" -l timeout -r -d "Timeout in seconds"
         complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from create" -l report-dir -r -a "(__fish_complete_directories)" -d "Report output directory"
         complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from create" -l disabled -d "Create disabled"
+        complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from update" -l name -r -d "Display name"
+        complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from update" -l repo -r -a "(__fish_complete_directories)" -d "Target repo dir"
+        complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from update" -l agent -r -a "(klim __complete agents 2>/dev/null)" -d "Headless agent"
+        complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from update" -l bin -r -d "Agent CLI binary"
+        complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from update" -l model -r -d "Model identifier"
+        complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from update" -l args -r -d "Extra CLI arguments"
+        complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from update" -l source -r -a "prompt inline file" -d "Execution source"
+        complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from update" -l workspace -r -a "read_only worktree_write worktree_autonomous" -d "Workspace mode"
+        complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from update" -l script -r -F -d "Script file path"
+        complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from update" -l inline-file -r -F -d "Inline script file"
+        complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from update" -l prompt -r -d "Task prompt text"
+        complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from update" -l context-report -r -F -d "Inline saved Markdown report"
+        complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from update" -l prompt-id -r -a "(klim __complete prompts 2>/dev/null)" -d "Saved prompt ID"
+        complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from update" -l cron -r -d "Cron expression"
+        complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from update" -l timeout -r -d "Timeout in seconds"
+        complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from update" -l report-dir -r -a "(__fish_complete_directories)" -d "Report output directory"
+        complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from update" -l disabled -d "Disable job"
+        complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from update" -l enabled -d "Enable job"
+        complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from update" -l confirm-workspace-mode -d "Acknowledge workspace-mode escalation"
+        complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from update" -s n -l dry-run -d "Print merged record without writing"
         complete -c klim -n "__fish_seen_subcommand_from jobs" -s j -l json -d "Emit JSON output"
 
         # chains
-        complete -c klim -n "__fish_seen_subcommand_from chains chain; and not __fish_seen_subcommand_from list show create delete enable disable run runs" -a "list show create delete enable disable run runs"
-        complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from show delete enable disable run runs" -a "(klim __complete chains 2>/dev/null)"
+        complete -c klim -n "__fish_seen_subcommand_from chains chain; and not __fish_seen_subcommand_from list show create update delete enable disable run runs" -a "list show create update delete enable disable run runs"
+        complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from show update delete enable disable run runs" -a "(klim __complete chains 2>/dev/null)"
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from create" -l id -r -d "Unique chain ID"
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from create" -l name -r -d "Display name"
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from create" -l description -r -d "Description"
@@ -627,18 +703,33 @@ module AuditManager
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from create" -l handoff -r -a "best_effort strict" -d "Handoff mode"
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from create" -l continue-on-error -d "Continue on step failure"
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from create" -l disabled -d "Create disabled"
+        complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from update" -l name -r -d "Display name"
+        complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from update" -l description -r -d "Description"
+        complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from update" -l steps -r -a "(klim __complete jobs 2>/dev/null)" -d "Job IDs in this chain"
+        complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from update" -l cron -r -d "Cron expression"
+        complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from update" -l handoff -r -a "best_effort strict" -d "Handoff mode"
+        complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from update" -l stop-on-error -d "Stop on step failure"
+        complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from update" -l continue-on-error -d "Continue on step failure"
+        complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from update" -l disabled -d "Pause chain"
+        complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from update" -l enabled -d "Enable chain"
+        complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from update" -s n -l dry-run -d "Print merged record without writing"
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from run" -s n -l dry-run -d "Dry-run without invoking agents or scripts"
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from runs" -s l -l limit -r -d "Max records"
         complete -c klim -n "__fish_seen_subcommand_from chains chain" -s j -l json -d "Emit JSON output"
 
         # prompts
-        complete -c klim -n "__fish_seen_subcommand_from prompts; and not __fish_seen_subcommand_from list show create delete" -a "list show create delete"
-        complete -c klim -n "__fish_seen_subcommand_from prompts; and __fish_seen_subcommand_from show delete" -a "(klim __complete prompts 2>/dev/null)"
+        complete -c klim -n "__fish_seen_subcommand_from prompts; and not __fish_seen_subcommand_from list show create update delete" -a "list show create update delete"
+        complete -c klim -n "__fish_seen_subcommand_from prompts; and __fish_seen_subcommand_from show update delete" -a "(klim __complete prompts 2>/dev/null)"
         complete -c klim -n "__fish_seen_subcommand_from prompts; and __fish_seen_subcommand_from create" -l id -r -d "Unique prompt ID"
         complete -c klim -n "__fish_seen_subcommand_from prompts; and __fish_seen_subcommand_from create" -l title -r -d "Prompt title"
         complete -c klim -n "__fish_seen_subcommand_from prompts; and __fish_seen_subcommand_from create" -l description -r -d "Short description"
         complete -c klim -n "__fish_seen_subcommand_from prompts; and __fish_seen_subcommand_from create" -l content -r -d "Prompt body"
         complete -c klim -n "__fish_seen_subcommand_from prompts; and __fish_seen_subcommand_from create" -l file -r -F -d "Read prompt body from file"
+        complete -c klim -n "__fish_seen_subcommand_from prompts; and __fish_seen_subcommand_from update" -l title -r -d "Prompt title"
+        complete -c klim -n "__fish_seen_subcommand_from prompts; and __fish_seen_subcommand_from update" -l description -r -d "Short description"
+        complete -c klim -n "__fish_seen_subcommand_from prompts; and __fish_seen_subcommand_from update" -l content -r -d "Prompt body"
+        complete -c klim -n "__fish_seen_subcommand_from prompts; and __fish_seen_subcommand_from update" -l file -r -F -d "Read prompt body from file"
+        complete -c klim -n "__fish_seen_subcommand_from prompts; and __fish_seen_subcommand_from update" -s n -l dry-run -d "Print merged record without writing"
         complete -c klim -n "__fish_seen_subcommand_from prompts" -s j -l json -d "Emit JSON output"
 
         # history
@@ -747,9 +838,11 @@ module AuditManager
                         'version' { @('--check', '-c', '--json', '-j') }
                         'jobs' {
                             if ($subcmd -eq '') {
-                                @('list', 'show', 'create', 'delete', 'enable', 'disable')
+                                @('list', 'show', 'create', 'update', 'delete', 'enable', 'disable')
                             } elseif ($subcmd -eq 'create') {
                                 @('--id', '--name', '--repo', '--agent', '--bin', '--model', '--args', '--source', '--workspace', '--script', '--inline-file', '--prompt', '--context-report', '--prompt-id', '--cron', '--timeout', '--report-dir', '--disabled', '--json')
+                            } elseif ($subcmd -eq 'update') {
+                                @('--name', '--repo', '--agent', '--bin', '--model', '--args', '--source', '--workspace', '--script', '--inline-file', '--prompt', '--context-report', '--prompt-id', '--cron', '--timeout', '--report-dir', '--disabled', '--enabled', '--confirm-workspace-mode', '--dry-run', '--json')
                             } elseif ($subcmd -eq 'list' -or $optionPrefix) {
                                 @('--json', '-j')
                             } else {
@@ -758,9 +851,11 @@ module AuditManager
                         }
                         'chains' {
                             if ($subcmd -eq '') {
-                                @('list', 'show', 'create', 'delete', 'enable', 'disable', 'run', 'runs')
+                                @('list', 'show', 'create', 'update', 'delete', 'enable', 'disable', 'run', 'runs')
                             } elseif ($subcmd -eq 'create') {
                                 @('--id', '--name', '--description', '--steps', '--cron', '--handoff', '--continue-on-error', '--disabled', '--json')
+                            } elseif ($subcmd -eq 'update') {
+                                @('--name', '--description', '--steps', '--cron', '--handoff', '--stop-on-error', '--continue-on-error', '--disabled', '--enabled', '--dry-run', '--json')
                             } elseif ($subcmd -eq 'run' -and $optionPrefix) {
                                 @('--dry-run', '--json', '-n', '-j')
                             } elseif ($subcmd -eq 'runs' -and $optionPrefix) {
@@ -773,9 +868,11 @@ module AuditManager
                         }
                         'prompts' {
                             if ($subcmd -eq '') {
-                                @('list', 'show', 'create', 'delete')
+                                @('list', 'show', 'create', 'update', 'delete')
                             } elseif ($subcmd -eq 'create') {
                                 @('--id', '--title', '--description', '--content', '--file', '--json')
+                            } elseif ($subcmd -eq 'update') {
+                                @('--title', '--description', '--content', '--file', '--dry-run', '--json')
                             } elseif ($subcmd -eq 'list' -or $optionPrefix) {
                                 @('--json', '-j')
                             } else {

@@ -207,6 +207,13 @@ module AuditManager
     # counts, the filtered total and the requested page slice together, so
     # callers see one consistent view even when a run appends concurrently.
     # Yields the dashboard summary and status counts derived from that pass.
+    #
+    # Warm-cache fast path: the common unfiltered, unsorted page on an
+    # unchanged file is served from the cached snapshot (total/summary) plus
+    # a bounded `collect_page` tail read, instead of re-scanning the whole
+    # file on every poll. Filtered or sorted views always take the single
+    # full pass, which also refreshes the cache. `limit <= 0` short-circuits
+    # to `[0, []]` without scanning or yielding.
     def dashboard_page(limit:, offset: 0, job_id: nil, status: nil, sort: nil, sort_dir: nil)
       return [0, []] if limit <= 0
 
@@ -220,7 +227,8 @@ module AuditManager
       with_shared_lock do
         if File.exist?(@config.history_file)
           File.open(@config.history_file, File::RDONLY | File::BINARY) do |file|
-            result = scan_dashboard_page(file, limit, requested_offset, job_filter, status_filter, sorted, sort, sort_dir)
+            result = warm_cache_page(file, limit, requested_offset, sorted, job_filter, status_filter) ||
+                     scan_dashboard_page(file, limit, requested_offset, job_filter, status_filter, sorted, sort, sort_dir)
           end
         else
           missing = true
@@ -436,6 +444,27 @@ module AuditManager
         count += 1
       end
       count
+    end
+
+    # Serves an unfiltered, unsorted page from the warm snapshot cache when
+    # the file stamp still matches; returns nil on any cache miss or when
+    # filters/sorting require the full single-pass scan. Caller holds the
+    # shared lock, so the stamp cannot change between check and page read.
+    def warm_cache_page(file, limit, requested_offset, sorted, job_filter, status_filter)
+      return nil if sorted || !job_filter.nil? || !status_filter.nil?
+
+      stamp = file_stamp(file.stat)
+      cached = self.class.cached_snapshot(File.expand_path(@config.history_file), stamp)
+      return nil unless cached
+
+      total = cached[:total]
+      effective_offset = total.positive? && requested_offset >= total ? ((total - 1) / limit) * limit : requested_offset
+      {
+        total: total,
+        entries: collect_page(file, limit, effective_offset, nil, nil),
+        summary: dashboard_summary(cached),
+        status_counts: cached[:counts].dup
+      }
     end
 
     # Single reverse pass behind `dashboard_page`: builds the snapshot

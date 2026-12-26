@@ -8,6 +8,8 @@ require_relative "resource_id"
 module AuditManager
   # Manages executable bash scripts stored under data/scripts/.
   class ScriptStore
+    # Compatibility alias kept for external callers; ResourceId::PATTERN is
+    # the single source of truth and no internal caller uses this constant.
     SCRIPT_NAME_REGEX = ResourceId::PATTERN
 
     def initialize(config, command_runner: ->(*args, **kwargs) { Open3.capture3(*args, **kwargs) })

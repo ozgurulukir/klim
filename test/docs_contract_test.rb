@@ -49,6 +49,27 @@ class DocsContractTest < AuditManagerTestCase
                  "missing=#{(allowed - help_modes).join(", ")}, extra=#{(help_modes - allowed).join(", ")}"
   end
 
+  def test_documented_update_subcommands_match_cli_surface
+    ["docs/api-and-data-contracts.md", "docs/api-and-data-contracts.tr.md"].each do |doc|
+      jobs_row = documented_command_row(doc, "klim jobs <action>")
+      assert_includes jobs_row, "`update`", "#{doc} jobs row must list update"
+      assert_includes jobs_row, "--confirm-workspace-mode", "#{doc} jobs row must document --confirm-workspace-mode"
+      assert_includes documented_command_row(doc, "klim chains <action>"), "`update`", "#{doc} chains row must list update"
+      assert_includes documented_command_row(doc, "klim prompts <action>"), "`update`", "#{doc} prompts row must list update"
+    end
+
+    {
+      "klim jobs update <id>" => %w[--confirm-workspace-mode --dry-run --json],
+      "klim chains update <id>" => %w[--stop-on-error --continue-on-error --dry-run --json],
+      "klim prompts update <id>" => %w[--title --content --dry-run --json]
+    }.each do |command, flags|
+      row = documented_command_row("skills/klim/references/cli-reference.md", command)
+      flags.each do |flag|
+        assert_includes row, flag, "skills cli-reference #{command} row must document #{flag}"
+      end
+    end
+  end
+
   def test_documented_http_endpoints_match_implemented_routes
     route_files = Dir[File.expand_path("../lib/audit_manager/web/routes/*.rb", __dir__)]
     routes_source = route_files.map { |file| File.read(file) }.join("\n")

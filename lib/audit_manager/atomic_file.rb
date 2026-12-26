@@ -55,7 +55,15 @@ module AuditManager
       # request handling. Rejecting undecodable bytes once here routes every
       # array-of-object store through the same actionable ValidationError path
       # as corrupt JSON, instead of a 500 mid-request.
-      text = File.binread(path).force_encoding(Encoding::UTF_8)
+      # Bounded like `read_utf8_json`: store files are hand-edited JSON
+      # arrays and never legitimately approach this size, so refuse to
+      # buffer an oversized file into memory instead of parsing it.
+      text = File.open(path, "rb") { |file| file.read(MAX_JSON_BYTES + 1) }.to_s
+      if text.bytesize > MAX_JSON_BYTES
+        raise ValidationError, "Cannot read #{label} because it exceeds #{MAX_JSON_BYTES} bytes. To fix, restore #{label} from a backup or remove the file to start empty; Klim will not overwrite it."
+      end
+
+      text = text.dup.force_encoding(Encoding::UTF_8)
       unless text.valid_encoding?
         raise ValidationError, "Cannot read #{label} because it is not valid UTF-8. To fix, restore #{label} from a backup or remove the file to start empty; Klim will not overwrite it."
       end

@@ -20,8 +20,8 @@ module AuditManager
       return value if valid?(value)
 
       raise ValidationError,
-            "Cannot use #{label} '#{LogSanitizer.sanitize_message(value)}' because it contains invalid characters. " \
-            "To fix, use only letters, digits, '-' or '_'."
+            "Cannot use #{label} '#{LogSanitizer.sanitize_message(value)}' because it is not a valid #{label}. " \
+            "To fix, use 1-64 characters starting with a letter or digit, followed by letters, digits, '-' or '_'."
     end
 
     # Normalizes a raw submitted ID the way every store did inline: strip

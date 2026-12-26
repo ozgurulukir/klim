@@ -824,6 +824,31 @@ class UiSecurityTest < AuditManagerTestCase
     assert_includes errors.string, "Unhandled error: RuntimeError: req id boom"
   end
 
+  def test_web_helper_submodules_load_standalone_and_core_aliases_match
+    helpers = AuditManager::Web::Helpers
+    assert_same AuditManager::Web::Helpers::SecurityHelpers::SAFE_HTTP_METHODS, helpers::SAFE_HTTP_METHODS
+    assert_same AuditManager::Web::Helpers::SecurityHelpers::LOOPBACK_HOSTS, helpers::LOOPBACK_HOSTS
+    assert_equal AuditManager::Web::Helpers::FormattingHelpers::MAX_DISPLAY_DURATION_SEC, helpers::MAX_DISPLAY_DURATION_SEC
+
+    lib_dir = File.expand_path("../lib", __dir__)
+    script = <<~RUBY
+      require "audit_manager/web/helpers/security_helpers"
+      require "audit_manager/web/helpers/formatting_helpers"
+      require "audit_manager/web/helpers/url_helpers"
+      obj = Object.new
+      obj.extend(AuditManager::Web::Helpers::FormattingHelpers)
+      puts obj.h("<b>")
+      puts AuditManager::Web::Helpers::SecurityHelpers::SAFE_HTTP_METHODS.join(",")
+      puts AuditManager::Web::Helpers::FormattingHelpers::MAX_DISPLAY_DURATION_SEC
+    RUBY
+    out, err, status = Open3.capture3(RbConfig.ruby, "-I", lib_dir, "-e", script)
+    assert_predicate status, :success?, "helper submodules must load standalone: #{err}"
+    lines = out.lines.map(&:strip)
+    assert_includes lines[0], "&lt;b&gt;"
+    assert_equal "GET,HEAD,OPTIONS", lines[1]
+    assert_equal AuditManager::Web::Helpers::FormattingHelpers::MAX_DISPLAY_DURATION_SEC.to_s, lines[2]
+  end
+
   private
 
   # Switches Rack::Test to an isolated Sinatra subclass so probe routes never

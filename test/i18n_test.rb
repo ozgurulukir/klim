@@ -277,6 +277,20 @@ class I18nTest < AuditManagerTestCase
     assert_includes AuditManager::I18n.t("ui.cron.diff_malformed_block", locale: "tr"), "yönetilen blok"
   end
 
+  def test_js_translations_nil_unknown_symbol_and_regional_locale_inputs
+    AuditManager::I18n.with_locale("tr") do
+      assert_equal %w[tr], AuditManager::I18n.js_translations(nil).keys, "nil must use the thread locale"
+      assert_equal %w[tr], AuditManager::I18n.js_translations("de").keys, "unknown locale must fall back to the thread locale"
+    end
+    assert_equal %w[en], AuditManager::I18n.js_translations("de").keys
+    assert_equal %w[en], AuditManager::I18n.js_translations(nil).keys
+    assert_equal %w[tr], AuditManager::I18n.js_translations(:tr).keys, "symbol locales normalize via to_s"
+    assert_equal %w[tr], AuditManager::I18n.js_translations("tr-TR").keys, "regional tags normalize to the primary subtag"
+    assert_equal %w[tr], AuditManager::I18n.js_translations("TR").keys
+    assert_equal "en", AuditManager::I18n.normalize_locale("en-US")
+    assert_nil AuditManager::I18n.normalize_locale(:de)
+  end
+
   private
 
   # Points I18n at a throwaway locales dir so reload-path tests can inject

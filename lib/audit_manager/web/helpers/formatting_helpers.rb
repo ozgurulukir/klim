@@ -1,10 +1,19 @@
 # frozen_string_literal: true
 
+require "rack/utils"
+require "time"
+
 module AuditManager
   module Web
     module Helpers
       # HTML escaping, labels, and display formatting for dashboard views.
+      # Self-contained: MAX_DISPLAY_DURATION_SEC lives here (not in the core
+      # Helpers module) so this submodule loads standalone; the core module
+      # re-exports it as an alias.
       module FormattingHelpers
+        # Durations above a few years are treated as corrupt values; chain totals
+        # legitimately exceed a day, so the guard must not clamp at 24 hours.
+        MAX_DISPLAY_DURATION_SEC = 10 * 365 * 24 * 60 * 60
         def h(text)
           Rack::Utils.escape_html(text.to_s)
         end

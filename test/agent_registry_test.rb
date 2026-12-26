@@ -503,8 +503,12 @@ class AgentRegistryTest < AuditManagerTestCase
       tokens.concat((spec["prompt_args"] || []).map { |t| t.split("=").first })
       tokens.reject! { |t| t.include?("<prompt>") || t == "--" }
       tokens.uniq.each do |token|
-        assert_includes sh_source, token, "#{agent_id} spec token #{token.inspect} missing from default_agent_runner.sh"
-        assert_includes ps_source, token, "#{agent_id} spec token #{token.inspect} missing from default_agent_runner.ps1"
+        # Boundary matching, not whole-file substring: short tokens such as
+        # `-s`/`-p`/`-y` must appear as whole flags, not inside longer words
+        # (`--settings`, `--yolo` must not satisfy a `-s`/`-y` check).
+        pattern = /(?<![A-Za-z0-9_-])#{Regexp.escape(token)}(?![A-Za-z0-9_-])/
+        assert_match pattern, sh_source, "#{agent_id} spec token #{token.inspect} missing as a whole flag in default_agent_runner.sh"
+        assert_match pattern, ps_source, "#{agent_id} spec token #{token.inspect} missing as a whole flag in default_agent_runner.ps1"
       end
     end
 
@@ -513,6 +517,106 @@ class AgentRegistryTest < AuditManagerTestCase
      "--mode", "accept-edits", "dontAsk", "auto_edit", "--settings", "--dir", "read-only", "--sandbox", "--cd",
      "--yolo", "--dangerously-skip-permissions"].each do |flag|
       refute_includes app_js, flag, "app.js must render previews from AgentRegistry specs, not hardcoded #{flag}"
+    end
+  end
+
+  def test_agent_registry_normalizes_whitespace_padded_agent_types
+    reg = AuditManager::AgentRegistry
+    assert reg.valid?(" claude ")
+    assert_equal "claude", reg.profile(" claude ")["id"]
+    assert_equal "gemini", reg.default_bin_for(" gemini ")
+    assert_equal reg.preview_spec("codex"), reg.preview_spec(" codex ")
+    assert_equal(
+      reg.build_command(agent_type: "claude", agent_bin: "claude", prompt: "hi", workspace_mode: "read_only"),
+      reg.build_command(agent_type: " claude ", agent_bin: "claude", prompt: "hi", workspace_mode: "read_only")
+    )
+    assert_equal reg.preview_spec("custom"), reg.preview_spec(" bogus ")
+  end
+
+  def test_command_preview_is_derived_from_preview_spec_including_read_only_pins
+    reg = AuditManager::AgentRegistry
+    reg::ALLOWED_IDS.each do |agent_id|
+      spec = reg.preview_spec(agent_id)
+      preview = reg.command_preview(agent_id)
+      Array(spec["prefix"]).each { |tok| assert_includes preview, tok, "#{agent_id} preview must show prefix #{tok}" }
+      assert_includes preview, spec["model_flag"], "#{agent_id} preview must show the model flag" if spec["model_flag"]
+      assert_includes preview, "[ARGS]", "#{agent_id} preview must show [ARGS]"
+      Array(spec["write_mode_flag"]).each { |tok| assert_includes preview, tok, "#{agent_id} preview must show write-mode token #{tok}" }
+      Array(spec["read_only_flag"]).each { |tok| assert_includes preview, tok, "#{agent_id} preview must show read-only pin #{tok}" }
+      Array(spec["prompt_args"]).each { |tok| assert_includes preview, tok, "#{agent_id} preview must show prompt token #{tok}" }
+      if spec["sandbox"]
+        assert_includes preview, spec["sandbox"]["write_value"]
+        assert_includes preview, spec["sandbox"]["read_only_value"]
+      end
+      assert_includes preview, spec["dir_flag"] if spec["dir_flag"]
+
+      # Every flag build_command actually passes (both modes) must be
+      # represented in the derived preview string.
+      %w[read_only worktree_write].each do |mode|
+        bin = agent_id == "custom" ? "myagent" : reg.default_bin_for(agent_id)
+        built = reg.build_command(agent_type: agent_id, agent_bin: bin, prompt: "<prompt>",
+                                  workspace_mode: mode, workdir: "/repo")
+        built.reject { |tok| tok == bin || tok.include?("<prompt>") || tok == "/repo" }.each do |tok|
+          assert_includes preview.delete('"'), tok.delete('"'),
+                          "#{agent_id} preview drifted from build_command token #{tok.inspect} in #{mode}"
+        end
+      end
+    end
+
+    assert_equal reg.command_preview("claude"), reg.all_with_status.find { |a| a["id"] == "claude" }["command_preview"]
+    assert_includes reg.command_preview("claude"), "dontAsk"
+    assert_includes reg.command_preview("agy"), "write_file(*)"
+    assert_includes reg.command_preview("bogus"), "<agent_bin>"
+  end
+
+  def test_app_js_preview_assembly_executes_under_node_and_matches_build_command
+    skip "node is required to execute the app.js preview assembly" unless system("node", "--version", out: File::NULL, err: File::NULL)
+
+    reg = AuditManager::AgentRegistry
+    app_js = File.read(File.expand_path("../public/app.js", __dir__))
+    begin_marker = "// BEGIN agent preview assembly"
+    end_marker = "// END agent preview assembly"
+    slice_start = app_js.index(begin_marker)
+    slice_end = app_js.index(end_marker, slice_start)
+    assert slice_start && slice_end, "pure preview assembly markers not found in public/app.js"
+    assembly = app_js[slice_start...slice_end]
+
+    scenarios = [
+      { workspace_mode: "read_only", model: "", args: "", repo_dir: "/repo" },
+      { workspace_mode: "worktree_write", model: "m1", args: "--verbose", repo_dir: "/repo" },
+      { workspace_mode: "worktree_write", model: "", args: "-sfoo", repo_dir: "/repo" },
+      { workspace_mode: "read_only", model: "", args: "--sandbox danger", repo_dir: "" }
+    ]
+
+    Dir.mktmpdir("klim-js-preview-") do |dir|
+      harness_path = File.join(dir, "harness.js")
+      File.write(harness_path, <<~JS)
+        global.window = {};
+        eval(process.argv[2]);
+        var spec = JSON.parse(process.argv[3]);
+        var opts = JSON.parse(process.argv[4]);
+        process.stdout.write(JSON.stringify(window.klimBuildCommandPreview(spec, opts)));
+      JS
+
+      scenarios.each do |scenario|
+        reg::ALLOWED_IDS.each do |agent_id|
+          bin = agent_id == "custom" ? "myagent" : reg.default_bin_for(agent_id)
+          opts = {
+            "bin" => bin, "model" => scenario[:model], "args" => scenario[:args],
+            "repoDir" => scenario[:repo_dir],
+            "writeMode" => scenario[:workspace_mode] != "read_only"
+          }
+          out, err, status = Open3.capture3("node", harness_path, assembly,
+                                            JSON.generate(reg.preview_spec(agent_id)), JSON.generate(opts))
+          assert_predicate status, :success?, "node preview assembly failed: #{err}"
+          preview = JSON.parse(out)
+          built = reg.build_command(agent_type: agent_id, agent_bin: bin, prompt: "<prompt>",
+                                    agent_model: scenario[:model], agent_args: scenario[:args],
+                                    workspace_mode: scenario[:workspace_mode], workdir: scenario[:repo_dir])
+          assert_equal normalize_preview(built), normalize_preview(preview),
+                       "#{agent_id} app.js preview drifted from build_command in #{scenario.inspect}"
+        end
+      end
     end
   end
 end

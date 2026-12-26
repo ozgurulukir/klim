@@ -8,6 +8,8 @@ require_relative "resource_id"
 module AuditManager
   # Manages reusable task prompts stored atomically in data/prompts.json.
   class PromptStore
+    # Compatibility alias kept for external callers; ResourceId::PATTERN is
+    # the single source of truth and no internal caller uses this constant.
     PROMPT_ID_REGEX = ResourceId::PATTERN
 
     def initialize(config)
@@ -59,6 +61,12 @@ module AuditManager
       end
 
       prompt
+    end
+
+    # Validation-only entry point so dry-run previews can reject the same
+    # records a real save would, without writing anything.
+    def validate(attrs)
+      normalize_and_validate(attrs)
     end
 
     def delete(prompt_id)

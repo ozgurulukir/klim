@@ -10,12 +10,15 @@
 | `klim jobs list` | `--json` | Configured jobs |
 | `klim jobs show <id>` | `--json` | Single job definition |
 | `klim jobs create` | `--id`, `--name`, `--repo`, `--agent`, `--bin`, `--model`, `--args`, `--source`, `--workspace`, `--script`, `--inline-file`, `--prompt`, `--context-report`, `--prompt-id`, `--cron`, `--timeout`, `--report-dir`, `--disabled`, `--json` | Created job (`--workspace`: `read_only` [default], `worktree_write`, or `worktree_autonomous`) |
+| `klim jobs update <id>` | `--name`, `--repo`, `--agent`, `--bin`, `--model`, `--args`, `--source`, `--workspace`, `--script`, `--inline-file`, `--prompt`, `--context-report`, `--prompt-id`, `--cron`, `--timeout`, `--report-dir`, `--disabled`, `--enabled`, `--confirm-workspace-mode`, `--dry-run`, `--json` | Updated job; only passed flags change (`--workspace`: `read_only`, `worktree_write`, or `worktree_autonomous`; escalation needs `--confirm-workspace-mode`) |
 | `klim jobs enable\|disable\|delete <id>` | `--json` | JSON job record (enable/disable) or `{"deleted":true,"job_id":...}` (delete) with `--json`; confirmation line otherwise |
 | `klim chains list\|show\|create` | `--id`, `--name`, `--description`, `--steps`, `--cron`, `--handoff`, `--continue-on-error`, `--disabled`, `--json` | Chain definitions |
+| `klim chains update <id>` | `--name`, `--description`, `--steps`, `--cron`, `--handoff`, `--stop-on-error`, `--continue-on-error`, `--disabled`, `--enabled`, `--dry-run`, `--json` | Updated chain definition; historical run manifests are untouched |
 | `klim chains delete\|enable\|disable <id>` | `--json` | JSON chain record (enable/disable) or `{"deleted":true,"chain_id":...}` (delete) with `--json`; confirmation line otherwise |
 | `klim chains run <id>` | `--dry-run`, `--json` | Chain `manifest.json` with per-step statuses and parsed handoffs |
 | `klim chains runs <id>` | `--limit`, `--json` | Recent chain run manifests (`[]` with exit `1` when no runs are recorded) |
 | `klim prompts list\|show\|create` | `--id`, `--title`, `--description`, `--content`, `--file`, `--json` | Prompt records |
+| `klim prompts update <id>` | `--title`, `--description`, `--content`, `--file`, `--dry-run`, `--json` | Updated prompt record; only passed flags change |
 | `klim prompts delete <id>` | `--json` | `{"deleted":true,"prompt_id":...}` with `--json`; confirmation line otherwise |
 | `klim agents` | `--json` | Supported providers (`agy`, `claude`, `codex`, `opencode`, `gemini`, `custom`) and `PATH` status |
 | `klim history` | `--job`, `--status`, `--limit`, `--json` | Filtered `history.jsonl` entries |

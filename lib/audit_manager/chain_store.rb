@@ -9,6 +9,8 @@ require_relative "resource_id"
 module AuditManager
   # Persists linear chain definitions in <data_dir>/chains.json and reads chain run artifacts.
   class ChainStore
+    # Compatibility alias kept for external callers; ResourceId::PATTERN is
+    # the single source of truth and no internal caller uses this constant.
     CHAIN_ID_REGEX = ResourceId::PATTERN
     ALLOWED_HANDOFF_MODES = %w[best_effort strict].freeze
     MAX_JSON_BYTES = AtomicFile::MAX_JSON_BYTES
@@ -62,6 +64,12 @@ module AuditManager
       end
 
       chain
+    end
+
+    # Validation-only entry point so dry-run previews can reject the same
+    # records a real save would, without writing anything.
+    def validate(attrs)
+      normalize_and_validate(attrs)
     end
 
     def delete(chain_id)
@@ -231,7 +239,7 @@ module AuditManager
     end
 
     def validate_chain_id!(chain_id)
-      ResourceId.validate!(chain_id, label: "chain_id")
+      ResourceId.validate!(chain_id, label: "chain ID")
     end
 
     def truthy?(val)

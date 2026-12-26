@@ -7,6 +7,8 @@ require_relative "resource_id"
 
 module AuditManager
   class JobStore
+    # Compatibility alias kept for external callers; ResourceId::PATTERN is
+    # the single source of truth and no internal caller uses this constant.
     JOB_ID_REGEX = ResourceId::PATTERN
     ALLOWED_SOURCE_TYPES = %w[prompt inline file].freeze
     ALLOWED_WORKSPACE_MODES = %w[read_only worktree_write worktree_autonomous].freeze
@@ -14,6 +16,19 @@ module AuditManager
     # would register it as a report-access root and allow reads/deletes
     # outside the configured reports directory.
     WEB_IGNORED_ATTRS = %w[report_dir].freeze
+    WORKSPACE_MODE_RANK = {
+      "read_only" => 0,
+      "worktree_write" => 1,
+      "worktree_autonomous" => 2
+    }.freeze
+
+    # Single source of truth for workspace-mode escalation consent, shared by
+    # the web form/API and the headless `klim jobs update` command.
+    def self.requires_workspace_consent?(requested_mode, previous_mode:)
+      requested_rank = WORKSPACE_MODE_RANK.fetch(requested_mode.to_s.strip, 0)
+      previous_rank = WORKSPACE_MODE_RANK.fetch(previous_mode.to_s.strip, 0)
+      requested_rank > 0 && requested_rank > previous_rank
+    end
 
     def self.sanitize_web_attrs(attrs)
       attrs.reject { |key, _| WEB_IGNORED_ATTRS.include?(key.to_s) }
@@ -109,6 +124,12 @@ module AuditManager
       end
 
       job
+    end
+
+    # Validation-only entry point so dry-run previews can reject the same
+    # records a real save would, without writing anything.
+    def validate(attrs, inline_script: nil)
+      normalize_and_validate(attrs, inline_script: inline_script)
     end
 
     def delete(job_id)

@@ -181,11 +181,12 @@ module AuditManager
       when "list", "ls" then jobs_list(args)
       when "show"       then jobs_show(args)
       when "create"     then jobs_create(args)
+      when "update"     then jobs_update(args)
       when "delete", "rm" then jobs_delete(args)
       when "enable"     then jobs_toggle(args, true)
       when "disable"    then jobs_toggle(args, false)
       else
-        raise ValidationError, "Unknown jobs subcommand '#{action}'. Expected: list, show, create, delete, enable, disable."
+        raise ValidationError, "Unknown jobs subcommand '#{action}'. Expected: list, show, create, update, delete, enable, disable."
       end
     end
 
@@ -290,6 +291,140 @@ module AuditManager
       0
     end
 
+    # Read-modify-write edit of a saved job: flags that are not passed leave
+    # the stored field untouched. Unlike the web form, `report_dir` is
+    # settable here because the CLI runs on the operator's own machine.
+    def jobs_update(args)
+      opts = {}
+      prompt_id = nil
+      inline_script = nil
+      inline_script_set = false
+      confirm_workspace = false
+      dry_run = false
+      json_mode = false
+
+      parser = build_option_parser("Usage: klim jobs update <JOB_ID> [options]") do |o|
+        o.on("--name NAME", "Display name") { |v| opts["name"] = v }
+        o.on("--repo DIR", "Target repository directory") { |v| opts["repo_dir"] = v }
+        o.on("--agent TYPE", "Headless agent (#{AgentRegistry::ALLOWED_IDS.join(", ")})") { |v| opts["agent_type"] = v }
+        o.on("--bin BIN", "Agent CLI binary or path") { |v| opts["agent_bin"] = v }
+        o.on("--model MODEL", "Optional model identifier") { |v| opts["agent_model"] = v }
+        o.on("--args ARGS", "Optional extra CLI arguments") { |v| opts["agent_args"] = v }
+        o.on("--source TYPE", "Execution source: prompt, inline, file") { |v| opts["source_type"] = v }
+        o.on("--workspace MODE", "Workspace mode: read_only (default), worktree_write, or worktree_autonomous") { |v| opts["workspace_mode"] = v }
+        o.on("--script PATH", "Script file path (implies --source file)") { |v| opts["script_path"] = v }
+        o.on("--inline-file PATH", "Read inline script body from file (implies --source inline)") do |v|
+          inline_script = read_text_file!(v, "inline script")
+          inline_script_set = true
+        end
+        o.on("--prompt TEXT", "Task prompt text") { |v| opts["audit_prompt"] = v }
+        o.on("--context-report PATH", "Inline a saved Markdown report into the prompt") { |v| opts["context_report_path"] = v }
+        o.on("--prompt-id ID", "Load prompt content from PromptStore by ID") { |v| prompt_id = v }
+        o.on("--cron EXPR", "Cron expression") { |v| opts["cron_expr"] = v }
+        o.on("--timeout SEC", Integer, "Timeout in seconds") { |v| opts["timeout_sec"] = v }
+        o.on("--report-dir DIR", "Report output directory") { |v| opts["report_dir"] = v }
+        o.on("--disabled", "Disable job") { opts["enabled"] = false }
+        o.on("--enabled", "Enable job") { opts["enabled"] = true }
+        o.on("--confirm-workspace-mode", "Acknowledge a workspace-mode escalation") { confirm_workspace = true }
+        o.on("-n", "--dry-run", "Print the merged record without writing") { dry_run = true }
+        o.on("-j", "--json", "Emit JSON output") { json_mode = true }
+      end
+      rest = parser.parse(args)
+      raise ValidationError, "Unexpected arguments: #{rest.drop(1).join(" ")}" if rest.length > 1
+
+      job_id = rest.first
+      raise ValidationError, "Cannot update job because JOB_ID is missing. To fix, pass a job ID." if job_id.to_s.empty?
+
+      existing = job_store.find(job_id)
+      raise ValidationError, "Job '#{job_id}' not found." unless existing
+
+      unless !opts.empty? || inline_script_set || !prompt_id.nil?
+        raise ValidationError,
+              "Cannot update job '#{job_id}' because no change was given. To fix, pass at least one field flag such as --prompt, --name, or --disabled."
+      end
+
+      if prompt_id
+        if opts.key?("audit_prompt")
+          raise ValidationError,
+                "Cannot update job because --prompt-id and --prompt both define the job prompt. To fix, pass only one of them."
+        end
+
+        prompt = prompt_store.find(prompt_id)
+        raise ValidationError, "Prompt '#{prompt_id}' not found." unless prompt
+
+        opts["audit_prompt"] = prompt["content"]
+      end
+
+      if inline_script_set && opts.key?("script_path")
+        raise ValidationError,
+              "Cannot update job because --inline-file and --script both define the job script. To fix, pass only one of them."
+      end
+
+      if inline_script_set
+        if opts.key?("source_type") && opts["source_type"].to_s.strip != "inline"
+          raise ValidationError,
+                "Cannot update job because --inline-file requires --source inline. To fix, pass --source inline or drop --inline-file."
+        end
+
+        opts["source_type"] = "inline"
+      end
+
+      if opts.key?("script_path") && !inline_script_set
+        if opts.key?("source_type") && opts["source_type"].to_s.strip != "file"
+          raise ValidationError,
+                "Cannot update job because --script requires --source file. To fix, pass --source file or drop --script."
+        end
+
+        opts["source_type"] = "file"
+      end
+
+      merged = existing.merge(opts)
+      merged["id"] = existing["id"]
+
+      previous_mode = existing["workspace_mode"].to_s.empty? ? Config::DEFAULT_WORKSPACE_MODE : existing["workspace_mode"].to_s
+      if AuditManager::JobStore.requires_workspace_consent?(merged["workspace_mode"], previous_mode: previous_mode) && !confirm_workspace
+        raise ValidationError,
+              "Cannot update job '#{job_id}' because workspace mode '#{merged["workspace_mode"]}' escalates from '#{previous_mode}'. " \
+              "To fix, pass --confirm-workspace-mode if you intend this escalation."
+      end
+
+      if opts.key?("agent_args") || opts.key?("agent_type")
+        effective_agent = AuditManager::AgentRegistry.effective_agent_type(merged["agent_type"], default: @config.default_agent_type)
+        AuditManager::AgentDrafter.validate_draft_agent_args!(merged["agent_args"], agent_type: effective_agent)
+      end
+
+      # An inline job that keeps its source keeps its stored script body
+      # (or the default template when entering inline, matching the web
+      # form); JobStore#save removes the file when leaving inline and
+      # rolls the body back if the record write fails. A running job
+      # raises JobLockedError here before any write, which the CLI entry
+      # point surfaces as exit 2 with no backtrace.
+      resolved_inline = inline_script
+      resolved_inline = job_store.read_inline_script(job_id) if !inline_script_set && merged["source_type"] == "inline"
+
+      if dry_run
+        # Validate the merged record exactly like a real save would, but
+        # keep printing the raw merged record so the preview shape is
+        # unchanged.
+        job_store.validate(merged, inline_script: resolved_inline)
+        if json_mode
+          @stdout.puts JSON.pretty_generate(merged)
+        else
+          merged.each { |k, v| @stdout.puts "#{k}: #{v}" }
+        end
+        return 0
+      end
+
+      job = job_store.save(merged, inline_script: resolved_inline, creating: false)
+
+      if json_mode
+        @stdout.puts JSON.pretty_generate(job)
+      else
+        @stdout.puts "Updated job '#{job["id"]}' (#{job["agent_type"]}, #{job["source_type"]})."
+      end
+      0
+    end
+
     def jobs_delete(args)
       json_mode = parse_json_flag(args, "Usage: klim jobs delete <JOB_ID> [--json]", keep_rest: true)
       raise ValidationError, "Unexpected arguments: #{args.drop(1).join(" ")}" if args.length > 1
@@ -333,9 +468,10 @@ module AuditManager
       when "list", "ls" then prompts_list(args)
       when "show"       then prompts_show(args)
       when "create"     then prompts_create(args)
+      when "update"     then prompts_update(args)
       when "delete", "rm" then prompts_delete(args)
       else
-        raise ValidationError, "Unknown prompts subcommand '#{action}'. Expected: list, show, create, delete."
+        raise ValidationError, "Unknown prompts subcommand '#{action}'. Expected: list, show, create, update, delete."
       end
     end
 
@@ -395,6 +531,57 @@ module AuditManager
         @stdout.puts JSON.pretty_generate(prompt)
       else
         @stdout.puts "Created prompt '#{prompt["id"]}'."
+      end
+      0
+    end
+
+    def prompts_update(args)
+      opts = {}
+      dry_run = false
+      json_mode = false
+      parser = build_option_parser("Usage: klim prompts update <PROMPT_ID> [options]") do |o|
+        o.on("--title TITLE", "Prompt title") { |v| opts["title"] = v }
+        o.on("--description DESC", "Short description") { |v| opts["description"] = v }
+        o.on("--content TEXT", "Prompt body") { |v| opts["content"] = v }
+        o.on("--file PATH", "Read prompt body from file") { |v| opts["content"] = read_text_file!(v, "prompt body") }
+        o.on("-n", "--dry-run", "Print the merged record without writing") { dry_run = true }
+        o.on("-j", "--json", "Emit JSON output") { json_mode = true }
+      end
+      rest = parser.parse(args)
+      raise ValidationError, "Unexpected arguments: #{rest.drop(1).join(" ")}" if rest.length > 1
+
+      prompt_id = rest.first
+      raise ValidationError, "Cannot update prompt because PROMPT_ID is missing. To fix, pass a prompt ID." if prompt_id.to_s.empty?
+
+      existing = prompt_store.find(prompt_id)
+      raise ValidationError, "Prompt '#{prompt_id}' not found." unless existing
+
+      if opts.empty?
+        raise ValidationError,
+              "Cannot update prompt '#{prompt_id}' because no change was given. To fix, pass at least one field flag such as --title or --content."
+      end
+
+      merged = existing.merge(opts)
+      merged["id"] = existing["id"]
+
+      if dry_run
+        prompt_store.validate(merged)
+        if json_mode
+          @stdout.puts JSON.pretty_generate(merged)
+        else
+          @stdout.puts "# #{merged["title"]} (#{merged["id"]})"
+          @stdout.puts merged["description"] unless merged["description"].to_s.empty?
+          @stdout.puts ""
+          @stdout.puts merged["content"]
+        end
+        return 0
+      end
+
+      prompt = prompt_store.save(merged, creating: false)
+      if json_mode
+        @stdout.puts JSON.pretty_generate(prompt)
+      else
+        @stdout.puts "Updated prompt '#{prompt["id"]}'."
       end
       0
     end

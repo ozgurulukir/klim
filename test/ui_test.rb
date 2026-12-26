@@ -406,7 +406,7 @@ class UiTest < AuditManagerTestCase
     assert_includes last_response.body, RUBY_VERSION
     assert_includes last_response.body, "claude"
     assert_includes last_response.body, "codex"
-    assert_includes last_response.body, "codex exec -s read-only"
+    assert_includes last_response.body, "codex exec [--model MODEL] [ARGS] [-s workspace-write | -s read-only]"
     assert_includes last_response.body, "opencode run"
     assert_includes last_response.body, 'href="/jobs/new?agent_type=custom"'
     if AuditManager::AgentRegistry.all_with_status.any? { |a| !a["installed"] && a["id"] != "custom" }

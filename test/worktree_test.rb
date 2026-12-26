@@ -1699,6 +1699,31 @@ class WorktreeTest < AuditManagerTestCase
     assert_includes report, "Dry-Run Report"
   end
 
+  def test_canonical_candidate_and_canonical_path_resolution_semantics
+    real_parent = File.join(@tmp_dir, "real-parent")
+    FileUtils.mkdir_p(real_parent)
+    link_parent = File.join(@tmp_dir, "link-parent")
+    File.symlink(real_parent, link_parent)
+
+    # Parent-only resolution: a symlinked parent resolves, the leaf does not.
+    candidate = AuditManager::WorktreeManager.canonical_candidate(File.join(link_parent, "new-dir"))
+    assert_equal File.join(File.realpath(real_parent), "new-dir"), candidate
+
+    leaf_link = File.join(real_parent, "leaf-link")
+    File.symlink(real_parent, leaf_link)
+    assert_equal File.join(File.realpath(real_parent), "leaf-link"),
+                 AuditManager::WorktreeManager.canonical_candidate(leaf_link),
+                 "canonical_candidate must leave a symlinked leaf unresolved"
+
+    # Full-realpath resolution resolves the leaf too (Runner/ChainRunner use).
+    assert_equal File.realpath(real_parent), AuditManager::WorktreeManager.canonical_path(leaf_link)
+
+    # Nonexistent parents/paths fall back to the expanded path.
+    missing = File.join(@tmp_dir, "no-such-dir", "child")
+    assert_equal File.expand_path(missing), AuditManager::WorktreeManager.canonical_candidate(missing)
+    assert_equal File.expand_path(missing), AuditManager::WorktreeManager.canonical_path(missing)
+  end
+
   private
 
   def write_worktree_manifest(name, job_id:, repo_dir:)
