@@ -1,0 +1,282 @@
+/* Tables */
+.table-wrap {
+  overflow-x: auto;
+  margin: 0 -20px;
+  padding: 6px 20px;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.885rem;
+}
+
+th, td {
+  text-align: left;
+  padding: 10px 8px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+
+th:first-child,
+td:first-child {
+  padding-left: 12px;
+}
+
+th:last-child,
+td:last-child {
+  padding-right: 12px;
+}
+
+th {
+  background: var(--surface-subtle);
+  font-weight: 600;
+  color: var(--ink-muted);
+  font-size: 0.8125rem;
+  white-space: nowrap;
+}
+
+th:first-child { border-top-left-radius: var(--radius-sm); }
+th:last-child { border-top-right-radius: var(--radius-sm); }
+
+.sort-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: inherit;
+  text-decoration: none;
+  border-radius: 4px;
+}
+
+.sort-link:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.sort-indicator {
+  font-size: 0.85em;
+  opacity: 0.75;
+}
+
+th[aria-sort="ascending"] .sort-link,
+th[aria-sort="descending"] .sort-link {
+  color: var(--accent);
+}
+
+tbody tr:last-child td {
+  border-bottom: none;
+}
+
+tbody tr {
+  transition: background-color 120ms ease;
+}
+
+tbody tr:hover {
+  background: var(--row-hover);
+}
+
+.cell-title {
+  font-weight: 600;
+  color: var(--ink);
+  margin-bottom: 2px;
+}
+
+.path-sub {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+  margin-top: 3px;
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.status-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+/* Secondary run annotations: neutral text so only the status badge carries colour. */
+.status-note {
+  font-size: 0.78rem;
+  line-height: 1.35;
+  color: var(--ink-muted);
+}
+
+.report-links {
+  margin-top: 3px;
+  font-size: 0.84rem;
+}
+
+.report-links a {
+  color: var(--accent);
+  text-decoration: none;
+  font-weight: 500;
+}
+
+.report-links a:hover {
+  text-decoration: underline;
+}
+
+.report-links a.text-err {
+  color: var(--err);
+}
+
+.link-sep {
+  margin: 0 4px;
+  color: var(--border-strong);
+}
+
+.col-job {
+  min-width: 150px;
+  max-width: 230px;
+}
+
+.chain-desc {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.code-nowrap {
+  white-space: nowrap;
+  display: inline-block;
+}
+
+.col-select {
+  width: 34px;
+  text-align: center;
+  vertical-align: middle;
+}
+
+.col-select input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  cursor: pointer;
+  accent-color: var(--accent-solid);
+}
+
+.col-actions {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.col-actions .actions {
+  justify-content: flex-end;
+}
+
+.col-actions .actions.actions-nowrap {
+  flex-wrap: nowrap;
+  gap: 4px;
+}
+
+.col-actions .btn-sm {
+  padding: 4px 8px;
+  font-size: 0.79rem;
+}
+
+.path-code {
+  display: inline-block;
+  max-width: 210px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+.commit-msg {
+  font-size: 0.8rem;
+  color: var(--ink-muted);
+  margin-top: 2px;
+  max-width: 195px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Badges */
+.badge,
+.badge-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 0.77rem;
+  font-weight: 600;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.badge-btn {
+  gap: 5px;
+  padding: 2px 8px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  font-family: inherit;
+  touch-action: manipulation;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.badge-ok { background: var(--ok-bg); color: var(--ok); }
+.badge-error { background: var(--err-bg); color: var(--err); }
+.badge-timeout,
+.badge-warn { background: var(--warn-bg); color: var(--warn); }
+.badge-locked { background: var(--locked-bg); color: var(--locked); }
+.badge-neutral { background: var(--surface-subtle); color: var(--ink-muted); }
+.badge-running { background: var(--accent-soft); color: var(--accent); }
+
+.badge-btn.badge-ok {
+  border-color: var(--ok-border);
+}
+
+.badge-btn.badge-neutral {
+  background: var(--surface);
+  color: var(--ink-muted);
+  border: 1px dashed var(--border-strong);
+}
+
+.badge-btn:hover {
+  border-color: currentColor;
+}
+
+.badge-btn.badge-neutral:hover {
+  background: var(--surface-subtle);
+  color: var(--ink);
+  border-style: solid;
+}
+
+.status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.badge-ok .status-dot {
+  background: var(--ok);
+}
+
+.badge-neutral .status-dot {
+  background: transparent;
+  border: 1.5px solid var(--ink-muted);
+}
+
+/* Paused rows: mute text color instead of dimming the whole element so
+   labels keep a >= 4.5:1 contrast ratio against the row background. */
+tr.is-paused td .cell-title,
+tr.is-paused td .chain-pipeline {
+  color: var(--ink-muted);
+  transition: color 140ms ease;
+}
+
+tr.is-paused:hover td .cell-title,
+tr.is-paused:hover td .chain-pipeline,
+tr.is-paused:focus-within td .cell-title,
+tr.is-paused:focus-within td .chain-pipeline {
+  color: var(--ink);
+}
+

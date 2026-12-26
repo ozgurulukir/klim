@@ -512,7 +512,7 @@ class AgentRegistryTest < AuditManagerTestCase
       end
     end
 
-    app_js = File.read(File.join(root, "public", "app.js"))
+    app_js = app_js_source
     ["--disable-slash-commands", "--permission-mode", "--approval-mode", "acceptEdits", "workspace-write",
      "--mode", "accept-edits", "dontAsk", "auto_edit", "--settings", "--dir", "read-only", "--sandbox", "--cd",
      "--yolo", "--dangerously-skip-permissions"].each do |flag|
@@ -573,7 +573,7 @@ class AgentRegistryTest < AuditManagerTestCase
     skip "node is required to execute the app.js preview assembly" unless system("node", "--version", out: File::NULL, err: File::NULL)
 
     reg = AuditManager::AgentRegistry
-    app_js = File.read(File.expand_path("../public/app.js", __dir__))
+    app_js = app_js_source
     begin_marker = "// BEGIN agent preview assembly"
     end_marker = "// END agent preview assembly"
     slice_start = app_js.index(begin_marker)

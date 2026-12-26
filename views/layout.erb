@@ -9,6 +9,20 @@
   <meta name="theme-color" content="#0F1520" media="(prefers-color-scheme: dark)">
   <title><%= h(page_title) %></title>
   <link rel="stylesheet" href="/style.css">
+  <script src="/js/core.js" defer></script>
+  <script src="/js/common.js" defer></script>
+  <script src="/js/dashboard.js" defer></script>
+  <script src="/js/dialogs.js" defer></script>
+  <script src="/js/logs.js" defer></script>
+  <script src="/js/forms.js" defer></script>
+  <script src="/js/jobs.js" defer></script>
+  <script src="/js/prompts.js" defer></script>
+  <script src="/js/scripts.js" defer></script>
+  <script src="/js/chains.js" defer></script>
+  <script src="/js/navigation.js" defer></script>
+  <script src="/js/reports.js" defer></script>
+  <script src="/js/log_auto_refresh.js" defer></script>
+  <script src="/js/job_groups.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <% page_id = request.path_info == "/" ? "dashboard" : request.path_info.sub(%r{\A/}, "").split("/").first.to_s.gsub(/[^a-z0-9_-]/i, "") %>

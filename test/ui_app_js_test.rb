@@ -3,10 +3,21 @@
 require_relative "test_helper"
 
 class UiAppJsTest < AuditManagerTestCase
+  def test_layout_loads_all_shipped_js_modules_in_order
+    layout = File.read(File.expand_path("../views/layout.erb", __dir__))
+    scripts = layout.scan(%r{<script src="(/(?:js/[^"]+|app)\.js)" defer></script>}).flatten
+    shipped = Dir.glob(File.expand_path("../public/js/*.js", __dir__)).map { |p| "/js/#{File.basename(p)}" }
+
+    assert_equal shipped.sort, scripts.select { |src| src.start_with?("/js/") }.sort,
+                 "layout must declare every shipped JS module exactly once"
+    assert_equal "/app.js", scripts.last, "bootstrap script must load after all modules"
+    assert_equal 0, scripts.index("/js/core.js"), "core helpers must load first"
+  end
+
   def test_app_js_job_creation_flows_send_consent_and_seed_clone_slug
     skip "node is required to test public/app.js" unless host_tool_available?("node")
 
-    app_js = File.read(File.expand_path("../public/app.js", __dir__))
+    app_js = app_js_source
     validity_start = app_js.index("  function clearFieldValidity(field, notify) {")
     validity_end = app_js.index("  // 1. Format <time data-iso=", validity_start)
     slug_start = app_js.index("    // Auto-slug: name -> id while creating")
@@ -141,7 +152,7 @@ class UiAppJsTest < AuditManagerTestCase
   end
 
   def test_app_js_prompt_slug_consent_validity_and_dynamic_step_validation
-    app_js = File.read(File.expand_path("../public/app.js", __dir__))
+    app_js = app_js_source
     slice = lambda do |start_marker, end_marker, start_from = 0|
       from = app_js.index(start_marker, start_from)
       to = app_js.index(end_marker, from)
@@ -260,7 +271,7 @@ class UiAppJsTest < AuditManagerTestCase
   end
 
   def test_app_js_polling_baseline_and_repo_inspect_errors
-    app_js = File.read(File.expand_path("../public/app.js", __dir__))
+    app_js = app_js_source
     slice = lambda do |start_marker, end_marker|
       from = app_js.index(start_marker)
       to = app_js.index(end_marker, from)
@@ -379,7 +390,7 @@ class UiAppJsTest < AuditManagerTestCase
   def test_render_suggested_jobs_displays_workspace_mode_and_implications
     skip "node is required to test public/app.js" unless host_tool_available?("node")
 
-    app_js = File.read(File.expand_path("../public/app.js", __dir__))
+    app_js = app_js_source
     render_start = app_js.index("    function renderSuggestedJobs(jobs, plannedSteps) {")
     render_end = app_js.index("    function createSuggestedJobs() {")
     assert render_start && render_end && render_start < render_end, "renderSuggestedJobs block not found"
@@ -476,13 +487,13 @@ class UiAppJsTest < AuditManagerTestCase
   end
 
   def test_renumber_always_assigns_select_id_without_placeholder_guard
-    app_js = File.read(File.expand_path("../public/app.js", __dir__))
+    app_js = app_js_source
     refute_match(/indexOf\("__INDEX__"\)/, app_js, "renumber must not guard id assignment on the template placeholder")
     assert_includes app_js, 'sel.id = "chain-step-select-" + idx;'
   end
 
   def test_relative_timestamps_use_localized_strings_and_keep_iso_title
-    app_js = File.read(File.expand_path("../public/app.js", __dir__))
+    app_js = app_js_source
     t_code = app_js[/  var i18nBridgeCache = .*?\n  function t\(key, vars\) \{.*?\n  \}\n/m]
     format_code = app_js[%r{  // 1\. Format <time data-iso=.*?\n  \}\n}m]
     assert t_code && format_code, "timestamp formatting snippets not found"
@@ -546,7 +557,7 @@ class UiAppJsTest < AuditManagerTestCase
   end
 
   def test_confirm_dialog_handles_cancel_escape_accept_and_fallback
-    app_js = File.read(File.expand_path("../public/app.js", __dir__))
+    app_js = app_js_source
     confirm_start = app_js.index("  // 9. Confirm dialogs:")
     confirm_end = app_js.index("  // 10. Print buttons", confirm_start)
     confirm_code = confirm_start && confirm_end ? app_js[confirm_start...confirm_end] : nil
@@ -642,7 +653,7 @@ class UiAppJsTest < AuditManagerTestCase
   end
 
   def test_nav_toggle_updates_aria_expanded_and_closes_on_escape_or_link
-    app_js = File.read(File.expand_path("../public/app.js", __dir__))
+    app_js = app_js_source
     nav_code = app_js[%r{  // 16\. Accessible collapsed navigation.*?\n  \}\n}m]
     assert nav_code, "nav toggle snippet not found"
 
@@ -687,7 +698,7 @@ class UiAppJsTest < AuditManagerTestCase
   end
 
   def test_nav_toggle_respects_open_dialog_and_restores_focus_on_desktop_resize
-    app_js = File.read(File.expand_path("../public/app.js", __dir__))
+    app_js = app_js_source
     nav_code = app_js[%r{  // 16\. Accessible collapsed navigation.*?\n  \}\n}m]
     assert nav_code, "nav toggle snippet not found"
 
@@ -756,8 +767,6 @@ class UiAppJsTest < AuditManagerTestCase
   end
 
   def test_timestamp_interval_skips_hidden_documents_and_caches_i18n_bridge
-    app_path = File.expand_path("../public/app.js", __dir__)
-
     harness = <<~JS
       var appPath = process.argv[2];
       var bridge = JSON.stringify({ en: { time_just_now: "just now" } });
@@ -806,15 +815,19 @@ class UiAppJsTest < AuditManagerTestCase
         text: node.textContent
       }));
     JS
-    result = run_node_harness(harness, app_path)
-    assert_equal 1, result["parseAfterFirst"], "data-i18n bridge must be parsed once, not per <time>"
-    assert_equal result["parseAfterFirst"], result["parseWhileHidden"], "hidden ticks must skip formatting"
-    assert_equal result["parseAfterFirst"], result["parseAfterVisible"], "visible ticks must reuse cached bridge"
-    assert_equal "just now", result["text"]
+    Dir.mktmpdir("klim-js-app-") do |dir|
+      app_path = File.join(dir, "app.js")
+      File.write(app_path, app_js_source)
+      result = run_node_harness(harness, app_path)
+      assert_equal 1, result["parseAfterFirst"], "data-i18n bridge must be parsed once, not per <time>"
+      assert_equal result["parseAfterFirst"], result["parseWhileHidden"], "hidden ticks must skip formatting"
+      assert_equal result["parseAfterFirst"], result["parseAfterVisible"], "visible ticks must reuse cached bridge"
+      assert_equal "just now", result["text"]
+    end
   end
 
   def test_reports_bulk_selection_syncs_select_all_and_delete_button
-    app_js = File.read(File.expand_path("../public/app.js", __dir__))
+    app_js = app_js_source
     from = app_js.index("  // 17. Report archive bulk selection:")
     to = app_js.index('  document.addEventListener("DOMContentLoaded"', from)
     assert from && to && from < to, "bulk selection snippet not found"
@@ -865,7 +878,7 @@ class UiAppJsTest < AuditManagerTestCase
   end
 
   def test_log_auto_refresh_toggles_and_pauses_while_search_is_focused
-    app_js = File.read(File.expand_path("../public/app.js", __dir__))
+    app_js = app_js_source
     from = app_js.index("  // 18. Optional auto-refresh for the log workbench.")
     to = app_js.index('  document.addEventListener("DOMContentLoaded"', from)
     assert from && to && from < to, "log auto-refresh snippet not found"
@@ -941,7 +954,7 @@ class UiAppJsTest < AuditManagerTestCase
   end
 
   def test_log_auto_refresh_in_flight_disable_does_not_reload_or_reschedule
-    app_js = File.read(File.expand_path("../public/app.js", __dir__))
+    app_js = app_js_source
     from = app_js.index("  // 18. Optional auto-refresh for the log workbench.")
     to = app_js.index('  document.addEventListener("DOMContentLoaded"', from)
     assert from && to && from < to, "log auto-refresh snippet not found"
@@ -1049,7 +1062,7 @@ class UiAppJsTest < AuditManagerTestCase
   def run_app_js_t(locale, bridge, key)
     skip "node is required to test the JavaScript i18n bridge" unless host_tool_available?("node")
 
-    app_js = File.read(File.expand_path("../public/app.js", __dir__))
+    app_js = app_js_source
     tail = app_js.rindex("})();")
     raise "unexpected app.js structure" unless tail
 

@@ -140,8 +140,12 @@ class UiSecurityTest < AuditManagerTestCase
 
   def test_ui_static_assets_carry_security_headers
     # Static files are served before `before` filters run, so they rely on
-    # static_headers instead; the coverage claim must include them.
-    ["/app.js", "/style.css"].each do |asset|
+    # static_headers instead; the coverage claim must include every modular asset.
+    assets = ["/app.js", "/style.css"] +
+             Dir.glob(File.expand_path("../public/{js,css}/*", __dir__)).map do |path|
+               "/#{path.split("/public/", 2).last}"
+             end
+    assets.each do |asset|
       get asset
       assert_equal 200, last_response.status, "expected #{asset} to be served"
       assert_equal "DENY", last_response.headers["X-Frame-Options"]
