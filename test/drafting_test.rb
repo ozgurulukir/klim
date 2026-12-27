@@ -273,6 +273,49 @@ class DraftingTest < AuditManagerTestCase
     end
   end
 
+  def test_drafting_pipeline_dry_run_bash_script_escapes_intent_metacharacters
+    drafter = AuditManager::ResourceDrafter.new(config: @config)
+    syntax = ->(_content, **_opts) { { ok: true, error: nil } }
+    intent = "audit $(calc) `tick` \"quote\" $env:X it's\nWrite-Output pwned"
+
+    @config.stub(:default_script_ext, ".sh") do
+      drafter.instance_variable_get(:@script_store).stub(:check_syntax, syntax) do
+        result = drafter.send(:dry_run_script, intent, "agy")
+        script = result.dig("draft", "content")
+        refute_nil script
+
+        flat = "audit $(calc) `tick` \"quote\" $env:X it's Write-Output pwned"
+        expected_assignment = "Intent='audit $(calc) `tick` \"quote\" $env:X it'\\''s Write-Output pwned'"
+        assert_includes script, expected_assignment
+
+        intent_line = script.lines.grep(/echo "- Intent:/).first
+        refute_nil intent_line
+        assert_equal 'echo "- Intent: $Intent"', intent_line.strip
+        refute_includes intent_line, "calc"
+        refute_includes intent_line, "$env"
+
+        # CR/LF collapsed and $(...) confined to the single-quoted assignment.
+        refute(script.lines.any? { |line| line.strip == "Write-Output pwned" })
+        calc_lines = script.lines.select { |line| line.include?("$(calc)") }
+        assert_equal 1, calc_lines.size
+        assert calc_lines.first.start_with?("Intent='"),
+               "expected $(calc) only inside single-quoted Intent assignment: #{calc_lines.first.inspect}"
+
+        _o, syntax_err, status = Open3.capture3("bash", "-n", stdin_data: script)
+        assert_predicate status, :success?, "generated bash draft has syntax error: #{syntax_err}"
+
+        marker = File.join(@tmp_dir, "bash-intent-marker")
+        env = { "AUDIT_JOB_ID" => "draft-job", "AUDIT_REPO_DIR" => @repo_dir }
+        executable_probe = script.gsub("$(calc)", "$(touch #{Shellwords.escape(marker)})")
+        out, exec_err, exec_status = Open3.capture3(env, "bash", "-c", executable_probe)
+        assert_predicate exec_status, :success?, "generated bash draft failed: #{exec_err}"
+        refute_path_exists marker, "intent metacharacters executed instead of staying literal"
+        probe_intent = flat.sub("$(calc)", "$(touch #{Shellwords.escape(marker)})")
+        assert_includes out, "- Intent: #{probe_intent}"
+      end
+    end
+  end
+
   def test_drafting_pipeline_powershell_prompt_treats_uppercase_ps1_ext_as_powershell
     drafter = AuditManager::ResourceDrafter.new(config: @config)
 
