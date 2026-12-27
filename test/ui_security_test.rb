@@ -853,6 +853,42 @@ class UiSecurityTest < AuditManagerTestCase
     assert_equal AuditManager::Web::Helpers::FormattingHelpers::MAX_DISPLAY_DURATION_SEC.to_s, lines[2]
   end
 
+  def test_render_error_serves_plain_text_for_html_and_json_for_api
+    message = "<img src=x onerror=alert(1)>"
+    use_probe_app do
+      get("/__render_error_html__") { render_error(409, message) }
+      get("/api/__render_error_json__") { render_error(409, message) }
+    end
+
+    get "/__render_error_html__"
+    assert_equal 409, last_response.status
+    assert_equal "text/plain;charset=utf-8", last_response.content_type
+    assert_equal message, last_response.body
+    assert_equal "nosniff", last_response.headers["X-Content-Type-Options"]
+
+    get "/api/__render_error_json__"
+    assert_equal 409, last_response.status
+    assert_equal "application/json", last_response.content_type
+    assert_equal({ "ok" => false, "error" => message }, JSON.parse(last_response.body))
+  end
+
+  def test_api_repo_inspect_handles_non_utf8_configured_root_without_500
+    bad_root = "\xFF".dup.force_encoding("UTF-16LE")
+    fake_config = Struct.new(:root_dir, :data_dir).new(bad_root, @data_dir)
+    fake_config.define_singleton_method(:bootstrap!) { nil }
+    empty_job_store = Object.new
+    empty_job_store.define_singleton_method(:all) { [] }
+
+    use_probe_app do
+      define_method(:config) { fake_config }
+      define_method(:job_store) { empty_job_store }
+    end
+
+    post "/api/repo-inspect", { "path" => File.join(@tmp_dir, "does-not-exist") }
+    assert_equal 200, last_response.status
+    assert_equal false, JSON.parse(last_response.body)["exists"]
+  end
+
   private
 
   # Switches Rack::Test to an isolated Sinatra subclass so probe routes never

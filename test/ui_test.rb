@@ -2466,4 +2466,108 @@ class UiTest < AuditManagerTestCase
     assert_equal 302, last_response.status
     assert_match(%r{\Ahttp://127\.0\.0\.1/jobs\?notice=}, last_response.location)
   end
+
+  def test_api_jobs_bulk_create_rejects_batches_above_cap_without_writes
+    limit = AuditManager::Web::Routes::API::MAX_BULK_CREATE_JOBS
+    assert_equal AuditManager::Web::Routes::Dashboard::MAX_BULK_DELETE_FILES, limit
+
+    jobs = Array.new(limit + 1) do |idx|
+      {
+        "id" => "bulk-job-#{idx}", "name" => "Bulk Job #{idx}", "repo_dir" => @repo_dir,
+        "source_type" => "prompt", "audit_prompt" => "Check the repository."
+      }
+    end
+    post "/api/jobs", JSON.generate({ "jobs" => jobs }), "CONTENT_TYPE" => "application/json"
+    assert_equal 413, last_response.status
+    body = JSON.parse(last_response.body)
+    assert_equal false, body["ok"]
+    assert_includes body["error"], limit.to_s
+    assert_empty AuditManager::JobStore.new(@config).all
+
+    # A batch within the cap still succeeds.
+    post "/api/jobs", JSON.generate({ "jobs" => jobs.first(2) }), "CONTENT_TYPE" => "application/json"
+    assert_equal 201, last_response.status
+    assert_equal 2, JSON.parse(last_response.body)["created"].size
+  end
+
+  def test_api_jobs_bulk_create_validates_all_items_before_writing_any
+    valid = {
+      "id" => "bulk-valid-first", "name" => "Valid First", "repo_dir" => @repo_dir,
+      "source_type" => "prompt", "audit_prompt" => "Check the repository."
+    }
+    invalid = {
+      "id" => "bulk-invalid-inline", "name" => "Invalid Inline", "repo_dir" => @repo_dir,
+      "source_type" => "inline", "inline_script" => "   "
+    }
+    valid_last = valid.merge("id" => "bulk-valid-last", "name" => "Valid Last")
+    case_clash = valid.merge("id" => "BULK-VALID-FIRST", "name" => "Case Clash")
+
+    post "/api/jobs", JSON.generate({ "jobs" => [valid, invalid, valid_last, case_clash] }), "CONTENT_TYPE" => "application/json"
+    assert_equal 422, last_response.status
+    body = JSON.parse(last_response.body)
+    assert_equal false, body["ok"]
+    assert_empty body["created"]
+    assert_equal 2, body["errors"].size
+    assert_includes body["errors"].first, "script content is empty"
+    assert_includes body["errors"].last, "case-insensitive filesystems"
+    assert_empty AuditManager::JobStore.new(@config).all
+  end
+
+  def test_analytics_helpers_share_entry_templates_and_success_rate
+    harness = Object.new
+    harness.extend(AuditManager::Web::Helpers::AnalyticsHelpers)
+    config = @config
+    harness.define_singleton_method(:config) { config }
+
+    assert_equal(
+      {
+        "repo_dir" => "/tmp/repo", "label" => "repo", "jobs_count" => 0, "enabled_count" => 0,
+        "runs_count" => 0, "ok_count" => 0, "last_status" => nil, "last_run_at" => nil
+      },
+      harness.new_repo_entry("/tmp/repo")
+    )
+    assert_equal(
+      {
+        "agent" => "agy", "jobs_count" => 0, "runs_count" => 0, "ok_count" => 0,
+        "duration_sum" => 0.0, "duration_count" => 0
+      },
+      harness.new_agent_entry("agy")
+    )
+    assert_nil harness.success_rate(0, 0)
+    assert_equal 50, harness.success_rate(1, 2)
+    assert_equal 67, harness.success_rate(2, 3)
+    assert_equal 100, harness.success_rate(3, 3)
+
+    jobs = [
+      { "id" => "j1", "repo_dir" => "/tmp/alpha", "enabled" => true, "agent_type" => "agy" },
+      { "id" => "j2", "repo_dir" => "/tmp/alpha", "enabled" => false, "agent_type" => "claude" },
+      { "id" => "j3", "repo_dir" => "/tmp/beta", "enabled" => true },
+      { "id" => "j4", "repo_dir" => "", "agent_type" => "agy" }
+    ]
+    runs = [
+      { "repo_dir" => "/tmp/alpha", "agent_type" => "agy", "status" => "ok", "timestamp" => "t1", "duration_sec" => 10.0 },
+      { "repo_dir" => "/tmp/alpha", "agent_type" => "agy", "status" => "error", "timestamp" => "t2", "duration_sec" => 20.0 },
+      { "repo_dir" => "/tmp/beta", "agent_type" => "claude", "status" => "ok", "timestamp" => "t3", "duration_sec" => 5.0 },
+      { "repo_dir" => "", "agent_type" => "", "status" => "ok", "timestamp" => "t4" }
+    ]
+
+    assert_equal(
+      [
+        { "repo_dir" => "/tmp/alpha", "label" => "alpha", "jobs_count" => 2, "enabled_count" => 1,
+          "runs_count" => 2, "ok_count" => 1, "last_status" => "ok", "last_run_at" => "t1", "success_rate" => 50 },
+        { "repo_dir" => "/tmp/beta", "label" => "beta", "jobs_count" => 1, "enabled_count" => 1,
+          "runs_count" => 1, "ok_count" => 1, "last_status" => "ok", "last_run_at" => "t3", "success_rate" => 100 }
+      ],
+      harness.build_repo_health(jobs, runs)
+    )
+    assert_equal(
+      [
+        { "agent" => "agy", "jobs_count" => 3, "runs_count" => 2, "ok_count" => 1,
+          "duration_sum" => 30.0, "duration_count" => 2, "success_rate" => 50, "avg_duration_sec" => 15.0 },
+        { "agent" => "claude", "jobs_count" => 1, "runs_count" => 1, "ok_count" => 1,
+          "duration_sum" => 5.0, "duration_count" => 1, "success_rate" => 100, "avg_duration_sec" => 5.0 }
+      ],
+      harness.build_agent_breakdown(jobs, runs)
+    )
+  end
 end

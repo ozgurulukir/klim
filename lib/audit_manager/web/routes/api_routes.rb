@@ -6,6 +6,8 @@ module AuditManager
   module Web
     module Routes
       module API
+        MAX_BULK_CREATE_JOBS = 500
+
         def self.registered(app)
           app.post "/api/jobs" do
             payload = parse_json_or_params
@@ -26,10 +28,24 @@ module AuditManager
               return json_response({ "ok" => false, "error" => "No job definitions provided." }, status: 422)
             end
 
-            existing_ids = job_store.all.to_set { |j| j["id"] }
-            created = []
+            if items.size > MAX_BULK_CREATE_JOBS
+              return json_response(
+                {
+                  "ok" => false,
+                  "error" => "Cannot create #{items.size} jobs because the batch limit is #{MAX_BULK_CREATE_JOBS}. " \
+                             "To fix, split the request into smaller batches."
+                },
+                status: 413
+              )
+            end
+
+            existing_records = job_store.all
+            existing_ids = existing_records.to_set { |j| j["id"] }
             skipped_existing = []
             errors = []
+            # Validate the whole batch before writing so one bad item cannot
+            # leave partial jobs behind, matching /reports/bulk_delete.
+            pending = []
 
             items.each do |raw|
               unless raw.is_a?(Hash)
@@ -70,12 +86,34 @@ module AuditManager
                 end
                 effective_agent = AuditManager::AgentRegistry.effective_agent_type(attrs["agent_type"], default: config.default_agent_type)
                 AuditManager::AgentDrafter.validate_draft_agent_args!(attrs["agent_args"], agent_type: effective_agent)
-                saved = job_store.save(attrs, inline_script: raw["inline_script"], creating: true)
-                existing_ids.add(saved["id"])
-                created << saved
+                validated = job_store.validate(attrs, inline_script: raw["inline_script"])
+                clash = AuditManager::ResourceId.clash_for(existing_records, validated["id"])
+                if clash
+                  raise AuditManager::ValidationError,
+                        "Cannot save job '#{validated["id"]}' because it conflicts with existing job '#{clash["id"]}' " \
+                        "on case-insensitive filesystems. To fix, choose a different job ID."
+                end
+                existing_ids.add(validated["id"])
+                existing_records << { "id" => validated["id"] }
+                pending << [attrs, raw["inline_script"]]
               rescue AuditManager::ValidationError => e
                 errors << "#{id.empty? ? "(unnamed)" : id}: #{e.message}"
               end
+            end
+
+            unless errors.empty?
+              return json_response(
+                { "ok" => false, "created" => [], "skipped_existing" => skipped_existing, "errors" => errors },
+                status: 422
+              )
+            end
+
+            created = []
+            pending.each do |attrs, inline_script|
+              created << job_store.save(attrs, inline_script: inline_script, creating: true)
+            rescue AuditManager::ValidationError => e
+              id = attrs["id"].to_s.strip
+              errors << "#{id.empty? ? "(unnamed)" : id}: #{e.message}"
             end
 
             json_response(
@@ -163,7 +201,7 @@ module AuditManager
 
             allowed = ([config.root_dir] + job_store.all.map { |j| j["repo_dir"].to_s }).uniq.filter_map do |dir|
               File.realpath(dir)
-            rescue SystemCallError, ArgumentError
+            rescue SystemCallError, ArgumentError, EncodingError
               nil
             end
             if requested.empty?

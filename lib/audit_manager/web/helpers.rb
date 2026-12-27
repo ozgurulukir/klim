@@ -185,6 +185,7 @@ module AuditManager
         if api_request?
           halt status, json_response({ "ok" => false, "error" => message }, status: status)
         else
+          content_type :text
           halt status, message
         end
       end
