@@ -99,9 +99,14 @@
             ta.style.position = "fixed";
             ta.style.opacity = "0";
             document.body.appendChild(ta);
-            ta.select();
-            document.execCommand("copy");
-            document.body.removeChild(ta);
+            try {
+              ta.select();
+              if (!document.execCommand("copy")) {
+                throw new Error("copy command failed");
+              }
+            } finally {
+              document.body.removeChild(ta);
+            }
           })
           .then(function () {
             btn.disabled = false;
@@ -152,14 +157,32 @@
         var label = form.getAttribute("data-submitting-label");
         var btn = form.querySelector('button[type="submit"]');
         if (btn && label) {
+          // Disabling the focused submit button drops focus to <body>;
+          // move it to an editable field or status element instead (WCAG 2.4.3).
+          var hadFocus = document.activeElement === btn;
           btn.disabled = true;
           btn.textContent = label;
+          if (hadFocus) focusFormField(form);
         }
       });
     });
   }
 
-  // 6. Code & prompt textarea ergonomics (Tab inserts 2 spaces for code + live line counter)
+  function focusFormField(form) {
+    if (!form || typeof form.querySelector !== "function") return;
+    var target = form.querySelector(
+      'input:not([type="hidden"]):not([disabled]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([hidden]), ' +
+      'select:not([disabled]):not([hidden]), textarea:not([disabled]):not([hidden]), ' +
+      '[role="status"]:not([hidden]), [data-submit-status]:not([hidden])'
+    );
+    if (!target || typeof target.focus !== "function") {
+      target = document.getElementById("main-content");
+    }
+    if (target && typeof target.focus === "function") target.focus();
+  }
+
+  // 6. Code & prompt textarea ergonomics (Ctrl+Tab inserts 2 spaces for code + live line counter).
+  // Plain Tab must keep its native focus-moving behavior (WCAG 2.1.2).
   function initCodeTextareas() {
     document.querySelectorAll("textarea.code-input, textarea[data-line-counter]").forEach(function (ta) {
       var counterId = ta.getAttribute("data-line-counter");
@@ -173,7 +196,7 @@
 
       if (ta.classList.contains("code-input")) {
         ta.addEventListener("keydown", function (e) {
-          if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+          if (e.key === "Tab" && e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey) {
             e.preventDefault();
             var start = ta.selectionStart;
             var end = ta.selectionEnd;

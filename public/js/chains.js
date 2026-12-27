@@ -283,7 +283,7 @@
 
       var origLabel = btn.textContent;
       btn.disabled = true;
-      btn.textContent = panel.getAttribute("data-msg-creating-jobs") || "Creating jobs...";
+      btn.textContent = panel.getAttribute("data-msg-creating-jobs") || "Creating jobs…";
 
       fetch("/api/jobs", {
         method: "POST",
@@ -296,17 +296,22 @@
         })
       })
         .then(function (res) {
+          // A non-2xx response can still carry JSON without ok/errors; keep
+          // res.ok so HTTP failures are never reported as success.
+          if (!res || typeof res.json !== "function") {
+            return { responseOk: Boolean(res && res.ok), data: {} };
+          }
           return res.json().then(function (data) {
-            if (!res.ok && !data) {
-              throw new Error("Failed to create jobs");
-            }
-            return data;
+            return { responseOk: res.ok, data: data || {} };
+          }, function () {
+            return { responseOk: res.ok, data: {} };
           });
         })
-        .then(function (data) {
+        .then(function (result) {
+          var data = result.data || {};
           var created = Array.isArray(data.created) ? data.created : [];
           var errors = Array.isArray(data.errors) ? data.errors : [];
-          var failed = data.ok === false || errors.length > 0;
+          var failed = !result.responseOk || data.ok === false || errors.length > 0;
 
           // Always adopt successfully saved jobs, even in a partial batch.
           created.forEach(appendJobOption);

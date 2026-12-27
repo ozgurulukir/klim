@@ -136,16 +136,14 @@
 .breakdown-list {
   display: flex;
   flex-direction: column;
-  divide-y: 1px solid var(--border);
 }
 
 .breakdown-row {
   padding: 12px 18px;
-  border-top: 1px solid var(--border);
 }
 
-.breakdown-row:first-child {
-  border-top: none;
+.breakdown-row + .breakdown-row {
+  border-top: 1px solid var(--border);
 }
 
 .breakdown-head {
@@ -221,13 +219,22 @@
   gap: 8px;
 }
 
+/* Responsive rules in descending width order so narrow viewports get 1 column. */
+@media (max-width: 960px) {
+  .metrics-strip-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 900px) {
   .dashboard-grid {
     grid-template-columns: 1fr;
   }
+}
 
+@media (max-width: 768px) {
   .metrics-strip-4 {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: 1fr;
   }
 }
 

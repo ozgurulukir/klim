@@ -234,23 +234,6 @@
   background: var(--accent-soft);
 }
 
-/* 4-column metric strip variant (Reports, System) */
-.metrics-strip-4 {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-}
-
-@media (max-width: 960px) {
-  .metrics-strip-4 {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 768px) {
-  .metrics-strip-4 {
-    grid-template-columns: 1fr;
-  }
-}
-
 /* Reports archive & table helpers */
 .cell-title-row {
   display: flex;
