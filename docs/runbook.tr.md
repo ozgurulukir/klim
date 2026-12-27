@@ -39,6 +39,25 @@ klim schedule remove
 - **`fatal: this operation must be run in a work tree`:** Hedef depoda `core.bare=true` ayarlı. Yol bir `.git` girdisi içeriyorsa (yanlışlıkla ayarlanmış normal bir checkout), depoda `git config --local core.bare false` komutunu çalıştırıp koşumu yeniden deneyin. `.git` girdisi yoksa yol gerçek bir bare depodur (örneğin `git init --bare` ile oluşturulmuş); Klim buradan worktree oluşturamaz, `repo_dir` değerini çalışma ağacı olan normal bir clone veya checkout'a yönlendirin.
 - **Headless agent depo dışındaki raporları okumayı reddediyor (`external_directory` / workspace trust):** Aşağıdaki [Headless agent harici dizin ve güven izinleri](#headless-agent-harici-dizin-ve-güven-izinleri) bölümüne bakın.
 
+## Kesinti davranışı
+
+Bir iş veya zincir adımı sırasında gelen tek bir SIGINT/SIGTERM çocuk süreç grubunu sonlandırır,
+`interrupted` raporu ve geçmiş satırı yazar, zincir için `aborted` manifest
+(`stop_reason: "interrupted"`) kaydeder. Sinyal, Runner raporunu ve geçmiş satırını tamamladıktan
+sonra ancak handoff zarfı veya son manifest yazımı sırasında gelirse, tamamlanan adım gerçek
+`status`, `run_id` ve `report_file` değerlerini korur; kalan adımlar `skipped` olarak işaretlenir.
+
+İki dar durum kabul edilmiş davranış olarak değerlendirilir, hata değildir:
+
+- **Unwind sırasında tekrar sinyal:** `manifest.json` yazıldıktan sonra ancak `latest.json`
+  güncellenmeden önce ikinci bir Ctrl-C gelirse `latest.json` önceki koşumu gösterebilir.
+  `klim chains runs` doğrudan `manifest.json` okuduğu için `aborted` koşumu yine görünür; sonraki
+  tamamlanan koşum `latest.json` değerini yeniler. Çocuk süreç grubunun KILL aşaması, ikinci sinyal
+  bekleme süresini kesse de çalışır.
+- **Son manifest yazımında kesinti:** Tüm adımlar başarıyla bittiği halde `persist_manifest`
+  tamamlanmadan SIGINT gelirse koşum `aborted` kaydedilir ancak tüm adım sonuçları korunur. Sinyal,
+  tamamlanmanın onaylanmasından önce gelmiştir.
+
 ## Headless agent harici dizin ve güven izinleri
 
 Takip (follow-up) işleri ve zincir adımları, headless agent'tan `<data_dir>/reports/` altındaki önceki bir raporu (hedef depo veya izole worktree dışındaki bir yolu) okumasını isteyebilir. Headless koşumlarda etkileşimli onay istemi bulunmadığından, sandbox kullanan agent'lar bu okumayı otomatik reddedebilir (örneğin `permission requested: external_directory (...); auto-rejecting`).

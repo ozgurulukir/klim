@@ -394,4 +394,33 @@ class ProcessRunnerTest < AuditManagerTestCase
     assert_same standard, AuditManager::ProcessRunner.annotate_signal_exception(standard, 12_345)
     assert_nil AuditManager::ProcessRunner.interrupted_child_pid(standard)
   end
+
+  def test_terminate_tree_still_sends_kill_after_second_signal_during_grace
+    signals = []
+    AuditManager::ProcessRunner.stub(:descendant_pids, [42_424]) do
+      AuditManager::ProcessRunner.stub(:terminate_process_group, nil) do
+        AuditManager::ProcessRunner.stub(:signal_pid, ->(pid, sig) { signals << [sig, pid] }) do
+          AuditManager::ProcessRunner.stub(:sleep, ->(_sec) { raise Interrupt }) do
+            assert_raises(Interrupt) { AuditManager::ProcessRunner.terminate_tree(999) }
+          end
+        end
+      end
+    end
+    assert_includes signals, ["TERM", 42_424]
+    assert_includes signals, ["KILL", 42_424]
+  end
+
+  def test_terminate_process_group_still_sends_kill_after_second_signal
+    skip "POSIX process groups required" if AuditManager::Platform.windows?
+
+    calls = []
+    killer = lambda do |signal, pid|
+      calls << [signal, pid]
+      raise Interrupt if signal == "TERM"
+    end
+    Process.stub(:kill, killer) do
+      assert_raises(Interrupt) { AuditManager::ProcessRunner.terminate_process_group(999) }
+    end
+    assert_equal [["TERM", -999], ["KILL", -999]], calls
+  end
 end
