@@ -70,35 +70,37 @@ class CompletionsTest < AuditManagerTestCase
     assert_empty bash_completion_candidates(bash, ["klim", "run", "--", "-"])
     refute_includes bash_completion_candidates(bash, ["klim", "--", ""]), "--lang"
 
-    if pwsh_completion_available?
-      pwsh = AuditManager::Completions.generate("pwsh")
-      lines = ["klim --lang ", "klim jobs --lang ", "klim --lang tr ", "klim --lang=tr ",
-               "klim jobs --lang tr ", "klim jobs --lang tr create ",
-               "klim jobs create --name ", "klim jobs create --lang tr --name ",
-               "klim jobs create --agent ", "klim run -- ", "klim -- ",
-               *%w[--id --name --cron --timeout --title --steps --limit --host --port].map do |flag|
-                 "klim jobs create #{flag} "
-               end]
-      results = pwsh_completion_candidates(pwsh, lines)
-
-      assert_equal %w[en tr], results["klim --lang "]
-      assert_equal %w[en tr], results["klim jobs --lang "]
-      assert_includes results["klim --lang tr "], "jobs"
-      assert_includes results["klim --lang=tr "], "jobs"
-      assert_equal %w[list show create update delete enable disable], results["klim jobs --lang tr "]
-      assert_includes results["klim jobs --lang tr create "], "--name"
-      assert_equal %w[agy claude], results["klim jobs create --agent "]
-      assert_equal %w[j1 j2], results["klim run -- "]
-      assert_empty results["klim -- "]
-      %w[--id --name --cron --timeout --title --steps --limit --host --port].each do |flag|
-        assert_empty results["klim jobs create #{flag} "],
-                     "pwsh must not offer flags in the value position of #{flag}"
-      end
-      assert_empty results["klim jobs create --lang tr --name "]
-    end
-
     refute_includes AuditManager::Completions.generate("zsh"), "lang_offset"
     assert_includes AuditManager::Completions.generate("fish"), "__fish_klim_use_subcommand"
+  end
+
+  def test_pwsh_completion_lang_and_value_option_candidates
+    skip "pwsh is not available" unless pwsh_completion_available?
+
+    pwsh = AuditManager::Completions.generate("pwsh")
+    lines = ["klim --lang ", "klim jobs --lang ", "klim --lang tr ", "klim --lang=tr ",
+             "klim jobs --lang tr ", "klim jobs --lang tr create ",
+             "klim jobs create --name ", "klim jobs create --lang tr --name ",
+             "klim jobs create --agent ", "klim run -- ", "klim -- ",
+             *%w[--id --name --cron --timeout --title --steps --limit --host --port].map do |flag|
+               "klim jobs create #{flag} "
+             end]
+    results = pwsh_completion_candidates(pwsh, lines)
+
+    assert_equal %w[en tr], results["klim --lang "]
+    assert_equal %w[en tr], results["klim jobs --lang "]
+    assert_includes results["klim --lang tr "], "jobs"
+    assert_includes results["klim --lang=tr "], "jobs"
+    assert_equal %w[list show create update delete enable disable], results["klim jobs --lang tr "]
+    assert_includes results["klim jobs --lang tr create "], "--name"
+    assert_equal %w[agy claude], results["klim jobs create --agent "]
+    assert_equal %w[j1 j2], results["klim run -- "]
+    assert_empty results["klim -- "]
+    %w[--id --name --cron --timeout --title --steps --limit --host --port].each do |flag|
+      assert_empty results["klim jobs create #{flag} "],
+                   "pwsh must not offer flags in the value position of #{flag}"
+    end
+    assert_empty results["klim jobs create --lang tr --name "]
   end
 
   def test_zsh_completion_lang_and_double_dash_behavior
@@ -156,7 +158,7 @@ class CompletionsTest < AuditManagerTestCase
     scripts = %w[bash zsh fish pwsh].to_h { |shell| [shell, AuditManager::Completions.generate(shell)] }
     declared_flags = %w[
       all dry-run json no-update-check check context-report id name repo agent bin model args source
-      workspace script inline-file prompt prompt-id cron timeout report-dir disabled title description
+      workspace base-ref script inline-file prompt prompt-id cron timeout report-dir disabled title description
       content file job status limit path host port steps handoff continue-on-error lang
       confirm-workspace-mode enabled stop-on-error
     ]
@@ -188,6 +190,58 @@ class CompletionsTest < AuditManagerTestCase
         assert_includes scripts[shell], option, "#{shell} completion scanner is missing #{option}"
       end
     end
+  end
+
+  def test_base_ref_and_interrupted_completion_parity
+    assert_includes AuditManager::Completions::VALUE_TAKING_OPTIONS, "--base-ref"
+    assert_includes AuditManager::CLI::VALUE_TAKING_OPTIONS, "--base-ref"
+
+    code, out, err = run_cli(["__complete", "statuses"])
+    assert_equal 0, code, err
+    assert_equal AuditManager::VALID_STATUSES, out.lines.map(&:strip)
+
+    scripts = %w[bash zsh fish pwsh].to_h { |shell| [shell, AuditManager::Completions.generate(shell)] }
+    %w[bash zsh fish pwsh].each do |shell|
+      assert_includes scripts[shell], "base-ref", "#{shell} completion is missing --base-ref"
+    end
+    assert_includes scripts["zsh"], "status:(ok error timeout skipped_locked interrupted)"
+    assert_includes scripts["fish"], '-a "ok error timeout skipped_locked interrupted"'
+
+    bash = scripts["bash"]
+    assert_includes bash_completion_candidates(bash, ["klim", "jobs", "create", "--"]), "--base-ref"
+    assert_includes bash_completion_candidates(bash, ["klim", "jobs", "update", "--"]), "--base-ref"
+    assert_empty bash_completion_candidates(bash, ["klim", "jobs", "create", "--base-ref", ""])
+    assert_empty bash_completion_candidates(bash, ["klim", "jobs", "update", "--base-ref", ""])
+  end
+
+  def test_base_ref_and_interrupted_zsh_completion
+    skip "zsh is not available" unless zsh_completion_available?
+
+    zsh = AuditManager::Completions.generate("zsh")
+    assert_includes zsh_completion_behavior(zsh, ["klim", "jobs", "create", "--"]).join("\n"), "--base-ref"
+    assert_includes zsh_completion_behavior(zsh, ["klim", "jobs", "update", "--"]).join("\n"), "--base-ref"
+    assert_includes zsh_completion_behavior(zsh, ["klim", "history", "--status", ""]).join("\n"), "interrupted"
+  end
+
+  def test_base_ref_and_interrupted_fish_completion
+    skip "fish is not available" unless fish_completion_available?
+
+    fish = AuditManager::Completions.generate("fish")
+    assert_includes fish_completion_candidates(fish, "klim jobs create --"), "--base-ref"
+    assert_includes fish_completion_candidates(fish, "klim jobs update --"), "--base-ref"
+    assert_includes fish_completion_candidates(fish, "klim history --status "), "interrupted"
+  end
+
+  def test_base_ref_pwsh_completion
+    skip "pwsh is not available" unless pwsh_completion_available?
+
+    results = pwsh_completion_candidates(
+      AuditManager::Completions.generate("pwsh"),
+      ["klim jobs create ", "klim jobs update ", "klim jobs create --base-ref "]
+    )
+    assert_includes results["klim jobs create "], "--base-ref"
+    assert_includes results["klim jobs update "], "--base-ref"
+    assert_empty results["klim jobs create --base-ref "]
   end
 
   def test_cli_history_ui_completion_and_cron_reject_leftover_and_unknown_arguments

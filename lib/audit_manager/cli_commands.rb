@@ -625,7 +625,7 @@ module AuditManager
       opts = { job: nil, status: nil, limit: 20, json: false }
       parser = build_option_parser("Usage: klim history [--job ID] [--status STATUS] [--limit N] [--json]") do |o|
         o.on("--job ID", "Filter by job ID") { |v| opts[:job] = v }
-        o.on("--status STATUS", "Filter by status (ok, error, timeout, skipped_locked)") { |v| opts[:status] = v }
+        o.on("--status STATUS", "Filter by status (#{VALID_STATUSES.join(", ")})") { |v| opts[:status] = v }
         o.on("-l", "--limit N", Integer, "Maximum records to return (default: 20)") { |v| opts[:limit] = v }
         o.on("-j", "--json", "Emit JSON output") { opts[:json] = true }
       end
@@ -750,35 +750,31 @@ module AuditManager
       if opts[:json]
         @stdout.puts JSON.pretty_generate(summary)
       else
-        summary["removed"].each do |item|
-          label = opts[:dry_run] ? "Would remove" : "Removed"
-          @stdout.puts "#{label} stale worktree #{LogSanitizer.sanitize_message(item["name"])} (job #{LogSanitizer.sanitize_message(item["job_id"].to_s)})"
+        rows = [
+          ["removed", "stale worktree", "Would remove", "Removed"],
+          ["failed", "stale worktree", "Failed to remove", "Failed to remove"],
+          ["failed_no_hooks", "orphan hooks dir", "Failed to remove", "Failed to remove"],
+          ["removed_manifests", "orphan manifest", "Would remove", "Removed"],
+          ["removed_incomplete_runs", "incomplete chain run", "Would remove", "Removed"],
+          ["removed_no_hooks", "orphan hooks dir", "Would remove", "Removed"],
+          ["skipped_active", "worktree", "Skipped active", "Skipped active"],
+          ["skipped_active_no_hooks", "active or recent hooks dir", "Skipped", "Skipped"],
+          ["skipped_unknown", "worktree with no metadata", "Skipped", "Skipped"],
+          ["skipped_unsafe", "unsafe worktree path", "Skipped", "Skipped"],
+          ["skipped_unsafe_no_hooks", "unsafe hooks path", "Skipped", "Skipped"]
+        ]
+        rows.each do |key, singular, dry_run_label, write_label|
+          label = opts[:dry_run] ? dry_run_label : write_label
+          summary[key].each do |entry|
+            detail =
+              if entry.is_a?(Hash)
+                "#{LogSanitizer.sanitize_message(entry["name"])} (job #{LogSanitizer.sanitize_message(entry["job_id"].to_s)})"
+              else
+                LogSanitizer.sanitize_message(entry)
+              end
+            @stdout.puts "#{label} #{singular} #{detail}"
+          end
         end
-        summary["failed"].each do |item|
-          @stdout.puts "Failed to remove stale worktree #{LogSanitizer.sanitize_message(item["name"])} (job #{LogSanitizer.sanitize_message(item["job_id"].to_s)})"
-        end
-        summary["failed_no_hooks"].each do |name|
-          @stdout.puts "Failed to remove orphan hooks dir #{LogSanitizer.sanitize_message(name)}"
-        end
-        summary["removed_manifests"].each do |name|
-          label = opts[:dry_run] ? "Would remove orphan manifest" : "Removed orphan manifest"
-          @stdout.puts "#{label} #{LogSanitizer.sanitize_message(name)}"
-        end
-        summary["removed_incomplete_runs"].each do |name|
-          label = opts[:dry_run] ? "Would remove incomplete chain run" : "Removed incomplete chain run"
-          @stdout.puts "#{label} #{LogSanitizer.sanitize_message(name)}"
-        end
-        summary["removed_no_hooks"].each do |name|
-          label = opts[:dry_run] ? "Would remove orphan hooks dir" : "Removed orphan hooks dir"
-          @stdout.puts "#{label} #{LogSanitizer.sanitize_message(name)}"
-        end
-        summary["skipped_active"].each do |item|
-          @stdout.puts "Skipped active worktree #{LogSanitizer.sanitize_message(item["name"])} (job #{LogSanitizer.sanitize_message(item["job_id"].to_s)})"
-        end
-        summary["skipped_active_no_hooks"].each { |name| @stdout.puts "Skipped active or recent hooks dir #{LogSanitizer.sanitize_message(name)}" }
-        summary["skipped_unknown"].each { |name| @stdout.puts "Skipped worktree with no metadata #{LogSanitizer.sanitize_message(name)}" }
-        summary["skipped_unsafe"].each { |name| @stdout.puts "Skipped unsafe worktree path #{LogSanitizer.sanitize_message(name)}" }
-        summary["skipped_unsafe_no_hooks"].each { |name| @stdout.puts "Skipped unsafe hooks path #{LogSanitizer.sanitize_message(name)}" }
         @stdout.puts format(
           "GC complete: removed=%d skipped_active=%d skipped_unknown=%d skipped_unsafe=%d skipped_unsafe_no_hooks=%d failed=%d failed_no_hooks=%d%s",
           summary["removed"].size, summary["skipped_active"].size,

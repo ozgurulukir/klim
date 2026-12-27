@@ -596,6 +596,18 @@ class CliTest < AuditManagerTestCase
     assert_includes tty_err.string, "99.0.0"
     assert_includes tty_err.string, "gem update klim"
 
+    # The `chain` alias emits the same passive notice as `chains`.
+    ["chains", "chain"].each do |command|
+      tty_err_alias = StringIO.new
+      tty_err_alias.define_singleton_method(:tty?) { true }
+      out_alias = StringIO.new
+      code_alias = AuditManager::CLI.new(
+        [command, "list"], config: @config, stdout: out_alias, stderr: tty_err_alias, update_checker: checker
+      ).run
+      assert_equal 0, code_alias, tty_err_alias.string
+      assert_includes tty_err_alias.string, "Update available:", "#{command} must show the passive notice"
+    end
+
     # Never emits passive notice when --json is requested
     tty_err_json = StringIO.new
     tty_err_json.define_singleton_method(:tty?) { true }
@@ -1293,6 +1305,72 @@ class CliTest < AuditManagerTestCase
     assert_equal 2, code, err
     assert_includes err, "base_ref"
     assert_equal "", store.find("base-ref-cli")["base_ref"]
+
+    # --base-ref owns its following token, so a global --lang=tr value cannot
+    # be stolen from it (which used to produce "missing argument: --base-ref").
+    code, _out, err = run_cli(["jobs", "create", "--id", "base-ref-lang", "--name", "Base Ref Lang",
+                               "--repo", @repo_dir, "--prompt", "hi", "--base-ref", "--lang=tr", "--json"])
+    assert_equal 2, code, err
+    refute_includes err, "missing argument: --base-ref"
+    assert_includes err, "base_ref"
+    assert_equal "en", AuditManager::I18n.locale
+
+    code, out, err = run_cli(["jobs", "create", "--id", "base-ref-lang-ok", "--name", "Base Ref Lang OK",
+                              "--repo", @repo_dir, "--prompt", "hi", "--base-ref", "origin/main", "--lang=tr", "--json"])
+    assert_equal 0, code, err
+    assert_equal "origin/main", JSON.parse(out)["base_ref"]
+    assert_equal "tr", AuditManager::I18n.locale
+  end
+
+  def test_cli_history_accepts_interrupted_status
+    code, out, err = run_cli(["history", "--status", "interrupted", "--json"])
+    assert_equal 0, code, err
+    assert_equal [], JSON.parse(out)
+  end
+
+  def test_cli_gc_table_driven_output_preserves_every_summary_line
+    summary = {
+      "removed" => [{ "name" => "wt-a", "job_id" => "job-a" }],
+      "failed" => [{ "name" => "wt-b", "job_id" => "job-b" }],
+      "failed_no_hooks" => ["hooks-fail"],
+      "removed_manifests" => ["manifest-a"],
+      "removed_incomplete_runs" => ["run-a"],
+      "removed_no_hooks" => ["hooks-a"],
+      "skipped_active" => [{ "name" => "wt-active", "job_id" => "job-active" }],
+      "skipped_active_no_hooks" => ["hooks-active"],
+      "skipped_unknown" => ["wt-unknown"],
+      "skipped_unsafe" => ["wt-unsafe"],
+      "skipped_unsafe_no_hooks" => ["hooks-unsafe"]
+    }
+    gc_stub = Object.new
+    gc_stub.define_singleton_method(:run) { |**_opts| summary }
+
+    [false, true].each do |dry_run|
+      args = dry_run ? ["gc", "--dry-run"] : ["gc"]
+      out = StringIO.new
+      err = StringIO.new
+      cli = AuditManager::CLI.new(args, config: @config, stdout: out, stderr: err)
+      code = AuditManager::WorktreeGC.stub(:new, gc_stub) { cli.run }
+      assert_equal 1, code, err.string
+
+      label = dry_run ? "Would remove" : "Removed"
+      suffix = dry_run ? " (dry-run)" : ""
+      lines = out.string.lines.map(&:chomp)
+      assert_equal [
+        "#{label} stale worktree wt-a (job job-a)",
+        "Failed to remove stale worktree wt-b (job job-b)",
+        "Failed to remove orphan hooks dir hooks-fail",
+        "#{label} orphan manifest manifest-a",
+        "#{label} incomplete chain run run-a",
+        "#{label} orphan hooks dir hooks-a",
+        "Skipped active worktree wt-active (job job-active)",
+        "Skipped active or recent hooks dir hooks-active",
+        "Skipped worktree with no metadata wt-unknown",
+        "Skipped unsafe worktree path wt-unsafe",
+        "Skipped unsafe hooks path hooks-unsafe",
+        "GC complete: removed=1 skipped_active=1 skipped_unknown=1 skipped_unsafe=1 skipped_unsafe_no_hooks=1 failed=1 failed_no_hooks=1#{suffix}"
+      ], lines
+    end
   end
 
   def test_cli_jobs_update_running_job_lock_fails_cleanly_without_writing

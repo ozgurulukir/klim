@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
 require "json"
-require "shellwords"
 
 module AuditManager
   # Uses the shared AgentDrafter seam to draft jobs, prompts, and wrapper scripts on the fly.
@@ -330,14 +329,21 @@ module AuditManager
     end
 
     def dry_run_bash_script(intent)
+      # Collapse CR/LF first so the intent cannot break out of its line, then
+      # build a true single-quoted literal (' needs the bash '\'' escape) and
+      # interpolate only the variable, mirroring dry_run_powershell_script.
+      flat_intent = intent.to_s.gsub(/[\r\n]+/, " ")
+      quoted_intent = "'#{flat_intent.gsub("'") { "'\\''" }}'"
       <<~SH
         #!/usr/bin/env bash
         set -euo pipefail
 
+        Intent=#{quoted_intent}
+
         echo "# Wrapper Report (${AUDIT_JOB_ID:-local})"
         echo "- Repo: ${AUDIT_REPO_DIR:-$(pwd)}"
         echo "- Branch: $(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo N/A)"
-        echo "- Intent: #{Shellwords.escape(intent)}"
+        echo "- Intent: $Intent"
       SH
     end
 

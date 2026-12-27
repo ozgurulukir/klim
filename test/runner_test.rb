@@ -365,10 +365,17 @@ class RunnerTest < AuditManagerTestCase
       assert_includes script, "$Intent = 'audit $(touch MARKER) `touch MARKER2` \"quote\"'"
       assert_includes script, 'Write-Output "- Intent: $Intent"'
     else
-      intent_line = script.lines.grep(/Intent:/).first
-      assert_includes intent_line, '\$'
-      assert_includes intent_line, '\`'
-      refute_match(/Intent: [^\\]*\$\(touch/, script)
+      expected_assignment = "Intent='audit $(touch MARKER) `touch MARKER2` \"quote\"'"
+      assert_includes script, expected_assignment
+      intent_line = script.lines.grep(/echo "- Intent:/).first
+      refute_nil intent_line
+      assert_equal 'echo "- Intent: $Intent"', intent_line.strip
+      refute_includes intent_line, "MARKER"
+      marker_lines = script.lines.select { |line| line.include?("$(touch MARKER)") }
+      assert_equal 1, marker_lines.size
+      assert marker_lines.first.start_with?("Intent='"), "expected $(touch MARKER) only inside single-quoted Intent assignment"
+      _o, syntax_err, status = Open3.capture3("bash", "-n", stdin_data: script)
+      assert_predicate status, :success?, "generated bash draft has syntax error: #{syntax_err}"
     end
   end
 

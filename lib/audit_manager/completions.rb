@@ -9,7 +9,7 @@ module AuditManager
     # global locale extractor so completion token scanning stays in sync with
     # the accepted option surface.
     VALUE_TAKING_OPTIONS = %w[
-      --id --name --repo --agent --bin --model --args --source --workspace
+      --id --name --repo --agent --bin --model --args --source --workspace --base-ref
       --script --inline-file --prompt --context-report --prompt-id --cron
       --timeout --report-dir --title --description --content --file --job
       --status --limit --host --port --steps --handoff -l
@@ -156,9 +156,9 @@ module AuditManager
               if [[ ${word_idx} -eq 2 ]]; then
                 COMPREPLY=( $(compgen -W "list show create update delete enable disable" -- "${cur}") )
               elif [[ "${subcmd}" == "create" ]]; then
-                COMPREPLY=( $(compgen -W "--id --name --repo --agent --bin --model --args --source --workspace --script --inline-file --prompt --context-report --prompt-id --cron --timeout --report-dir --disabled --json" -- "${cur}") )
+                COMPREPLY=( $(compgen -W "--id --name --repo --agent --bin --model --args --source --workspace --base-ref --script --inline-file --prompt --context-report --prompt-id --cron --timeout --report-dir --disabled --json" -- "${cur}") )
               elif [[ "${subcmd}" == "update" ]]; then
-                COMPREPLY=( $(compgen -W "--name --repo --agent --bin --model --args --source --workspace --script --inline-file --prompt --context-report --prompt-id --cron --timeout --report-dir --disabled --enabled --confirm-workspace-mode --dry-run --json" -- "${cur}") )
+                COMPREPLY=( $(compgen -W "--name --repo --agent --bin --model --args --source --workspace --base-ref --script --inline-file --prompt --context-report --prompt-id --cron --timeout --report-dir --disabled --enabled --confirm-workspace-mode --dry-run --json" -- "${cur}") )
               elif [[ "${subcmd}" == "list" ]]; then
                 COMPREPLY=( $(compgen -W "--json -j" -- "${cur}") )
               elif [[ ${dash_opt} -eq 1 ]]; then
@@ -402,6 +402,7 @@ module AuditManager
                       '--args[Extra CLI arguments]:args:' \
                       '--source[Execution source]:source:(prompt inline file)' \
                       '--workspace[Workspace mode]:mode:(read_only worktree_write worktree_autonomous)' \
+                      '--base-ref[Worktree base ref]:ref:' \
                       '--script[Script path]:file:_files' \
                       '--inline-file[Inline script file]:file:_files' \
                       '--prompt[Prompt text]:text:' \
@@ -423,6 +424,7 @@ module AuditManager
                       '--args[Extra CLI arguments]:args:' \
                       '--source[Execution source]:source:(prompt inline file)' \
                       '--workspace[Workspace mode]:mode:(read_only worktree_write worktree_autonomous)' \
+                      '--base-ref[Worktree base ref]:ref:' \
                       '--script[Script path]:file:_files' \
                       '--inline-file[Inline script file]:file:_files' \
                       '--prompt[Prompt text]:text:' \
@@ -532,7 +534,7 @@ module AuditManager
             history)
               _arguments \
                 '--job[Filter by job ID]:job:_klim_jobs' \
-                '--status[Filter by status]:status:(ok error timeout skipped_locked)' \
+                '--status[Filter by status]:status:(ok error timeout skipped_locked interrupted)' \
                 '(-l --limit)'{-l,--limit}'[Max records]:count:' \
                 '(-j --json)'{-j,--json}'[Emit JSON output]'
               ;;
@@ -661,6 +663,7 @@ module AuditManager
         complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from create" -l args -r -d "Extra CLI arguments"
         complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from create" -l source -r -a "prompt inline file" -d "Execution source"
         complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from create" -l workspace -r -a "read_only worktree_write worktree_autonomous" -d "Workspace mode"
+        complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from create" -l base-ref -r -d "Worktree base ref"
         complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from create" -l script -r -F -d "Script file path"
         complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from create" -l inline-file -r -F -d "Inline script file"
         complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from create" -l prompt -r -d "Task prompt text"
@@ -678,6 +681,7 @@ module AuditManager
         complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from update" -l args -r -d "Extra CLI arguments"
         complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from update" -l source -r -a "prompt inline file" -d "Execution source"
         complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from update" -l workspace -r -a "read_only worktree_write worktree_autonomous" -d "Workspace mode"
+        complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from update" -l base-ref -r -d "Worktree base ref"
         complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from update" -l script -r -F -d "Script file path"
         complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from update" -l inline-file -r -F -d "Inline script file"
         complete -c klim -n "__fish_seen_subcommand_from jobs; and __fish_seen_subcommand_from update" -l prompt -r -d "Task prompt text"
@@ -734,7 +738,7 @@ module AuditManager
 
         # history
         complete -c klim -n "__fish_seen_subcommand_from history" -l job -r -a "(klim __complete jobs 2>/dev/null)" -d "Filter by job ID"
-        complete -c klim -n "__fish_seen_subcommand_from history" -l status -r -a "ok error timeout skipped_locked" -d "Filter by status"
+        complete -c klim -n "__fish_seen_subcommand_from history" -l status -r -a "ok error timeout skipped_locked interrupted" -d "Filter by status"
         complete -c klim -n "__fish_seen_subcommand_from history" -s l -l limit -r -d "Max records"
         complete -c klim -n "__fish_seen_subcommand_from history" -s j -l json -d "Emit JSON output"
 
@@ -840,9 +844,9 @@ module AuditManager
                             if ($subcmd -eq '') {
                                 @('list', 'show', 'create', 'update', 'delete', 'enable', 'disable')
                             } elseif ($subcmd -eq 'create') {
-                                @('--id', '--name', '--repo', '--agent', '--bin', '--model', '--args', '--source', '--workspace', '--script', '--inline-file', '--prompt', '--context-report', '--prompt-id', '--cron', '--timeout', '--report-dir', '--disabled', '--json')
+                                @('--id', '--name', '--repo', '--agent', '--bin', '--model', '--args', '--source', '--workspace', '--base-ref', '--script', '--inline-file', '--prompt', '--context-report', '--prompt-id', '--cron', '--timeout', '--report-dir', '--disabled', '--json')
                             } elseif ($subcmd -eq 'update') {
-                                @('--name', '--repo', '--agent', '--bin', '--model', '--args', '--source', '--workspace', '--script', '--inline-file', '--prompt', '--context-report', '--prompt-id', '--cron', '--timeout', '--report-dir', '--disabled', '--enabled', '--confirm-workspace-mode', '--dry-run', '--json')
+                                @('--name', '--repo', '--agent', '--bin', '--model', '--args', '--source', '--workspace', '--base-ref', '--script', '--inline-file', '--prompt', '--context-report', '--prompt-id', '--cron', '--timeout', '--report-dir', '--disabled', '--enabled', '--confirm-workspace-mode', '--dry-run', '--json')
                             } elseif ($subcmd -eq 'list' -or $optionPrefix) {
                                 @('--json', '-j')
                             } else {
