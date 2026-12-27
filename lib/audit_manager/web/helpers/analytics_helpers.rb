@@ -11,22 +11,43 @@ module AuditManager
           end
         end
 
+        def new_repo_entry(repo)
+          {
+            "repo_dir" => repo,
+            "label" => File.basename(repo),
+            "jobs_count" => 0,
+            "enabled_count" => 0,
+            "runs_count" => 0,
+            "ok_count" => 0,
+            "last_status" => nil,
+            "last_run_at" => nil
+          }
+        end
+
+        def new_agent_entry(agent)
+          {
+            "agent" => agent,
+            "jobs_count" => 0,
+            "runs_count" => 0,
+            "ok_count" => 0,
+            "duration_sum" => 0.0,
+            "duration_count" => 0
+          }
+        end
+
+        def success_rate(ok, total)
+          return nil unless total.positive?
+
+          ((ok.to_f / total) * 100).round(0)
+        end
+
         def build_repo_health(jobs, recent_runs)
           by_repo = {}
           jobs.each do |job|
             repo = job["repo_dir"].to_s
             next if repo.empty?
 
-            entry = by_repo[repo] ||= {
-              "repo_dir" => repo,
-              "label" => File.basename(repo),
-              "jobs_count" => 0,
-              "enabled_count" => 0,
-              "runs_count" => 0,
-              "ok_count" => 0,
-              "last_status" => nil,
-              "last_run_at" => nil
-            }
+            entry = by_repo[repo] ||= new_repo_entry(repo)
             entry["jobs_count"] += 1
             entry["enabled_count"] += 1 if job["enabled"] == true
           end
@@ -35,16 +56,7 @@ module AuditManager
             repo = run["repo_dir"].to_s
             next if repo.empty?
 
-            entry = by_repo[repo] ||= {
-              "repo_dir" => repo,
-              "label" => File.basename(repo),
-              "jobs_count" => 0,
-              "enabled_count" => 0,
-              "runs_count" => 0,
-              "ok_count" => 0,
-              "last_status" => nil,
-              "last_run_at" => nil
-            }
+            entry = by_repo[repo] ||= new_repo_entry(repo)
             entry["runs_count"] += 1
             entry["ok_count"] += 1 if run["status"] == "ok"
             if entry["last_run_at"].nil?
@@ -54,7 +66,7 @@ module AuditManager
           end
 
           by_repo.each_value do |entry|
-            entry["success_rate"] = entry["runs_count"].positive? ? ((entry["ok_count"].to_f / entry["runs_count"]) * 100).round(0) : nil
+            entry["success_rate"] = success_rate(entry["ok_count"], entry["runs_count"])
           end
           by_repo.values.sort_by { |e| [-e["runs_count"], -e["jobs_count"], e["label"].downcase] }.first(8)
         end
@@ -65,14 +77,7 @@ module AuditManager
             agent = (job["agent_type"] || config.default_agent_type).to_s
             next if agent.empty?
 
-            entry = by_agent[agent] ||= {
-              "agent" => agent,
-              "jobs_count" => 0,
-              "runs_count" => 0,
-              "ok_count" => 0,
-              "duration_sum" => 0.0,
-              "duration_count" => 0
-            }
+            entry = by_agent[agent] ||= new_agent_entry(agent)
             entry["jobs_count"] += 1
           end
 
@@ -80,14 +85,7 @@ module AuditManager
             agent = run["agent_type"].to_s
             next if agent.empty?
 
-            entry = by_agent[agent] ||= {
-              "agent" => agent,
-              "jobs_count" => 0,
-              "runs_count" => 0,
-              "ok_count" => 0,
-              "duration_sum" => 0.0,
-              "duration_count" => 0
-            }
+            entry = by_agent[agent] ||= new_agent_entry(agent)
             entry["runs_count"] += 1
             entry["ok_count"] += 1 if run["status"] == "ok"
             if run["duration_sec"].is_a?(Numeric)
@@ -97,7 +95,7 @@ module AuditManager
           end
 
           by_agent.each_value do |entry|
-            entry["success_rate"] = entry["runs_count"].positive? ? ((entry["ok_count"].to_f / entry["runs_count"]) * 100).round(0) : nil
+            entry["success_rate"] = success_rate(entry["ok_count"], entry["runs_count"])
             entry["avg_duration_sec"] = entry["duration_count"].positive? ? (entry["duration_sum"] / entry["duration_count"]).round(1) : nil
           end
           by_agent.values.sort_by { |e| [-e["runs_count"], -e["jobs_count"], e["agent"]] }
