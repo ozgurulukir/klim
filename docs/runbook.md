@@ -39,6 +39,25 @@ klim schedule remove
 - **`fatal: this operation must be run in a work tree`:** The target repository has `core.bare=true`. If the path has a `.git` entry (a normal checkout with an accidental flag), fix it with `git config --local core.bare false` in that repository and retry the run. If there is no `.git` entry, the path is a genuine bare repository (for example created with `git init --bare`); Klim cannot create worktrees from it, so point `repo_dir` at a normal clone or checkout with a working tree instead.
 - **Headless agent rejects reading files outside the repo (`external_directory` / workspace trust):** See [Headless agent external directory & trust permissions](#headless-agent-external-directory--trust-permissions) below.
 
+## Interrupt behavior
+
+A single SIGINT/SIGTERM during a job or chain step terminates the child process group, persists an
+`interrupted` report and history row, and writes an `aborted` chain manifest (`stop_reason: "interrupted"`).
+If the signal arrives after Runner has committed its report and history row but during the handoff
+envelope or final manifest write, the completed step keeps its real `status`, `run_id`, and
+`report_file`, while remaining steps are marked `skipped`.
+
+Two narrow cases are accepted behavior rather than bugs:
+
+- **Repeated signal during unwind:** A second Ctrl-C while `manifest.json` has already been written
+  but `latest.json` has not can leave `latest.json` pointing at the previous run. `klim chains runs`
+  reads `manifest.json` directly and still shows the `aborted` run; the next completed run refreshes
+  `latest.json`. The child process group's KILL pass still runs even when a second signal interrupts
+  the grace sleep.
+- **Interrupt during the final manifest write:** If all steps finished successfully but SIGINT lands
+  before `persist_manifest` completes, the run is recorded as `aborted` with all step results
+  preserved. The signal preceded acknowledged completion.
+
 ## Headless agent external directory & trust permissions
 
 Follow-up jobs and chained runs sometimes ask a headless agent to read a prior report stored under `<data_dir>/reports/` (outside the target repository or isolated worktree). Because headless runs have no interactive approval prompt, sandboxed agents may auto-reject the read (for example, `permission requested: external_directory (...); auto-rejecting`).

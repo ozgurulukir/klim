@@ -156,23 +156,26 @@ module AuditManager
             inspection_error: inspection_error
           )
         end
+
+        duration_sec = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at).round(2)
+        if inspection_error
+          msg = inspection_error_message(inspection_error)
+          stderr += msg unless stderr.include?(msg)
+        end
+        err_log_text = err_log_detail.empty? ? stderr : "#{stderr}#{err_log_detail}"
+
+        begin
+          persist_run_result(job, timestamp_tag, stdout, stderr, status, exit_code, duration_sec, git_info, chain_context, worktree_result, err_log_text: err_log_text)
+        rescue StandardError => e
+          persist_error_result(job, timestamp_tag, e, duration_sec, git_info, chain_context)
+        end
       rescue SignalException => e
+        # Signal handling covers persistence too: an interrupt during the
+        # normal report/history write must still produce an interrupted record
+        # (and expose its report to ChainRunner) instead of unwinding silently.
         duration_sec = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at).round(2)
         persist_interrupted_result(job, timestamp_tag, e, duration_sec, git_info, chain_context, interrupt_context)
         raise
-      end
-
-      duration_sec = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at).round(2)
-      if inspection_error
-        msg = inspection_error_message(inspection_error)
-        stderr += msg unless stderr.include?(msg)
-      end
-      err_log_text = err_log_detail.empty? ? stderr : "#{stderr}#{err_log_detail}"
-
-      begin
-        persist_run_result(job, timestamp_tag, stdout, stderr, status, exit_code, duration_sec, git_info, chain_context, worktree_result, err_log_text: err_log_text)
-      rescue StandardError => e
-        persist_error_result(job, timestamp_tag, e, duration_sec, git_info, chain_context)
       end
     end
 
@@ -184,6 +187,9 @@ module AuditManager
         report_body: report_body,
         stderr: err_log_text || stderr
       )
+      if chain_context && chain_context[:interrupt_context]
+        chain_context[:interrupt_context][:report_file] = written[:report_path]
+      end
       record = build_history_record(
         job: job,
         duration_sec: duration_sec,
@@ -209,6 +215,9 @@ module AuditManager
         report_body: report_body,
         stderr: stderr
       )
+      if chain_context && chain_context[:interrupt_context]
+        chain_context[:interrupt_context][:report_file] = written[:report_path]
+      end
       record = build_history_record(
         job: job,
         duration_sec: duration_sec,
@@ -244,6 +253,14 @@ module AuditManager
       interrupt_context[:worktree_dir] = worktree_result && worktree_result["worktree_dir"]
       interrupt_context[:branch] = worktree_result && worktree_result["branch"]
 
+      # A signal landing just after append_history must not create a second
+      # history row for the same run; expose the committed record instead.
+      committed = find_persisted_record(job, interrupt_context[:report_file])
+      if committed
+        interrupt_context[:completed_record] = committed
+        return committed
+      end
+
       report_body = <<~MD
         # #{job["name"]} (`#{job["id"]}`)
 
@@ -277,6 +294,14 @@ module AuditManager
       # A persistence failure must never mask the original signal.
       warn("Klim: #{LogSanitizer.sanitize_message("Could not persist interrupted run: #{e.class}: #{e.message}")}")
       nil
+    end
+
+    def find_persisted_record(job, report_file)
+      return nil unless report_file
+
+      @history_store.all(limit: 20).find do |record|
+        record["job_id"] == job["id"] && record["report_file"] == report_file
+      end
     end
 
     # Appending the record is the durable part of persistence; retention is

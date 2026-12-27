@@ -105,43 +105,41 @@ module AuditManager
         out_reader = Thread.new { read_stream_with_limit(stdout, raw_output: raw_output, limit: max_bytes) }
         err_reader = Thread.new { read_stream_with_limit(stderr, raw_output: raw_output, limit: max_bytes) }
 
-        begin
-          if wait_thr.join(timeout).nil?
-            timed_out = true
-            terminate_tree(wait_thr.pid)
-            unless wait_thr.join(2)
-              terminate_tree(wait_thr.pid)
-              wait_thr.join(2)
-            end
-          end
-
-          # A detached descendant (setsid/daemonized agent) can keep the pipe
-          # write ends open after the child exits or is killed; reading the
-          # reader threads unconditionally would block past the timeout while
-          # the caller holds the job lock. Drain with bounded deadlines.
-          out_res = drain_reader(out_reader, stdout, raw_output: raw_output)
-          err_res = drain_reader(err_reader, stderr, raw_output: raw_output)
-          # Always reap, including the timeout path, so no zombie is left behind.
-          # A child stuck in uninterruptible sleep cannot be reaped; stop waiting
-          # and record the documented unknown status instead of hanging.
-          if wait_thr.join(1)
-            final_status = wait_thr.value
-            exit_code = timed_out ? nil : final_status&.exitstatus
-          else
-            wait_thr.kill
-            wait_thr.join(1)
-            exit_code = nil
-          end
-        rescue SignalException => e
-          # SIGINT/SIGTERM unwinds the parent without a normal return; Open3's
-          # own ensure calls wait_thr.join, so terminate the isolated child
-          # pgroup to avoid hanging or leaving an agent running unattended.
-          # Keep the pid on the exception so callers can name it in the
-          # interrupted run report and manifest.
-          annotate_signal_exception(e, wait_thr.pid)
+        if wait_thr.join(timeout).nil?
+          timed_out = true
           terminate_tree(wait_thr.pid)
-          raise
+          unless wait_thr.join(2)
+            terminate_tree(wait_thr.pid)
+            wait_thr.join(2)
+          end
         end
+
+        # A detached descendant (setsid/daemonized agent) can keep the pipe
+        # write ends open after the child exits or is killed; reading the
+        # reader threads unconditionally would block past the timeout while
+        # the caller holds the job lock. Drain with bounded deadlines.
+        out_res = drain_reader(out_reader, stdout, raw_output: raw_output)
+        err_res = drain_reader(err_reader, stderr, raw_output: raw_output)
+        # Always reap, including the timeout path, so no zombie is left behind.
+        # A child stuck in uninterruptible sleep cannot be reaped; stop waiting
+        # and record the documented unknown status instead of hanging.
+        if wait_thr.join(1)
+          final_status = wait_thr.value
+          exit_code = timed_out ? nil : final_status&.exitstatus
+        else
+          wait_thr.kill
+          wait_thr.join(1)
+          exit_code = nil
+        end
+      rescue SignalException => e
+        # SIGINT/SIGTERM unwinds the parent without a normal return; Open3's
+        # own ensure calls wait_thr.join, so terminate the isolated child
+        # pgroup to avoid hanging or leaving an agent running unattended.
+        # Keep the pid on the exception so callers can name it in the
+        # interrupted run report and manifest.
+        annotate_signal_exception(e, wait_thr.pid)
+        terminate_tree(wait_thr.pid)
+        raise
       end
 
       # Raw callers (e.g. GitInspector.inert_git_env) must never trust a partial
@@ -345,10 +343,14 @@ module AuditManager
     # setsid, so enumerating descendants before signalling reaches those too.
     def terminate_tree(root_pid)
       descendants = descendant_pids(root_pid)
-      terminate_process_group(root_pid)
-      descendants.each { |pid| signal_pid(pid, "TERM") }
-      sleep 0.3
-      descendants.each { |pid| signal_pid(pid, "KILL") }
+      begin
+        terminate_process_group(root_pid)
+        descendants.each { |pid| signal_pid(pid, "TERM") }
+        sleep 0.3
+      ensure
+        # A second signal during the grace sleep must not skip the KILL pass.
+        descendants.each { |pid| signal_pid(pid, "KILL") }
+      end
     end
 
     def descendant_pids(root_pid)
@@ -407,9 +409,12 @@ module AuditManager
       if Platform.windows?
         Open3.capture3("taskkill", "/T", "/F", "/PID", pid.to_s)
       else
-        Process.kill("TERM", -pid)
-        sleep 0.5
-        Process.kill("KILL", -pid)
+        begin
+          Process.kill("TERM", -pid)
+          sleep 0.5
+        ensure
+          Process.kill("KILL", -pid)
+        end
       end
     rescue Errno::ESRCH, Errno::EPERM, Errno::ENOENT
       begin

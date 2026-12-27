@@ -969,4 +969,122 @@ class ChainRunnerTest < AuditManagerTestCase
     assert_equal "leak-step-2", history["job_id"]
     assert_nil history["worktree_branch"]
   end
+
+  def test_chain_runner_keeps_completed_step_when_interrupted_during_handoff_write
+    job_store = AuditManager::JobStore.new(@config)
+    chain_store = AuditManager::ChainStore.new(@config)
+    job_store.save({
+                     "id" => "handoff-step-1", "name" => "Handoff Step 1", "enabled" => true,
+                     "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 30
+                   }, inline_script: "#!/usr/bin/env bash\necho '# Step 1'\n", creating: true)
+    job_store.save({
+                     "id" => "handoff-step-2", "name" => "Handoff Step 2", "enabled" => true,
+                     "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 30
+                   }, inline_script: "#!/usr/bin/env bash\necho '# Step 2'\n", creating: true)
+    chain_store.save({
+                       "id" => "handoff-chain", "name" => "Handoff Chain", "enabled" => true,
+                       "steps" => %w[handoff-step-1 handoff-step-2]
+                     }, creating: true)
+
+    chain_runner = AuditManager::ChainRunner.new(config: @config)
+    capture_io do
+      chain_runner.stub(:write_handoff_envelope, ->(*) { raise Interrupt }) do
+        assert_raises(Interrupt) { chain_runner.run_chain("handoff-chain") }
+      end
+    end
+
+    manifest = chain_store.list_runs("handoff-chain").first
+    assert_equal "aborted", manifest["status"]
+    assert_equal "interrupted", manifest["stop_reason"]
+    assert_equal 2, manifest["steps"].size
+    completed = manifest["steps"][0]
+    assert_equal "ok", completed["status"]
+    assert_equal "handoff-step-1", completed["job_id"]
+    assert completed["run_id"]
+    assert File.file?(completed["report_file"])
+    assert_nil completed["handoff_file"], "no handoff envelope was written"
+    assert_equal "skipped", manifest["steps"][1]["status"]
+    assert_equal "handoff-step-2", manifest["steps"][1]["job_id"]
+
+    history = AuditManager::HistoryStore.new(@config).all(limit: 1).first
+    assert_equal "ok", history["status"]
+    assert_equal completed["report_file"], history["report_file"]
+  end
+
+  def test_chain_runner_persists_interrupted_report_when_signal_lands_before_history_append
+    job_store = AuditManager::JobStore.new(@config)
+    chain_store = AuditManager::ChainStore.new(@config)
+    job_store.save({
+                     "id" => "persist-step-1", "name" => "Persist Step 1", "enabled" => true,
+                     "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 30
+                   }, inline_script: "#!/usr/bin/env bash\necho '# Step 1'\n", creating: true)
+    chain_store.save({
+                       "id" => "persist-chain", "name" => "Persist Chain", "enabled" => true,
+                       "steps" => ["persist-step-1"]
+                     }, creating: true)
+
+    chain_runner = AuditManager::ChainRunner.new(config: @config)
+    inner_runner = chain_runner.instance_variable_get(:@runner)
+    original_append = inner_runner.method(:append_history)
+    calls = 0
+    flaky_append = lambda do |record|
+      calls += 1
+      raise Interrupt if calls == 1
+
+      original_append.call(record)
+    end
+    capture_io do
+      inner_runner.stub(:append_history, flaky_append) do
+        assert_raises(Interrupt) { chain_runner.run_chain("persist-chain") }
+      end
+    end
+
+    manifest = chain_store.list_runs("persist-chain").first
+    assert_equal "aborted", manifest["status"]
+    assert_equal "aborted", manifest["steps"][0]["status"]
+    aborted = manifest["steps"][0]
+    assert aborted["report_file"]
+    assert File.file?(aborted["report_file"])
+
+    history = AuditManager::HistoryStore.new(@config).all(limit: 1).first
+    assert_equal "interrupted", history["status"]
+    assert_equal aborted["report_file"], history["report_file"]
+  end
+
+  def test_chain_runner_reuses_committed_history_when_signal_lands_after_append
+    job_store = AuditManager::JobStore.new(@config)
+    chain_store = AuditManager::ChainStore.new(@config)
+    job_store.save({
+                     "id" => "append-step-1", "name" => "Append Step 1", "enabled" => true,
+                     "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 30
+                   }, inline_script: "#!/usr/bin/env bash\necho '# Step 1'\n", creating: true)
+    chain_store.save({
+                       "id" => "append-chain", "name" => "Append Chain", "enabled" => true,
+                       "steps" => ["append-step-1"]
+                     }, creating: true)
+
+    chain_runner = AuditManager::ChainRunner.new(config: @config)
+    inner_runner = chain_runner.instance_variable_get(:@runner)
+    original_append = inner_runner.method(:append_history)
+    flaky_append = lambda do |record|
+      original_append.call(record)
+      raise Interrupt
+    end
+    capture_io do
+      inner_runner.stub(:append_history, flaky_append) do
+        assert_raises(Interrupt) { chain_runner.run_chain("append-chain") }
+      end
+    end
+
+    history = AuditManager::HistoryStore.new(@config).all
+    assert_equal 1, history.size
+    assert_equal "ok", history.first["status"]
+
+    manifest = chain_store.list_runs("append-chain").first
+    assert_equal "aborted", manifest["status"]
+    step = manifest["steps"][0]
+    assert_equal "ok", step["status"]
+    assert_equal history.first["run_id"], step["run_id"]
+    assert_equal history.first["report_file"], step["report_file"]
+  end
 end

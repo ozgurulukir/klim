@@ -108,14 +108,9 @@ module AuditManager
             total_steps: steps.size,
             job_id: job_id,
             step_dir: step_dir,
-            prev_step: state[:prev_step],
-            latest_worktree_by_repo: state[:latest_worktree_by_repo],
-            interrupt_context: state[:interrupt_context]
+            state: state
           )
 
-          state[:step_records] << step_entry
-          state[:prev_step] = step_entry
-          state[:in_flight_step] = nil
           apply_step_outcome!(state, chain: chain, step_entry: step_entry, extracted: extracted, total_steps: steps.size)
         end
 
@@ -170,26 +165,29 @@ module AuditManager
     end
 
     def append_aborted_steps!(state, step, steps)
-      interrupt_context = state[:interrupt_context]
-      worktree = interrupt_context[:worktree_result]
-      state[:step_records] << {
-        "step_index" => step[:step_index],
-        "job_id" => step[:job_id],
-        "run_id" => nil,
-        "status" => "aborted",
-        "duration_sec" => (Process.clock_gettime(Process::CLOCK_MONOTONIC) - step[:started_mono]).round(2),
-        "exit_code" => nil,
-        "report_file" => interrupt_context[:report_file],
-        "repo_dir" => worktree && worktree["repo_dir"],
-        "worktree_branch" => interrupt_context[:branch],
-        "worktree_dir" => interrupt_context[:worktree_dir],
-        "child_pid" => interrupt_context[:child_pid],
-        "input_file" => File.join(step[:step_dir], "input.json"),
-        "handoff_file" => nil,
-        "handoff_valid" => false,
-        "handoff_error" => nil,
-        "handoff" => nil
-      }
+      unless state[:step_records].any? { |record| record["step_index"] == step[:step_index] }
+        interrupt_context = state[:interrupt_context]
+        worktree = interrupt_context[:worktree_result]
+        completed = interrupt_context[:completed_record]
+        state[:step_records] << {
+          "step_index" => step[:step_index],
+          "job_id" => step[:job_id],
+          "run_id" => completed && completed["run_id"],
+          "status" => completed ? completed["status"] : "aborted",
+          "duration_sec" => (Process.clock_gettime(Process::CLOCK_MONOTONIC) - step[:started_mono]).round(2),
+          "exit_code" => completed && completed["exit_code"],
+          "report_file" => interrupt_context[:report_file],
+          "repo_dir" => worktree && worktree["repo_dir"],
+          "worktree_branch" => interrupt_context[:branch],
+          "worktree_dir" => interrupt_context[:worktree_dir],
+          "child_pid" => interrupt_context[:child_pid],
+          "input_file" => File.join(step[:step_dir], "input.json"),
+          "handoff_file" => nil,
+          "handoff_valid" => false,
+          "handoff_error" => nil,
+          "handoff" => nil
+        }
+      end
       steps.drop(step[:step_index]).each_with_index do |job_id, idx|
         state[:step_records] << build_skipped_step(step[:step_index] + idx + 1, job_id, "interrupted")
       end
@@ -201,9 +199,10 @@ module AuditManager
       if state[:in_flight_step]
         append_aborted_steps!(state, state[:in_flight_step], chain["steps"])
       else
-        # Interrupt landed between steps (or during the final manifest
-        # write): every step without a record is skipped, never omitted.
-        recorded = state[:step_records].size
+        # Interrupt landed between steps, during a handoff envelope write,
+        # or during the final manifest write: every step without a record is
+        # skipped, never omitted or duplicated.
+        recorded = state[:step_records].last ? state[:step_records].last["step_index"] : 0
         chain["steps"].drop(recorded).each_with_index do |job_id, idx|
           state[:step_records] << build_skipped_step(recorded + idx + 1, job_id, "interrupted")
         end
@@ -236,13 +235,14 @@ module AuditManager
       warn(LogSanitizer.sanitize_message(parts.join("; ")))
     end
 
-    def execute_step(chain:, chain_run_id:, step_index:, total_steps:, job_id:, step_dir:, prev_step:, latest_worktree_by_repo:, interrupt_context:)
+    def execute_step(chain:, chain_run_id:, step_index:, total_steps:, job_id:, step_dir:, state:)
       FileUtils.mkdir_p(step_dir)
       input_path = File.join(step_dir, "input.json")
       handoff_path = File.join(step_dir, "handoff.json")
 
       step_job = @job_store.find(job_id)
-      effective_prev_branch, effective_prev_repo = resolve_prev_worktree(step_job, prev_step, latest_worktree_by_repo)
+      prev_step = state[:prev_step]
+      effective_prev_branch, effective_prev_repo = resolve_prev_worktree(step_job, prev_step, state[:latest_worktree_by_repo])
 
       input_payload = build_input_payload(
         chain: chain,
@@ -266,13 +266,11 @@ module AuditManager
         prev_worktree_branch: effective_prev_branch,
         prev_repo_dir: effective_prev_repo
       )
-      chain_context[:interrupt_context] = interrupt_context
+      chain_context[:interrupt_context] = state[:interrupt_context]
 
       run_record, extracted = run_step_job(job_id, step_job, chain_context)
-      write_handoff_envelope(handoff_path, chain: chain, chain_run_id: chain_run_id, step_index: step_index, job_id: job_id, run_record: run_record, extracted: extracted)
-
       if run_record["worktree_branch"] && !run_record["repo_dir"].to_s.strip.empty?
-        latest_worktree_by_repo[canonical_path(run_record["repo_dir"])] = run_record["worktree_branch"]
+        state[:latest_worktree_by_repo][canonical_path(run_record["repo_dir"])] = run_record["worktree_branch"]
       end
 
       step_status = run_record["status"]
@@ -291,11 +289,23 @@ module AuditManager
         "repo_dir" => run_record["repo_dir"],
         "worktree_branch" => run_record["worktree_branch"],
         "input_file" => input_path,
-        "handoff_file" => handoff_path,
+        "handoff_file" => nil,
         "handoff_valid" => extracted[:valid],
         "handoff_error" => extracted[:error],
         "handoff" => extracted[:data]
       }
+      # Runner has already persisted the report and history row. Publish the
+      # completed step before the handoff envelope write so an interrupt in
+      # that window keeps the real status/report instead of relabeling it as
+      # aborted, and cannot duplicate a step_index.
+      state[:step_records] << step_entry
+      state[:prev_step] = step_entry
+      state[:in_flight_step] = nil
+      state[:interrupt_context].clear
+
+      write_handoff_envelope(handoff_path, chain: chain, chain_run_id: chain_run_id, step_index: step_index, job_id: job_id, run_record: run_record, extracted: extracted)
+      step_entry["handoff_file"] = handoff_path
+
       [step_entry, extracted]
     end
 
