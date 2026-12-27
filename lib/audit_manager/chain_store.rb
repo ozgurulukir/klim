@@ -5,6 +5,7 @@ require "fileutils"
 require "time"
 require_relative "atomic_file"
 require_relative "resource_id"
+require_relative "worktree_manager"
 
 module AuditManager
   # Persists linear chain definitions in <data_dir>/chains.json and reads chain run artifacts.
@@ -164,8 +165,9 @@ module AuditManager
       run_id = chain_run_id.to_s
       return nil unless ResourceId.valid?(run_id)
 
-      manifest_path = File.join(runs_dir(chain_id), run_id, "manifest.json")
-      return nil unless File.file?(manifest_path)
+      run_dir = File.join(runs_dir(chain_id), run_id)
+      manifest_path = File.join(run_dir, "manifest.json")
+      return build_incomplete_run(chain_id, run_id, run_dir) unless File.file?(manifest_path) || File.symlink?(manifest_path)
 
       read_utf8_json(manifest_path)
     rescue ValidationError
@@ -173,6 +175,31 @@ module AuditManager
     end
 
     private
+
+    # A run directory with no manifest (hard crash, SIGKILL, or an interrupt
+    # before persistence) must stay visible instead of silently disappearing
+    # from `klim chains runs`. Its mtime gives an approximate start time for
+    # ordering and for GC's retention window.
+    def build_incomplete_run(chain_id, run_id, run_dir)
+      return nil if File.symlink?(run_dir) || !File.directory?(run_dir)
+
+      root = File.realpath(runs_dir(chain_id))
+      return nil unless WorktreeManager.canonical_candidate(run_dir).start_with?("#{root}#{File::SEPARATOR}")
+
+      {
+        "chain_id" => chain_id,
+        "chain_run_id" => run_id,
+        "status" => "incomplete",
+        "stop_reason" => "interrupted",
+        "started_at" => File.mtime(run_dir).utc.iso8601,
+        "finished_at" => nil,
+        "duration_sec" => nil,
+        "run_dir" => run_dir,
+        "steps" => []
+      }
+    rescue SystemCallError
+      nil
+    end
 
     def read_utf8_json(path)
       AtomicFile.read_utf8_json(path, max_bytes: MAX_JSON_BYTES)

@@ -200,7 +200,9 @@ module AuditManager
     # the worktree directory (and deletes newly created branches if no changes
     # were made), and returns a summary hash whose "base_ref" is the revspec
     # the branch was actually cut from (for history/report observability).
-    def with_isolated_worktree(repo_dir:, job_id:, timestamp_tag:, base_ref: "HEAD", continue_branch: nil, base_source: nil)
+    # When given, `interrupt_context` is populated with the preserved worktree
+    # result if the block exits abnormally (including Interrupt).
+    def with_isolated_worktree(repo_dir:, job_id:, timestamp_tag:, base_ref: "HEAD", continue_branch: nil, base_source: nil, interrupt_context: nil)
       unless ResourceId.valid?(job_id.to_s)
         raise ValidationError, "Cannot create worktree because job_id '#{LogSanitizer.sanitize_message(job_id)}' is invalid."
       end
@@ -257,6 +259,8 @@ module AuditManager
       end
       result = {
         "branch" => branch,
+        "worktree_dir" => worktree_path,
+        "repo_dir" => File.expand_path(repo_dir),
         "kept_branch" => reused_branch,
         "reused_branch" => reused_branch,
         "base_ref" => reused_branch ? branch : base_ref.to_s.strip,
@@ -285,6 +289,9 @@ module AuditManager
         unless completed
           result["kept_branch"] = true
           result["preserve_worktree"] = true
+          # Preserved worktree details must outlive an Interrupt/SystemExit so
+          # Runner and ChainRunner can name them in the interrupted run record.
+          interrupt_context[:worktree_result] = result.dup if interrupt_context
         end
         unless result["preserve_worktree"]
           begin

@@ -102,7 +102,7 @@ transform-filter (e.g. Git LFS) normalization are ignored for safety, so such re
 
 ### HistoryRecord (`<data_dir>/history.jsonl`)
 
-One JSON object per line: `run_id`, `timestamp`, `job_id`, `job_name`, `repo_dir`, `workspace_mode` (always emitted, defaults to `read_only`), `agent_type`, `source_type`, `duration_sec`, `exit_code`, `status` (`ok`, `error`, `timeout`, `skipped_locked`), `dirty_tree`, `commit` (`hash`, `message`), `report_file`, optional `worktree_branch`, `changed_files_count`, `worktree_base_ref`, and `worktree_base_source` (present when the run kept a worktree branch), and optional chain fields (`chain_id`, `chain_run_id`, `step_index`) when executed inside a chain.
+One JSON object per line: `run_id`, `timestamp`, `job_id`, `job_name`, `repo_dir`, `workspace_mode` (always emitted, defaults to `read_only`), `agent_type`, `source_type`, `duration_sec`, `exit_code`, `status` (`ok`, `error`, `timeout`, `skipped_locked`, `interrupted`), `dirty_tree`, `commit` (`hash`, `message`), `report_file`, optional `worktree_branch`, `changed_files_count`, `worktree_base_ref`, and `worktree_base_source` (present when the run kept a worktree branch), and optional chain fields (`chain_id`, `chain_run_id`, `step_index`) when executed inside a chain.
 
 ### Chain (`<data_dir>/chains.json`)
 
@@ -129,4 +129,4 @@ Agents running inside a chain append a fenced JSON block at the end of their Mar
 }
 ```
 
-Setting `"continue": false` stops subsequent steps cleanly (`stop_reason: "stopped_by_handoff"`, remaining steps marked `skipped_by_handoff`). Klim stores per-step artifacts under `<data_dir>/chains/<chain_id>/runs/<chain_run_id>/step-NN-<job_id>/{input.json, handoff.json}` and a run summary in `manifest.json` + `<data_dir>/chains/<chain_id>/latest.json`.
+Setting `"continue": false` stops subsequent steps cleanly (`stop_reason: "stopped_by_handoff"`, remaining steps marked `skipped_by_handoff`). Klim stores per-step artifacts under `<data_dir>/chains/<chain_id>/runs/<chain_run_id>/step-NN-<job_id>/{input.json, handoff.json}` and a run summary in `manifest.json` + `<data_dir>/chains/<chain_id>/latest.json`. An interrupt (SIGINT/SIGTERM) persists a manifest with `status: "aborted"` / `stop_reason: "interrupted"`, records the in-flight step as `aborted` (including preserved worktree, branch, and child PID), and writes an `interrupted` history row plus report. Run directories without a manifest surface as `status: "incomplete"` in `klim chains runs` and are removed by `klim gc` after a bounded grace period.

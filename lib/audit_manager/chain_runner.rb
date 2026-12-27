@@ -77,42 +77,68 @@ module AuditManager
         latest_worktree_by_repo: {},
         overall_status: "ok",
         stop_reason: nil,
-        stopped: false
+        stopped: false,
+        interrupt_context: {},
+        in_flight_step: nil
       }
 
-      steps.each_with_index do |job_id, idx|
-        step_index = idx + 1
-        step_dir = resolve_step_dir!(run_dir, step_index, job_id)
+      begin
+        steps.each_with_index do |job_id, idx|
+          step_index = idx + 1
+          step_dir = resolve_step_dir!(run_dir, step_index, job_id)
 
-        if state[:stopped]
-          state[:step_records] << build_skipped_step(step_index, job_id, state[:stop_reason])
-          next
+          if state[:stopped]
+            state[:step_records] << build_skipped_step(step_index, job_id, state[:stop_reason])
+            next
+          end
+
+          state[:in_flight_step] = {
+            step_index: step_index,
+            job_id: job_id,
+            step_dir: step_dir,
+            started_mono: Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          }
+          # A previous step's preserved worktree must not leak into this
+          # step's aborted record if the interrupt lands before Runner runs.
+          state[:interrupt_context].clear
+          step_entry, extracted = execute_step(
+            chain: chain,
+            chain_run_id: chain_run_id,
+            step_index: step_index,
+            total_steps: steps.size,
+            job_id: job_id,
+            step_dir: step_dir,
+            prev_step: state[:prev_step],
+            latest_worktree_by_repo: state[:latest_worktree_by_repo],
+            interrupt_context: state[:interrupt_context]
+          )
+
+          state[:step_records] << step_entry
+          state[:prev_step] = step_entry
+          state[:in_flight_step] = nil
+          apply_step_outcome!(state, chain: chain, step_entry: step_entry, extracted: extracted, total_steps: steps.size)
         end
 
-        step_entry, extracted = execute_step(
+        persist_manifest(
           chain: chain,
           chain_run_id: chain_run_id,
-          step_index: step_index,
-          total_steps: steps.size,
-          job_id: job_id,
-          step_dir: step_dir,
-          prev_step: state[:prev_step],
-          latest_worktree_by_repo: state[:latest_worktree_by_repo]
+          run_dir: run_dir,
+          started_at: started_at,
+          started_mono: started_mono,
+          state: state
         )
-
-        state[:step_records] << step_entry
-        state[:prev_step] = step_entry
-        apply_step_outcome!(state, chain: chain, step_entry: step_entry, extracted: extracted, total_steps: steps.size)
+      rescue SignalException => e
+        persist_interrupted_manifest(
+          chain: chain,
+          chain_run_id: chain_run_id,
+          run_dir: run_dir,
+          started_at: started_at,
+          started_mono: started_mono,
+          state: state,
+          error: e
+        )
+        raise
       end
-
-      persist_manifest(
-        chain: chain,
-        chain_run_id: chain_run_id,
-        run_dir: run_dir,
-        started_at: started_at,
-        started_mono: started_mono,
-        state: state
-      )
     end
 
     def resolve_step_dir!(run_dir, step_index, job_id)
@@ -143,7 +169,74 @@ module AuditManager
       }
     end
 
-    def execute_step(chain:, chain_run_id:, step_index:, total_steps:, job_id:, step_dir:, prev_step:, latest_worktree_by_repo:)
+    def append_aborted_steps!(state, step, steps)
+      interrupt_context = state[:interrupt_context]
+      worktree = interrupt_context[:worktree_result]
+      state[:step_records] << {
+        "step_index" => step[:step_index],
+        "job_id" => step[:job_id],
+        "run_id" => nil,
+        "status" => "aborted",
+        "duration_sec" => (Process.clock_gettime(Process::CLOCK_MONOTONIC) - step[:started_mono]).round(2),
+        "exit_code" => nil,
+        "report_file" => interrupt_context[:report_file],
+        "repo_dir" => worktree && worktree["repo_dir"],
+        "worktree_branch" => interrupt_context[:branch],
+        "worktree_dir" => interrupt_context[:worktree_dir],
+        "child_pid" => interrupt_context[:child_pid],
+        "input_file" => File.join(step[:step_dir], "input.json"),
+        "handoff_file" => nil,
+        "handoff_valid" => false,
+        "handoff_error" => nil,
+        "handoff" => nil
+      }
+      steps.drop(step[:step_index]).each_with_index do |job_id, idx|
+        state[:step_records] << build_skipped_step(step[:step_index] + idx + 1, job_id, "interrupted")
+      end
+    end
+
+    def persist_interrupted_manifest(chain:, chain_run_id:, run_dir:, started_at:, started_mono:, state:, error:)
+      state[:overall_status] = "aborted"
+      state[:stop_reason] = "interrupted"
+      if state[:in_flight_step]
+        append_aborted_steps!(state, state[:in_flight_step], chain["steps"])
+      else
+        # Interrupt landed between steps (or during the final manifest
+        # write): every step without a record is skipped, never omitted.
+        recorded = state[:step_records].size
+        chain["steps"].drop(recorded).each_with_index do |job_id, idx|
+          state[:step_records] << build_skipped_step(recorded + idx + 1, job_id, "interrupted")
+        end
+      end
+      manifest = persist_manifest(
+        chain: chain,
+        chain_run_id: chain_run_id,
+        run_dir: run_dir,
+        started_at: started_at,
+        started_mono: started_mono,
+        state: state
+      )
+      log_interrupted_chain(chain: chain, step: state[:in_flight_step], interrupt_context: state[:interrupt_context], error: error)
+      manifest
+    rescue StandardError => e
+      # Never mask the original signal even if manifest persistence fails.
+      warn("Klim: #{LogSanitizer.sanitize_message("Could not persist aborted chain manifest: #{e.class}: #{e.message}")}")
+      nil
+    end
+
+    def log_interrupted_chain(chain:, step:, interrupt_context:, error:)
+      parts = ["Klim: Chain '#{chain["id"]}' interrupted"]
+      parts << "step=#{step[:step_index]} job=#{step[:job_id]}" if step
+      parts << "signal=#{error.class.name}"
+      parts << "worktree=#{interrupt_context[:worktree_dir]}" if interrupt_context[:worktree_dir]
+      parts << "branch=#{interrupt_context[:branch]}" if interrupt_context[:branch]
+      parts << "child_pid=#{interrupt_context[:child_pid]}" if interrupt_context[:child_pid]
+      parts << "preserved worktree/branch remain for inspection" if interrupt_context[:worktree_dir]
+      parts << "agent child group terminated" if interrupt_context[:child_pid]
+      warn(LogSanitizer.sanitize_message(parts.join("; ")))
+    end
+
+    def execute_step(chain:, chain_run_id:, step_index:, total_steps:, job_id:, step_dir:, prev_step:, latest_worktree_by_repo:, interrupt_context:)
       FileUtils.mkdir_p(step_dir)
       input_path = File.join(step_dir, "input.json")
       handoff_path = File.join(step_dir, "handoff.json")
@@ -173,6 +266,7 @@ module AuditManager
         prev_worktree_branch: effective_prev_branch,
         prev_repo_dir: effective_prev_repo
       )
+      chain_context[:interrupt_context] = interrupt_context
 
       run_record, extracted = run_step_job(job_id, step_job, chain_context)
       write_handoff_envelope(handoff_path, chain: chain, chain_run_id: chain_run_id, step_index: step_index, job_id: job_id, run_record: run_record, extracted: extracted)

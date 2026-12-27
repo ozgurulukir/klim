@@ -6,7 +6,7 @@ require_relative "cli_chain_commands"
 
 module AuditManager
   # Canonical run-history statuses, shared by the CLI filter and completions.
-  VALID_STATUSES = %w[ok error timeout skipped_locked].freeze
+  VALID_STATUSES = %w[ok error timeout skipped_locked interrupted].freeze
 
   # Headless CLI entrypoint for Klim (`bin/klim`).
   class CLI
@@ -27,6 +27,11 @@ module AuditManager
     # well and keep the output to one sanitized line without a backtrace.
     def self.main(argv)
       new(argv).run
+    rescue SignalException => e
+      # Interrupted runs already persisted their report/manifest; exit with a
+      # signal-conventional status instead of dumping a raw backtrace.
+      warn "Klim: #{LogSanitizer.sanitize_message(e.message)}"
+      128 + (e.signo || 2).to_i
     rescue OptionParser::ParseError, ValidationError, SystemCallError, EncodingError, ArgumentError => e
       warn "Error: #{LogSanitizer.sanitize_message(e.message)}"
       2

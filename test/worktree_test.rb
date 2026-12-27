@@ -1846,6 +1846,55 @@ class WorktreeTest < AuditManagerTestCase
     assert_equal File.expand_path(missing), AuditManager::WorktreeManager.canonical_path(missing)
   end
 
+  def test_gc_sweeps_incomplete_chain_runs_only_after_grace_period
+    chain_store = AuditManager::ChainStore.new(@config)
+    runs_dir = chain_store.runs_dir("gc-chain")
+    incomplete = File.join(runs_dir, "20261226-201717-c1d84d")
+    completed = File.join(runs_dir, "20261226-201718-deadbeef")
+    symlinked = File.join(runs_dir, "20261226-201719-cafebabe")
+    FileUtils.mkdir_p(incomplete)
+    FileUtils.mkdir_p(completed)
+    File.write(File.join(completed, "manifest.json"), JSON.generate({ "status" => "ok" }))
+    File.symlink(incomplete, symlinked)
+
+    gc = AuditManager::WorktreeGC.new(@config)
+    fresh_dry = gc.run(dry_run: true)
+    assert_empty fresh_dry["removed_incomplete_runs"]
+    assert_path_exists incomplete
+
+    fresh = gc.run
+    assert_empty fresh["removed_incomplete_runs"]
+    assert_path_exists incomplete
+
+    old = Time.now - (AuditManager::WorktreeGC::INCOMPLETE_RUN_GRACE_SECONDS + 60)
+    File.utime(old, old, incomplete)
+    dry = gc.run(dry_run: true)
+    assert_equal ["gc-chain/20261226-201717-c1d84d"], dry["removed_incomplete_runs"]
+    assert_path_exists incomplete
+
+    # A held chain lock must protect even an old incomplete run dir.
+    lock_path = File.join(@config.locks_dir, "chain-gc-chain.lock")
+    File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |lock|
+      lock.flock(File::LOCK_EX)
+      assert_empty gc.run["removed_incomplete_runs"]
+      assert_path_exists incomplete
+    end
+
+    summary = gc.run
+    assert_equal ["gc-chain/20261226-201717-c1d84d"], summary["removed_incomplete_runs"]
+    refute_includes summary["removed_incomplete_runs"], "gc-chain/20261226-201719-cafebabe"
+    refute_path_exists incomplete
+    assert_path_exists completed
+    assert_path_exists File.join(completed, "manifest.json")
+
+    FileUtils.rm_f(File.join(completed, "manifest.json"))
+    File.utime(old, old, completed)
+    code, out, _err = run_cli(["gc"])
+    assert_equal 0, code
+    assert_includes out, "Removed incomplete chain run gc-chain/20261226-201718-deadbeef"
+    refute_path_exists completed
+  end
+
   private
 
   def write_worktree_manifest(name, job_id:, repo_dir:)

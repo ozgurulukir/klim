@@ -382,4 +382,16 @@ class ProcessRunnerTest < AuditManagerTestCase
     assert_equal false, result[:truncated]
     assert_equal false, result[:error]
   end
+
+  def test_process_runner_signal_helpers_carry_child_pid_only_for_signals
+    interrupt = Interrupt.new
+    assert_same interrupt, AuditManager::ProcessRunner.annotate_signal_exception(interrupt, 12_345)
+    assert_equal 12_345, AuditManager::ProcessRunner.interrupted_child_pid(interrupt)
+    assert_nil AuditManager::ProcessRunner.interrupted_child_pid(SignalException.new("TERM"))
+    assert_nil AuditManager::ProcessRunner.interrupted_child_pid(StandardError.new("boom"))
+
+    standard = StandardError.new("boom")
+    assert_same standard, AuditManager::ProcessRunner.annotate_signal_exception(standard, 12_345)
+    assert_nil AuditManager::ProcessRunner.interrupted_child_pid(standard)
+  end
 end

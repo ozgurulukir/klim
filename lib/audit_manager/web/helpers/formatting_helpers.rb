@@ -22,8 +22,8 @@ module AuditManager
           case status.to_s
           when "ok" then "badge-ok"
           when "error", "invalid_output" then "badge-error"
-          when "timeout" then "badge-timeout"
-          when "skipped_locked", "skipped_by_handoff", "skipped" then "badge-locked"
+          when "timeout", "aborted", "interrupted" then "badge-timeout"
+          when "skipped_locked", "skipped_by_handoff", "skipped", "incomplete" then "badge-locked"
           else "badge-neutral"
           end
         end

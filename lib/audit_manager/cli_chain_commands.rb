@@ -283,7 +283,7 @@ module AuditManager
             "%-24s %-12s %-8s %-20s %s",
             m["chain_run_id"],
             m["status"],
-            "#{m["duration_sec"]}s",
+            m["duration_sec"].nil? ? "-" : "#{m["duration_sec"]}s",
             m["stop_reason"] || "-",
             steps_summary
           )

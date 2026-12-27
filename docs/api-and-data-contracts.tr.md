@@ -102,7 +102,7 @@ durumu ve transform-filter (örn. Git LFS) normalizasyonu yok sayılır, bu nede
 
 ### HistoryRecord (`<data_dir>/history.jsonl`)
 
-Satır başına tek JSON nesnesi: `run_id`, `timestamp`, `job_id`, `job_name`, `repo_dir`, `workspace_mode` (her zaman yazılır, varsayılan `read_only`), `agent_type`, `source_type`, `duration_sec`, `exit_code`, `status` (`ok`, `error`, `timeout`, `skipped_locked`), `dirty_tree`, `commit` (`hash`, `message`), `report_file`; worktree dalı korunduğunda `worktree_branch`, `changed_files_count`, `worktree_base_ref` ve `worktree_base_source`; zincir içinde çalıştırıldığında `chain_id`, `chain_run_id`, `step_index`.
+Satır başına tek JSON nesnesi: `run_id`, `timestamp`, `job_id`, `job_name`, `repo_dir`, `workspace_mode` (her zaman yazılır, varsayılan `read_only`), `agent_type`, `source_type`, `duration_sec`, `exit_code`, `status` (`ok`, `error`, `timeout`, `skipped_locked`, `interrupted`), `dirty_tree`, `commit` (`hash`, `message`), `report_file`; worktree dalı korunduğunda `worktree_branch`, `changed_files_count`, `worktree_base_ref` ve `worktree_base_source`; zincir içinde çalıştırıldığında `chain_id`, `chain_run_id`, `step_index`.
 
 ### Chain (`<data_dir>/chains.json`)
 
@@ -129,4 +129,4 @@ Bir zincir içinde çalışan agent'lar, Markdown raporlarının sonuna çevreli
 }
 ```
 
-`"continue": false` ayarı sonraki adımları temiz bir şekilde durdurur (`stop_reason: "stopped_by_handoff"`, kalan adımlar `skipped_by_handoff` olarak işaretlenir). Klim, adım başına yapıları `<data_dir>/chains/<chain_id>/runs/<chain_run_id>/step-NN-<job_id>/{input.json, handoff.json}` altında, koşum özetini ise `manifest.json` + `<data_dir>/chains/<chain_id>/latest.json` içinde saklar.
+`"continue": false` ayarı sonraki adımları temiz bir şekilde durdurur (`stop_reason: "stopped_by_handoff"`, kalan adımlar `skipped_by_handoff` olarak işaretlenir). Klim, adım başına yapıları `<data_dir>/chains/<chain_id>/runs/<chain_run_id>/step-NN-<job_id>/{input.json, handoff.json}` altında, koşum özetini ise `manifest.json` + `<data_dir>/chains/<chain_id>/latest.json` içinde saklar. Bir kesinti (SIGINT/SIGTERM) `status: "aborted"` / `stop_reason: "interrupted"` içeren bir manifest yazar, devam eden adımı `aborted` olarak kaydeder (korunan worktree, dal ve çocuk PID dahil) ve `interrupted` geçmiş satırı ile rapor üretir. `manifest.json` içermeyen koşum dizinleri `klim chains runs` çıktısında `status: "incomplete"` olarak görünür ve `klim gc` tarafından belirli bir süre sonra temizlenir.

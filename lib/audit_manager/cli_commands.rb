@@ -764,6 +764,10 @@ module AuditManager
           label = opts[:dry_run] ? "Would remove orphan manifest" : "Removed orphan manifest"
           @stdout.puts "#{label} #{LogSanitizer.sanitize_message(name)}"
         end
+        summary["removed_incomplete_runs"].each do |name|
+          label = opts[:dry_run] ? "Would remove incomplete chain run" : "Removed incomplete chain run"
+          @stdout.puts "#{label} #{LogSanitizer.sanitize_message(name)}"
+        end
         summary["removed_no_hooks"].each do |name|
           label = opts[:dry_run] ? "Would remove orphan hooks dir" : "Removed orphan hooks dir"
           @stdout.puts "#{label} #{LogSanitizer.sanitize_message(name)}"
