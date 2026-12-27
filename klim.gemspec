@@ -29,6 +29,7 @@ Gem::Specification.new do |spec|
                           "bin/default_agent_runner.sh",
                           "bin/default_agent_runner.ps1",
                           "bin/setup_cron.sh",
+                          "config.ru",
                           "views/**/*.erb",
                           "public/**/*",
                           "examples/**/*",

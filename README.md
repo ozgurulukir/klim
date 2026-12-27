@@ -1,4 +1,4 @@
-# Klim - CLI manager for agents.
+# Klim - CLI manager for agents
 
 [![Gem Version](https://img.shields.io/gem/v/klim.svg)](https://rubygems.org/gems/klim)
 [![Gem Downloads](https://img.shields.io/gem/dt/klim.svg)](https://rubygems.org/gems/klim)
@@ -13,6 +13,7 @@ User-level, cross-platform Ruby CLI and optional local dashboard for scheduling 
 
 > [!NOTE]
 > All runtime state (`jobs.json`, `prompts.json`, `chains.json`, `chains/`, `worktrees/`, `worktree_meta/`, `scripts/`, `reports/`, `locks/`, `logs/`, `history.jsonl`) is stored in your OS user data directory:
+>
 > - **Linux:** `$XDG_DATA_HOME/klim` (default: `~/.local/share/klim`)
 > - **macOS:** `~/Library/Application Support/klim`
 > - **Windows:** `%LOCALAPPDATA%\klim`
@@ -46,12 +47,15 @@ The optional Web UI listens on `http://127.0.0.1:4567`. On first run, `Config#bo
 <summary>More screenshots (Chains, Report Archive, Markdown Report)</summary>
 
 ### Job chains
+
 ![Klim Job Chains](docs/screenshots/chains.png)
 
 ### Report archive
+
 ![Klim Report Archive](docs/screenshots/reports.png)
 
 ### Markdown report and worktree summary
+
 ![Klim Markdown Report](docs/screenshots/report-view.png)
 
 </details>
@@ -59,7 +63,7 @@ The optional Web UI listens on `http://127.0.0.1:4567`. On first run, `Config#bo
 ## Key features
 
 - **Headless CLI (`klim`).** Manage jobs, linear job chains, reusable prompts, headless agents, run history, reports, and schedules without a browser (`run`, `status`, `doctor`, `jobs`, `chains`, `prompts`, `agents`, `history`, `reports`, `schedule`, `cron`, `gc`, `ui`, `completion`, `version`, `--json`, `--dry-run`). Edit saved jobs, chains, and prompts in place with `jobs|chains|prompts update` (read-modify-write, `--dry-run`, `--json`).
-- **Linear job chains and `klim-handoff`.** Chain existing jobs sequentially across the same or different agents (for example, an audit followed by a second opinion and an action plan). Each step writes structured JSON (` ```json klim-handoff `) to `chains/<id>/runs/<run_id>/`, supports `best_effort` or `strict` validation, stops early on `continue: false`, and accepts optional chain-level cron scheduling.
+- **Linear job chains and `klim-handoff`.** Chain existing jobs sequentially across the same or different agents (for example, an audit followed by a second opinion and an action plan). Each step writes structured JSON (```` ```json klim-handoff ````) to `chains/<id>/runs/<run_id>/`, supports `best_effort` or `strict` validation, stops early on `continue: false`, and accepts optional chain-level cron scheduling.
 - **Dynamic shell completions.** Run `klim completion <bash|zsh|fish|pwsh>` for live completion of configured job IDs, saved prompt IDs, and agents.
 - **Multi-agent execution and isolated worktree writes.** Supports `agy`, `claude`, `codex`, `opencode`, `gemini`, and `custom` CLIs. Default `source_type: "prompt"` runs directly in Ruby without Bash; `inline` and `file` script modes remain supported. Jobs default to `workspace_mode: "read_only"`. Setting `workspace_mode: "worktree_write"` runs the agent in an ephemeral `klim/<job>/<ts>` Git worktree branch, commits changes locally without pushing, appends a `Worktree Summary` diff stat to the report, and removes the temporary worktree directory; opt-in `worktree_autonomous` additionally instructs the agent (prompt-level, not Git-enforced) to push the isolated `klim/...` branch and manage PRs via `gh`/`glab`.
 - **User-level multi-platform scheduler (`klim schedule` / `klim cron`).** Installs schedules in Linux user `crontab`, macOS `~/Library/LaunchAgents` (`launchd`), or Windows Task Scheduler (`schtasks.exe`).
@@ -95,6 +99,7 @@ npx skills add ozgurulukir/klim --skill klim
 ```
 
 Included skills:
+
 - `klim` (`skills/klim/SKILL.md`): End-to-end headless CLI operations (`doctor`, `jobs`/`chains`/`prompts` create and in-place `update`, `chains`, `klim-handoff`, `worktree_write`, `run`, `reports`, `history`, `gc`, `--json`, `--dry-run`).
 - `klim-scheduling` (`skills/klim-scheduling/SKILL.md`): User-level cross-platform scheduling for jobs and chains (`crontab`, `launchd`, `schtasks`) and troubleshooting.
 

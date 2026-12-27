@@ -27,6 +27,7 @@ Most jobs do **not** need a script. Klim provides three explicit modes:
 | `file` | Any existing script path | Shared script reused across multiple jobs or maintained inside a repo/library (`.sh`, `.ps1`, `.bat`, `.cmd`). | Linux/macOS (`.sh`), Windows (`.ps1` via `pwsh`, `.bat`/`.cmd` via `cmd.exe`, `.sh` via `bash`) |
 
 **Script contract (`inline` and `file`):**
+
 - Klim sets the working directory to `repo_dir`.
 - Klim passes job context via environment variables (`AUDIT_JOB_ID`, `AUDIT_REPO_DIR`, `AUDIT_AGENT_TYPE`, `AUDIT_AGENT_BIN`, `AUDIT_PROMPT`, and related fields; see [Configuration Reference](config-reference.md)).
 - Klim saves `stdout` as the Markdown report, writes non-empty `stderr` to `.err.log`, and marks exit code `0` as `ok`.

@@ -107,6 +107,7 @@ klim chains runs audit-second-opinion --limit 5 --json
 ```
 
 How `klim-handoff` and worktree chains work:
+
 - Create resources in order: `klim prompts create` -> `klim jobs create` -> `klim chains create` (use `--disabled` for manual-trigger or test chains so they do not run on cron unexpectedly).
 - Klim appends a compact output contract to chained steps asking the agent to finish its Markdown report with a fenced ```` ```json klim-handoff ```` block (`continue`, `severity`, `summary`, `next_focus`, `data`).
 - Klim parses the block and writes `<data_dir>/chains/<chain_id>/runs/<run_id>/step-NN-<job_id>/{input.json, handoff.json}` plus `manifest.json` and `latest.json` (never touching target repos).

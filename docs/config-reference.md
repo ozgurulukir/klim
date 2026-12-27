@@ -56,6 +56,7 @@ When executing a job with `source_type: "inline"` or `"file"`, `Runner` sets `cw
 | `KLIM_CHAIN_PROMPT_SUFFIX` | `ChainRunner` | Previous-step context + `klim-handoff` contract appended to script-job prompts |
 
 **Cross-platform script execution (`Runner#resolve_script_command`):**
+
 - On Linux/macOS: runs directly if executable, otherwise via `/bin/bash <script>`.
 - On Windows: `.ps1` runs via `pwsh -NoProfile -File <script>`, `.bat`/`.cmd` via `cmd.exe /c <script>`, and `.sh` via `bash <script>`.
 

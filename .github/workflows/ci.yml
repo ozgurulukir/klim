@@ -77,7 +77,14 @@ jobs:
         run: |
           while IFS= read -r f; do
             bundle exec ruby -c "$f" || exit $?
-          done < <(find exe/klim bin lib test klim.gemspec -type f \( -name '*.rb' -o -name 'klim' -o -name 'klim.gemspec' \) | sort)
+          done < <(find exe/klim bin lib test config.ru klim.gemspec -type f \( -name '*.rb' -o -name 'klim' -o -name 'config.ru' -o -name 'klim.gemspec' \) | sort)
+
+      - name: Run rumdl
+        uses: rvben/rumdl@fd5cb6dbca46cf91637c55567dbda6bfcdc20b06 # v0
+        with:
+          version: "0.2.14"
+          command: check
+          path: "."
 
       - name: Run shellcheck
         run: shellcheck bin/setup_cron.sh bin/default_agent_runner.sh examples/sample_file_audit.sh

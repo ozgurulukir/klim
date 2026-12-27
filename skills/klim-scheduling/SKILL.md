@@ -20,6 +20,7 @@ klim doctor --json
 ```
 
 Check `scheduler_backend` and `scheduler_available`:
+
 - **Linux (`crontab`):** Manages `# BEGIN KLIM MANAGED BLOCK` ... `# END KLIM MANAGED BLOCK` in the current user's crontab (schedules enabled jobs and enabled chains with a `cron_expr`).
 - **macOS (`launchd`):** Writes `~/Library/LaunchAgents/io.klim.<job_id>.plist` and `io.klim.chain.<chain_id>.plist` (`StartCalendarInterval`) and loads via `launchctl`.
 - **Windows (`task_scheduler`):** Registers `\Klim\klim-job-<job_id>` and `\Klim\klim-chain-<chain_id>` tasks via `schtasks.exe` (`MINUTE`, `HOURLY`, `DAILY`, `WEEKLY`).

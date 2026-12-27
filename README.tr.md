@@ -31,13 +31,47 @@ bundle exec exe/klim ui
 
 Dashboard `http://127.0.0.1:4567` adresinde açılır (varsayılan dil İngilizce `en`; topbar'daki `EN / TR` seçicisi veya `KLIM_LANG=tr` ile Türkçe açılır). İlk çalıştırmada `Config#bootstrap!` boş `jobs.json`, `PromptStore#bootstrap!` boş `prompts.json` dosyalarını kullanıcı veri dizininde oluşturur; `chains.json` ise ilk zincir kaydedildiğinde oluşturulur; böylece yalnızca açıkça tanımladığınız promptlar ve işler çalışır.
 
+## Ekran görüntüleri
+
+![Klim Çoklu Repo İş Paneli](docs/screenshots/dashboard.png)
+
+<details>
+<summary>Diğer ekran görüntüleri (Zincirler, Rapor Arşivi, Markdown Rapor)</summary>
+
+### İş zincirleri
+
+![Klim İş Zincirleri](docs/screenshots/chains.png)
+
+### Rapor arşivi
+
+![Klim Rapor Arşivi](docs/screenshots/reports.png)
+
+### Markdown rapor ve worktree özeti
+
+![Klim Markdown Rapor](docs/screenshots/report-view.png)
+
+</details>
+
 ## Temel özellikler
 
-- **Headless CLI ve shell completion (`klim`).** Web arayüzü olmadan iş, zincir, prompt, agent, geçmiş, rapor ve zamanlayıcı yönetimi sağlar (`klim run`, `jobs`, `chains`, `prompts`, `agents`, `status`, `history`, `reports`, `schedule`, `gc`, `--json`, `--dry-run`). Kaydedilmiş işleri, zincirleri ve promptları `jobs|chains|prompts update` ile yerinde düzenleyin (okuma-değiştirme-yazma, `--dry-run`, `--json`). `klim completion <shell>` ile `bash`, `zsh`, `fish` ve `pwsh` için dinamik tab tamamlama üretir.
+- **Headless CLI ve shell completion (`klim`).** Web arayüzü olmadan iş, zincir, prompt, agent, geçmiş, rapor ve zamanlayıcı yönetimi sağlar (`run`, `status`, `doctor`, `jobs`, `chains`, `prompts`, `agents`, `history`, `reports`, `schedule`, `cron`, `gc`, `ui`, `completion`, `version`, `--json`, `--dry-run`). Kaydedilmiş işleri, zincirleri ve promptları `jobs|chains|prompts update` ile yerinde düzenleyin (okuma-değiştirme-yazma, `--dry-run`, `--json`). `klim completion <shell>` ile `bash`, `zsh`, `fish` ve `pwsh` için dinamik tab tamamlama üretir.
 - **Lineer iş zincirleri (`klim chains` ve `klim-handoff`).** Mevcut işleri sıralı olarak bağlar (örneğin Denetim, ardından 2. Görüş ve Aksiyon Planı). Farklı agent'lar arasında yapılandırılmış `klim-handoff` JSON çıktısı aktarır, her koşumu `chains/<id>/runs/<run_id>/step-NN-<job_id>/` altında saklar, `best_effort`/`strict` doğrulama, `continue: false` ile erken durdurma ve zincir bazlı zamanlama destekler.
 - **Headless çalıştırıcı ve izole worktree modları.** İş bazlı `flock` kilidi (`skipped_locked`), süreç grubu tabanlı `timeout_sec` sonlandırması (`timeout`) ve shell'siz `Open3` argüman dizisi çalıştırması uygular. Varsayılan mod `read_only` olup opsiyonel `worktree_write` modu değişiklikleri izole `klim/<job>/<ts>` Git worktree dalında yerelde commit eder, rapora `Worktree Summary` ekler ve geçici klasörü temizler (asla push yapmaz); açık rızayla seçilen `worktree_autonomous` modu ise agent'a izole `klim/...` dalını push etmesini ve `gh`/`glab` ile PR yönetmesini prompt düzeyinde (Git zorlaması olmadan) talimat olarak verir.
 - **Yerel dashboard (`klim ui`).** Sinatra + Puma tabanlı `127.0.0.1:4567` arayüzü sunar. İş/Zincir/Prompt/Betik formlarında yerel agent ile AI Taslak otomatik doldurma, İş Zincirleri (`/chains`), Rapor Arşivi (`/reports`) ve takip işi/zinciri bağlantıları, Sistem Tanılama (`/system`), Prompt ve Betik kütüphaneleri, filtrelenebilir/sayfalı geçmiş, güvenli HTML/`?view=raw`/`stderr` rapor görüntüleyici, zamanlayıcı yönetimi (`/cron`) ve log görüntüleyici içerir.
 - **Çoklu platform zamanlayıcı (`klim schedule` / `klim cron`).** Yalnızca kullanıcı seviyesinde çalışır: Linux'ta user `crontab`, macOS'ta `~/Library/LaunchAgents` (`launchd`), Windows'ta `schtasks.exe` (Task Scheduler).
+
+## Kabuk tamamlama (Shell completion)
+
+```bash
+# Bash
+eval "$(klim completion bash)"
+# Zsh
+eval "$(klim completion zsh)"
+# Fish
+klim completion fish | source
+# PowerShell (pwsh)
+klim completion pwsh | Out-String | Invoke-Expression
+```
 
 ## Agent Skills (`skills.sh`)
 
@@ -55,6 +89,7 @@ npx skills add ozgurulukir/klim --skill klim
 ```
 
 Dahil edilen skiller:
+
 - `klim` (`skills/klim/SKILL.md`): Uçtan uca headless CLI kullanımı (`doctor`, `jobs`/`chains`/`prompts` oluşturma ve yerinde `update`, `chains`, `klim-handoff`, `worktree_write`, `run`, `reports`, `history`, `gc`, `--json`, `--dry-run`).
 - `klim-scheduling` (`skills/klim-scheduling/SKILL.md`): İşler ve zincirler için kullanıcı seviyesinde çapraz platform zamanlama (`crontab`, `launchd`, `schtasks`) ve sorun giderme.
 
