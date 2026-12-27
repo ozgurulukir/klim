@@ -91,64 +91,72 @@ module AuditManager
       git_info, inspection_error = safe_git_info(job["repo_dir"])
       worktree_result = nil
       err_log_detail = ""
+      interrupt_context = (chain_context && chain_context[:interrupt_context]) || {}
 
-      workspace_mode = job["workspace_mode"].to_s.empty? ? Config::DEFAULT_WORKSPACE_MODE : job["workspace_mode"].to_s
-      if WorktreeManager.worktree_mode?(workspace_mode) && !@config.dry_run?
-        stdout = ""
-        stderr = ""
-        exit_code = nil
-        status = "error"
-        begin
-          same_repo = chain_context &&
-                      !chain_context[:prev_repo_dir].to_s.strip.empty? &&
-                      canonical_path(chain_context[:prev_repo_dir]) == canonical_path(job["repo_dir"])
-          prev_branch = same_repo ? chain_context[:prev_worktree_branch].to_s.strip : ""
-          continue_branch = WorktreeManager.autonomous_mode?(workspace_mode) && WorktreeManager.klim_branch?(prev_branch) ? prev_branch : nil
-          # Base priority: a continued chain branch wins (its commits are the
-          # work), then an earlier step's branch (the chain stacks on it), then
-          # the job's own `base_ref` (e.g. origin/main instead of whatever HEAD
-          # happens to point at), then HEAD. `base_source` records which rule
-          # fired so history/reports can explain a run's starting point.
-          job_base_ref = job["base_ref"].to_s.strip
-          if continue_branch
-            base_ref = continue_branch
-            base_source = "continue"
-          elsif !prev_branch.empty?
-            base_ref = prev_branch
-            base_source = "prev"
-          elsif !job_base_ref.empty?
-            base_ref = job_base_ref
-            base_source = "job"
-          else
-            base_ref = "HEAD"
-            base_source = "head"
-          end
-          worktree_result = WorktreeManager.new(@config).with_isolated_worktree(
-            repo_dir: job["repo_dir"],
-            job_id: job["id"],
-            timestamp_tag: timestamp_tag,
-            base_ref: base_ref,
-            continue_branch: continue_branch,
-            base_source: base_source
-          ) do |wt|
-            stdout, stderr, exit_code, status = run_script(job, chain_context: chain_context, worktree: wt)
-          end
-        rescue StandardError => e
+      begin
+        workspace_mode = job["workspace_mode"].to_s.empty? ? Config::DEFAULT_WORKSPACE_MODE : job["workspace_mode"].to_s
+        if WorktreeManager.worktree_mode?(workspace_mode) && !@config.dry_run?
           stdout = ""
-          stderr = "Runner error: #{e.class}: #{LogSanitizer.sanitize_message(e.message)}\n"
-          # Keep the one-line summary for the report body, but preserve the
-          # full untruncated git output in the run's .err.log.
-          err_log_detail = e.respond_to?(:raw_output) ? e.raw_output.to_s : ""
-          exit_code = 1
+          stderr = ""
+          exit_code = nil
           status = "error"
+          begin
+            same_repo = chain_context &&
+                        !chain_context[:prev_repo_dir].to_s.strip.empty? &&
+                        canonical_path(chain_context[:prev_repo_dir]) == canonical_path(job["repo_dir"])
+            prev_branch = same_repo ? chain_context[:prev_worktree_branch].to_s.strip : ""
+            continue_branch = WorktreeManager.autonomous_mode?(workspace_mode) && WorktreeManager.klim_branch?(prev_branch) ? prev_branch : nil
+            # Base priority: a continued chain branch wins (its commits are the
+            # work), then an earlier step's branch (the chain stacks on it), then
+            # the job's own `base_ref` (e.g. origin/main instead of whatever HEAD
+            # happens to point at), then HEAD. `base_source` records which rule
+            # fired so history/reports can explain a run's starting point.
+            job_base_ref = job["base_ref"].to_s.strip
+            if continue_branch
+              base_ref = continue_branch
+              base_source = "continue"
+            elsif !prev_branch.empty?
+              base_ref = prev_branch
+              base_source = "prev"
+            elsif !job_base_ref.empty?
+              base_ref = job_base_ref
+              base_source = "job"
+            else
+              base_ref = "HEAD"
+              base_source = "head"
+            end
+            worktree_result = WorktreeManager.new(@config).with_isolated_worktree(
+              repo_dir: job["repo_dir"],
+              job_id: job["id"],
+              timestamp_tag: timestamp_tag,
+              base_ref: base_ref,
+              continue_branch: continue_branch,
+              base_source: base_source,
+              interrupt_context: interrupt_context
+            ) do |wt|
+              stdout, stderr, exit_code, status = run_script(job, chain_context: chain_context, worktree: wt)
+            end
+          rescue StandardError => e
+            stdout = ""
+            stderr = "Runner error: #{e.class}: #{LogSanitizer.sanitize_message(e.message)}\n"
+            # Keep the one-line summary for the report body, but preserve the
+            # full untruncated git output in the run's .err.log.
+            err_log_detail = e.respond_to?(:raw_output) ? e.raw_output.to_s : ""
+            exit_code = 1
+            status = "error"
+          end
+        else
+          stdout, stderr, exit_code, status = run_script(
+            job,
+            chain_context: chain_context,
+            git_info: git_info,
+            inspection_error: inspection_error
+          )
         end
-      else
-        stdout, stderr, exit_code, status = run_script(
-          job,
-          chain_context: chain_context,
-          git_info: git_info,
-          inspection_error: inspection_error
-        )
+      rescue SignalException => e
+        duration_sec = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at).round(2)
+        persist_interrupted_result(job, timestamp_tag, e, duration_sec, git_info, chain_context, interrupt_context)
+        raise
       end
 
       duration_sec = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at).round(2)
@@ -210,6 +218,62 @@ module AuditManager
       append_history(record)
     rescue StandardError
       raise error
+    end
+
+    # SignalException (SIGINT/SIGTERM) bypasses the normal error path, so an
+    # interrupted run would otherwise vanish without a report or history row.
+    # Persist a minimal record naming the preserved worktree/branch and child
+    # pid, then let the signal continue unwinding to the caller.
+    def persist_interrupted_result(job, timestamp_tag, error, duration_sec, git_info, chain_context, interrupt_context)
+      child_pid = ProcessRunner.interrupted_child_pid(error)
+      worktree_result = interrupt_context[:worktree_result]
+      details = ["signal=#{LogSanitizer.sanitize_message(error.class.name)}"]
+      details << "child_pid=#{child_pid}" if child_pid
+      if worktree_result
+        details << "worktree=#{LogSanitizer.sanitize_message(worktree_result["worktree_dir"].to_s)}" if worktree_result["worktree_dir"]
+        details << "branch=#{LogSanitizer.sanitize_message(worktree_result["branch"].to_s)}" if worktree_result["branch"]
+      end
+      preserved_note = worktree_result ? " preserved worktree and branch remain for inspection." : ""
+      stderr = "Run interrupted (#{details.join("; ")}).#{preserved_note}\n"
+
+      interrupt_context[:child_pid] = child_pid
+      interrupt_context[:signal] = error.class.name
+      interrupt_context[:worktree_dir] = worktree_result && worktree_result["worktree_dir"]
+      interrupt_context[:branch] = worktree_result && worktree_result["branch"]
+
+      report_body = <<~MD
+        # #{job["name"]} (`#{job["id"]}`)
+
+        - **Status:** `interrupted`
+        - **Exit Code:** `N/A`
+        - **Duration:** `#{duration_sec}s`
+        - **Repo:** `#{job["repo_dir"]}`
+        - **Commit:** `#{git_info.dig("commit", "hash") || "N/A"}` #{git_info.dig("commit", "message")}
+
+        ## Interrupted Run
+        #{stderr}
+      MD
+      written = @report_store.write_report(job: job, timestamp_tag: timestamp_tag, report_body: report_body, stderr: stderr)
+      interrupt_context[:report_file] = written[:report_path]
+      record = build_history_record(
+        job: job,
+        duration_sec: duration_sec,
+        exit_code: nil,
+        status: "interrupted",
+        git_info: git_info,
+        report_file: written[:report_path],
+        chain_context: chain_context,
+        worktree_result: worktree_result
+      )
+      append_history(record)
+      unless chain_context
+        warn("Klim: #{LogSanitizer.sanitize_message("Job '#{job["id"]}' interrupted (#{details.join("; ")}).")}")
+      end
+      record
+    rescue StandardError => e
+      # A persistence failure must never mask the original signal.
+      warn("Klim: #{LogSanitizer.sanitize_message("Could not persist interrupted run: #{e.class}: #{e.message}")}")
+      nil
     end
 
     # Appending the record is the durable part of persistence; retention is

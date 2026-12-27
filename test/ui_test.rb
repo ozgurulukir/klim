@@ -1584,6 +1584,37 @@ class UiTest < AuditManagerTestCase
     assert_includes last_response.body, "13m 31s"
   end
 
+  def test_chain_runs_view_shows_incomplete_and_aborted_runs
+    create_sample_job("sample-local-audit")
+    chain_store = AuditManager::ChainStore.new(@config)
+    chain_store.save({ "id" => "state-chain", "name" => "State Chain", "steps" => ["sample-local-audit"], "enabled" => false })
+
+    incomplete_dir = File.join(chain_store.runs_dir("state-chain"), "20261226-201717-c1d84d")
+    FileUtils.mkdir_p(incomplete_dir)
+    aborted_dir = File.join(chain_store.runs_dir("state-chain"), "20261226-201718-deadbeef")
+    FileUtils.mkdir_p(aborted_dir)
+    File.write(File.join(aborted_dir, "manifest.json"), JSON.generate(
+                                                          "chain_run_id" => "20261226-201718-deadbeef",
+                                                          "started_at" => "2026-12-26T20:17:18Z",
+                                                          "status" => "aborted",
+                                                          "stop_reason" => "interrupted",
+                                                          "steps" => [
+                                                            { "step_index" => 1, "job_id" => "sample-local-audit", "status" => "aborted" }
+                                                          ]
+                                                        ))
+
+    get "/chains/state-chain/runs"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "20261226-201717-c1d84d"
+    assert_includes last_response.body, "Incomplete"
+    assert_includes last_response.body, "20261226-201718-deadbeef"
+    assert_includes last_response.body, "Aborted"
+
+    get "/chains/state-chain/runs?run_id=20261226-201718-deadbeef"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "interrupted"
+  end
+
   def test_dashboard_sortable_recent_runs_columns
     history = AuditManager::HistoryStore.new(@config)
     [

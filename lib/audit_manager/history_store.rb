@@ -10,7 +10,7 @@ module AuditManager
     TAIL_CHUNK_BYTES = 64 * 1024
     SNAPSHOT_CACHE_MUTEX = Mutex.new
     SNAPSHOT_CACHE_MAX_ENTRIES = 64
-    DASHBOARD_STATUS_COUNTS = { "ok" => 0, "error" => 0, "timeout" => 0, "skipped_locked" => 0 }.freeze
+    DASHBOARD_STATUS_COUNTS = { "ok" => 0, "error" => 0, "timeout" => 0, "skipped_locked" => 0, "interrupted" => 0 }.freeze
     EMPTY_SNAPSHOT = {
       total: 0,
       last_run_at: nil,

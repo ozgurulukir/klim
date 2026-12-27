@@ -715,4 +715,159 @@ class ChainRunnerTest < AuditManagerTestCase
 
     assert chain_store.delete("active-chain")
   end
+
+  def test_chain_runner_persists_aborted_manifest_on_interrupt
+    job_store = AuditManager::JobStore.new(@config)
+    chain_store = AuditManager::ChainStore.new(@config)
+    job_store.save({
+                     "id" => "abort-step-1", "name" => "Abort Step 1", "enabled" => true,
+                     "repo_dir" => @repo_dir, "source_type" => "prompt", "agent_type" => "agy",
+                     "agent_bin" => RbConfig.ruby, "audit_prompt" => "work", "timeout_sec" => 30,
+                     "workspace_mode" => "worktree_autonomous"
+                   }, creating: true)
+    job_store.save({
+                     "id" => "abort-step-2", "name" => "Abort Step 2", "enabled" => true,
+                     "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 30
+                   }, inline_script: "#!/usr/bin/env bash\necho '# Step 2'\n", creating: true)
+    chain_store.save({
+                       "id" => "abort-chain", "name" => "Abort Chain", "enabled" => true,
+                       "steps" => %w[abort-step-1 abort-step-2]
+                     }, creating: true)
+
+    boom = AuditManager::ProcessRunner.annotate_signal_exception(Interrupt.new, 77_777)
+    chain_runner = AuditManager::ChainRunner.new(config: @config)
+    inner_runner = chain_runner.instance_variable_get(:@runner)
+    _out, err = capture_io do
+      inner_runner.stub(:execute_with_timeout, ->(*) { raise boom }) do
+        assert_raises(Interrupt) { chain_runner.run_chain("abort-chain") }
+      end
+    end
+
+    runs = chain_store.list_runs("abort-chain")
+    assert_equal 1, runs.size
+    manifest = runs.first
+    assert_equal "aborted", manifest["status"]
+    assert_equal "interrupted", manifest["stop_reason"]
+    assert_equal manifest["chain_run_id"], chain_store.latest_run("abort-chain")["chain_run_id"]
+    assert File.file?(File.join(manifest["run_dir"], "manifest.json"))
+    assert_equal 2, manifest["steps"].size
+
+    aborted = manifest["steps"][0]
+    assert_equal "aborted", aborted["status"]
+    assert_equal "abort-step-1", aborted["job_id"]
+    assert_equal 77_777, aborted["child_pid"]
+    assert aborted["worktree_dir"]
+    assert aborted["worktree_branch"].start_with?("klim/abort-step-1/")
+    assert aborted["report_file"]
+    assert File.file?(aborted["report_file"])
+    assert File.file?(aborted["input_file"])
+    assert_equal "skipped", manifest["steps"][1]["status"]
+
+    assert_includes err, "Chain 'abort-chain' interrupted"
+    assert_includes err, "step=1 job=abort-step-1"
+    assert_includes err, "child_pid=77777"
+    assert_includes err, aborted["worktree_dir"]
+    assert_includes err, aborted["worktree_branch"]
+
+    history = AuditManager::HistoryStore.new(@config).all(limit: 1).first
+    assert_equal "interrupted", history["status"]
+    assert_equal "abort-chain", history["chain_id"]
+    assert_equal aborted["report_file"], history["report_file"]
+  end
+
+  def test_chain_store_surfaces_incomplete_runs_without_manifest
+    create_sample_job("sample-local-audit")
+    chain_store = AuditManager::ChainStore.new(@config)
+    chain_store.save({ "id" => "incomplete-chain", "name" => "Incomplete", "steps" => ["sample-local-audit"] }, creating: true)
+
+    run_dir = File.join(chain_store.runs_dir("incomplete-chain"), "20261226-201717-c1d84d")
+    FileUtils.mkdir_p(File.join(run_dir, "step-01-sample-local-audit"))
+    File.write(File.join(run_dir, "step-01-sample-local-audit", "input.json"), "{}")
+
+    incomplete = chain_store.read_run("incomplete-chain", "20261226-201717-c1d84d")
+    assert_equal "incomplete", incomplete["status"]
+    assert_equal "interrupted", incomplete["stop_reason"]
+    assert_equal "20261226-201717-c1d84d", incomplete["chain_run_id"]
+    assert_nil incomplete["duration_sec"]
+    assert_equal [incomplete], chain_store.list_runs("incomplete-chain")
+    assert_nil chain_store.latest_run("incomplete-chain")
+
+    code, out, _err = run_cli(["chains", "runs", "incomplete-chain"])
+    assert_equal 0, code
+    assert_includes out, "20261226-201717-c1d84d"
+    assert_includes out, "incomplete"
+
+    symlink_dir = File.join(chain_store.runs_dir("incomplete-chain"), "20261226-201718-deadbeef")
+    File.symlink(run_dir, symlink_dir)
+    assert_nil chain_store.read_run("incomplete-chain", "20261226-201718-deadbeef")
+  end
+
+  def test_chain_runner_sigint_subprocess_persists_aborted_manifest
+    skip "POSIX signals required" if AuditManager::Platform.windows?
+
+    job_store = AuditManager::JobStore.new(@config)
+    chain_store = AuditManager::ChainStore.new(@config)
+    job_store.save({
+                     "id" => "sigint-step-1", "name" => "Sleeping Step", "enabled" => true,
+                     "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 60
+                   }, inline_script: "#!/usr/bin/env bash\nsleep 30\n", creating: true)
+    job_store.save({
+                     "id" => "sigint-step-2", "name" => "Second Step", "enabled" => true,
+                     "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 30
+                   }, inline_script: "#!/usr/bin/env bash\necho '# Step 2'\n", creating: true)
+    chain_store.save({
+                       "id" => "sigint-chain", "name" => "SIGINT Chain", "enabled" => true,
+                       "steps" => %w[sigint-step-1 sigint-step-2]
+                     }, creating: true)
+
+    env = AuditManager::ProcessRunner.build_child_env(@config.root_dir, {
+                                                        "KLIM_DATA_DIR" => @data_dir,
+                                                        "AUDIT_DATA_DIR" => @data_dir,
+                                                        "KLIM_NO_UPDATE_CHECK" => "1"
+                                                      })
+    pid = Process.spawn(env, RbConfig.ruby, File.join(@config.root_dir, "exe", "klim"),
+                        "chains", "run", "sigint-chain",
+                        chdir: @config.root_dir,
+                        out: File::NULL,
+                        err: File::NULL,
+                        pgroup: true)
+    reaped = false
+    begin
+      input_glob = File.join(chain_store.runs_dir("sigint-chain"), "*", "step-01-sigint-step-1", "input.json")
+      Timeout.timeout(15) { sleep 0.05 until Dir.glob(input_glob).any? }
+      sleep 0.2
+      Process.kill("INT", pid)
+      _waited, status = Timeout.timeout(15) { Process.waitpid2(pid) }
+      reaped = true
+      assert_equal 130, status.exitstatus
+    ensure
+      unless reaped
+        begin
+          Process.kill("KILL", -pid)
+        rescue Errno::ESRCH
+          nil
+        end
+        begin
+          Process.waitpid2(pid)
+        rescue Errno::ECHILD, Errno::ESRCH
+          nil
+        end
+      end
+    end
+
+    runs = chain_store.list_runs("sigint-chain")
+    assert_equal 1, runs.size
+    manifest = runs.first
+    assert_equal "aborted", manifest["status"]
+    assert_equal "interrupted", manifest["stop_reason"]
+    assert_equal "aborted", manifest["steps"][0]["status"]
+    assert_equal "skipped", manifest["steps"][1]["status"]
+    assert_equal manifest["chain_run_id"], chain_store.latest_run("sigint-chain")["chain_run_id"]
+    assert_equal "interrupted", AuditManager::HistoryStore.new(@config).all(limit: 1).first["status"]
+
+    code, out, _err = run_cli(["chains", "runs", "sigint-chain"])
+    assert_equal 0, code
+    assert_includes out, manifest["chain_run_id"]
+    assert_includes out, "aborted"
+  end
 end

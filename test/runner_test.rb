@@ -848,4 +848,47 @@ class RunnerTest < AuditManagerTestCase
     assert_equal fixed_time.utc.iso8601, manifest["started_at"]
     assert_equal fixed_time.utc.iso8601, manifest["finished_at"]
   end
+
+  def test_runner_persists_interrupted_report_history_and_preserved_worktree
+    job_store = AuditManager::JobStore.new(@config)
+    job_store.save({
+                     "id" => "interrupted-wt-job", "name" => "Interrupted Worktree Job", "enabled" => true,
+                     "repo_dir" => @repo_dir, "source_type" => "prompt", "agent_type" => "agy",
+                     "agent_bin" => RbConfig.ruby, "audit_prompt" => "work", "timeout_sec" => 30,
+                     "workspace_mode" => "worktree_autonomous"
+                   }, creating: true)
+
+    boom = AuditManager::ProcessRunner.annotate_signal_exception(SignalException.new("TERM"), 424_242)
+    runner = AuditManager::Runner.new(config: @config)
+    _out, err = capture_io do
+      runner.stub(:execute_with_timeout, ->(*) { raise boom }) do
+        assert_raises(SignalException) { runner.run_job("interrupted-wt-job") }
+      end
+    end
+
+    history = AuditManager::HistoryStore.new(@config).all(limit: 1).first
+    assert_equal "interrupted", history["status"]
+    assert_nil history["exit_code"]
+    assert_equal "interrupted-wt-job", history["job_id"]
+    assert history["worktree_branch"].to_s.start_with?("klim/interrupted-wt-job/")
+
+    metas = Dir.children(@config.worktree_meta_dir).map do |name|
+      JSON.parse(File.read(File.join(@config.worktree_meta_dir, name)))
+    end
+    worktree_meta = metas.find { |meta| meta["branch"] == history["worktree_branch"] }
+    assert worktree_meta, "interrupted worktree metadata must be preserved"
+    assert_path_exists worktree_meta["worktree_dir"]
+
+    report = File.read(history["report_file"])
+    assert_includes report, "interrupted"
+    assert_includes report, "child_pid=424242"
+    assert_includes report, worktree_meta["worktree_dir"]
+    assert_includes report, worktree_meta["branch"]
+    assert_includes err, "child_pid=424242"
+    assert_includes err, worktree_meta["branch"]
+
+    branches, _b_err, b_st = Open3.capture3("git", "branch", "--list", worktree_meta["branch"], chdir: @repo_dir)
+    assert_predicate b_st, :success?
+    assert_includes branches, worktree_meta["branch"]
+  end
 end

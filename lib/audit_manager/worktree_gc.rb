@@ -19,6 +19,10 @@ module AuditManager
     # not claim a lock) is only reaped once it is this old, so a live but
     # unprotected dir is never deleted prematurely.
     NO_HOOKS_ORPHAN_GRACE_SECONDS = 300
+    # Manifest-less chain run dirs left by a hard crash (SIGKILL, power loss)
+    # are only swept once older than this grace period, so a live run's dir
+    # is never deleted while it is still being populated.
+    INCOMPLETE_RUN_GRACE_SECONDS = 300
     # Refuse to load an oversized hand-edited manifest instead of buffering it.
     MAX_META_BYTES = AtomicFile::MAX_JSON_BYTES
 
@@ -42,6 +46,7 @@ module AuditManager
         "removed" => [],
         "removed_no_hooks" => [],
         "removed_manifests" => [],
+        "removed_incomplete_runs" => [],
         "skipped_active" => [],
         "skipped_active_no_hooks" => [],
         "skipped_unknown" => [],
@@ -54,6 +59,7 @@ module AuditManager
       process_worktrees(summary, dry_run: dry_run)
       sweep_orphan_manifests(summary, dry_run: dry_run)
       sweep_orphan_no_hooks_dirs(summary, dry_run: dry_run)
+      sweep_incomplete_chain_runs(summary, dry_run: dry_run)
       summary
     end
 
@@ -291,6 +297,52 @@ module AuditManager
       nil
     rescue SystemCallError
       summary["skipped_unsafe_no_hooks"] << name
+    end
+
+    # Chain run directories without a manifest are surfaced as `incomplete` by
+    # ChainStore; GC removes them once they are old enough that no live run
+    # could still be writing into them. Active chain locks always win.
+    def sweep_incomplete_chain_runs(summary, dry_run:)
+      return unless Dir.exist?(@config.chains_dir)
+      return if chain_running?
+
+      valid_utf8_names(Dir.children(@config.chains_dir), summary, "skipped_unsafe").each do |chain_id|
+        next unless ResourceId.valid?(chain_id)
+
+        runs_path = File.join(@config.chains_dir, chain_id, "runs")
+        next if File.symlink?(File.join(@config.chains_dir, chain_id)) ||
+                File.symlink?(runs_path) || !File.directory?(runs_path)
+
+        valid_utf8_names(Dir.children(runs_path), summary, "skipped_unsafe").each do |run_id|
+          next unless ResourceId.valid?(run_id)
+
+          run_dir = File.join(runs_path, run_id)
+          next if File.symlink?(run_dir) || !File.directory?(run_dir)
+
+          manifest_path = File.join(run_dir, "manifest.json")
+          next if File.exist?(manifest_path) || File.symlink?(manifest_path)
+          next if Time.now - File.mtime(run_dir) < INCOMPLETE_RUN_GRACE_SECONDS
+          next unless safe_incomplete_run_dir?(run_dir, runs_path)
+
+          label = "#{chain_id}/#{run_id}"
+          if dry_run
+            summary["removed_incomplete_runs"] << label
+            next
+          end
+
+          FileUtils.rm_rf(run_dir)
+          summary["removed_incomplete_runs"] << label unless File.exist?(run_dir) || File.symlink?(run_dir)
+        end
+      end
+    rescue SystemCallError
+      nil
+    end
+
+    def safe_incomplete_run_dir?(run_dir, runs_path)
+      root = File.realpath(runs_path)
+      WorktreeManager.canonical_candidate(run_dir).start_with?("#{root}#{File::SEPARATOR}")
+    rescue SystemCallError
+      false
     end
 
     def safe_worktree_path?(path)

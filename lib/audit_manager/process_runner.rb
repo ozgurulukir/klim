@@ -105,31 +105,42 @@ module AuditManager
         out_reader = Thread.new { read_stream_with_limit(stdout, raw_output: raw_output, limit: max_bytes) }
         err_reader = Thread.new { read_stream_with_limit(stderr, raw_output: raw_output, limit: max_bytes) }
 
-        if wait_thr.join(timeout).nil?
-          timed_out = true
-          terminate_tree(wait_thr.pid)
-          unless wait_thr.join(2)
+        begin
+          if wait_thr.join(timeout).nil?
+            timed_out = true
             terminate_tree(wait_thr.pid)
-            wait_thr.join(2)
+            unless wait_thr.join(2)
+              terminate_tree(wait_thr.pid)
+              wait_thr.join(2)
+            end
           end
-        end
 
-        # A detached descendant (setsid/daemonized agent) can keep the pipe
-        # write ends open after the child exits or is killed; reading the
-        # reader threads unconditionally would block past the timeout while
-        # the caller holds the job lock. Drain with bounded deadlines.
-        out_res = drain_reader(out_reader, stdout, raw_output: raw_output)
-        err_res = drain_reader(err_reader, stderr, raw_output: raw_output)
-        # Always reap, including the timeout path, so no zombie is left behind.
-        # A child stuck in uninterruptible sleep cannot be reaped; stop waiting
-        # and record the documented unknown status instead of hanging.
-        if wait_thr.join(1)
-          final_status = wait_thr.value
-          exit_code = timed_out ? nil : final_status&.exitstatus
-        else
-          wait_thr.kill
-          wait_thr.join(1)
-          exit_code = nil
+          # A detached descendant (setsid/daemonized agent) can keep the pipe
+          # write ends open after the child exits or is killed; reading the
+          # reader threads unconditionally would block past the timeout while
+          # the caller holds the job lock. Drain with bounded deadlines.
+          out_res = drain_reader(out_reader, stdout, raw_output: raw_output)
+          err_res = drain_reader(err_reader, stderr, raw_output: raw_output)
+          # Always reap, including the timeout path, so no zombie is left behind.
+          # A child stuck in uninterruptible sleep cannot be reaped; stop waiting
+          # and record the documented unknown status instead of hanging.
+          if wait_thr.join(1)
+            final_status = wait_thr.value
+            exit_code = timed_out ? nil : final_status&.exitstatus
+          else
+            wait_thr.kill
+            wait_thr.join(1)
+            exit_code = nil
+          end
+        rescue SignalException => e
+          # SIGINT/SIGTERM unwinds the parent without a normal return; Open3's
+          # own ensure calls wait_thr.join, so terminate the isolated child
+          # pgroup to avoid hanging or leaving an agent running unattended.
+          # Keep the pid on the exception so callers can name it in the
+          # interrupted run report and manifest.
+          annotate_signal_exception(e, wait_thr.pid)
+          terminate_tree(wait_thr.pid)
+          raise
         end
       end
 
@@ -312,6 +323,21 @@ module AuditManager
       return value if value.is_a?(Hash) && value.key?(:output)
 
       { output: raw_output ? value.to_s.b : value.to_s, truncated: false, error: false }
+    end
+
+    # Carries the in-flight child pid on a SignalException through the unwind
+    # so Runner/ChainRunner can record which agent process was interrupted.
+    def annotate_signal_exception(error, pid)
+      return error unless error.is_a?(SignalException)
+
+      error.instance_variable_set(:@klim_child_pid, pid)
+      error
+    end
+
+    def interrupted_child_pid(error)
+      return nil unless error.is_a?(SignalException)
+
+      error.instance_variable_get(:@klim_child_pid)
     end
 
     # Kills the direct child's process group plus any descendant that escaped
