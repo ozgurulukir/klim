@@ -137,6 +137,10 @@
     }
 
     function inspectRepo() {
+      // Monotonic sequence on the function keeps stale responses from
+      // overwriting the status of a newer repository inspection.
+      var seq = (inspectRepo.seq || 0) + 1;
+      inspectRepo.seq = seq;
       var path = document.getElementById("repo_dir").value.trim();
       var el = document.getElementById("repo-status");
       if (!path) {
@@ -156,6 +160,7 @@
           });
         })
         .then(function (result) {
+          if (seq !== inspectRepo.seq) return;
           var data = result.data || {};
           if (!result.responseOk || data.ok === false) {
             el.className = "helper-status text-err";
@@ -174,6 +179,7 @@
           }
         })
         .catch(function () {
+          if (seq !== inspectRepo.seq) return;
           el.className = "helper-status text-err";
           el.textContent = i18n.repoReqFail;
         });

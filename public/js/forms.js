@@ -59,10 +59,10 @@
     var agentType = agentEl.value;
     var origLabel = btn.textContent;
     btn.disabled = true;
-    btn.textContent = (panel.getAttribute("data-msg-loading") || "Drafting with %{agent}...").replace("%{agent}", agentType);
+    btn.textContent = (panel.getAttribute("data-msg-loading") || "Drafting with %{agent}…").replace("%{agent}", agentType);
     statusEl.hidden = false;
     statusEl.className = "ai-draft-status alert alert-notice";
-    statusEl.textContent = (panel.getAttribute("data-msg-waiting") || "Drafting with %{agent}...").replace("%{agent}", agentType);
+    statusEl.textContent = (panel.getAttribute("data-msg-waiting") || "Drafting with %{agent}…").replace("%{agent}", agentType);
 
     fetch(panel.getAttribute("data-endpoint") || defaultEndpoint || "/api/jobs/draft", {
       method: "POST",

@@ -27,6 +27,12 @@
       toggleBtn.addEventListener("click", function () {
         paused = !paused;
         toggleBtn.textContent = paused ? t("ui.js.poll_resume") : t("ui.js.poll_pause");
+        if (paused) {
+          clearTimeout(timer);
+          timer = null;
+        } else {
+          schedule(3000);
+        }
       });
     }
 
@@ -43,7 +49,8 @@
     }
 
     function poll() {
-      if (paused || document.hidden || focusInField() || (document.querySelector && document.querySelector("dialog[open]"))) {
+      if (paused) return;
+      if (document.hidden || focusInField() || (document.querySelector && document.querySelector("dialog[open]"))) {
         schedule(3000);
         return;
       }
@@ -51,7 +58,8 @@
       fetch("/api/status", { cache: "no-store" })
         .then(function (r) { return r.json(); })
         .then(function (data) {
-          if (paused || document.hidden || focusInField() || (document.querySelector && document.querySelector("dialog[open]"))) {
+          if (paused) return;
+          if (document.hidden || focusInField() || (document.querySelector && document.querySelector("dialog[open]"))) {
             schedule(3000);
             return;
           }
@@ -66,6 +74,7 @@
           schedule(current.running ? 3000 : 12000);
         })
         .catch(function () {
+          if (paused) return;
           // Ignore transient polling errors; retry at the idle cadence.
           schedule(12000);
         });

@@ -152,11 +152,9 @@
   padding: 4px 8px;
   cursor: pointer;
   border-radius: 4px;
-  opacity: 0.7;
 }
 
 .alert-close:hover {
-  opacity: 1;
   background: rgba(17, 24, 39, 0.06);
 }
 

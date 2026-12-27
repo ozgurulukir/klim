@@ -1116,6 +1116,403 @@ class UiAppJsTest < AuditManagerTestCase
     assert_equal [3000], focus_changed["delays"], "focusing during an in-flight fetch must reschedule instead of reloading"
   end
 
+  def test_create_suggested_jobs_http_error_preserves_drafts
+    skip "node is required to test public/js/chains.js" unless host_tool_available?("node")
+
+    app_js = app_js_source
+    from = app_js.index("    function createSuggestedJobs() {")
+    to = app_js.index("    // Delegation covers rows cloned from the template", from)
+    assert from && to && from < to, "createSuggestedJobs snippet not found"
+    create_code = app_js[from...to]
+
+    harness = <<~JS
+      var code = process.argv[2];
+      var mode = process.argv[3];
+      var captured = { options: [], steps: null, bodies: [] };
+      var panel = { getAttribute: function () { return "Created jobs: %{jobs}"; } };
+      var btn = { textContent: "Create jobs", disabled: false };
+      var box = { hidden: false };
+      var statusEl = { hidden: true, className: "", textContent: "" };
+      global.document = { getElementById: function (id) {
+        return { "ai-draft-panel": panel, "ai-draft-status": statusEl,
+                 "ai-create-jobs-btn": btn, "ai-draft-suggested": box }[id] || null;
+      } };
+      var pendingSuggestedJobs = [{ id: "draft-1", workspace_mode: "read_only" }];
+      var pendingPlannedSteps = ["draft-1"];
+      global.appendJobOption = function (job) { captured.options.push(job.id); };
+      global.setSteps = function (steps) { captured.steps = steps; };
+      global.fetch = function (url, opts) {
+        captured.bodies.push(JSON.parse(opts.body));
+        return Promise.resolve({
+          ok: false,
+          json: function () {
+            return mode === "non-json"
+              ? Promise.reject(new Error("Unexpected token"))
+              : Promise.resolve({ detail: "Internal Server Error" });
+          }
+        });
+      };
+      eval(code);
+      createSuggestedJobs();
+      process.on("exit", function () {
+        captured.status = statusEl.textContent;
+        captured.statusClass = statusEl.className;
+        captured.boxHidden = box.hidden;
+        captured.drafts = pendingSuggestedJobs.length;
+        captured.btnDisabled = btn.disabled;
+        process.stdout.write(JSON.stringify(captured));
+      });
+    JS
+
+    %w[json-error non-json].each do |mode|
+      result = run_node_harness(harness, create_code, mode)
+      assert_includes result["statusClass"], "error", "#{mode} must be reported as an error"
+      assert_equal "Failed to create jobs", result["status"], "#{mode} must not claim Created jobs: OK"
+      assert_equal false, result["boxHidden"], "#{mode} must keep suggested drafts visible"
+      assert_equal 1, result["drafts"], "#{mode} must not clear pendingSuggestedJobs"
+      assert_empty result["options"], "#{mode} must not adopt jobs"
+      assert_equal false, result["btnDisabled"], "button must be re-enabled"
+    end
+  end
+
+  def test_code_textarea_plain_tab_moves_focus_and_ctrl_tab_indents
+    skip "node is required to test public/js/common.js" unless host_tool_available?("node")
+
+    app_js = app_js_source
+    from = app_js.index("  // 6. Code & prompt textarea ergonomics")
+    to = app_js.index("  // 7. Adaptive live polling", from)
+    assert from && to && from < to, "initCodeTextareas snippet not found"
+    code = app_js[from...to]
+
+    harness = <<~JS
+      var code = process.argv[2];
+      var listeners = {};
+      var ta = {
+        value: "line", selectionStart: 4, selectionEnd: 4,
+        classList: { contains: function (name) { return name === "code-input"; } },
+        getAttribute: function () { return null; },
+        addEventListener: function (type, fn) { listeners[type] = fn; },
+        dispatchEvent: function () { return true; }
+      };
+      global.Event = function (type) { this.type = type; };
+      global.document = {
+        getElementById: function () { return null; },
+        querySelectorAll: function () { return [ta]; }
+      };
+      function t(key) { return key; }
+      eval(code);
+      initCodeTextareas();
+      var plain = { key: "Tab", ctrlKey: false, shiftKey: false, altKey: false, metaKey: false,
+        prevented: false, preventDefault: function () { this.prevented = true; } };
+      listeners.keydown(plain);
+      var afterPlain = ta.value;
+      var ctrl = { key: "Tab", ctrlKey: true, shiftKey: false, altKey: false, metaKey: false,
+        prevented: false, preventDefault: function () { this.prevented = true; } };
+      listeners.keydown(ctrl);
+      process.stdout.write(JSON.stringify({
+        plainPrevented: plain.prevented, afterPlain: afterPlain,
+        ctrlPrevented: ctrl.prevented, afterCtrl: ta.value, caret: ta.selectionStart
+      }));
+    JS
+    result = run_node_harness(harness, code)
+    assert_equal false, result["plainPrevented"], "plain Tab must move focus naturally (WCAG 2.1.2)"
+    assert_equal "line", result["afterPlain"]
+    assert_equal true, result["ctrlPrevented"], "Ctrl+Tab must insert indentation"
+    assert_equal "line  ", result["afterCtrl"]
+    assert_equal 6, result["caret"]
+  end
+
+  def test_inspect_repo_ignores_stale_responses
+    skip "node is required to test public/js/jobs.js" unless host_tool_available?("node")
+
+    app_js = app_js_source
+    from = app_js.index("    function inspectRepo() {")
+    to = app_js.index("    function pickLocalRepo() {", from)
+    assert from && to && from < to, "inspectRepo snippet not found"
+    code = app_js[from...to]
+
+    harness = <<~JS
+      var code = process.argv[2];
+      var mode = process.argv[3];
+      var el = { className: "", textContent: "" };
+      var i18n = { enterDir: "Enter a dir", checkingRepo: "Checking",
+        dirMissing: "Directory not found: ", notGitRepo: "Not git",
+        repoOk: "Repo OK", branch: "branch", tree: "tree",
+        dirty: "dirty", clean: "clean", repoReqFail: "Request failed" };
+      global.document = { getElementById: function (id) {
+        if (id === "repo_dir") return { value: "/repo" };
+        if (id === "repo-status") return el;
+        return null;
+      } };
+      var pending = [];
+      global.fetch = function () {
+        return new Promise(function (resolve) { pending.push(resolve); });
+      };
+      eval(code);
+      inspectRepo();
+      inspectRepo();
+      var okResponse = { ok: true, json: function () {
+        return Promise.resolve({ exists: true, is_git_repo: true, branch: "main",
+                                 commit: { hash: "abc" }, dirty_tree: false });
+      } };
+      var errResponse = { ok: false, json: function () {
+        return Promise.resolve({ ok: false, error: "Denied" });
+      } };
+      // The second (newer) request resolves first; the older one resolves last.
+      pending[1](mode === "newer-error" ? errResponse : okResponse);
+      setTimeout(function () {
+        pending[0](mode === "newer-error" ? okResponse : errResponse);
+        setTimeout(function () {
+          process.stdout.write(JSON.stringify({ className: el.className, textContent: el.textContent }));
+        }, 0);
+      }, 0);
+    JS
+    stale_ok = run_node_harness(harness, code, "newer-ok")
+    assert_equal "helper-status text-ok", stale_ok["className"], "newer success must win over older error"
+    stale_err = run_node_harness(harness, code, "newer-error")
+    assert_equal "helper-status text-err", stale_err["className"], "newer error must win over older success"
+    assert_equal "Denied", stale_err["textContent"]
+  end
+
+  def test_dashboard_pause_cancels_in_flight_polling
+    skip "node is required to test public/js/dashboard.js" unless host_tool_available?("node")
+
+    app_js = app_js_source
+    from = app_js.index("  // 7. Adaptive live polling on the dashboard.")
+    to = app_js.index("  // 8. Turkish native validation messages", from)
+    assert from && to && from < to, "initLivePolling snippet not found"
+    code = app_js[from...to]
+
+    harness = <<~JS
+      var code = process.argv[2];
+      var mode = process.argv[3];
+      var captured = { delays: [], reloaded: false, clears: 0 };
+      var toggleFn = null;
+      var toggleBtn = { textContent: "Pause",
+        addEventListener: function (type, fn) { if (type === "click") toggleFn = fn; } };
+      global.document = {
+        body: { dataset: { page: "dashboard" } }, hidden: false, activeElement: null,
+        querySelector: function () { return null; },
+        getElementById: function (id) {
+          if (id === "live-poll-toggle") return toggleBtn;
+          if (id === "dashboard-poll-state") return { getAttribute: function () { return null; } };
+          return null;
+        }
+      };
+      global.window = { location: { reload: function () { captured.reloaded = true; } } };
+      var resolveFetch = null;
+      var rejectFetch = null;
+      var origSetTimeout = global.setTimeout;
+      global.fetch = function () {
+        return new Promise(function (resolve, reject) { resolveFetch = resolve; rejectFetch = reject; });
+      };
+      global.setTimeout = function (fn, delay) { captured.delays.push(delay); captured.next = fn; return 1; };
+      global.clearTimeout = function () { captured.clears += 1; };
+      function t(key) { return key; }
+      eval(code);
+      initLivePolling();
+      captured.delays = [];
+      captured.next();
+      toggleFn();
+      var delaysAfterPause = captured.delays.length;
+      if (mode === "error") rejectFetch(new Error("offline"));
+      else resolveFetch({ ok: true, json: function () {
+        return Promise.resolve({ total_runs: 99, running_job_ids: [], last_run_at: null });
+      } });
+      origSetTimeout(function () {
+        captured.delaysAfterPause = delaysAfterPause;
+        captured.toggleLabel = toggleBtn.textContent;
+        process.stdout.write(JSON.stringify(captured));
+      }, 0);
+    JS
+    %w[success error].each do |mode|
+      result = run_node_harness(harness, code, mode)
+      assert_equal 0, result["delaysAfterPause"], "pausing must not schedule further polls (#{mode})"
+      assert_equal false, result["reloaded"], "paused poll must not reload (#{mode})"
+      assert_equal "ui.js.poll_resume", result["toggleLabel"]
+      assert_operator result["clears"], :>=, 1, "pausing must clear the pending timer"
+    end
+  end
+
+  def test_confirm_accept_and_submit_feedback_keep_focus_in_form
+    skip "node is required to test public/js" unless host_tool_available?("node")
+
+    app_js = app_js_source
+    confirm_from = app_js.index("  // 9. Confirm dialogs:")
+    confirm_to = app_js.index("  // 10. Print buttons", confirm_from)
+    feedback_from = app_js.index("  // 5. Submit feedback")
+    feedback_to = app_js.index("  // 6. Code & prompt textarea ergonomics", feedback_from)
+    assert confirm_from && confirm_to && feedback_from && feedback_to, "focus snippets not found"
+    confirm_code = app_js[confirm_from...confirm_to]
+    feedback_code = app_js[feedback_from...feedback_to]
+
+    harness = <<~JS
+      var confirmCode = process.argv[2];
+      var feedbackCode = process.argv[3];
+      var mode = process.argv[4];
+      var listeners = {};
+      var formListeners = {};
+      var focused = [];
+      var submitBtn = { textContent: "Delete", disabled: false,
+        focus: function () { focused.push("submit"); } };
+      var field = { focus: function () { focused.push("field"); } };
+      var form = {
+        hasAttribute: function (name) { return name === "data-confirm"; },
+        getAttribute: function (name) { return name === "data-confirm" ? "Delete?" : "Deleting…"; },
+        querySelector: function (sel) {
+          if (sel === 'button[type="submit"]') return submitBtn;
+          if (mode !== "inline" && sel.indexOf("input") === 0) return field;
+          return null;
+        },
+        addEventListener: function (type, fn) { formListeners[type] = fn; },
+        requestSubmit: function () {
+          var e = { target: form, submitter: submitBtn, defaultPrevented: false,
+            preventDefault: function () { this.defaultPrevented = true; } };
+          formListeners.submit(e);
+        }
+      };
+      var cancelBtn = { addEventListener: function () {}, focus: function () { focused.push("cancel"); } };
+      var acceptFn = null;
+      var acceptBtn = { addEventListener: function (type, fn) { if (type === "click") acceptFn = fn; } };
+      var dialog = {
+        open: false,
+        showModal: function () { this.open = true; },
+        close: function () { this.open = false; },
+        addEventListener: function () {},
+        querySelector: function (sel) { return sel.indexOf("cancel") >= 0 ? cancelBtn : acceptBtn; }
+      };
+      global.document = {
+        activeElement: submitBtn,
+        getElementById: function (id) {
+          if (id === "confirm-dialog") return dialog;
+          if (id === "confirm-dialog-message") return { textContent: "" };
+          if (id === "main-content") return { focus: function () { focused.push("main"); } };
+          return null;
+        },
+        addEventListener: function (type, fn) { listeners[type] = fn; },
+        querySelectorAll: function () { return [form]; }
+      };
+      global.setTimeout = function (fn) { fn(); };
+      eval(feedbackCode);
+      eval(confirmCode);
+      initSubmitFeedback();
+      initConfirmForms();
+      if (mode === "direct") {
+        formListeners.submit({ target: form, defaultPrevented: false,
+          preventDefault: function () { this.defaultPrevented = true; } });
+      } else {
+        listeners.submit({ target: form, submitter: submitBtn, defaultPrevented: false,
+          preventDefault: function () { this.defaultPrevented = true; } });
+        acceptFn();
+      }
+      process.stdout.write(JSON.stringify({ focused: focused, btnDisabled: submitBtn.disabled }));
+    JS
+    direct = run_node_harness(harness, confirm_code, feedback_code, "direct")
+    assert_equal ["field"], direct["focused"], "disabling a focused submit button must move focus to a form field"
+    assert_equal true, direct["btnDisabled"]
+
+    accepted = run_node_harness(harness, confirm_code, feedback_code, "accept")
+    assert_equal "field", accepted["focused"].last, "confirm accept must leave focus on a form field"
+
+    inline = run_node_harness(harness, confirm_code, feedback_code, "inline")
+    assert_equal "main", inline["focused"].last, "inline forms without fields must fall back to main content"
+  end
+
+  def test_clipboard_fallback_checks_result_and_always_removes_textarea
+    skip "node is required to test public/js/common.js" unless host_tool_available?("node")
+
+    app_js = app_js_source
+    from = app_js.index("  // 3. Clipboard copy buttons")
+    to = app_js.index("  // 4. Unsaved changes warning", from)
+    assert from && to && from < to, "initCopyButtons snippet not found"
+    code = app_js[from...to]
+
+    harness = <<~JS
+      var code = process.argv[2];
+      var mode = process.argv[3];
+      var listeners = {};
+      var appended = 0;
+      var removed = 0;
+      var btn = { textContent: "Copy", disabled: false,
+        hasAttribute: function (name) { return name === "data-copy-text"; },
+        getAttribute: function () { return "secret"; },
+        addEventListener: function (type, fn) { listeners[type] = fn; } };
+      var ta = { value: "", style: {}, setAttribute: function () {}, select: function () {} };
+      global.document = {
+        querySelectorAll: function () { return [btn]; },
+        createElement: function () { return ta; },
+        body: {
+          appendChild: function () { appended += 1; },
+          removeChild: function () { removed += 1; }
+        },
+        execCommand: function () {
+          if (mode === "throws") throw new Error("denied");
+          return mode === "success";
+        }
+      };
+      global.navigator = {};
+      function t(key) { return key === "ui.js.clipboard_copied" ? "Copied" : "Copy failed"; }
+      eval(code);
+      initCopyButtons();
+      listeners.click();
+      setTimeout(function () {
+        process.stdout.write(JSON.stringify({ text: btn.textContent, appended: appended, removed: removed }));
+      }, 0);
+    JS
+    failed = run_node_harness(harness, code, "false")
+    assert_equal "Copy failed", failed["text"], "false execCommand must not report Copied"
+    assert_equal 1, failed["appended"]
+    assert_equal 1, failed["removed"], "hidden textarea must be removed"
+
+    thrown = run_node_harness(harness, code, "throws")
+    assert_equal "Copy failed", thrown["text"]
+    assert_equal 1, thrown["removed"], "hidden textarea must be removed even on exception"
+
+    ok = run_node_harness(harness, code, "success")
+    assert_equal "Copied", ok["text"]
+    assert_equal 1, ok["removed"]
+  end
+
+  def test_css_cascade_contrast_and_token_cleanup
+    css = style_css_source
+    dashboard_css = File.read(File.expand_path("../public/css/dashboard_v2.css", __dir__))
+    reports_css = File.read(File.expand_path("../public/css/reports.css", __dir__))
+
+    refute_includes css, "--accent-hover", "unused token must be removed"
+    refute_match(/^\s*divide-y\s*:/, css, "divide-y is not a valid CSS property")
+    assert_match(/\.breakdown-row \+ \.breakdown-row\s*\{[^}]*border-top:\s*1px solid var\(--border\);/m, css)
+
+    alert_close = css[/^\.alert-close\s*\{[^}]*\}/m]
+    assert alert_close, ".alert-close rule not found"
+    refute_match(/opacity\s*:/, alert_close, "alert-close must inherit full alert contrast (WCAG 1.4.3)")
+    assert_match(/color:\s*inherit;/, alert_close)
+
+    refute_includes reports_css, "metrics-strip-4", "responsive strip rules must live in one file"
+    widths = dashboard_css.scan(/@media \(max-width: (\d+)px\)\s*\{\s*\.metrics-strip-4/m).flatten.map(&:to_i)
+    assert_equal [960, 768], widths, "metrics-strip-4 media queries must be in descending width order"
+    assert_operator dashboard_css.index("max-width: 960px"), :<, dashboard_css.index("max-width: 900px")
+    assert_operator dashboard_css.index("max-width: 900px"), :<, dashboard_css.index("max-width: 768px")
+
+    defined_tokens = css.scan(/(--[a-z0-9-]+)\s*:/).flatten.uniq
+    used_tokens = css.scan(/var\((--[a-z0-9-]+)/).flatten.uniq
+    assert_empty used_tokens - defined_tokens, "undefined CSS custom properties found"
+
+    luminance = lambda do |hex|
+      channels = hex.scan(/../).map { |v| v.to_i(16) / 255.0 }
+      linear = channels.map { |v| v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055)**2.4 }
+      (0.2126 * linear[0]) + (0.7152 * linear[1]) + (0.0722 * linear[2])
+    end
+    contrast = lambda do |fg, bg|
+      light, dark = [luminance.call(fg), luminance.call(bg)].sort.reverse
+      (light + 0.05) / (dark + 0.05)
+    end
+    { "14532D" => "ECFDF3", "7F1D1D" => "FEF2F2", "B45309" => "FFFBEB",
+      "BBF7D0" => "123322", "FECACA" => "3B1A1D", "FDE68A" => "3A2A12" }.each do |fg, bg|
+      assert_operator contrast.call(fg, bg), :>=, 4.5,
+                      "inherited .alert-close color ##{fg} on ##{bg} must meet WCAG 1.4.3"
+    end
+  end
+
   private
 
   # True when `name` can be spawned from PATH on this host. On Windows,

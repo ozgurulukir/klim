@@ -13,6 +13,21 @@
     var pendingTrigger = null;
     var approvedForm = null;
 
+    function focusFormField(form) {
+      if (!form || typeof form.querySelector !== "function") return;
+      var target = form.querySelector(
+        'input:not([type="hidden"]):not([disabled]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([hidden]), ' +
+        'select:not([disabled]):not([hidden]), textarea:not([disabled]):not([hidden]), ' +
+        '[role="status"]:not([hidden]), [data-submit-status]:not([hidden])'
+      );
+      // Inline delete forms have no editable field; fall back to main content
+      // (tabindex="-1") so focus never drops to <body>.
+      if (!target || typeof target.focus !== "function") {
+        target = document.getElementById("main-content");
+      }
+      if (target && typeof target.focus === "function") target.focus();
+    }
+
     function closeDialog() {
       if (dialog && typeof dialog.close === "function" && dialog.open) dialog.close();
       pendingForm = null;
@@ -33,6 +48,9 @@
         var trigger = form.querySelector('button[type="submit"]');
         if (typeof form.requestSubmit === "function") form.requestSubmit(trigger);
         else form.submit();
+        // closeDialog() restored focus to the submit button, which submit
+        // feedback then disables; keep focus inside the form (WCAG 2.4.3).
+        focusFormField(form);
         setTimeout(function () { approvedForm = null; }, 0);
       });
       dialog.addEventListener("cancel", function (e) {
