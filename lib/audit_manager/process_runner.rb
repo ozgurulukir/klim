@@ -18,7 +18,15 @@ module AuditManager
       GIT_OBJECT_DIRECTORY
       GIT_ALTERNATE_OBJECT_DIRECTORIES
       GIT_SUPER_PREFIX
+      GIT_CONFIG_PARAMETERS
+      GIT_CONFIG_COUNT
+      GIT_CONFIG_GLOBAL
+      GIT_CONFIG_SYSTEM
     ].freeze
+
+    # Indexed GIT_CONFIG_KEY_<n> / GIT_CONFIG_VALUE_<n> overrides carry an
+    # arbitrary index, so unset every inherited key with one of these prefixes.
+    CONTEXT_UNSET_ENV_PREFIXES = %w[GIT_CONFIG_KEY_ GIT_CONFIG_VALUE_].freeze
 
     # Bundler variables that can leak Klim's own Gemfile into target repos.
     BUNDLER_UNSET_ENV_KEYS = %w[
@@ -39,6 +47,9 @@ module AuditManager
     def build_child_env(chdir, env = {}, windows: Platform.windows?)
       sanitized = {}
       UNSET_ENV_KEYS.each { |key| sanitized[key] = nil }
+      ENV.each_key do |key|
+        sanitized[key] = nil if CONTEXT_UNSET_ENV_PREFIXES.any? { |prefix| key.start_with?(prefix) }
+      end
 
       if ENV["RUBYOPT"].to_s.include?("bundler/setup")
         orig_rubyopt = ENV["BUNDLER_ORIG_RUBYOPT"].to_s
@@ -358,12 +369,13 @@ module AuditManager
 
       children = File.directory?("/proc") ? proc_child_map : nil
       found = []
+      seen = Set.new
       queue = [root_pid]
       until queue.empty?
         parent = queue.shift
         kids = children ? (children[parent] || []) : pgrep_children(parent)
         kids.each do |pid|
-          next if pid == root_pid || found.include?(pid)
+          next if pid == root_pid || !seen.add?(pid)
 
           found << pid
           queue << pid

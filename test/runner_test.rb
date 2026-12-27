@@ -891,4 +891,30 @@ class RunnerTest < AuditManagerTestCase
     assert_predicate b_st, :success?
     assert_includes branches, worktree_meta["branch"]
   end
+
+  def test_runner_reuses_committed_history_when_signal_lands_after_append_in_standalone_run
+    job = {
+      "id" => "standalone-append-job", "name" => "Standalone Append Job", "enabled" => true,
+      "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 30
+    }
+    AuditManager::JobStore.new(@config).save(job, inline_script: "#!/usr/bin/env bash\necho '# Standalone'\n", creating: true)
+
+    runner = AuditManager::Runner.new(config: @config)
+    original_append = runner.method(:append_history)
+    flaky_append = lambda do |record|
+      original_append.call(record)
+      raise Interrupt
+    end
+    capture_io do
+      runner.stub(:append_history, flaky_append) do
+        assert_raises(Interrupt) { runner.run_job("standalone-append-job") }
+      end
+    end
+
+    history = AuditManager::HistoryStore.new(@config).all
+    assert_equal 1, history.size
+    assert_equal "ok", history.first["status"]
+    assert_equal "standalone-append-job", history.first["job_id"]
+    assert_path_exists history.first["report_file"]
+  end
 end

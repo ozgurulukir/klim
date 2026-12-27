@@ -42,7 +42,7 @@ module AuditManager
           tokens = header.split
 
           if tokens[0]&.downcase == "json" && (tag_down.empty? || tokens[1]&.downcase == tag_down)
-            close_idx = str.index("```", nl_idx + 1)
+            close_idx = line_start_fence_index(str, nl_idx + 1)
             break unless close_idx
 
             last_block = str[(nl_idx + 1)...close_idx].strip
@@ -55,6 +55,13 @@ module AuditManager
       end
 
       last_block
+    end
+
+    # Finds the closing fence on its own line at or after `from_idx`, so inline
+    # triple backticks inside JSON strings cannot truncate the block.
+    def line_start_fence_index(str, from_idx)
+      match = str.match(/(?:\A|\n)[ \t]*```/, from_idx - 1)
+      match && (match.end(0) - 3)
     end
 
     # Parse a fenced `json klim-handoff` block from a Markdown report (or a raw JSON object).

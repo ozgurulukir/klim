@@ -79,4 +79,12 @@ class SchedulerComponentsTest < AuditManagerTestCase
     assert_includes args, "/SC"
     assert_includes args, "DAILY"
   end
+
+  def test_windows_backend_uses_shared_invalid_id_message
+    win = Scheduler.new(@config, os: :windows)
+    refute_includes Scheduler.private_instance_methods, :invalid_launchd_id_message
+    message = win.send(:invalid_scheduled_id_message, { "id" => "bad\nid" }, :job)
+    assert_includes message, "Skipped job with invalid id"
+    assert_includes message, "id must start with a letter or digit"
+  end
 end

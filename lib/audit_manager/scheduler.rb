@@ -283,6 +283,13 @@ module AuditManager
       false
     end
 
+    def invalid_scheduled_id_message(item, kind)
+      LogSanitizer.sanitize_message(
+        "Skipped #{kind} with invalid id '#{item["id"]}': " \
+        "id must start with a letter or digit and contain only letters, digits, '-' or '_'."
+      )
+    end
+
     def schedule_warnings
       @schedule_warnings ||= []
     end

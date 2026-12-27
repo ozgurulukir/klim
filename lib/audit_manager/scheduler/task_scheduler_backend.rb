@@ -374,7 +374,7 @@ module AuditManager
           scheduled_items.each do |item, kind|
             slug = windows_task_slug(item, kind)
             unless slug
-              errors << invalid_launchd_id_message(item, kind)
+              errors << invalid_scheduled_id_message(item, kind)
               next
             end
             warning = cron_warning(item, kind, :windows)

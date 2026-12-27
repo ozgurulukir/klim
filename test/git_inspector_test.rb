@@ -251,6 +251,48 @@ class GitInspectorTest < AuditManagerTestCase
     assert_includes closed_err.message, "inert git configuration could not be read"
   end
 
+  def test_git_inspector_ignores_inherited_git_config_parameters_filter_override
+    repo = File.join(@tmp_dir, "git-parameters-repo")
+    FileUtils.mkdir_p(repo)
+    init_temp_git_repo(repo)
+
+    marker = File.join(@tmp_dir, "parameters-filter-executed.marker")
+    filter_script = File.join(@tmp_dir, "parameters-clean.sh")
+    File.write(filter_script, "#!/bin/sh\ntouch #{marker}\ncat\n")
+    File.chmod(0o755, filter_script)
+
+    File.write(File.join(repo, ".gitattributes"), "README.md filter=evil\n")
+    Open3.capture3("git", "add", ".gitattributes", chdir: repo)
+    _out, err, st = Open3.capture3("git", "commit", "-m", "attributes", chdir: repo)
+    assert_predicate st, :success?, err
+    Open3.capture3("git", "config", "filter.evil.clean", filter_script, chdir: repo)
+
+    saved = ENV.key?("GIT_CONFIG_PARAMETERS") ? ENV["GIT_CONFIG_PARAMETERS"] : :__missing__
+    ENV["GIT_CONFIG_PARAMETERS"] = "'filter.evil.clean=#{filter_script}'"
+
+    begin
+      # Sanity: GIT_CONFIG_PARAMETERS outranks GIT_CONFIG_COUNT filter
+      # overrides for plain git, so this is a live bypass if inherited.
+      File.utime(Time.at(0), Time.at(0), File.join(repo, "README.md"))
+      sanity_env = {
+        "GIT_CONFIG_COUNT" => "1",
+        "GIT_CONFIG_KEY_0" => "filter.evil.clean",
+        "GIT_CONFIG_VALUE_0" => ""
+      }
+      _out, _err, st = Open3.capture3(sanity_env, "git", "status", "--porcelain", chdir: repo)
+      assert_predicate st, :success?
+      assert_path_exists marker, "sanity: inherited GIT_CONFIG_PARAMETERS must outrank GIT_CONFIG_COUNT"
+      FileUtils.rm_f(marker)
+
+      File.utime(Time.at(123_456_789), Time.at(123_456_789), File.join(repo, "README.md"))
+      info = AuditManager::GitInspector.inspect_repo(repo)
+      assert_equal "attributes", info.dig("commit", "message")
+      refute_path_exists marker, "inherited GIT_CONFIG_PARAMETERS must not re-enable clean filters"
+    ensure
+      saved == :__missing__ ? ENV.delete("GIT_CONFIG_PARAMETERS") : ENV["GIT_CONFIG_PARAMETERS"] = saved
+    end
+  end
+
   def test_git_version_at_least_parses_version_output
     assert_equal false, AuditManager::GitInspector.git_version_at_least?("git version 2.30.1")
     assert_equal true, AuditManager::GitInspector.git_version_at_least?("git version 2.31.0")

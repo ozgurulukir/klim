@@ -209,4 +209,23 @@ class ChainHandoffTest < AuditManagerTestCase
     assert indented_result[:valid], indented_result[:error]
     assert_equal "indented", indented_result[:data]["summary"]
   end
+
+  def test_chain_handoff_extracts_json_containing_inline_triple_backticks
+    report = <<~MD
+      # Audit Report
+
+      Use ```json klim-handoff``` to mark the envelope.
+
+      ```json klim-handoff
+      {"continue": false, "severity": "info", "summary": "Fence with ``` inline", "next_focus": [], "data": {"snippet": "```"}}
+      ```
+    MD
+
+    result = AuditManager::ChainHandoff.extract(report)
+    assert result[:found]
+    assert result[:valid], result[:error]
+    assert_equal false, result[:data]["continue"]
+    assert_equal "Fence with ``` inline", result[:data]["summary"]
+    assert_equal "```", result[:data].dig("data", "snippet")
+  end
 end

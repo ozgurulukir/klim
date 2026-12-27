@@ -395,6 +395,57 @@ class ProcessRunnerTest < AuditManagerTestCase
     assert_nil AuditManager::ProcessRunner.interrupted_child_pid(standard)
   end
 
+  def test_build_child_env_unsets_indexed_git_config_overrides_but_keeps_explicit_env
+    poisoned = {
+      "GIT_CONFIG_PARAMETERS" => "'filter.evil.clean=/tmp/evil'",
+      "GIT_CONFIG_COUNT" => "2",
+      "GIT_CONFIG_KEY_0" => "filter.evil.clean",
+      "GIT_CONFIG_VALUE_0" => "/tmp/evil",
+      "GIT_CONFIG_KEY_1" => "core.fsmonitor",
+      "GIT_CONFIG_VALUE_1" => "/tmp/evil",
+      "GIT_CONFIG_GLOBAL" => "/tmp/evil-gitconfig",
+      "GIT_CONFIG_SYSTEM" => "/tmp/evil-system-gitconfig"
+    }
+    saved = poisoned.to_h { |key, _| [key, ENV.key?(key) ? ENV[key] : :__missing__] }
+    poisoned.each { |key, value| ENV[key] = value }
+
+    begin
+      explicit = {
+        "GIT_CONFIG_COUNT" => "1",
+        "GIT_CONFIG_KEY_0" => "filter.safe.clean",
+        "GIT_CONFIG_VALUE_0" => ""
+      }
+      env = AuditManager::ProcessRunner.build_child_env(@repo_dir, explicit)
+      %w[GIT_CONFIG_PARAMETERS GIT_CONFIG_KEY_1 GIT_CONFIG_VALUE_1 GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM].each do |key|
+        assert_nil env[key], "expected #{key} to be unset"
+      end
+      {
+        "GIT_CONFIG_COUNT" => "1",
+        "GIT_CONFIG_KEY_0" => "filter.safe.clean",
+        "GIT_CONFIG_VALUE_0" => ""
+      }.each { |key, value| assert_equal value, env[key], "unexpected child env for #{key}" }
+
+      probe = <<~RUBY
+        require "json"
+        puts JSON.generate(ENV.to_h.select { |k, _| k.start_with?("GIT_CONFIG") })
+      RUBY
+      res = AuditManager::ProcessRunner.run([RbConfig.ruby, "-e", probe], chdir: @repo_dir, timeout_sec: 10, env: explicit)
+      assert_equal "ok", res[:status], "stderr: #{res[:stderr]}"
+      assert_equal explicit, JSON.parse(res[:stdout])
+    ensure
+      saved.each { |key, value| value == :__missing__ ? ENV.delete(key) : ENV[key] = value }
+    end
+  end
+
+  def test_descendant_pids_deduplicates_repeated_and_cyclic_children
+    skip "POSIX process tree required" if AuditManager::Platform.windows?
+
+    child_map = { 100 => [101, 101, 102], 101 => [102, 100, 103], 102 => [103], 103 => [101] }
+    AuditManager::ProcessRunner.stub(:proc_child_map, child_map) do
+      assert_equal [101, 102, 103], AuditManager::ProcessRunner.descendant_pids(100)
+    end
+  end
+
   def test_terminate_tree_still_sends_kill_after_second_signal_during_grace
     signals = []
     AuditManager::ProcessRunner.stub(:descendant_pids, [42_424]) do
