@@ -870,4 +870,103 @@ class ChainRunnerTest < AuditManagerTestCase
     assert_includes out, manifest["chain_run_id"]
     assert_includes out, "aborted"
   end
+
+  def test_chain_runner_marks_remaining_steps_skipped_when_interrupted_between_steps
+    job_store = AuditManager::JobStore.new(@config)
+    chain_store = AuditManager::ChainStore.new(@config)
+    job_store.save({
+                     "id" => "between-step-1", "name" => "Between Step 1", "enabled" => true,
+                     "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 30
+                   }, inline_script: "#!/usr/bin/env bash\necho '# Step 1'\n", creating: true)
+    job_store.save({
+                     "id" => "between-step-2", "name" => "Between Step 2", "enabled" => true,
+                     "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 30
+                   }, inline_script: "#!/usr/bin/env bash\necho '# Step 2'\n", creating: true)
+    chain_store.save({
+                       "id" => "between-chain", "name" => "Between Chain", "enabled" => true,
+                       "steps" => %w[between-step-1 between-step-2]
+                     }, creating: true)
+
+    resolve_calls = 0
+    flaky_resolve = lambda do |run_dir, step_index, job_id|
+      resolve_calls += 1
+      raise Interrupt if resolve_calls > 1
+
+      File.expand_path(File.join(run_dir, format("step-%02d-%s", step_index, job_id)))
+    end
+
+    chain_runner = AuditManager::ChainRunner.new(config: @config)
+    capture_io do
+      chain_runner.stub(:resolve_step_dir!, flaky_resolve) do
+        assert_raises(Interrupt) { chain_runner.run_chain("between-chain") }
+      end
+    end
+
+    manifest = chain_store.list_runs("between-chain").first
+    assert_equal "aborted", manifest["status"]
+    assert_equal "interrupted", manifest["stop_reason"]
+    assert_equal 2, manifest["steps"].size
+    assert_equal "ok", manifest["steps"][0]["status"]
+    assert_equal "skipped", manifest["steps"][1]["status"]
+    assert_equal "between-step-2", manifest["steps"][1]["job_id"]
+  end
+
+  def test_chain_runner_does_not_leak_previous_step_worktree_into_aborted_record
+    job_store = AuditManager::JobStore.new(@config)
+    chain_store = AuditManager::ChainStore.new(@config)
+    job_store.save({
+                     "id" => "leak-step-1", "name" => "Leak Step 1", "enabled" => true,
+                     "repo_dir" => @repo_dir, "source_type" => "prompt", "agent_type" => "agy",
+                     "agent_bin" => RbConfig.ruby, "audit_prompt" => "work", "timeout_sec" => 30,
+                     "workspace_mode" => "worktree_autonomous"
+                   }, creating: true)
+    job_store.save({
+                     "id" => "leak-step-2", "name" => "Leak Step 2", "enabled" => true,
+                     "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 30
+                   }, inline_script: "#!/usr/bin/env bash\nsleep 30\n", creating: true)
+    chain_store.save({
+                       "id" => "leak-chain", "name" => "Leak Chain", "enabled" => true,
+                       "steps" => %w[leak-step-1 leak-step-2], "stop_on_error" => false
+                     }, creating: true)
+
+    boom = AuditManager::ProcessRunner.annotate_signal_exception(Interrupt.new, 55_555)
+    run_calls = 0
+    # Step 1 raises StandardError out of the worktree block (Runner catches it
+    # as a normal error, but the preserved-worktree context stays populated);
+    # step 2 is then interrupted. Without a per-step clear, step 1's worktree
+    # leaks into step 2's aborted record.
+    flaky_run_script = proc do |*_args, **_kwargs|
+      run_calls += 1
+      raise StandardError, "step 1 boom" if run_calls == 1
+
+      raise boom
+    end
+
+    chain_runner = AuditManager::ChainRunner.new(config: @config)
+    inner_runner = chain_runner.instance_variable_get(:@runner)
+    capture_io do
+      inner_runner.stub(:run_script, flaky_run_script) do
+        assert_raises(Interrupt) { chain_runner.run_chain("leak-chain") }
+      end
+    end
+
+    manifest = chain_store.list_runs("leak-chain").first
+    assert_equal "aborted", manifest["status"]
+    assert_equal "error", manifest["steps"][0]["status"]
+
+    aborted = manifest["steps"][1]
+    assert_equal "aborted", aborted["status"]
+    assert_equal "leak-step-2", aborted["job_id"]
+    assert_equal 55_555, aborted["child_pid"]
+    # Step 2 ran without a worktree; step 1's preserved worktree must not leak in.
+    assert_nil aborted["worktree_dir"]
+    assert_nil aborted["worktree_branch"]
+    assert File.file?(aborted["report_file"])
+    refute_includes File.read(aborted["report_file"]), "klim/leak-step-1/"
+
+    history = AuditManager::HistoryStore.new(@config).all(limit: 1).first
+    assert_equal "interrupted", history["status"]
+    assert_equal "leak-step-2", history["job_id"]
+    assert_nil history["worktree_branch"]
+  end
 end

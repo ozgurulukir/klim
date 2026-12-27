@@ -98,6 +98,9 @@ module AuditManager
             step_dir: step_dir,
             started_mono: Process.clock_gettime(Process::CLOCK_MONOTONIC)
           }
+          # A previous step's preserved worktree must not leak into this
+          # step's aborted record if the interrupt lands before Runner runs.
+          state[:interrupt_context].clear
           step_entry, extracted = execute_step(
             chain: chain,
             chain_run_id: chain_run_id,
@@ -195,7 +198,16 @@ module AuditManager
     def persist_interrupted_manifest(chain:, chain_run_id:, run_dir:, started_at:, started_mono:, state:, error:)
       state[:overall_status] = "aborted"
       state[:stop_reason] = "interrupted"
-      append_aborted_steps!(state, state[:in_flight_step], chain["steps"]) if state[:in_flight_step]
+      if state[:in_flight_step]
+        append_aborted_steps!(state, state[:in_flight_step], chain["steps"])
+      else
+        # Interrupt landed between steps (or during the final manifest
+        # write): every step without a record is skipped, never omitted.
+        recorded = state[:step_records].size
+        chain["steps"].drop(recorded).each_with_index do |job_id, idx|
+          state[:step_records] << build_skipped_step(recorded + idx + 1, job_id, "interrupted")
+        end
+      end
       manifest = persist_manifest(
         chain: chain,
         chain_run_id: chain_run_id,

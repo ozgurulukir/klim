@@ -92,6 +92,9 @@ module AuditManager
       worktree_result = nil
       err_log_detail = ""
       interrupt_context = (chain_context && chain_context[:interrupt_context]) || {}
+      # Fresh per job: a reused chain context must not carry a previous
+      # step's preserved worktree into this job's interrupted record.
+      interrupt_context.clear
 
       begin
         workspace_mode = job["workspace_mode"].to_s.empty? ? Config::DEFAULT_WORKSPACE_MODE : job["workspace_mode"].to_s
