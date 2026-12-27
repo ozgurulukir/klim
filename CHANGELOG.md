@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Repo-inspect containment now includes discovered local repos:** `POST /api/repo-inspect` accepted only the Klim install root and configured jobs' `repo_dir` roots, while the job form's quick-pick dropdown lists `GitInspector.discover_local_repos` results (e.g. any Git repo under `~/Projects`). Picking a fresh repo such as `~/Projects/rubik-web` therefore failed verification with "Path is not a configured local repository." even though the UI offered it. Discovered repos (and their descendants) are now allowed roots too; arbitrary existing paths outside every allowed root still return `403`.
+
 ## [0.12.1] - 2026-12-27
 
 ### Security & Hardening

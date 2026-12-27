@@ -96,6 +96,45 @@ class GitInspectorTest < AuditManagerTestCase
     end
   end
 
+  def test_repo_inspect_allows_discovered_local_repo_without_job
+    # The job form's quick-pick dropdown lists GitInspector.discover_local_repos
+    # results, so a repo offered there must verify even before any job references
+    # it. discover_local_repos scans Platform home-based roots (~/Projects ...),
+    # so point HOME at the temp workspace to make the fixture discoverable.
+    fake_home = File.join(@tmp_dir, "home")
+    picked_repo = File.join(fake_home, "Projects", "picked-repo")
+    FileUtils.mkdir_p(picked_repo)
+    init_temp_git_repo(picked_repo)
+
+    # Steer Platform.resolve_home via HOME on purpose (Dir.home would bypass it);
+    # the RuboCop disable covers only this intentional env override.
+    saved_home = ENV.fetch("HOME", nil) # rubocop:disable Style/EnvHome
+    ENV["HOME"] = fake_home
+    begin
+      assert_includes AuditManager::GitInspector.discover_local_repos, File.expand_path(picked_repo)
+
+      post "/api/repo-inspect", { "path" => picked_repo }
+      assert_equal 200, last_response.status
+      assert_equal true, JSON.parse(last_response.body)["is_git_repo"]
+
+      # Descendants of a discovered repo verify too (same rule as job roots).
+      descendant = File.join(picked_repo, "subdir")
+      FileUtils.mkdir_p(descendant)
+      post "/api/repo-inspect", { "path" => descendant }
+      assert_equal 200, last_response.status
+
+      # An arbitrary existing git repo outside the discovery roots stays 403:
+      # expanding to "any .git directory" would defeat the containment gate.
+      outside = File.join(@tmp_dir, "outside-discovery")
+      FileUtils.mkdir_p(outside)
+      init_temp_git_repo(outside)
+      post "/api/repo-inspect", { "path" => outside }
+      assert_equal 403, last_response.status
+    ensure
+      saved_home.nil? ? ENV.delete("HOME") : ENV["HOME"] = saved_home
+    end
+  end
+
   def test_repo_inspect_rejects_arbitrary_existing_paths
     arbitrary = File.join(@tmp_dir, "arbitrary-dir")
     FileUtils.mkdir_p(arbitrary)

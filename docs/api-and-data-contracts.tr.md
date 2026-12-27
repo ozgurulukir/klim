@@ -79,6 +79,11 @@ Global seçenek: `--lang <en|tr>` (veya `KLIM_LANG=en|tr`). Varsayılan dil kano
 
 `/api/repo-inspect` incelemesi git >= 2.31 gerektirir; güvenlik için submodule
 durumu ve transform-filter (örn. Git LFS) normalizasyonu yok sayılır, bu nedenle bu tür repolar kirli görünebilir.
+Yol izin verilen bir kökün içinde kalmalıdır: Klim kurulum kökü, yapılandırılmış
+bir job'un `repo_dir` alanı veya job formunun hızlı seçim açılır listesinde
+sunacağı yerel bir depo (`GitInspector.discover_local_repos`, ör. `~/Projects`
+altında doğrudan bir Git deposu). Tüm izin verilen köklerin dışındaki mevcut
+yollar `403` ile reddedilir; `.git` dizini içermek tek başına yetki değildir.
 
 ## Veri Şemaları
 
