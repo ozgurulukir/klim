@@ -21,6 +21,59 @@ module AuditManager
     }.freeze
     @snapshot_cache = {}
 
+    # Shared accumulator for forward snapshot scans and reverse dashboard_page
+    # scans. `newest_first` preserves newest-wins semantics for last_run_at and
+    # last_by_job regardless of the iteration order.
+    class SnapshotAccumulator
+      def initialize(newest_first:)
+        @newest_first = newest_first
+        @total = 0
+        @last_run_at = nil
+        @last_run_at_set = false
+        @counts = DASHBOARD_STATUS_COUNTS.dup
+        @duration_sum = 0.0
+        @duration_count = 0
+        @last_by_job = {}
+      end
+
+      def add(parsed)
+        @total += 1
+        unless @last_run_at_set && @newest_first
+          @last_run_at = parsed["timestamp"]
+          @last_run_at_set = true
+        end
+
+        status = parsed["status"].to_s
+        @counts[status] += 1 if @counts.key?(status)
+
+        if parsed["duration_sec"].is_a?(Numeric)
+          @duration_sum += parsed["duration_sec"].to_f
+          @duration_count += 1
+        end
+
+        jid = parsed["job_id"]
+        return unless jid
+
+        entry = { "status" => parsed["status"], "timestamp" => parsed["timestamp"] }
+        if @newest_first
+          @last_by_job[jid] ||= entry
+        else
+          @last_by_job[jid] = entry
+        end
+      end
+
+      def to_snapshot
+        {
+          total: @total,
+          last_run_at: @last_run_at,
+          counts: @counts,
+          duration_sum: @duration_sum,
+          duration_count: @duration_count,
+          last_by_job: @last_by_job
+        }
+      end
+    end
+
     class << self
       def cached_snapshot(path, stamp)
         SNAPSHOT_CACHE_MUTEX.synchronize do
@@ -356,42 +409,14 @@ module AuditManager
     end
 
     def scan_snapshot(file)
-      total = 0
-      last_run_at = nil
-      counts = DASHBOARD_STATUS_COUNTS.dup
-      duration_sum = 0.0
-      duration_count = 0
-      last_by_job = {}
-
+      accumulator = SnapshotAccumulator.new(newest_first: false)
       file.each_line do |line|
         parsed = parse_record_line(line)
         next unless parsed
 
-        total += 1
-        last_run_at = parsed["timestamp"]
-
-        status = parsed["status"].to_s
-        counts[status] += 1 if counts.key?(status)
-
-        if parsed["duration_sec"].is_a?(Numeric)
-          duration_sum += parsed["duration_sec"].to_f
-          duration_count += 1
-        end
-
-        jid = parsed["job_id"]
-        if jid
-          last_by_job[jid] = { "status" => parsed["status"], "timestamp" => parsed["timestamp"] }
-        end
+        accumulator.add(parsed)
       end
-
-      {
-        total: total,
-        last_run_at: last_run_at,
-        counts: counts,
-        duration_sum: duration_sum,
-        duration_count: duration_count,
-        last_by_job: last_by_job
-      }
+      accumulator.to_snapshot
     end
 
     # Shared backward chunked line iterator yielding raw lines newest-first.
@@ -475,13 +500,7 @@ module AuditManager
     # offset can still be clamped to the final page after the scan.
     def scan_dashboard_page(file, limit, requested_offset, job_filter, status_filter, sorted, sort, sort_dir)
       stamp = file_stamp(file.stat)
-      total_all = 0
-      counts = DASHBOARD_STATUS_COUNTS.dup
-      duration_sum = 0.0
-      duration_count = 0
-      last_run_at = nil
-      last_run_at_set = false
-      last_by_job = {}
+      accumulator = SnapshotAccumulator.new(newest_first: true)
       job_status_counts = Hash.new(0)
       total = 0
       entries = []
@@ -492,24 +511,8 @@ module AuditManager
         parsed = parse_record_line(line)
         next unless parsed
 
-        total_all += 1
-        unless last_run_at_set
-          last_run_at = parsed["timestamp"]
-          last_run_at_set = true
-        end
-
+        accumulator.add(parsed)
         status = parsed["status"].to_s
-        counts[status] += 1 if counts.key?(status)
-
-        if parsed["duration_sec"].is_a?(Numeric)
-          duration_sum += parsed["duration_sec"].to_f
-          duration_count += 1
-        end
-
-        jid = parsed["job_id"]
-        if jid && !last_by_job.key?(jid)
-          last_by_job[jid] = { "status" => parsed["status"], "timestamp" => parsed["timestamp"] }
-        end
 
         job_matches = record_matches_filters?(parsed, job_filter, nil)
         job_status_counts[status] += 1 if !job_filter.nil? && job_matches
@@ -536,21 +539,14 @@ module AuditManager
                   entries
                 end
 
-      snapshot = {
-        total: total_all,
-        last_run_at: last_run_at,
-        counts: counts,
-        duration_sum: duration_sum,
-        duration_count: duration_count,
-        last_by_job: last_by_job
-      }
+      snapshot = accumulator.to_snapshot
       self.class.store_snapshot(File.expand_path(@config.history_file), stamp, snapshot)
 
       {
         total: total,
         entries: entries,
         summary: dashboard_summary(snapshot),
-        status_counts: job_filter.nil? ? counts : job_status_counts
+        status_counts: job_filter.nil? ? snapshot[:counts] : job_status_counts
       }
     end
 

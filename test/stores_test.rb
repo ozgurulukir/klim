@@ -970,4 +970,153 @@ class StoresTest < AuditManagerTestCase
     File.write(normal, JSON.generate([{ "id" => "a" }]))
     assert_equal [{ "id" => "a" }], AuditManager::AtomicFile.load_records(normal, "jobs.json")
   end
+
+  def test_chain_store_read_run_rejects_symlinked_manifests_and_run_dirs
+    create_sample_job("sample-local-audit")
+    chain_store = AuditManager::ChainStore.new(@config)
+    chain_store.save({ "id" => "symlink-manifest-chain", "name" => "Symlink Manifest",
+                       "steps" => ["sample-local-audit"] }, creating: true)
+
+    runs_dir = chain_store.runs_dir("symlink-manifest-chain")
+    run_dir = File.join(runs_dir, "run-1")
+    FileUtils.mkdir_p(run_dir)
+    outside = File.join(@tmp_dir, "outside-manifest.json")
+    File.write(outside, JSON.generate({ "chain_run_id" => "run-1", "status" => "ok", "started_at" => "t1" }))
+    File.write(File.join(chain_store.chain_dir("symlink-manifest-chain"), "latest.json"),
+               JSON.generate({ "chain_run_id" => "run-1" }))
+    begin
+      File.symlink(outside, File.join(run_dir, "manifest.json"))
+    rescue NotImplementedError, Errno::EPERM, Errno::EACCES
+      skip "symlinks are not permitted on this platform"
+    end
+
+    assert_nil chain_store.read_run("symlink-manifest-chain", "run-1"), "escaping manifest symlink must not be followed"
+    assert_nil chain_store.latest_run("symlink-manifest-chain")
+    assert_empty chain_store.list_runs("symlink-manifest-chain")
+
+    FileUtils.rm_f(File.join(run_dir, "manifest.json"))
+    real_manifest = File.join(run_dir, "manifest.json")
+    File.write(real_manifest, JSON.generate({ "chain_run_id" => "run-1", "status" => "ok", "started_at" => "t1" }))
+    assert_equal "ok", chain_store.read_run("symlink-manifest-chain", "run-1")["status"]
+
+    # Even a contained symlink on manifest.json or on the run dir is rejected,
+    # matching build_incomplete_run's symlink guard.
+    contained_link_dir = File.join(runs_dir, "run-2")
+    FileUtils.mkdir_p(contained_link_dir)
+    File.symlink(real_manifest, File.join(contained_link_dir, "manifest.json"))
+    assert_nil chain_store.read_run("symlink-manifest-chain", "run-2")
+
+    File.symlink(run_dir, File.join(runs_dir, "run-3"))
+    assert_nil chain_store.read_run("symlink-manifest-chain", "run-3")
+  end
+
+  def test_script_store_find_and_save_normalize_invalid_utf8_content
+    scripts = AuditManager::ScriptStore.new(@config)
+    bad_bytes = "#!/usr/bin/env bash\necho \xFF\n".b
+
+    File.binwrite(File.join(@config.scripts_dir, "binary.sh"), bad_bytes)
+    found = scripts.find("binary")
+    assert_predicate found["content"], :valid_encoding?, "find must return valid UTF-8"
+    assert_includes found["content"], "\uFFFD"
+    assert_includes found["content"], "echo"
+
+    saved = scripts.save("scrubbed", bad_bytes)
+    assert_predicate saved["content"], :valid_encoding?
+    assert_includes saved["content"], "\uFFFD"
+    assert_equal saved["content"], File.read(saved["path"])
+
+    tagged = bad_bytes.dup.force_encoding(Encoding::UTF_8)
+    refute_predicate tagged, :valid_encoding?
+    assert_equal saved["content"], scripts.save("scrubbed", tagged)["content"]
+    assert_equal true, scripts.check_syntax(tagged, ext: ".sh")[:ok]
+  end
+
+  def test_store_validation_raises_validation_error_on_invalid_utf8_fields
+    bad = "bogus\xFF".dup.force_encoding(Encoding::UTF_8)
+    jobs = AuditManager::JobStore.new(@config)
+    prompts = AuditManager::PromptStore.new(@config)
+    scripts = AuditManager::ScriptStore.new(@config)
+    chains = AuditManager::ChainStore.new(@config)
+    create_sample_job("sample-local-audit")
+
+    base = { "id" => "utf8-job", "name" => "UTF-8 Job", "repo_dir" => @repo_dir,
+             "source_type" => "prompt", "audit_prompt" => "check", "timeout_sec" => 30 }
+
+    [
+      base.merge("id" => bad),
+      base.merge("source_type" => bad),
+      base.merge("agent_type" => bad),
+      base.merge("workspace_mode" => bad),
+      base.merge("cron_expr" => bad)
+    ].each do |attrs|
+      assert_raises(AuditManager::ValidationError) { jobs.save(attrs, creating: true) }
+    end
+
+    assert_raises(AuditManager::ValidationError) { prompts.save({ "id" => bad, "title" => "T", "content" => "c" }) }
+    assert_raises(AuditManager::ValidationError) { scripts.save(bad, "echo hi\n") }
+    assert_raises(AuditManager::ValidationError) do
+      chains.save({ "id" => "utf8-chain", "name" => "UTF-8 Chain", "steps" => [bad] })
+    end
+    assert_raises(AuditManager::ValidationError) do
+      chains.save({ "id" => "utf8-chain", "name" => "UTF-8 Chain", "steps" => ["sample-local-audit"],
+                    "handoff_mode" => bad })
+    end
+  end
+
+  def test_store_validation_normalizes_invalid_utf8_text_fields
+    dirty = "a\xFFb".dup.force_encoding(Encoding::UTF_8)
+    jobs = AuditManager::JobStore.new(@config)
+    prompts = AuditManager::PromptStore.new(@config)
+    chains = AuditManager::ChainStore.new(@config)
+    create_sample_job("sample-local-audit")
+
+    job = jobs.save({ "id" => "utf8-text-job", "name" => dirty, "repo_dir" => @repo_dir,
+                      "source_type" => "prompt", "audit_prompt" => dirty,
+                      "agent_model" => dirty, "agent_args" => dirty, "base_ref" => dirty,
+                      "context_report_path" => "a\xFF.md".dup.force_encoding(Encoding::UTF_8),
+                      "timeout_sec" => 30 }, creating: true)
+    assert(job.values.all? { |v| !v.is_a?(String) || v.valid_encoding? })
+    assert_includes job["name"], "\uFFFD"
+
+    prompt = prompts.save({ "id" => "utf8-text-prompt", "title" => dirty,
+                            "description" => dirty, "content" => "#{dirty}\r\nbody" })
+    assert(prompt.values.all? { |v| !v.is_a?(String) || v.valid_encoding? })
+    assert_includes prompt["content"], "\uFFFD"
+
+    chain = chains.save({ "id" => "utf8-text-chain", "name" => dirty, "description" => dirty,
+                          "steps" => ["sample-local-audit"] }, creating: true)
+    assert(chain.values.all? { |v| !v.is_a?(String) || v.valid_encoding? })
+    assert_includes chain["name"], "\uFFFD"
+
+    jobs.save({ "id" => "utf8-inline-job", "name" => "UTF-8 Inline", "repo_dir" => @repo_dir,
+                "source_type" => "inline", "timeout_sec" => 30 },
+              inline_script: "#!/usr/bin/env bash\necho \xFF\n".b, creating: true)
+    assert_includes jobs.read_inline_script("utf8-inline-job"), "\uFFFD"
+  end
+
+  def test_job_store_sanitizes_user_input_in_validation_error_messages
+    jobs = AuditManager::JobStore.new(@config)
+    tricky = "bad\n\e[31mFAKE\e[0m"
+    base = { "id" => "sanitized-job", "name" => "Sanitized", "repo_dir" => @repo_dir,
+             "source_type" => "prompt", "audit_prompt" => "check", "timeout_sec" => 30 }
+
+    [
+      ["source_type", base.merge("source_type" => tricky)],
+      ["agent_type", base.merge("agent_type" => tricky)],
+      ["workspace_mode", base.merge("workspace_mode" => tricky)]
+    ].each do |field, attrs|
+      error = assert_raises(AuditManager::ValidationError) { jobs.save(attrs, creating: true) }
+      assert_includes error.message, field
+      assert_includes error.message, "FAKE"
+      refute_includes error.message, "\n", "#{field} error must stay on one line"
+      refute_includes error.message, "\e[", "#{field} error must strip escape sequences"
+    end
+
+    report_file = File.join(@tmp_dir, "bad\n\e[31mreport\e[0m")
+    File.write(report_file, "not a directory")
+    error = assert_raises(AuditManager::ValidationError) { jobs.save(base.merge("report_dir" => report_file), creating: true) }
+    assert_includes error.message, "report_dir"
+    refute_includes error.message, "\n"
+    refute_includes error.message, "\e["
+  end
 end

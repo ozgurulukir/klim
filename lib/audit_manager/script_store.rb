@@ -4,6 +4,7 @@ require "fileutils"
 require "open3"
 require "tempfile"
 require_relative "resource_id"
+require_relative "text_normalizer"
 
 module AuditManager
   # Manages executable bash scripts stored under data/scripts/.
@@ -69,7 +70,7 @@ module AuditManager
         "name" => name,
         "filename" => File.basename(path),
         "path" => real,
-        "content" => File.read(real)
+        "content" => TextNormalizer.to_utf8(File.binread(real))
       }
     rescue SystemCallError
       nil
@@ -93,7 +94,7 @@ module AuditManager
 
         syntax = check_syntax(body, ext: File.extname(path))
         unless syntax[:ok]
-          raise ValidationError, "Cannot save script because syntax check failed: #{syntax[:error]}"
+          raise ValidationError, "Cannot save script because syntax check failed: #{LogSanitizer.sanitize_message(syntax[:error])}"
         end
 
         @config.ensure_directories!
@@ -131,7 +132,7 @@ module AuditManager
         if status.success?
           { ok: true, error: nil }
         else
-          { ok: false, error: err.to_s.gsub(tf.path, "script.sh").strip }
+          { ok: false, error: TextNormalizer.to_utf8(err).gsub(tf.path, "script.sh").strip }
         end
       end
     rescue StandardError => e
@@ -274,7 +275,7 @@ module AuditManager
         if status.success?
           { ok: true, error: nil }
         else
-          { ok: false, error: err.to_s.gsub(tf.path, "script.ps1").strip }
+          { ok: false, error: TextNormalizer.to_utf8(err).gsub(tf.path, "script.ps1").strip }
         end
       ensure
         tf.close!
@@ -282,7 +283,7 @@ module AuditManager
     end
 
     def normalize_content(content)
-      text = content.to_s.gsub("\r\n", "\n")
+      text = TextNormalizer.to_utf8(content).gsub("\r\n", "\n")
       text += "\n" unless text.empty? || text.end_with?("\n")
       text
     end

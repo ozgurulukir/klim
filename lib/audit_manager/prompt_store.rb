@@ -4,6 +4,7 @@ require "json"
 require "fileutils"
 require "time"
 require_relative "resource_id"
+require_relative "text_normalizer"
 
 module AuditManager
   # Manages reusable task prompts stored atomically in data/prompts.json.
@@ -85,6 +86,7 @@ module AuditManager
     private
 
     def normalize_and_validate(attrs)
+      attrs = TextNormalizer.normalize_value(attrs)
       id = ResourceId.normalize(attrs["id"])
       validate_id!(id)
 

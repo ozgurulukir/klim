@@ -4,6 +4,7 @@ require "json"
 require "fileutils"
 require "pathname"
 require_relative "resource_id"
+require_relative "text_normalizer"
 
 module AuditManager
   class JobStore
@@ -81,6 +82,7 @@ module AuditManager
     end
 
     def save(attrs, inline_script: nil, creating: false)
+      inline_script = TextNormalizer.to_utf8(inline_script)
       job = normalize_and_validate(attrs, inline_script: inline_script)
 
       with_job_lock!(job["id"], action: "update") do
@@ -138,7 +140,7 @@ module AuditManager
     # Validation-only entry point so dry-run previews can reject the same
     # records a real save would, without writing anything.
     def validate(attrs, inline_script: nil)
-      normalize_and_validate(attrs, inline_script: inline_script)
+      normalize_and_validate(attrs, inline_script: TextNormalizer.to_utf8(inline_script))
     end
 
     def delete(job_id)
@@ -198,7 +200,7 @@ module AuditManager
           raise ValidationError, "Cannot read inline script for job '#{job_id}' because it resolves outside the scripts directory. To fix, remove the escaping symlink."
         end
 
-        return File.read(real)
+        return TextNormalizer.to_utf8(File.read(real))
       rescue Errno::ENOENT, Errno::ENOTDIR
         next
       end
@@ -247,6 +249,7 @@ module AuditManager
     end
 
     def normalize_and_validate(attrs, inline_script:)
+      attrs = TextNormalizer.normalize_value(attrs)
       id = ResourceId.normalize(attrs["id"])
       validate_job_id!(id)
 
@@ -334,7 +337,7 @@ module AuditManager
       end
 
       if File.exist?(expanded) && !File.directory?(expanded)
-        raise ValidationError, "Cannot save job because report_dir '#{expanded}' is a file, not a directory. To fix, choose a directory path."
+        raise ValidationError, "Cannot save job because report_dir '#{LogSanitizer.sanitize_message(expanded)}' is a file, not a directory. To fix, choose a directory path."
       end
 
       expanded
@@ -345,14 +348,14 @@ module AuditManager
       source_type = Config::DEFAULT_SOURCE_TYPE if source_type.empty?
       return source_type if ALLOWED_SOURCE_TYPES.include?(source_type)
 
-      raise ValidationError, "Cannot save job because source_type '#{source_type}' is invalid. To fix, choose 'prompt', 'inline', or 'file'."
+      raise ValidationError, "Cannot save job because source_type '#{LogSanitizer.sanitize_message(source_type)}' is invalid. To fix, choose 'prompt', 'inline', or 'file'."
     end
 
     def resolve_agent_fields(attrs)
       agent_type = attrs["agent_type"].to_s.strip
       agent_type = @config.default_agent_type if agent_type.empty?
       unless AgentRegistry.valid?(agent_type)
-        raise ValidationError, "Cannot save job because agent_type '#{agent_type}' is invalid. To fix, choose one of: #{AgentRegistry::ALLOWED_IDS.join(", ")}."
+        raise ValidationError, "Cannot save job because agent_type '#{LogSanitizer.sanitize_message(agent_type)}' is invalid. To fix, choose one of: #{AgentRegistry::ALLOWED_IDS.join(", ")}."
       end
 
       agent_bin = attrs["agent_bin"].to_s.strip
@@ -380,7 +383,7 @@ module AuditManager
       workspace_mode = Config::DEFAULT_WORKSPACE_MODE if workspace_mode.empty?
       return workspace_mode if ALLOWED_WORKSPACE_MODES.include?(workspace_mode)
 
-      raise ValidationError, "Cannot save job because workspace_mode '#{workspace_mode}' is invalid. To fix, choose one of: #{ALLOWED_WORKSPACE_MODES.join(", ")}."
+      raise ValidationError, "Cannot save job because workspace_mode '#{LogSanitizer.sanitize_message(workspace_mode)}' is invalid. To fix, choose one of: #{ALLOWED_WORKSPACE_MODES.join(", ")}."
     end
 
     def resolve_script_path(source_type, id:, attrs:, inline_script:)
@@ -523,7 +526,7 @@ module AuditManager
     end
 
     def inline_content(content)
-      normalized = content.to_s.gsub("\r\n", "\n")
+      normalized = TextNormalizer.to_utf8(content).gsub("\r\n", "\n")
       normalized += "\n" unless normalized.end_with?("\n")
       normalized
     end

@@ -927,4 +927,30 @@ class HistoryAndLogsTest < AuditManagerTestCase
 
     assert_equal "red\n\tokspoof\u200D\u200C", cleaned
   end
+
+  def test_snapshot_accumulator_matches_forward_and_reverse_scans
+    records = [
+      { "job_id" => "a", "status" => "ok", "timestamp" => "t1", "duration_sec" => 1.5 },
+      { "job_id" => "b", "status" => "error", "timestamp" => "t2", "duration_sec" => 2.5 },
+      { "job_id" => "a", "status" => "timeout", "timestamp" => "t3", "duration_sec" => "bad" },
+      { "job_id" => "c", "status" => "custom", "timestamp" => "t4" }
+    ]
+
+    forward = AuditManager::HistoryStore::SnapshotAccumulator.new(newest_first: false)
+    records.each { |record| forward.add(record) }
+    reverse = AuditManager::HistoryStore::SnapshotAccumulator.new(newest_first: true)
+    records.reverse_each { |record| reverse.add(record) }
+    assert_equal forward.to_snapshot, reverse.to_snapshot
+    assert_equal "t4", forward.to_snapshot[:last_run_at]
+    assert_equal({ "status" => "timeout", "timestamp" => "t3" }, forward.to_snapshot[:last_by_job]["a"])
+    assert_equal 2, forward.to_snapshot[:duration_count]
+    assert_in_delta 4.0, forward.to_snapshot[:duration_sum], 0.001
+
+    history = AuditManager::HistoryStore.new(@config)
+    records.each { |record| history.append(record) }
+    expected = history.dashboard_summary
+    yielded = nil
+    history.dashboard_page(limit: 2, job_id: "a") { |summary, _counts| yielded = summary }
+    assert_equal expected, yielded, "dashboard_page and dashboard_summary must derive identical snapshots"
+  end
 end

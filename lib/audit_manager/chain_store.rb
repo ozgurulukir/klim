@@ -5,6 +5,7 @@ require "fileutils"
 require "time"
 require_relative "atomic_file"
 require_relative "resource_id"
+require_relative "text_normalizer"
 require_relative "worktree_manager"
 
 module AuditManager
@@ -167,10 +168,16 @@ module AuditManager
 
       run_dir = File.join(runs_dir(chain_id), run_id)
       manifest_path = File.join(run_dir, "manifest.json")
-      return build_incomplete_run(chain_id, run_id, run_dir) unless File.file?(manifest_path) || File.symlink?(manifest_path)
+      # Symlinks on the run dir or manifest are never followed, matching
+      # build_incomplete_run's containment guard for interrupted runs.
+      return nil if File.symlink?(run_dir) || File.symlink?(manifest_path)
+      return build_incomplete_run(chain_id, run_id, run_dir) unless File.file?(manifest_path)
+
+      root = File.realpath(runs_dir(chain_id))
+      return nil unless File.realpath(manifest_path).start_with?("#{root}#{File::SEPARATOR}")
 
       read_utf8_json(manifest_path)
-    rescue ValidationError
+    rescue ValidationError, SystemCallError
       nil
     end
 
@@ -206,6 +213,7 @@ module AuditManager
     end
 
     def normalize_and_validate(attrs)
+      attrs = TextNormalizer.normalize_value(attrs)
       id = ResourceId.normalize(attrs["id"])
       validate_chain_id!(id)
 
