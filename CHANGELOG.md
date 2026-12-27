@@ -4,6 +4,25 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-27
+
+### Security & Hardening
+
+- **Inherited Git config isolation (#309):** `ProcessRunner.build_child_env` now clears `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, and all `GIT_CONFIG_KEY_*` / `GIT_CONFIG_VALUE_*` overrides inherited from the parent process, so caller Git settings cannot redirect target-repo inspection, worktree operations, or agent runs.
+- **Store symlink containment & UTF-8 normalization (#308):** `ChainStore` refuses symlinked run directories and manifests and enforces `File.realpath` containment within the runs root; stores normalize untrusted UTF-8 via `TextNormalizer.normalize_value` before validation.
+- **Bulk job creation bounds (#311):** `POST /api/jobs` caps bulk creation at 500 jobs and validates every definition before writing any record; plain-text error halts now set `Content-Type: text/plain`.
+
+### Fixed
+
+- **Chain interrupt persistence (#305, #307, #309):** `SIGINT`/`SIGTERM` now records aborted chain manifests, interrupted job results, preserved worktrees/branch/child PIDs, and skipped remaining steps; `interrupt_context` is cleared per step and job, handoff envelopes are written only after step records are committed, and repeated signals still terminate the child process group. `bin/runner.rb` exits with a signal-conventional status instead of a raw backtrace.
+- **Handoff fence parsing (#309):** Closing fences for `json klim-handoff` blocks are matched only at line start so inline triple backticks inside JSON strings cannot truncate the block.
+- **CLI completions & draft intents (#310):** Added `--base-ref` to `bash`/`zsh`/`fish`/`pwsh` completions, aligned `klim history --status` help with valid statuses, fixed `klim gc` summary output, and generated safe Bash draft intents.
+- **Dashboard JS isolation, accessibility & error handling (#303, #312):** Wrapped each `public/js/*.js` module in a strict-mode IIFE over a shared `window.KlimUI` namespace; replaced plain `Tab` indentation with `Ctrl+Tab`, preserved focus on submit, paused polling while a dialog is open or paused, and kept form drafts intact on HTTP errors so failed bulk creates are never reported as successful.
+
+### Changed
+
+- **Packaging, CI & docs (#313):** Packaged `config.ru` in the gem, gated Markdown lint in CI, and aligned English and Turkish docs with the v0.12.0 implementation.
+
 ## [0.12.0] - 2026-12-26
 
 ### Added
