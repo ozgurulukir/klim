@@ -75,20 +75,13 @@ module AuditManager
         File.join(launch_agents_dir, "#{LAUNCHD_PREFIX}.#{suffix}.plist")
       end
 
-      def invalid_launchd_id_message(item, kind)
-        LogSanitizer.sanitize_message(
-          "Skipped #{kind} with invalid id '#{item["id"]}': " \
-          "id must start with a letter or digit and contain only letters, digits, '-' or '_'."
-        )
-      end
-
       def preview_macos
         chunks = []
         skipped = []
         scheduled_items.each do |item, kind|
           path = launchd_plist_path(item, kind)
           if path.nil?
-            skipped << invalid_launchd_id_message(item, kind)
+            skipped << invalid_scheduled_id_message(item, kind)
             next
           end
 
@@ -127,7 +120,7 @@ module AuditManager
           scheduled_items.each do |item, kind|
             path = launchd_plist_path(item, kind)
             if path.nil?
-              errors << invalid_launchd_id_message(item, kind)
+              errors << invalid_scheduled_id_message(item, kind)
               next
             end
             warning = cron_warning(item, kind, :macos)

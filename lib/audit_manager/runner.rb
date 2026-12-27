@@ -165,9 +165,10 @@ module AuditManager
         err_log_text = err_log_detail.empty? ? stderr : "#{stderr}#{err_log_detail}"
 
         begin
-          persist_run_result(job, timestamp_tag, stdout, stderr, status, exit_code, duration_sec, git_info, chain_context, worktree_result, err_log_text: err_log_text)
+          persist_run_result(job, timestamp_tag, stdout, stderr, status, exit_code, duration_sec, git_info, chain_context, worktree_result,
+                             interrupt_context: interrupt_context, err_log_text: err_log_text)
         rescue StandardError => e
-          persist_error_result(job, timestamp_tag, e, duration_sec, git_info, chain_context)
+          persist_error_result(job, timestamp_tag, e, duration_sec, git_info, chain_context, interrupt_context: interrupt_context)
         end
       rescue SignalException => e
         # Signal handling covers persistence too: an interrupt during the
@@ -179,7 +180,8 @@ module AuditManager
       end
     end
 
-    def persist_run_result(job, timestamp_tag, stdout, stderr, status, exit_code, duration_sec, git_info, chain_context, worktree_result, err_log_text: nil)
+    def persist_run_result(job, timestamp_tag, stdout, stderr, status, exit_code, duration_sec, git_info, chain_context, worktree_result,
+                           interrupt_context:, err_log_text: nil)
       report_body = format_report_body(job, stdout, stderr, status, exit_code, duration_sec, git_info, worktree_result: worktree_result)
       written = @report_store.write_report(
         job: job,
@@ -187,9 +189,7 @@ module AuditManager
         report_body: report_body,
         stderr: err_log_text || stderr
       )
-      if chain_context && chain_context[:interrupt_context]
-        chain_context[:interrupt_context][:report_file] = written[:report_path]
-      end
+      interrupt_context[:report_file] = written[:report_path]
       record = build_history_record(
         job: job,
         duration_sec: duration_sec,
@@ -206,7 +206,7 @@ module AuditManager
     # Last-resort persistence for failures during report/history writes:
     # emits a sanitized error report + history record so the run is never
     # lost silently. Re-raises the original error if even this fails.
-    def persist_error_result(job, timestamp_tag, error, duration_sec, git_info, chain_context)
+    def persist_error_result(job, timestamp_tag, error, duration_sec, git_info, chain_context, interrupt_context:)
       stderr = "Runner error: #{error.class}: #{LogSanitizer.sanitize_message(error.message)}\n"
       report_body = format_report_body(job, "", stderr, "error", 1, duration_sec, git_info)
       written = @report_store.write_report(
@@ -215,9 +215,7 @@ module AuditManager
         report_body: report_body,
         stderr: stderr
       )
-      if chain_context && chain_context[:interrupt_context]
-        chain_context[:interrupt_context][:report_file] = written[:report_path]
-      end
+      interrupt_context[:report_file] = written[:report_path]
       record = build_history_record(
         job: job,
         duration_sec: duration_sec,
