@@ -4,17 +4,43 @@ require_relative "test_helper"
 
 class DocsContractTest < AuditManagerTestCase
   def test_documented_cli_flags_match_implementation
-    %w[version doctor].each do |command|
+    documented_names = {
+      "run" => "klim run [JOB_ID]",
+      "reports" => "klim reports [JOB_ID]"
+    }
+    checked = []
+    cli_source = File.read(File.expand_path("../lib/audit_manager/cli_commands.rb", __dir__))
+    cli_source.scan(/^    def cmd_([a-z_]+)\b/).flatten.each do |command|
       flags = cli_command_flags(command)
-      refute_empty flags, "no flags found for cmd_#{command}"
+      next if flags.empty? # dispatch-only commands declare flags in their subcommand handlers
 
       ["docs/api-and-data-contracts.md", "docs/api-and-data-contracts.tr.md",
        "skills/klim/references/cli-reference.md"].each do |doc|
-        row = documented_command_row(doc, "klim #{command}")
+        row = documented_command_row(doc, documented_names.fetch(command, "klim #{command}"))
         flags.each do |flag|
           assert_includes row, flag, "#{doc} must document #{flag} for klim #{command}"
         end
       end
+      checked << command
+    end
+    assert_operator checked.size, :>=, 9, "expected flags for at least 9 CLI commands, found #{checked.join(", ")}"
+  end
+
+  def test_gemspec_packages_all_runtime_entry_points
+    spec = Gem::Specification.load(File.expand_path("../klim.gemspec", __dir__))
+    assert spec, "klim.gemspec must load"
+
+    %w[
+      config.ru
+      exe/klim
+      bin/klim
+      bin/runner.rb
+      bin/ui.rb
+      bin/default_agent_runner.sh
+      bin/default_agent_runner.ps1
+      bin/setup_cron.sh
+    ].each do |path|
+      assert_includes spec.files, path, "klim.gemspec must package #{path}"
     end
   end
 

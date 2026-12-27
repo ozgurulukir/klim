@@ -1,0 +1,14 @@
+# Project-level Markdown lint settings. User defaults (~/.rumdl.toml) set line-length = 120.
+# Docs intentionally keep long one-line bullets, tables, and inline links unwrapped so
+# contract tests that match whole rows and links stay stable.
+[global]
+line-length = 120
+respect-gitignore = true
+# AGENTS.md uses a compact command/table layout for agent instructions.
+exclude = ["AGENTS.md", ".kervan/**", ".rubik/**", ".zay/**"]
+
+[MD013]
+line-length = 0
+
+[MD033]
+allowed-elements = ["details", "summary"]

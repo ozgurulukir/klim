@@ -5,6 +5,7 @@ Thank you for contributing to Klim! Contributions of bug reports, documentation 
 ## Development setup
 
 Prerequisites:
+
 - Ruby `>= 3.2.0`
 - Bundler
 - Git
