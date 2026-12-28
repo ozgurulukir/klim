@@ -680,22 +680,22 @@ class StoresTest < AuditManagerTestCase
                 "source_type" => "inline", "timeout_sec" => 30 },
               inline_script: "#!/usr/bin/env bash\necho custom-script\n", creating: true)
     script_path = jobs.script_path_for("unreadable-inline")
-    original_read = File.method(:read)
-    deny_read = lambda do |path, *args|
+    original_binread = File.method(:binread)
+    deny_binread = lambda do |path, *args|
       raise Errno::EACCES, "Permission denied" if File.basename(path) == File.basename(script_path)
 
-      original_read.call(path, *args)
+      original_binread.call(path, *args)
     end
 
     err = assert_raises(AuditManager::ValidationError) do
-      File.stub(:read, deny_read) { jobs.read_inline_script("unreadable-inline") }
+      File.stub(:binread, deny_binread) { jobs.read_inline_script("unreadable-inline") }
     end
     assert_includes err.message, "Cannot read inline script"
 
     # A source-type change must fail loudly rather than silently rolling back
     # to the default template or overwriting the custom script.
     save_err = assert_raises(AuditManager::ValidationError) do
-      File.stub(:read, deny_read) do
+      File.stub(:binread, deny_binread) do
         jobs.save({ "id" => "unreadable-inline", "name" => "Unreadable", "repo_dir" => @repo_dir,
                     "source_type" => "prompt", "audit_prompt" => "new prompt", "timeout_sec" => 30 })
       end
@@ -703,6 +703,22 @@ class StoresTest < AuditManagerTestCase
     assert_includes save_err.message, "Cannot read inline script"
     assert_equal "inline", jobs.find("unreadable-inline")["source_type"]
     assert_includes File.read(script_path), "custom-script"
+  end
+
+  def test_job_store_reads_inline_script_raw_bytes_for_utf8_normalization
+    jobs = AuditManager::JobStore.new(@config)
+    jobs.save({ "id" => "raw-inline", "name" => "Raw Inline", "repo_dir" => @repo_dir,
+                "source_type" => "inline", "timeout_sec" => 30 },
+              inline_script: "#!/usr/bin/env bash\necho ok\n", creating: true)
+    # Hand-edited on disk: invalid UTF-8 bytes and CRLF must reach
+    # TextNormalizer as raw bytes (no locale transcoding or text-mode CRLF
+    # translation at the IO layer), then be scrubbed to valid UTF-8.
+    File.binwrite(jobs.script_path_for("raw-inline"), "#!/usr/bin/env bash\r\necho \xFF\r\n".b)
+
+    content = jobs.read_inline_script("raw-inline")
+    assert_predicate content, :valid_encoding?
+    assert_includes content, "echo \uFFFD"
+    assert_includes content, "\r\n"
   end
 
   def test_job_store_delete_toggle_and_source_change_refuse_while_job_is_running
