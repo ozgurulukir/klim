@@ -199,7 +199,14 @@ module AuditManager
             end
             return json_response({ "ok" => false, "error" => "Invalid path." }, status: 400) if requested.nil?
 
-            allowed = ([config.root_dir] + job_store.all.map { |j| j["repo_dir"].to_s }).uniq.filter_map do |dir|
+            # Allowed roots mirror exactly what the job form can offer: the Klim
+            # install root, every configured job's repo_dir, and the local repos
+            # the quick-pick dropdown discovers (GitInspector.discover_local_repos).
+            # Without the discovered set, picking a fresh repo in the dropdown
+            # made Verify Repo fail with "not a configured local repository"
+            # even though the UI itself offered that path.
+            allowed = ([config.root_dir] + job_store.all.map { |j| j["repo_dir"].to_s } +
+                       GitInspector.discover_local_repos).uniq.filter_map do |dir|
               File.realpath(dir)
             rescue SystemCallError, ArgumentError, EncodingError
               nil
