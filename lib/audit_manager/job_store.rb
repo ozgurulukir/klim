@@ -200,7 +200,7 @@ module AuditManager
           raise ValidationError, "Cannot read inline script for job '#{job_id}' because it resolves outside the scripts directory. To fix, remove the escaping symlink."
         end
 
-        return TextNormalizer.to_utf8(File.read(real))
+        return TextNormalizer.to_utf8(File.binread(real))
       rescue Errno::ENOENT, Errno::ENOTDIR
         next
       end
