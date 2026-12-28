@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="<%= h(current_lang) %>">
+<head>
+<%= render "/_head.*" %>
+</head>
+<body class="page-default">
+<%= render "/_header.*" %>
+<main id="main-content" class="container default-main">
+<%= yield %>
+</main>
+<%= render "/_footer.*" %>
+<%= render "/_scripts.*" %>
+</body>
+</html>

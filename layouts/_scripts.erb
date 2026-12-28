@@ -1,0 +1,97 @@
+<script>
+(function(){
+  var root = document.documentElement;
+  var themeBtn = document.getElementById('theme-toggle');
+  if (themeBtn) {
+    themeBtn.addEventListener('click', function(){
+      var current = root.getAttribute('data-theme');
+      if (!current) {
+        current = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      }
+      var next = current === 'dark' ? 'light' : 'dark';
+      root.setAttribute('data-theme', next);
+      try { localStorage.setItem('klim-theme', next); } catch (e) {}
+    });
+  }
+
+  var sidebarToggle = document.getElementById('sidebar-toggle');
+  var sidebar = document.getElementById('docs-sidebar');
+  var backdrop = document.getElementById('sidebar-backdrop');
+  function setSidebar(open) {
+    if (!sidebar || !sidebarToggle) return;
+    sidebar.classList.toggle('is-open', open);
+    sidebarToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (backdrop) backdrop.hidden = !open;
+  }
+  if (sidebarToggle && sidebar) {
+    sidebarToggle.addEventListener('click', function(){
+      setSidebar(!sidebar.classList.contains('is-open'));
+    });
+    if (backdrop) backdrop.addEventListener('click', function(){ setSidebar(false); });
+    document.addEventListener('keydown', function(e){ if (e.key === 'Escape') setSidebar(false); });
+  }
+
+  var mobileNavBtn = document.getElementById('mobile-nav-toggle');
+  var mobileNav = document.getElementById('mobile-nav-drawer');
+  if (mobileNavBtn && mobileNav) {
+    mobileNavBtn.addEventListener('click', function(){
+      var isHidden = mobileNav.hidden;
+      mobileNav.hidden = !isHidden;
+      mobileNavBtn.setAttribute('aria-expanded', isHidden ? 'true' : 'false');
+    });
+  }
+
+  var copyLabel = <%= t(:copy).inspect %>;
+  var copiedLabel = <%= t(:copied).inspect %>;
+  function attachCopy(btn, getText) {
+    btn.addEventListener('click', function(){
+      var text = getText();
+      if (!navigator.clipboard) return;
+      navigator.clipboard.writeText(text).then(function(){
+        var prev = btn.textContent;
+        btn.textContent = copiedLabel;
+        btn.classList.add('is-copied');
+        setTimeout(function(){ btn.textContent = prev; btn.classList.remove('is-copied'); }, 1500);
+      });
+    });
+  }
+
+  document.querySelectorAll('.prose pre').forEach(function(pre){
+    var wrap = pre.parentElement;
+    if (!wrap || !wrap.classList.contains('highlight')) {
+      wrap = document.createElement('div');
+      wrap.className = 'code-block';
+      pre.parentNode.insertBefore(wrap, pre);
+      wrap.appendChild(pre);
+    }
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'copy-btn';
+    btn.textContent = copyLabel;
+    wrap.appendChild(btn);
+    attachCopy(btn, function(){ return pre.innerText; });
+  });
+
+  document.querySelectorAll('[data-copy-target]').forEach(function(btn){
+    var target = document.getElementById(btn.getAttribute('data-copy-target'));
+    if (target) attachCopy(btn, function(){ return target.innerText.trim(); });
+  });
+
+  var tabs = document.querySelectorAll('[data-shot-tab]');
+  if (tabs.length) {
+    tabs.forEach(function(tab){
+      tab.addEventListener('click', function(){
+        var id = tab.getAttribute('data-shot-tab');
+        tabs.forEach(function(t){
+          var active = t === tab;
+          t.classList.toggle('is-active', active);
+          t.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+        document.querySelectorAll('[data-shot-panel]').forEach(function(p){
+          p.hidden = p.getAttribute('data-shot-panel') !== id;
+        });
+      });
+    });
+  }
+})();
+</script>

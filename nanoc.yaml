@@ -1,0 +1,27 @@
+# Nanoc configuration for Klim landing & documentation site
+base_url: "https://ozgurulukir.github.io/klim"
+base_path: "/klim"
+repo_url: "https://github.com/ozgurulukir/klim"
+rubygems_url: "https://rubygems.org/gems/klim"
+skills_url: "https://skills.sh/ozgurulukir/klim"
+site_name: "Klim"
+project_version: "0.12.1"
+default_branch: "master"
+
+text_extensions:
+  - css
+  - erb
+  - html
+  - md
+  - svg
+  - txt
+  - xml
+
+output_dir: output
+
+data_sources:
+  - type: filesystem
+    encoding: utf-8
+
+prune:
+  auto_prune: true

@@ -1,0 +1,34 @@
+<footer class="site-footer">
+  <div class="footer-inner">
+    <div class="footer-brand">
+      <a class="brand" href="<%= site_url(home_path) %>">
+        <span class="brand-name"><%= h(@config[:site_name]) %></span>
+        <span class="brand-version">v<%= h(@config[:project_version]) %></span>
+      </a>
+      <p class="footer-tagline"><%= h(t(:footer_tagline)) %></p>
+    </div>
+
+    <div class="footer-col">
+      <h4><%= h(t(:footer_docs)) %></h4>
+      <ul>
+        <% doc_items_for(current_lang).each do |doc| %>
+        <li><a href="<%= site_url(clean_route(doc)) %>"><%= h(doc[:title]) %></a></li>
+        <% end %>
+      </ul>
+    </div>
+
+    <div class="footer-col">
+      <h4><%= h(t(:footer_links)) %></h4>
+      <ul>
+        <li><a href="<%= h(@config[:repo_url]) %>" target="_blank" rel="noopener noreferrer">GitHub</a></li>
+        <li><a href="<%= h(@config[:rubygems_url]) %>" target="_blank" rel="noopener noreferrer">RubyGems</a></li>
+        <li><a href="<%= h(@config[:skills_url]) %>" target="_blank" rel="noopener noreferrer">skills.sh</a></li>
+        <li><a href="<%= alt_lang_url(current_lang == 'tr' ? 'en' : 'tr') %>"><%= current_lang == 'tr' ? 'English' : 'Türkçe' %></a></li>
+      </ul>
+    </div>
+  </div>
+  <div class="footer-bottom">
+    <span><%= h(t(:footer_license)) %></span>
+    <span><%= h(t(:footer_built_with)) %></span>
+  </div>
+</footer>

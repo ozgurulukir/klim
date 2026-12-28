@@ -1,0 +1,225 @@
+---
+title: "Klim — Headless coding agent CLI yöneticisi"
+description: "Yerel Git depolarında headless coding agent işlerini zamanlayan ve yöneten kullanıcı seviyesi, çapraz platform Ruby CLI ve yerel dashboard."
+lang: tr
+kind: landing
+---
+<section class="hero">
+  <div class="container hero-grid">
+    <div class="hero-copy">
+      <div class="hero-badge">Ruby &gt;= 3.2 &middot; MIT &middot; v<%= h(@config[:project_version]) %></div>
+      <h1 class="hero-title">Depolarınızda <span class="accent">headless agent</span> işlerini güvenle zamanlayın.</h1>
+      <p class="hero-lead">
+        Klim; <code>agy</code>, <code>claude</code>, <code>codex</code>, <code>opencode</code>, <code>gemini</code> ve <code>custom</code> CLI'larıyla periyodik denetimler, çoklu agent zincirleri ve izole Git worktree düzeltmeleri çalıştıran kullanıcı seviyesi Ruby CLI ve yerel dashboard'dur. Root yetkisi gerektirmez.
+      </p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="<%= site_url('/tr/docs/getting-started/') %>">Hızlı Başlangıç</a>
+        <a class="btn btn-secondary" href="<%= h(@config[:repo_url]) %>" target="_blank" rel="noopener noreferrer">GitHub'da İncele</a>
+      </div>
+      <div class="hero-meta">
+        <span>Linux &middot; macOS &middot; Windows</span>
+        <span>Root yetkisi yok</span>
+        <span>Varsayılan salt-okunur</span>
+      </div>
+    </div>
+
+    <div class="terminal-card" aria-label="Hızlı kurulum komutları">
+      <div class="terminal-bar">
+        <span class="terminal-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span class="terminal-title">hızlı-kurulum — bash</span>
+        <button type="button" class="terminal-copy" data-copy-target="hero-cmd-tr">Kopyala</button>
+      </div>
+      <pre class="terminal-body" id="hero-cmd-tr"><span class="t-comment"># RubyGems üzerinden kurulum</span>
+<span class="t-prompt">$ </span><span class="t-cmd">gem install klim</span>
+<span class="t-prompt">$ </span><span class="t-cmd">klim doctor</span>
+
+<span class="t-comment"># İlk işi oluştur ve dry-run ile dene</span>
+<span class="t-prompt">$ </span><span class="t-cmd">klim jobs create</span> <span class="t-flag">--id</span> repo-audit \
+  <span class="t-flag">--repo</span> /path/to/repo <span class="t-flag">--agent</span> claude \
+  <span class="t-flag">--prompt</span> <span class="t-str">"Salt-okunur Markdown denetimi."</span>
+<span class="t-prompt">$ </span><span class="t-cmd">klim run</span> repo-audit <span class="t-flag">--dry-run</span>
+
+<span class="t-comment"># İsteğe bağlı yerel dashboard (127.0.0.1:4567)</span>
+<span class="t-prompt">$ </span><span class="t-cmd">klim ui</span></pre>
+    </div>
+  </div>
+</section>
+
+<section class="strip-section" aria-label="Desteklenen agentlar ve zamanlayıcılar">
+  <div class="container strip-inner">
+    <div>
+      <div class="strip-label">Desteklenen Headless Agent'lar</div>
+      <div class="pill-list" style="margin-top:8px;">
+        <span class="pill">agy</span>
+        <span class="pill">claude</span>
+        <span class="pill">codex</span>
+        <span class="pill">opencode</span>
+        <span class="pill">gemini</span>
+        <span class="pill">custom</span>
+      </div>
+    </div>
+    <div>
+      <div class="strip-label">Kullanıcı Seviyesi Zamanlayıcılar</div>
+      <div class="pill-list" style="margin-top:8px;">
+        <span class="pill">Linux crontab</span>
+        <span class="pill">macOS launchd</span>
+        <span class="pill">Windows schtasks</span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="container">
+    <div class="section-header center">
+      <p class="section-eyebrow">Temel Özellikler</p>
+      <h2 class="section-title">Coding agent akışlarını güvenle otomatikleştirmek için gereken her şey</h2>
+      <p class="section-lead">Tüm çalışma verisi işletim sisteminin kullanıcı veri dizininde tutulur (<code>KLIM_DATA_DIR</code> ile özelleştirilebilir); <code>/etc</code>, <code>/var/log</code> veya <code>/usr/local/bin</code> dizinlerine dokunulmaz.</p>
+    </div>
+
+    <div class="feature-grid">
+      <div class="feature-card">
+        <div class="feature-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+        </div>
+        <h3>Headless CLI &amp; tamamlama</h3>
+        <p>İş, zincir, prompt, geçmiş, rapor ve zamanlayıcıları <code>--json</code> ve <code>--dry-run</code> ile yönetin. <code>bash</code>, <code>zsh</code>, <code>fish</code> ve <code>pwsh</code> için dinamik tamamlama.</p>
+      </div>
+
+      <div class="feature-card">
+        <div class="feature-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="7" height="6" rx="1"/><rect x="14" y="14" width="7" height="6" rx="1"/><path d="M10 7h3a2 2 0 0 1 2 2v5"/></svg>
+        </div>
+        <h3>Lineer zincirler &amp; <code>klim-handoff</code></h3>
+        <p>Farklı agent'lar arasında yapılandırılmış JSON zarfları aktarın (ör. denetim &rarr; 2. görüş &rarr; düzeltme); <code>best_effort</code>/<code>strict</code> doğrulama ve <code>continue: false</code> ile erken durdurma.</p>
+      </div>
+
+      <div class="feature-card">
+        <div class="feature-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>
+        </div>
+        <h3>İzole worktree yazma modu</h3>
+        <p>İşler varsayılan olarak <code>read_only</code> çalışır. <code>worktree_write</code> ile izole <code>klim/&lt;job&gt;/&lt;ts&gt;</code> dalında yerelde commit ve otomatik diff özeti elde edersiniz; asla push yapılmaz.</p>
+      </div>
+
+      <div class="feature-card">
+        <div class="feature-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
+        </div>
+        <h3>Çapraz platform zamanlayıcı</h3>
+        <p>Hem işler hem zincirler için Linux (<code>crontab</code>), macOS (<code>launchd</code>) ve Windows (<code>schtasks.exe</code>) üzerinde kullanıcı seviyesi zamanlamaları önizleyin ve kurun.</p>
+      </div>
+
+      <div class="feature-card">
+        <div class="feature-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="21" x2="9" y2="9"/></svg>
+        </div>
+        <h3>İsteğe bağlı yerel Web UI</h3>
+        <p><code>127.0.0.1:4567</code> üzerinde çalışan EN/TR destekli Sinatra + Puma paneli: AI Taslak otomatik doldurma, Zincirler, güvenli Rapor Arşivi, Sistem Tanılama ve log görüntüleyici.</p>
+      </div>
+
+      <div class="feature-card">
+        <div class="feature-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+        </div>
+        <h3>Güvenlik ve eşzamanlılık</h3>
+        <p>Non-blocking iş bazlı <code>flock</code> (<code>skipped_locked</code>), süreç grubu zaman aşımı, shell'siz <code>Open3</code> argüman dizileri, atomik JSON yazımı ve <code>File.realpath</code> rapor koruması.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section section-alt">
+  <div class="container">
+    <div class="section-header center">
+      <p class="section-eyebrow">Yerel Dashboard</p>
+      <h2 class="section-title">CLI öncelikli; ihtiyaç duyduğunuzda görsel arayüz</h2>
+      <p class="section-lead">İşleri izlemek, zincir ve <code>klim-handoff</code> çıktılarını incelemek, Markdown raporlarını okumak ve yerel agent ile form taslağı hazırlamak için <code>klim ui</code> çalıştırın.</p>
+    </div>
+
+    <div class="shot-tabs" role="tablist" aria-label="Dashboard ekran görüntüleri">
+      <button type="button" class="shot-tab is-active" role="tab" aria-selected="true" data-shot-tab="dashboard">Dashboard</button>
+      <button type="button" class="shot-tab" role="tab" aria-selected="false" data-shot-tab="chains">İş Zincirleri</button>
+      <button type="button" class="shot-tab" role="tab" aria-selected="false" data-shot-tab="reports">Rapor Arşivi</button>
+      <button type="button" class="shot-tab" role="tab" aria-selected="false" data-shot-tab="report-view">Markdown Rapor</button>
+    </div>
+
+    <div class="shot-frame">
+      <div class="shot-chrome">
+        <span class="terminal-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span class="shot-url">http://127.0.0.1:4567</span>
+      </div>
+      <img src="<%= asset_url('screenshots/dashboard.png') %>" alt="Klim Çoklu Repo İş Paneli" data-shot-panel="dashboard">
+      <img src="<%= asset_url('screenshots/chains.png') %>" alt="Klim İş Zincirleri" data-shot-panel="chains" hidden>
+      <img src="<%= asset_url('screenshots/reports.png') %>" alt="Klim Rapor Arşivi" data-shot-panel="reports" hidden>
+      <img src="<%= asset_url('screenshots/report-view.png') %>" alt="Klim Markdown Rapor ve Worktree Özeti" data-shot-panel="report-view" hidden>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="container">
+    <div class="section-header">
+      <p class="section-eyebrow">Çalıştırma Modları</p>
+      <h2 class="section-title">Betiksiz başlayın, gerektiğinde sarmalayıcı ekleyin</h2>
+      <p class="section-lead">Standart agent görevleri Bash gerektirmeden doğrudan Ruby ile çalışır; Linux, macOS ve Windows'ta aynı davranışı sunar.</p>
+    </div>
+
+    <div class="mode-grid">
+      <div class="mode-card is-default">
+        <div class="mode-head">
+          <code>prompt</code>
+          <span class="mode-badge">Varsayılan</span>
+        </div>
+        <p>Git bağlamını toplar ve seçili headless agent'ı doğrudan Ruby içinden <code>Open3</code> ile çağırır. Hiçbir işletim sisteminde kabuk betiği gerekmez.</p>
+      </div>
+      <div class="mode-card">
+        <div class="mode-head">
+          <code>inline</code>
+        </div>
+        <p>Tek bir işe özgü ön/son işlem veya koşullu kontroller için <code>scripts/inline/&lt;job_id&gt;.sh</code> (Windows'ta <code>.ps1</code>) betiğini saklar.</p>
+      </div>
+      <div class="mode-card">
+        <div class="mode-head">
+          <code>file</code>
+        </div>
+        <p>Birden fazla işte paylaşılan veya bir repoda tutulan betik yolunu (<code>.sh</code>, <code>.ps1</code>, <code>.bat</code>, <code>.cmd</code>) çalıştırır.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section section-alt">
+  <div class="container">
+    <div class="section-header">
+      <p class="section-eyebrow">Dokümantasyon</p>
+      <h2 class="section-title">Rehberleri ve referansları keşfedin</h2>
+      <p class="section-lead">Di&aacute;taxis yapısına uygun İngilizce ve Türkçe eksiksiz teknik belgeler.</p>
+    </div>
+
+    <div class="doc-grid">
+      <% doc_items_for('tr').each do |doc| %>
+      <a class="doc-card" href="<%= site_url(clean_route(doc)) %>">
+        <span class="doc-card-cat"><%= h(doc[:category]) %></span>
+        <span class="doc-card-title"><%= h(doc[:title]) %></span>
+        <p class="doc-card-desc"><%= h(doc[:description]) %></p>
+      </a>
+      <% end %>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="container">
+    <div class="cta-band">
+      <div>
+        <h2>İlk headless agent işinizi çalıştırmaya hazır mısınız?</h2>
+        <p>Klim'i RubyGems üzerinden kurun, <code>klim doctor</code> ile ortamınızı doğrulayın veya <code>npx skills add ozgurulukir/klim</code> ile agent skillerini ekleyin.</p>
+      </div>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="<%= site_url('/tr/docs/getting-started/') %>">Hızlı Başlangıcı Oku</a>
+        <a class="btn btn-secondary" href="<%= h(@config[:rubygems_url]) %>" target="_blank" rel="noopener noreferrer">RubyGems</a>
+      </div>
+    </div>
+  </div>
+</section>

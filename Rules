@@ -1,0 +1,48 @@
+# frozen_string_literal: true
+
+compile "/assets/style.css" do
+  write "/assets/style.css"
+end
+
+compile "/assets/**/*" do
+  write item.identifier.to_s
+end
+
+compile "/404.html" do
+  filter :erb
+  layout "/default.*"
+  filter :base_path_links
+  write "/404.html"
+end
+
+compile "/**/*.md" do
+  filter :kramdown,
+         input: "GFM",
+         hard_wrap: false,
+         syntax_highlighter: "rouge",
+         syntax_highlighter_opts: { default_lang: "text", css_class: "highlight" },
+         auto_ids: true
+  filter :callout_blocks
+  layout "/docs.*"
+  filter :base_path_links
+  write item.identifier.without_ext + "/index.html"
+end
+
+compile "/**/*.html" do
+  filter :erb
+  layout "/landing.*"
+  filter :base_path_links
+  if item.identifier.to_s == "/index.html"
+    write "/index.html"
+  elsif item.identifier.to_s.end_with?("/index.html")
+    write item.identifier.to_s
+  else
+    write item.identifier.without_ext + "/index.html"
+  end
+end
+
+route "/**/*" do
+  nil
+end
+
+layout "/**/*", :erb

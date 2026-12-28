@@ -1,0 +1,225 @@
+---
+title: "Klim — CLI manager for coding agents"
+description: "User-level, cross-platform Ruby CLI and optional local dashboard for scheduling and running headless coding-agent jobs across local Git repositories."
+lang: en
+kind: landing
+---
+<section class="hero">
+  <div class="container hero-grid">
+    <div class="hero-copy">
+      <div class="hero-badge">Ruby &gt;= 3.2 &middot; MIT &middot; v<%= h(@config[:project_version]) %></div>
+      <h1 class="hero-title">Schedule headless <span class="accent">coding agents</span> across your repos.</h1>
+      <p class="hero-lead">
+        Klim is a user-level, cross-platform Ruby CLI and optional local dashboard for running recurring audits, multi-agent chains, and isolated Git worktree fixes with <code>agy</code>, <code>claude</code>, <code>codex</code>, <code>opencode</code>, <code>gemini</code>, or <code>custom</code> CLIs. Never requires root privileges.
+      </p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="<%= site_url('/docs/getting-started/') %>">Get Started</a>
+        <a class="btn btn-secondary" href="<%= h(@config[:repo_url]) %>" target="_blank" rel="noopener noreferrer">View on GitHub</a>
+      </div>
+      <div class="hero-meta">
+        <span>Linux &middot; macOS &middot; Windows</span>
+        <span>Zero root access</span>
+        <span>Read-only by default</span>
+      </div>
+    </div>
+
+    <div class="terminal-card" aria-label="Quickstart commands">
+      <div class="terminal-bar">
+        <span class="terminal-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span class="terminal-title">quickstart — bash</span>
+        <button type="button" class="terminal-copy" data-copy-target="hero-cmd">Copy</button>
+      </div>
+      <pre class="terminal-body" id="hero-cmd"><span class="t-comment"># Install from RubyGems</span>
+<span class="t-prompt">$ </span><span class="t-cmd">gem install klim</span>
+<span class="t-prompt">$ </span><span class="t-cmd">klim doctor</span>
+
+<span class="t-comment"># Create &amp; dry-run your first job</span>
+<span class="t-prompt">$ </span><span class="t-cmd">klim jobs create</span> <span class="t-flag">--id</span> repo-audit \
+  <span class="t-flag">--repo</span> /path/to/repo <span class="t-flag">--agent</span> claude \
+  <span class="t-flag">--prompt</span> <span class="t-str">"Read-only audit in Markdown."</span>
+<span class="t-prompt">$ </span><span class="t-cmd">klim run</span> repo-audit <span class="t-flag">--dry-run</span>
+
+<span class="t-comment"># Optional local dashboard (127.0.0.1:4567)</span>
+<span class="t-prompt">$ </span><span class="t-cmd">klim ui</span></pre>
+    </div>
+  </div>
+</section>
+
+<section class="strip-section" aria-label="Supported agents and schedulers">
+  <div class="container strip-inner">
+    <div>
+      <div class="strip-label">Supported Headless Agents</div>
+      <div class="pill-list" style="margin-top:8px;">
+        <span class="pill">agy</span>
+        <span class="pill">claude</span>
+        <span class="pill">codex</span>
+        <span class="pill">opencode</span>
+        <span class="pill">gemini</span>
+        <span class="pill">custom</span>
+      </div>
+    </div>
+    <div>
+      <div class="strip-label">User-Level OS Schedulers</div>
+      <div class="pill-list" style="margin-top:8px;">
+        <span class="pill">Linux crontab</span>
+        <span class="pill">macOS launchd</span>
+        <span class="pill">Windows schtasks</span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="container">
+    <div class="section-header center">
+      <p class="section-eyebrow">Key Features</p>
+      <h2 class="section-title">Everything needed to automate coding-agent workflows safely</h2>
+      <p class="section-lead">All runtime state lives inside your OS user data directory (<code>KLIM_DATA_DIR</code> override supported) — never touching <code>/etc</code>, <code>/var/log</code>, or <code>/usr/local/bin</code>.</p>
+    </div>
+
+    <div class="feature-grid">
+      <div class="feature-card">
+        <div class="feature-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+        </div>
+        <h3>Headless CLI &amp; completions</h3>
+        <p>Manage jobs, chains, prompts, history, reports, and schedules with <code>--json</code> and <code>--dry-run</code>. Live shell completions for <code>bash</code>, <code>zsh</code>, <code>fish</code>, and <code>pwsh</code>.</p>
+      </div>
+
+      <div class="feature-card">
+        <div class="feature-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="7" height="6" rx="1"/><rect x="14" y="14" width="7" height="6" rx="1"/><path d="M10 7h3a2 2 0 0 1 2 2v5"/></svg>
+        </div>
+        <h3>Linear chains &amp; <code>klim-handoff</code></h3>
+        <p>Pass structured JSON envelopes between different agents (e.g. audit &rarr; second opinion &rarr; fix), with <code>best_effort</code> or <code>strict</code> validation and early stop via <code>continue: false</code>.</p>
+      </div>
+
+      <div class="feature-card">
+        <div class="feature-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>
+        </div>
+        <h3>Isolated worktree writes</h3>
+        <p>Jobs default to <code>read_only</code>. Opt in to <code>worktree_write</code> to run on ephemeral <code>klim/&lt;job&gt;/&lt;ts&gt;</code> branches with local commits and automatic diff summaries — never pushing.</p>
+      </div>
+
+      <div class="feature-card">
+        <div class="feature-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
+        </div>
+        <h3>Cross-platform scheduling</h3>
+        <p>Preview, install, and remove user-level schedules natively on Linux (<code>crontab</code>), macOS (<code>launchd</code>), and Windows (<code>schtasks.exe</code>) for both jobs and chains.</p>
+      </div>
+
+      <div class="feature-card">
+        <div class="feature-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="21" x2="9" y2="9"/></svg>
+        </div>
+        <h3>Optional local Web UI</h3>
+        <p>Sinatra + Puma dashboard bound to <code>127.0.0.1:4567</code> with EN/TR localization, AI Draft autofill, Chains, sanitized Report Archive, System Diagnostics, and log viewer.</p>
+      </div>
+
+      <div class="feature-card">
+        <div class="feature-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+        </div>
+        <h3>Safety &amp; concurrency</h3>
+        <p>Non-blocking per-job <code>flock</code> (<code>skipped_locked</code>), process-group timeouts, shell-free <code>Open3</code> argument arrays, atomic JSON writes, and <code>File.realpath</code> report guards.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section section-alt">
+  <div class="container">
+    <div class="section-header center">
+      <p class="section-eyebrow">Local Dashboard</p>
+      <h2 class="section-title">CLI-first, with an optional UI when you want one</h2>
+      <p class="section-lead">Launch <code>klim ui</code> to monitor jobs, inspect chains and <code>klim-handoff</code> payloads, browse Markdown reports, and draft forms with a local agent.</p>
+    </div>
+
+    <div class="shot-tabs" role="tablist" aria-label="Dashboard screenshots">
+      <button type="button" class="shot-tab is-active" role="tab" aria-selected="true" data-shot-tab="dashboard">Dashboard</button>
+      <button type="button" class="shot-tab" role="tab" aria-selected="false" data-shot-tab="chains">Job Chains</button>
+      <button type="button" class="shot-tab" role="tab" aria-selected="false" data-shot-tab="reports">Report Archive</button>
+      <button type="button" class="shot-tab" role="tab" aria-selected="false" data-shot-tab="report-view">Markdown Report</button>
+    </div>
+
+    <div class="shot-frame">
+      <div class="shot-chrome">
+        <span class="terminal-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span class="shot-url">http://127.0.0.1:4567</span>
+      </div>
+      <img src="<%= asset_url('screenshots/dashboard.png') %>" alt="Klim Multi-Repo Job Dashboard" data-shot-panel="dashboard">
+      <img src="<%= asset_url('screenshots/chains.png') %>" alt="Klim Job Chains" data-shot-panel="chains" hidden>
+      <img src="<%= asset_url('screenshots/reports.png') %>" alt="Klim Report Archive" data-shot-panel="reports" hidden>
+      <img src="<%= asset_url('screenshots/report-view.png') %>" alt="Klim Markdown Report and Worktree Summary" data-shot-panel="report-view" hidden>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="container">
+    <div class="section-header">
+      <p class="section-eyebrow">Execution Modes</p>
+      <h2 class="section-title">Start script-free, add wrappers only when needed</h2>
+      <p class="section-lead">Standard agent tasks run directly in Ruby without Bash, working identically on Linux, macOS, and Windows.</p>
+    </div>
+
+    <div class="mode-grid">
+      <div class="mode-card is-default">
+        <div class="mode-head">
+          <code>prompt</code>
+          <span class="mode-badge">Default</span>
+        </div>
+        <p>Collects Git context and invokes the selected headless agent directly in Ruby via <code>Open3</code>. No shell script required on any OS.</p>
+      </div>
+      <div class="mode-card">
+        <div class="mode-head">
+          <code>inline</code>
+        </div>
+        <p>Stores a job-specific script under <code>scripts/inline/&lt;job_id&gt;.sh</code> (or <code>.ps1</code> on Windows) for custom pre/post processing or checks.</p>
+      </div>
+      <div class="mode-card">
+        <div class="mode-head">
+          <code>file</code>
+        </div>
+        <p>Points to a shared script path (<code>.sh</code>, <code>.ps1</code>, <code>.bat</code>, <code>.cmd</code>) reused across multiple jobs or maintained inside a repository.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section section-alt">
+  <div class="container">
+    <div class="section-header">
+      <p class="section-eyebrow">Documentation</p>
+      <h2 class="section-title">Explore the guides and references</h2>
+      <p class="section-lead">Organized with the Di&aacute;taxis framework in canonical English and Turkish translations.</p>
+    </div>
+
+    <div class="doc-grid">
+      <% doc_items_for('en').each do |doc| %>
+      <a class="doc-card" href="<%= site_url(clean_route(doc)) %>">
+        <span class="doc-card-cat"><%= h(doc[:category]) %></span>
+        <span class="doc-card-title"><%= h(doc[:title]) %></span>
+        <p class="doc-card-desc"><%= h(doc[:description]) %></p>
+      </a>
+      <% end %>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="container">
+    <div class="cta-band">
+      <div>
+        <h2>Ready to run your first headless agent job?</h2>
+        <p>Install Klim via RubyGems, check your agents with <code>klim doctor</code>, or install agent skills via <code>npx skills add ozgurulukir/klim</code>.</p>
+      </div>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="<%= site_url('/docs/getting-started/') %>">Read Getting Started</a>
+        <a class="btn btn-secondary" href="<%= h(@config[:rubygems_url]) %>" target="_blank" rel="noopener noreferrer">RubyGems</a>
+      </div>
+    </div>
+  </div>
+</section>

@@ -1,0 +1,22 @@
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title><%= @item[:title] ? "#{h(@item[:title])} · #{h(@config[:site_name])}" : "#{h(@config[:site_name])} — #{h(@item[:subtitle] || 'CLI manager for coding agents')}" %></title>
+<% if @item[:description] %>
+<meta name="description" content="<%= h(@item[:description]) %>">
+<% end %>
+<meta name="theme-color" content="#0F766E">
+<link rel="icon" type="image/svg+xml" href="<%= asset_url('favicon.svg') %>">
+<link rel="canonical" href="<%= h(@config[:base_url]) %><%= h(clean_route(@item)) %>">
+<link rel="alternate" hreflang="en" href="<%= h(@config[:base_url]) %><%= h(alt_lang_url('en').sub(%r{\A#{Regexp.escape(base_path)}}, '')) %>">
+<link rel="alternate" hreflang="tr" href="<%= h(@config[:base_url]) %><%= h(alt_lang_url('tr').sub(%r{\A#{Regexp.escape(base_path)}}, '')) %>">
+<link rel="stylesheet" href="<%= asset_url('style.css') %>">
+<script>
+(function(){
+  try {
+    var saved = localStorage.getItem('klim-theme');
+    if (saved === 'light' || saved === 'dark') {
+      document.documentElement.setAttribute('data-theme', saved);
+    }
+  } catch (e) {}
+})();
+</script>
