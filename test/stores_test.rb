@@ -681,21 +681,21 @@ class StoresTest < AuditManagerTestCase
               inline_script: "#!/usr/bin/env bash\necho custom-script\n", creating: true)
     script_path = jobs.script_path_for("unreadable-inline")
     original_binread = File.method(:binread)
-    deny_read = lambda do |path, *args|
+    deny_binread = lambda do |path, *args|
       raise Errno::EACCES, "Permission denied" if File.basename(path) == File.basename(script_path)
 
       original_binread.call(path, *args)
     end
 
     err = assert_raises(AuditManager::ValidationError) do
-      File.stub(:binread, deny_read) { jobs.read_inline_script("unreadable-inline") }
+      File.stub(:binread, deny_binread) { jobs.read_inline_script("unreadable-inline") }
     end
     assert_includes err.message, "Cannot read inline script"
 
     # A source-type change must fail loudly rather than silently rolling back
     # to the default template or overwriting the custom script.
     save_err = assert_raises(AuditManager::ValidationError) do
-      File.stub(:binread, deny_read) do
+      File.stub(:binread, deny_binread) do
         jobs.save({ "id" => "unreadable-inline", "name" => "Unreadable", "repo_dir" => @repo_dir,
                     "source_type" => "prompt", "audit_prompt" => "new prompt", "timeout_sec" => 30 })
       end
