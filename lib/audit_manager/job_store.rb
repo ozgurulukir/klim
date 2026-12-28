@@ -3,6 +3,7 @@
 require "json"
 require "fileutils"
 require "pathname"
+require_relative "agent_registry"
 require_relative "resource_id"
 require_relative "text_normalizer"
 
@@ -257,6 +258,8 @@ module AuditManager
       repo_dir = require_present!(attrs["repo_dir"], "Cannot save job because repo_dir is empty. To fix, specify a local directory path.")
       source_type = validate_source_type!(attrs["source_type"])
       agent_type, agent_bin = resolve_agent_fields(attrs)
+      agent_args = attrs["agent_args"].to_s.strip
+      AgentRegistry.validate_agent_args!(agent_args, agent_type: agent_type)
       timeout_sec = validate_timeout!(attrs["timeout_sec"])
       script_path = resolve_script_path(source_type, id: id, attrs: attrs, inline_script: inline_script)
       workspace_mode = validate_workspace_mode!(attrs["workspace_mode"])
@@ -281,7 +284,7 @@ module AuditManager
         "agent_type" => agent_type,
         "agent_bin" => agent_bin,
         "agent_model" => attrs["agent_model"].to_s.strip,
-        "agent_args" => attrs["agent_args"].to_s.strip,
+        "agent_args" => agent_args,
         "base_ref" => validate_base_ref!(attrs["base_ref"]),
         "audit_prompt" => audit_prompt,
         "context_report_path" => validate_context_report_path!(attrs["context_report_path"]),

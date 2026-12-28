@@ -38,7 +38,7 @@ module AuditManager
             @running_ids = running_job_ids(@jobs)
             @filter_job_id = params["job_id"].to_s.strip
             raw_status = params["status"].to_s.strip
-            @filter_status = %w[ok error timeout skipped_locked].include?(raw_status) ? raw_status : ""
+            @filter_status = AuditManager::VALID_STATUSES.include?(raw_status) ? raw_status : ""
             @sort = %w[time duration].include?(params["sort"].to_s) ? params["sort"].to_s : "time"
             @sort_dir = %w[asc desc].include?(params["sort_dir"].to_s) ? params["sort_dir"].to_s : "desc"
 
@@ -81,7 +81,7 @@ module AuditManager
 
             if @view_mode == "overview"
               @recent_activity = @runs.first(8)
-              @attention_runs = @runs.select { |r| %w[error timeout].include?(r["status"]) }.first(5)
+              @attention_runs = @runs.select { |r| %w[error timeout interrupted].include?(r["status"]) }.first(5)
               @repo_health = build_repo_health(@jobs, @runs)
               @agent_breakdown = build_agent_breakdown(@jobs, @runs)
             end

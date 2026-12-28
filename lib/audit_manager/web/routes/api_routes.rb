@@ -205,8 +205,18 @@ module AuditManager
             # Without the discovered set, picking a fresh repo in the dropdown
             # made Verify Repo fail with "not a configured local repository"
             # even though the UI itself offered that path.
-            allowed = ([config.root_dir] + job_store.all.map { |j| j["repo_dir"].to_s } +
-                       GitInspector.discover_local_repos).uniq.filter_map do |dir|
+            # Discovery is best-effort: an undecodable home path or other
+            # discovery failure must fall back to the remaining roots (403 for
+            # anything outside them), never surface as a 500.
+            discovered =
+              begin
+                GitInspector.discover_local_repos
+              rescue StandardError
+                # Discovery only widens the allowed set; any failure drops it
+                # so the endpoint fails closed on the remaining roots.
+                []
+              end
+            allowed = ([config.root_dir] + job_store.all.map { |j| j["repo_dir"].to_s } + discovered).uniq.filter_map do |dir|
               File.realpath(dir)
             rescue SystemCallError, ArgumentError, EncodingError
               nil

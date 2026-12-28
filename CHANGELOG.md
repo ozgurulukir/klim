@@ -6,6 +6,9 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- **Job `agent_args` validation at save time (#319):** `JobStore#normalize_and_validate` now enforces `AgentRegistry.validate_agent_args!` with the effective `agent_type`, so `klim jobs create --args` and direct `JobStore#save`/`#validate` reject directory overrides, sandbox/approval bypass flags, bare `--`, and malformed shell quoting immediately instead of persisting a job that fails at run time.
+- **Interrupted status across the dashboard and summaries (#320):** The dashboard status filter and dropdown now reuse `AuditManager::VALID_STATUSES`, interrupted runs appear in the status chips and needs-attention panel, and `HistoryStore#summary` / `#dashboard_summary` (plus `klim status`) include an `interrupted` count so status counts add up to `total`.
+- **Repo-inspect discovery hardening (#317):** `POST /api/repo-inspect` now fails closed when `GitInspector.discover_local_repos` raises, falling back to configured roots rather than returning a 500.
 - **Repo-inspect containment now includes discovered local repos:** `POST /api/repo-inspect` accepted only the Klim install root and configured jobs' `repo_dir` roots, while the job form's quick-pick dropdown lists `GitInspector.discover_local_repos` results (e.g. any Git repo under `~/Projects`). Picking a fresh repo such as `~/Projects/rubik-web` therefore failed verification with "Path is not a configured local repository." even though the UI offered it. Discovered repos (and their descendants) are now allowed roots too; arbitrary existing paths outside every allowed root still return `403`.
 
 ## [0.12.1] - 2026-12-27

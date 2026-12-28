@@ -1943,6 +1943,36 @@ class UiTest < AuditManagerTestCase
     refute_includes last_response.body, 'aria-current="true"'
   end
 
+  def test_dashboard_filters_and_summarizes_interrupted_runs
+    create_sample_job("interrupted-job")
+    history = AuditManager::HistoryStore.new(@config)
+    [
+      { "job_id" => "interrupted-job", "job_name" => "Interrupted Job", "status" => "interrupted",
+        "timestamp" => "2026-12-24T10:00:00Z" },
+      { "job_id" => "interrupted-job", "job_name" => "Interrupted Job", "status" => "ok",
+        "timestamp" => "2026-12-25T10:00:00Z" }
+    ].each { |record| history.append(record) }
+
+    get "/"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, 'href="/?view=list&amp;status=interrupted"'
+    assert_match(%r{<a class="chip text-warn"\s+href="/\?view=list&amp;status=interrupted".*?<span class="num">1</span>}m,
+                 last_response.body, "interrupted chip must show the interrupted count")
+    assert_includes last_response.body, "Interrupted Job", "interrupted runs belong in needs attention"
+
+    get "/?view=list"
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, '<option value="interrupted" >Interrupted (interrupted)</option>'
+    assert_includes last_response.body, '<h2 id="history-heading">Recent Runs <span class="count-pill num">2</span></h2>'
+
+    get "/?view=list&status=interrupted"
+    assert_equal 200, last_response.status
+    assert_match(%r{<option value="interrupted"\s+selected>Interrupted \(interrupted\)</option>}, last_response.body)
+    assert_includes last_response.body, '<h2 id="history-heading">Recent Runs <span class="count-pill num">1</span></h2>'
+    assert_includes last_response.body, '<span class="badge badge-timeout">Interrupted</span>'
+    refute_includes last_response.body, '<span class="badge badge-ok">Succeeded</span>'
+  end
+
   def test_format_duration_normalizes_rounding_zero_and_unsafe_numerics
     formatter = Object.new.extend(AuditManager::Web::Helpers)
     assert_equal "0.0s", formatter.format_duration(0)

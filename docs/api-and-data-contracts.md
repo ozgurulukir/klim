@@ -82,8 +82,10 @@ transform-filter (e.g. Git LFS) normalization are ignored for safety, so such re
 The path must stay inside an allowed root: the Klim install root, a configured
 job's `repo_dir`, or a local repository the job form would offer in its
 quick-pick dropdown (`GitInspector.discover_local_repos`, e.g. a Git repo
-directly under `~/Projects`). Existing paths outside every allowed root are
-rejected with `403`, so merely containing a `.git` directory is not authority.
+directly under `~/Projects`). Containment is checked after `File.realpath`
+resolution on both the requested path and each allowed root: existing paths
+outside every allowed root are rejected with `403`, so merely containing a
+`.git` directory is not authority.
 
 ## Data schemas
 
