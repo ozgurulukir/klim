@@ -680,11 +680,11 @@ class StoresTest < AuditManagerTestCase
                 "source_type" => "inline", "timeout_sec" => 30 },
               inline_script: "#!/usr/bin/env bash\necho custom-script\n", creating: true)
     script_path = jobs.script_path_for("unreadable-inline")
-    original_read = File.method(:binread)
+    original_binread = File.method(:binread)
     deny_read = lambda do |path, *args|
       raise Errno::EACCES, "Permission denied" if File.basename(path) == File.basename(script_path)
 
-      original_read.call(path, *args)
+      original_binread.call(path, *args)
     end
 
     err = assert_raises(AuditManager::ValidationError) do
