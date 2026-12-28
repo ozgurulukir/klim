@@ -103,6 +103,41 @@ class StoresTest < AuditManagerTestCase
     assert_nil store.find("bad-ref-job")
   end
 
+  def test_job_store_save_and_validate_reject_unsafe_agent_args
+    store = AuditManager::JobStore.new(@config)
+    base = { "id" => "safe-args-job", "name" => "Safe Args", "repo_dir" => @repo_dir,
+             "source_type" => "prompt", "audit_prompt" => "hi", "timeout_sec" => 30 }
+
+    [
+      ["-C /tmp/evil", "Cannot use directory override flag"],
+      ["--cd /tmp/evil", "Cannot use directory override flag"],
+      ["--yolo", "Cannot use sandbox/approval override flag"],
+      ["--dangerously-skip-permissions", "Cannot use sandbox/approval override flag"],
+      ["--", "Cannot use '--' in agent_args"],
+      ["--model 'unterminated", "Invalid agent_args syntax"]
+    ].each do |args, expected|
+      err = assert_raises(AuditManager::ValidationError, args) do
+        store.save(base.merge("agent_args" => args), creating: true)
+      end
+      assert_includes err.message, expected
+      err = assert_raises(AuditManager::ValidationError, args) do
+        store.validate(base.merge("agent_args" => args))
+      end
+      assert_includes err.message, expected
+    end
+
+    # Per-agent validation must use the effective agent_type, not just the default.
+    err = assert_raises(AuditManager::ValidationError) do
+      store.save(base.merge("agent_type" => "codex", "agent_args" => "-c model=o3"), creating: true)
+    end
+    assert_includes err.message, "Cannot use sandbox/approval override flag"
+
+    assert_empty store.all
+    saved = store.save(base.merge("agent_args" => "--model gpt-5"), creating: true)
+    assert_equal "--model gpt-5", saved["agent_args"]
+    assert_equal "--model gpt-5", store.find("safe-args-job")["agent_args"]
+  end
+
   def test_job_store_script_validation_precedes_workspace_mode
     store = AuditManager::JobStore.new(@config)
     err = assert_raises(AuditManager::ValidationError) do

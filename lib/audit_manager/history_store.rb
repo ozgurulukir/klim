@@ -203,6 +203,7 @@ module AuditManager
         "error" => counts["error"],
         "timeout" => counts["timeout"],
         "skipped_locked" => counts["skipped_locked"],
+        "interrupted" => counts["interrupted"],
         "avg_duration_sec" => avg_duration,
         "last_run_at" => duplicate_string(snapshot[:last_run_at]),
         "last_by_job" => copy_last_by_job(snapshot[:last_by_job])
@@ -334,6 +335,7 @@ module AuditManager
         "error" => counts["error"],
         "timeout" => counts["timeout"],
         "skipped_locked" => counts["skipped_locked"],
+        "interrupted" => counts["interrupted"],
         "avg_duration_sec" => avg_duration,
         "last_run_at" => runs.first&.dig("timestamp"),
         "last_by_job" => last_by_job

@@ -82,8 +82,10 @@ durumu ve transform-filter (örn. Git LFS) normalizasyonu yok sayılır, bu nede
 Yol izin verilen bir kökün içinde kalmalıdır: Klim kurulum kökü, yapılandırılmış
 bir job'un `repo_dir` alanı veya job formunun hızlı seçim açılır listesinde
 sunacağı yerel bir depo (`GitInspector.discover_local_repos`, ör. `~/Projects`
-altında doğrudan bir Git deposu). Tüm izin verilen köklerin dışındaki mevcut
-yollar `403` ile reddedilir; `.git` dizini içermek tek başına yetki değildir.
+altında doğrudan bir Git deposu). Kapsama, istenen yol ve her izin verilen kök
+için `File.realpath` çözümlemesinden sonra kontrol edilir; tüm izin verilen
+köklerin dışındaki mevcut yollar `403` ile reddedilir, `.git` dizini içermek
+tek başına yetki değildir.
 
 ## Veri Şemaları
 

@@ -594,16 +594,26 @@ class HistoryAndLogsTest < AuditManagerTestCase
       { "job_id" => "job-a", "status" => "ok", "timestamp" => "t1", "duration_sec" => 1.2 },
       { "job_id" => "job-b", "status" => "error", "timestamp" => "t2", "duration_sec" => 2.3 },
       { "job_id" => "job-a", "status" => "timeout", "timestamp" => "t3", "duration_sec" => 3.4 },
-      { "job_id" => "job-c", "status" => "skipped_locked", "timestamp" => "t4", "duration_sec" => "not-numeric" }
+      { "job_id" => "job-c", "status" => "skipped_locked", "timestamp" => "t4", "duration_sec" => "not-numeric" },
+      { "job_id" => "job-d", "status" => "interrupted", "timestamp" => "t5", "duration_sec" => 4.5 }
     ]
     records.each { |record| history.append(record) }
 
     expected = history.summary(history.all)
     actual = history.dashboard_summary
 
-    %w[total ok error timeout skipped_locked avg_duration_sec last_run_at].each do |key|
+    %w[total ok error timeout skipped_locked interrupted avg_duration_sec last_run_at].each do |key|
       assert_equal expected[key], actual[key], "mismatch for #{key}"
     end
+    %w[ok error timeout skipped_locked interrupted].each do |status|
+      assert_equal 1, expected[status], "summary must count #{status} runs"
+      assert_equal 1, actual[status], "dashboard_summary must count #{status} runs"
+    end
+    status_keys = %w[ok error timeout skipped_locked interrupted]
+    expected_status_sum = status_keys.sum { |status| expected[status] }
+    actual_status_sum = status_keys.sum { |status| actual[status] }
+    assert_equal expected["total"], expected_status_sum
+    assert_equal actual["total"], actual_status_sum
     assert_equal expected["last_by_job"].keys.sort, actual["last_by_job"].keys.sort
     expected["last_by_job"].each do |jid, run|
       assert_equal run["status"], actual["last_by_job"][jid]["status"]

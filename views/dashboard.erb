@@ -75,6 +75,7 @@
       <% [
            ["error", "text-err"],
            ["timeout", "text-warn"],
+           ["interrupted", "text-warn"],
            ["skipped_locked", ""]
          ].each do |st, tone| %>
         <% active = @filter_status == st %>
@@ -320,7 +321,7 @@
         </select>
         <select name="status" aria-label="<%= h(t("ui.dashboard.col_status")) %>">
           <option value=""><%= h(t("ui.common.all_statuses")) %></option>
-          <% %w[ok error timeout skipped_locked].each do |st| %>
+          <% AuditManager::VALID_STATUSES.each do |st| %>
             <option value="<%= st %>" <%= @filter_status == st ? "selected" : "" %>><%= h(status_label(st)) %> (<%= st %>)</option>
           <% end %>
         </select>

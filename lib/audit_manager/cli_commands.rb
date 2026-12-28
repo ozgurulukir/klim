@@ -84,9 +84,9 @@ module AuditManager
         @stdout.puts "Klim v#{AuditManager::VERSION} (data: #{@config.data_dir})"
         @stdout.puts "Jobs: #{payload["jobs_enabled"]}/#{payload["jobs_total"]} enabled"
         @stdout.puts format(
-          "Runs: total=%d ok=%d error=%d timeout=%d locked=%d avg=%ss",
+          "Runs: total=%d ok=%d error=%d timeout=%d locked=%d interrupted=%d avg=%ss",
           summary["total"], summary["ok"], summary["error"],
-          summary["timeout"], summary["skipped_locked"], summary["avg_duration_sec"]
+          summary["timeout"], summary["skipped_locked"], summary["interrupted"], summary["avg_duration_sec"]
         )
         @stdout.puts "Last run: #{summary["last_run_at"] || "never"}"
       end

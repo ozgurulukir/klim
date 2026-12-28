@@ -1328,6 +1328,43 @@ class CliTest < AuditManagerTestCase
     assert_equal [], JSON.parse(out)
   end
 
+  def test_cli_jobs_create_rejects_forbidden_and_malformed_agent_args
+    base = ["jobs", "create", "--id", "args-job", "--name", "Args Job", "--repo", @repo_dir, "--prompt", "Check"]
+    [
+      ["-C /tmp/evil", "Cannot use directory override flag"],
+      ["--dir /tmp/evil", "Cannot use directory override flag"],
+      ["--yolo", "Cannot use sandbox/approval override flag"],
+      ["--dangerously-skip-permissions", "Cannot use sandbox/approval override flag"],
+      ["--", "Cannot use '--' in agent_args"],
+      ["--model 'unterminated", "Invalid agent_args syntax"]
+    ].each do |args, expected|
+      code, out, err = run_cli(base + ["--args=#{args}"])
+      assert_equal 2, code, "#{args.inspect}: #{err}"
+      assert_empty out
+      assert_includes err, expected
+    end
+
+    assert_empty AuditManager::JobStore.new(@config).all
+
+    code, _out, err = run_cli(base + ["--args=--model gpt-5"])
+    assert_equal 0, code, err
+    assert_equal "--model gpt-5", AuditManager::JobStore.new(@config).find("args-job")["agent_args"]
+  end
+
+  def test_cli_status_reports_interrupted_runs
+    AuditManager::HistoryStore.new(@config).append({ "job_id" => "cli-job", "status" => "interrupted", "timestamp" => "2026-12-28T10:00:00Z" })
+
+    code, out, err = run_cli(["status", "--json"])
+    assert_equal 0, code, err
+    summary = JSON.parse(out)["summary"]
+    assert_equal 1, summary["total"]
+    assert_equal 1, summary["interrupted"]
+
+    code, out, err = run_cli(["status"])
+    assert_equal 0, code, err
+    assert_includes out, "interrupted=1"
+  end
+
   def test_cli_gc_table_driven_output_preserves_every_summary_line
     summary = {
       "removed" => [{ "name" => "wt-a", "job_id" => "job-a" }],

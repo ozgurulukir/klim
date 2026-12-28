@@ -792,9 +792,14 @@ class RunnerTest < AuditManagerTestCase
     AuditManager::JobStore.new(@config).save(
       { "id" => "dangerous-args-job", "name" => "Dangerous Args", "enabled" => true,
         "repo_dir" => @repo_dir, "source_type" => "file", "script_path" => script_path,
-        "agent_type" => "codex", "agent_args" => "--dangerously-bypass-approvals-and-sandbox",
+        "agent_type" => "codex", "agent_args" => "--model o3",
         "timeout_sec" => 30 }, creating: true
     )
+    # Save-time validation now rejects dangerous flags, so seed a legacy
+    # jobs.json record directly to exercise the Runner's runtime gate.
+    jobs = AuditManager::AtomicFile.load_records(@config.jobs_file, "jobs.json")
+    jobs.first["agent_args"] = "--dangerously-bypass-approvals-and-sandbox"
+    AuditManager::AtomicFile.write_json(@config.jobs_file, jobs)
 
     rec = AuditManager::Runner.new(config: @config).run_job("dangerous-args-job")
 

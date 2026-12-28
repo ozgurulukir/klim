@@ -135,6 +135,53 @@ class GitInspectorTest < AuditManagerTestCase
     end
   end
 
+  def test_repo_inspect_rejects_ancestor_and_prefix_sibling_of_discovered_repo
+    fake_home = File.join(@tmp_dir, "discovery-home")
+    projects = File.join(fake_home, "Projects")
+    picked_repo = File.join(projects, "picked-repo")
+    prefix_sibling = File.join(projects, "picked-repo-other")
+    FileUtils.mkdir_p(picked_repo)
+    FileUtils.mkdir_p(prefix_sibling)
+    init_temp_git_repo(picked_repo)
+
+    saved_home = ENV.fetch("HOME", nil) # rubocop:disable Style/EnvHome
+    ENV["HOME"] = fake_home
+    begin
+      assert_includes AuditManager::GitInspector.discover_local_repos, File.expand_path(picked_repo)
+
+      post "/api/repo-inspect", { "path" => picked_repo }
+      assert_equal 200, last_response.status
+
+      # The discovery root itself is not a discovered repo (no .git), so an
+      # ancestor of a discovered repo has no authority.
+      post "/api/repo-inspect", { "path" => projects }
+      assert_equal 403, last_response.status, "ancestor of a discovered repo must be rejected"
+
+      # Sharing a string prefix with a discovered root is not containment.
+      post "/api/repo-inspect", { "path" => prefix_sibling }
+      assert_equal 403, last_response.status, "prefix-sibling of a discovered repo must be rejected"
+    ensure
+      saved_home.nil? ? ENV.delete("HOME") : ENV["HOME"] = saved_home
+    end
+  end
+
+  def test_repo_inspect_fails_closed_when_discovery_raises
+    create_sample_job
+    outside = File.join(@tmp_dir, "outside-discovery")
+    FileUtils.mkdir_p(outside)
+    init_temp_git_repo(outside)
+
+    [ArgumentError, EncodingError].each do |error_class|
+      AuditManager::GitInspector.stub(:discover_local_repos, ->(*) { raise error_class, "invalid home" }) do
+        post "/api/repo-inspect", { "path" => @repo_dir }
+        assert_equal 200, last_response.status, "configured roots must work when discovery raises #{error_class}"
+
+        post "/api/repo-inspect", { "path" => outside }
+        assert_equal 403, last_response.status, "undiscovered paths must fail closed when discovery raises #{error_class}"
+      end
+    end
+  end
+
   def test_repo_inspect_rejects_arbitrary_existing_paths
     arbitrary = File.join(@tmp_dir, "arbitrary-dir")
     FileUtils.mkdir_p(arbitrary)
