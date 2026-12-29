@@ -417,6 +417,9 @@ module AuditManager
       repo_dir = worktree ? worktree[:path] : job["repo_dir"]
       workspace_mode = job["workspace_mode"].to_s.empty? ? Config::DEFAULT_WORKSPACE_MODE : job["workspace_mode"].to_s
       timeout_sec = sanitize_timeout_sec(job["timeout_sec"])
+      if chain_context && chain_context[:remaining_budget_sec].to_i.positive?
+        timeout_sec = [timeout_sec, chain_context[:remaining_budget_sec].to_i].min
+      end
       agent_type = job["agent_type"].to_s.strip
       agent_type = @config.default_agent_type if agent_type.empty?
       AgentRegistry.validate_agent_args!(job["agent_args"], agent_type: agent_type)
@@ -449,6 +452,12 @@ module AuditManager
         env["AUDIT_BASE_REF"] = worktree[:base_ref].to_s
       end
 
+      # Expand tokens only in the prompt text: expanding arbitrary env values
+      # would let repo-profile tokens inject agent args or redirect agent_bin.
+      if chain_context && chain_context[:token_values]
+        env["AUDIT_PROMPT"] = ChainHandoff.expand_tokens(env["AUDIT_PROMPT"], chain_context[:token_values])
+      end
+
       if chain_context
         env.merge!(
           "KLIM_CHAIN_ID" => chain_context[:chain_id].to_s,
@@ -462,6 +471,9 @@ module AuditManager
           "KLIM_PREV_HANDOFF_FILE" => chain_context[:prev_handoff_file].to_s,
           "KLIM_PREV_WORKTREE_BRANCH" => chain_context[:prev_worktree_branch].to_s
         )
+        unless chain_context[:prompt_preamble].to_s.strip.empty?
+          env["KLIM_CHAIN_PROMPT_PREAMBLE"] = chain_context[:prompt_preamble].to_s
+        end
         unless chain_context[:prompt_suffix].to_s.strip.empty?
           env["KLIM_CHAIN_PROMPT_SUFFIX"] = chain_context[:prompt_suffix].to_s
         end
@@ -501,7 +513,8 @@ module AuditManager
       end
 
       cmd = resolve_script_command(script_path)
-      execute_with_timeout(env, cmd, repo_dir, timeout_sec)
+      stdout, stderr, exit_code, status = execute_with_timeout(env, cmd, repo_dir, timeout_sec)
+      [stdout, append_budget_timeout_note(stderr, status, chain_context), exit_code, status]
     rescue MissingInterpreterError => e
       ["", "#{e.message}\n", 127, "error"]
     rescue StandardError => e
@@ -536,6 +549,9 @@ module AuditManager
         workspace_mode: workspace_mode,
         job_id: job["id"]
       )
+      full_prompt = ChainHandoff.expand_tokens(full_prompt, chain_context[:token_values]) if chain_context && chain_context[:token_values]
+      preamble = chain_context && chain_context[:prompt_preamble].to_s
+      full_prompt = "#{preamble}\n\n#{full_prompt}" unless preamble.to_s.strip.empty?
       inline_report = inline_context_report(job)
       full_prompt = "#{full_prompt}\n#{inline_report}" if inline_report
 
@@ -552,8 +568,17 @@ module AuditManager
         workdir: repo_dir
       )
       stdout, stderr, exit_code, status = execute_with_timeout(env, cmd, repo_dir, timeout_sec)
+      stderr = append_budget_timeout_note(stderr, status, chain_context)
       stderr += inspection_error_message(local_inspection_error) if local_inspection_error
       [stdout, stderr, exit_code, status]
+    end
+
+    def append_budget_timeout_note(stderr, status, chain_context)
+      remaining = chain_context && chain_context[:remaining_budget_sec].to_i
+      return stderr unless status == "timeout" && remaining&.positive?
+
+      sep = stderr.to_s.empty? || stderr.to_s.end_with?("\n") ? "" : "\n"
+      "#{stderr}#{sep}Chain remaining budget: #{LogSanitizer.sanitize_message(remaining.to_s)}s.\n"
     end
 
     # Synthetic dry-run report (plus handoff envelope for chain steps) shared
@@ -782,6 +807,9 @@ module AuditManager
         "commit" => git_info["commit"],
         "report_file" => report_file
       }
+      if worktree_result && worktree_result["preserve_worktree"]
+        record["worktree_dir"] = worktree_result["worktree_dir"]
+      end
       if worktree_result && worktree_result["kept_branch"]
         record["worktree_branch"] = worktree_result["branch"]
         record["changed_files_count"] = worktree_result["changed_files"].size

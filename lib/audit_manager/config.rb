@@ -28,6 +28,9 @@ module AuditManager
     DEFAULT_JOB_ENABLED = false
     DEFAULT_CHAIN_ENABLED = true
     DEFAULT_CHAIN_STOP_ON_ERROR = true
+    # 0 means unlimited; 7 days caps a chain's total wall-clock budget.
+    DEFAULT_CHAIN_MAX_DURATION_SEC = 0
+    MAX_CHAIN_DURATION_SEC = 604_800
     # Cap on report context inlined into a prompt; prevents prompt blow-up.
     DEFAULT_INLINE_REPORT_MAX_BYTES = 16_384
     # Cap on the `data` object of a klim-handoff envelope; keeps manifests and
@@ -58,6 +61,7 @@ module AuditManager
     def jobs_file = File.join(data_dir, "jobs.json")
     def prompts_file = File.join(data_dir, "prompts.json")
     def chains_file = File.join(data_dir, "chains.json")
+    def repos_file = File.join(data_dir, "repos.json")
     def scripts_dir = File.join(data_dir, "scripts")
     def inline_scripts_dir = File.join(scripts_dir, "inline")
     def reports_dir = File.join(data_dir, "reports")

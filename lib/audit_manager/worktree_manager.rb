@@ -214,6 +214,28 @@ module AuditManager
             "To fix, check the 'origin' remote and network access, or unset KLIM_FETCH_BEFORE_RUN."
     end
 
+    # Removes a worktree preserved by a chain step. Refuses paths outside the
+    # configured worktrees dir and keeps the isolated branch intact (branch
+    # deletion is a separate, explicit helper).
+    def cleanup_preserved_worktree!(repo_dir, worktree_dir)
+      ensure_within_worktrees_dir!(worktree_dir)
+      cleanup_worktree!(repo_dir, worktree_dir, nil, keep_branch: true)
+    end
+
+    # Deletes a Klim-managed `klim/<job>/<tag>` branch with inert git. Refuses
+    # any other branch name so cleanup can never touch a user's branch.
+    def delete_klim_branch!(repo_dir, branch)
+      unless self.class.klim_branch?(branch)
+        raise ValidationError, "Cannot delete branch '#{LogSanitizer.sanitize_message(branch)}' because it is not a Klim-managed branch. To fix, only delete 'klim/<job>/<tag>' branches."
+      end
+
+      _out, err, st = git_capture("branch", "-D", branch, chdir: repo_dir)
+      return true if st.success?
+
+      raise CleanupError, "Cannot delete Klim branch '#{LogSanitizer.sanitize_message(branch)}' because git branch -D failed: #{LogSanitizer.sanitize_message(err)}. " \
+                          "To fix, inspect the branch in '#{LogSanitizer.sanitize_message(repo_dir)}' and delete it manually."
+    end
+
     # Creates an isolated git worktree on a new branch `klim/<job_id>/<tag>`
     # cut from `base_ref` (a branch, tag, remote-tracking ref, or commit;
     # defaults to HEAD), or attaches an existing `klim/...` branch when

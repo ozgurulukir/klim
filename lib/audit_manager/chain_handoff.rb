@@ -20,6 +20,17 @@ module AuditManager
 
     module_function
 
+    # Expands {{token.name}} placeholders against token_values. Unknown tokens
+    # stay literal so existing prompts are unaffected. Block-form gsub keeps
+    # backslashes in replacement values literal (no regex backreference parsing).
+    def expand_tokens(text, token_values)
+      values = token_values.is_a?(Hash) ? token_values : {}
+      TextNormalizer.to_utf8(text.to_s).gsub(/\{\{([a-zA-Z0-9_.-]+)\}\}/) do |match|
+        key = Regexp.last_match(1)
+        values.key?(key) ? TextNormalizer.to_utf8(values[key].to_s) : match
+      end
+    end
+
     # Linear-time (O(n)) scanner for the last fenced ```json [tag] ... ``` block.
     # Tracks line-start state and the next newline monotonically so backtick-heavy
     # lines never trigger repeated forward/backward scans.

@@ -2,6 +2,7 @@
 # Environment variables provided by the runner:
 #   AUDIT_JOB_ID, AUDIT_JOB_NAME, AUDIT_REPO_DIR, AUDIT_PROMPT, AUDIT_WORKSPACE_MODE,
 #   AUDIT_AGENT_TYPE, AUDIT_AGENT_BIN, AUDIT_AGENT_MODEL, AUDIT_AGENT_ARGS, AUDIT_AGY_BIN
+#   KLIM_CHAIN_PROMPT_PREAMBLE (chain steps only): chain-level rules prepended to the prompt.
 #   KLIM_CHAIN_PROMPT_SUFFIX (chain steps only): appended to the prompt.
 #
 # Trusted wrapper: Klim validates a job's agent_args in Ruby
@@ -316,6 +317,10 @@ $LargeFiles
 $TodoHits
 ``````
 "@
+
+if ($env:KLIM_CHAIN_PROMPT_PREAMBLE) {
+  $FullPrompt = "$env:KLIM_CHAIN_PROMPT_PREAMBLE`n`n$FullPrompt"
+}
 
 if ($env:KLIM_CHAIN_PROMPT_SUFFIX) {
   $FullPrompt = "$FullPrompt`n`n$env:KLIM_CHAIN_PROMPT_SUFFIX"

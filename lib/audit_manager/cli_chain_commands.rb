@@ -68,6 +68,9 @@ module AuditManager
         @stdout.puts "Cron:          #{chain["cron_expr"].empty? ? "(none)" : chain["cron_expr"]}"
         @stdout.puts "Handoff Mode:  #{chain["handoff_mode"]}"
         @stdout.puts "Stop on Error: #{chain["stop_on_error"]}"
+        @stdout.puts "Max Duration:  #{format_max_duration(chain["max_duration_sec"])}"
+        @stdout.puts "Prompt Preamble: #{format_prompt_block(chain["prompt_preamble"])}"
+        @stdout.puts "Prompt Suffix:   #{format_prompt_block(chain["prompt_suffix"])}"
         @stdout.puts "Description:   #{chain["description"]}" unless chain["description"].empty?
       end
       0
@@ -79,7 +82,10 @@ module AuditManager
         "stop_on_error" => Config::DEFAULT_CHAIN_STOP_ON_ERROR,
         "handoff_mode" => Config::DEFAULT_HANDOFF_MODE,
         "cron_expr" => "",
-        "description" => ""
+        "description" => "",
+        "prompt_preamble" => "",
+        "prompt_suffix" => "",
+        "max_duration_sec" => Config::DEFAULT_CHAIN_MAX_DURATION_SEC
       }
       json_mode = false
 
@@ -90,6 +96,9 @@ module AuditManager
         o.on("--steps LIST", "Comma-separated ordered job IDs (e.g. audit,review)") { |v| opts["steps"] = v }
         o.on("--cron EXPR", "Optional 5-field cron schedule") { |v| opts["cron_expr"] = v }
         o.on("--handoff MODE", "Handoff mode: best_effort (default) or strict") { |v| opts["handoff_mode"] = v }
+        o.on("--max-duration SEC", "Chain wall-clock budget in seconds (0 = unlimited)") { |v| opts["max_duration_sec"] = v }
+        o.on("--preamble-file PATH", "Read chain prompt preamble from UTF-8 file") { |v| opts["prompt_preamble"] = read_prompt_file!(v, "--preamble-file") }
+        o.on("--suffix-file PATH", "Read chain prompt suffix from UTF-8 file") { |v| opts["prompt_suffix"] = read_prompt_file!(v, "--suffix-file") }
         o.on("--continue-on-error", "Continue remaining steps even if a step fails") { opts["stop_on_error"] = false }
         o.on("--disabled", "Create chain in paused state") { opts["enabled"] = false }
         o.on("-j", "--json", "Emit JSON output") { json_mode = true }
@@ -120,6 +129,9 @@ module AuditManager
         o.on("--steps LIST", "Comma-separated ordered job IDs (e.g. audit,review)") { |v| opts["steps"] = v }
         o.on("--cron EXPR", "Optional 5-field cron schedule") { |v| opts["cron_expr"] = v }
         o.on("--handoff MODE", "Handoff mode: best_effort (default) or strict") { |v| opts["handoff_mode"] = v }
+        o.on("--max-duration SEC", "Chain wall-clock budget in seconds (0 = unlimited)") { |v| opts["max_duration_sec"] = v }
+        o.on("--preamble-file PATH", "Read chain prompt preamble from UTF-8 file") { |v| opts["prompt_preamble"] = read_prompt_file!(v, "--preamble-file") }
+        o.on("--suffix-file PATH", "Read chain prompt suffix from UTF-8 file") { |v| opts["prompt_suffix"] = read_prompt_file!(v, "--suffix-file") }
         o.on("--stop-on-error", "Stop the chain when a step fails") { opts["stop_on_error"] = true }
         o.on("--continue-on-error", "Continue remaining steps even if a step fails") { opts["stop_on_error"] = false }
         o.on("--disabled", "Pause chain") { opts["enabled"] = false }
@@ -157,6 +169,9 @@ module AuditManager
           @stdout.puts "Cron:          #{merged["cron_expr"].to_s.empty? ? "(none)" : merged["cron_expr"]}"
           @stdout.puts "Handoff Mode:  #{merged["handoff_mode"]}"
           @stdout.puts "Stop on Error: #{merged["stop_on_error"]}"
+          @stdout.puts "Max Duration:  #{format_max_duration(merged["max_duration_sec"])}"
+          @stdout.puts "Prompt Preamble: #{format_prompt_block(merged["prompt_preamble"])}"
+          @stdout.puts "Prompt Suffix:   #{format_prompt_block(merged["prompt_suffix"])}"
           @stdout.puts "Description:   #{merged["description"]}" unless merged["description"].to_s.empty?
         end
         return 0
@@ -212,11 +227,14 @@ module AuditManager
     end
 
     def chains_run(args)
-      opts = { dry_run: false, fetch: false, require_clean: false, json: false }
-      parser = build_option_parser("Usage: klim chains run <CHAIN_ID> [--dry-run] [--fetch] [--require-clean] [--json]") do |o|
+      opts = { dry_run: false, fetch: false, require_clean: false, cleanup: nil, json: false }
+      parser = build_option_parser("Usage: klim chains run <CHAIN_ID> [--dry-run] [--fetch] [--require-clean] [--cleanup[=success|always]] [--json]") do |o|
         o.on("-n", "--dry-run", "Run without invoking AI agents or custom scripts (AUDIT_DRY_RUN=1)") { opts[:dry_run] = true }
         o.on("--fetch", "Fetch origin before resolving the worktree base (KLIM_FETCH_BEFORE_RUN=1)") { opts[:fetch] = true }
         o.on("--require-clean", "Refuse worktree runs on dirty or non-default branches (KLIM_REQUIRE_CLEAN_REPO=1)") { opts[:require_clean] = true }
+        o.on("--cleanup [MODE]", "Clean up worktrees and klim/... branches (success|always, default success)") do |mode|
+          opts[:cleanup] = mode.nil? ? "success" : mode
+        end
         o.on("-j", "--json", "Emit JSON output") { opts[:json] = true }
       end
       rest = parser.parse(args)
@@ -224,11 +242,15 @@ module AuditManager
 
       chain_id = rest.first
       raise ValidationError, "Cannot run chain because CHAIN_ID is missing. Usage: klim chains run <CHAIN_ID>." if chain_id.to_s.empty?
+      if opts[:cleanup] && !%w[success always].include?(opts[:cleanup])
+        raise ValidationError, "Cannot run chain because --cleanup mode '#{LogSanitizer.sanitize_message(opts[:cleanup])}' is invalid. " \
+                               "To fix, use 'success' or 'always'."
+      end
 
       manifest = with_dry_run(opts[:dry_run]) do
         with_env("KLIM_FETCH_BEFORE_RUN", "1", enabled: opts[:fetch]) do
           with_env("KLIM_REQUIRE_CLEAN_REPO", "1", enabled: opts[:require_clean]) do
-            chain_runner.run_chain(chain_id)
+            chain_runner.run_chain(chain_id, cleanup: opts[:cleanup])
           end
         end
       end
@@ -260,9 +282,48 @@ module AuditManager
             step["report_file"] || "-"
           )
         end
+        print_cleanup_hint(manifest) unless opts[:cleanup]
       end
 
       %w[error timeout].include?(manifest["status"]) ? 1 : 0
+    end
+
+    def format_max_duration(raw)
+      sec = raw.to_i
+      sec.positive? ? "#{sec}s" : "(unlimited)"
+    end
+
+    def format_prompt_block(raw)
+      text = raw.to_s
+      text.empty? ? "(none)" : "#{text.bytesize} bytes"
+    end
+
+    def read_prompt_file!(path, flag)
+      raw = File.binread(path)
+      if raw.bytesize > ChainStore::MAX_PROMPT_BLOCK_BYTES
+        raise ValidationError, "Cannot read #{flag} because '#{LogSanitizer.sanitize_message(path)}' exceeds #{ChainStore::MAX_PROMPT_BLOCK_BYTES} bytes. To fix, shorten the file and retry."
+      end
+      unless raw.dup.force_encoding(Encoding::UTF_8).valid_encoding?
+        raise ValidationError, "Cannot read #{flag} because '#{LogSanitizer.sanitize_message(path)}' is not valid UTF-8. To fix, save the file as UTF-8 and retry."
+      end
+
+      TextNormalizer.to_utf8(raw)
+    rescue SystemCallError => e
+      raise ValidationError, "Cannot read #{flag} because '#{LogSanitizer.sanitize_message(path)}' could not be read (#{LogSanitizer.sanitize_message(e.message)}). To fix, check the path and permissions."
+    end
+
+    # Default (no --cleanup) hint: only show exact follow-up commands when the
+    # run actually left a preserved worktree or a Klim-managed branch behind.
+    def print_cleanup_hint(manifest)
+      steps = Array(manifest["steps"])
+      worktrees = steps.map { |step| step["worktree_dir"] }.compact.reject(&:empty?).uniq
+      branches = steps.map { |step| step["worktree_branch"] }.compact.select { |branch| WorktreeManager.klim_branch?(branch) }.uniq
+      return if worktrees.empty? && branches.empty?
+
+      parts = []
+      parts << "klim gc --dry-run" unless worktrees.empty?
+      branches.each { |branch| parts << "git branch -D #{branch}" }
+      @stdout.puts "Next cleanup: #{parts.join("; ")}"
     end
 
     def chains_runs(args)

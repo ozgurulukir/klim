@@ -9,18 +9,20 @@ require_relative "resource_id"
 module AuditManager
   # Executes a linear chain of existing jobs with deterministic structured handoff storage.
   class ChainRunner
-    def initialize(config: Config.new, clock: -> { Time.now }, id_hex_generator: ->(n) { SecureRandom.hex(n) })
+    def initialize(config: Config.new, clock: -> { Time.now }, monotonic_clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }, id_hex_generator: ->(n) { SecureRandom.hex(n) })
       @config = config
       @clock = clock
+      @monotonic_clock = monotonic_clock
       @id_hex_generator = id_hex_generator
       @config.bootstrap!
       @chain_store = ChainStore.new(@config)
       @job_store = JobStore.new(@config)
+      @repo_profile_store = RepoProfileStore.new(@config)
       @report_store = ReportStore.new(@config)
       @runner = Runner.new(config: @config, clock: @clock)
     end
 
-    def run_chain(chain_id)
+    def run_chain(chain_id, cleanup: nil)
       validate_chain_id!(chain_id)
 
       chain = @chain_store.find(chain_id)
@@ -45,7 +47,7 @@ module AuditManager
             raise ValidationError, "Cannot run chain '#{chain_id}' because it was not found in #{@config.chains_file}."
           end
 
-          execute_locked_chain(live_chain)
+          execute_locked_chain(live_chain, cleanup: cleanup)
         ensure
           lock_file.flock(File::LOCK_UN)
         end
@@ -61,11 +63,12 @@ module AuditManager
       raise ValidationError, "Cannot run chain '#{LogSanitizer.sanitize_message(chain_id)}' because its ID is invalid. To fix, use letters, numbers, hyphens (-), or underscores (_) in #{@config.chains_file}."
     end
 
-    def execute_locked_chain(chain)
-      started_mono = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    def execute_locked_chain(chain, cleanup: nil)
+      started_mono = @monotonic_clock.call
       now = @clock.call
       started_at = now.utc.iso8601
       chain_run_id = "#{now.strftime("%Y%m%d-%H%M%S")}-#{@id_hex_generator.call(3)}"
+      budget_sec = chain["max_duration_sec"].to_i
 
       run_dir = File.join(@chain_store.runs_dir(chain["id"]), chain_run_id)
       FileUtils.mkdir_p(run_dir)
@@ -85,18 +88,27 @@ module AuditManager
       begin
         steps.each_with_index do |job_id, idx|
           step_index = idx + 1
-          step_dir = resolve_step_dir!(run_dir, step_index, job_id)
 
           if state[:stopped]
             state[:step_records] << build_skipped_step(step_index, job_id, state[:stop_reason])
             next
           end
 
+          elapsed = @monotonic_clock.call - started_mono
+          if budget_exhausted?(budget_sec, elapsed, step_timeout_sec(job_id))
+            state[:stop_reason] = "budget_exhausted"
+            state[:stopped] = true
+            state[:step_records] << build_skipped_step(step_index, job_id, state[:stop_reason])
+            next
+          end
+
+          step_dir = resolve_step_dir!(run_dir, step_index, job_id)
+          remaining_budget_sec = budget_sec.positive? ? [(budget_sec - elapsed).floor, 0].max : nil
           state[:in_flight_step] = {
             step_index: step_index,
             job_id: job_id,
             step_dir: step_dir,
-            started_mono: Process.clock_gettime(Process::CLOCK_MONOTONIC)
+            started_mono: @monotonic_clock.call
           }
           # A previous step's preserved worktree must not leak into this
           # step's aborted record if the interrupt lands before Runner runs.
@@ -108,20 +120,37 @@ module AuditManager
             total_steps: steps.size,
             job_id: job_id,
             step_dir: step_dir,
-            state: state
+            state: state,
+            remaining_budget_sec: remaining_budget_sec
           )
 
           apply_step_outcome!(state, chain: chain, step_entry: step_entry, extracted: extracted, total_steps: steps.size)
         end
 
-        persist_manifest(
+        manifest = persist_manifest(
           chain: chain,
           chain_run_id: chain_run_id,
           run_dir: run_dir,
           started_at: started_at,
           started_mono: started_mono,
-          state: state
+          state: state,
+          budget_sec: budget_sec
         )
+        if cleanup
+          cleanup_result = cleanup_policy_matches?(cleanup, state) ? cleanup_run_artifacts!(state) : nil
+          manifest = persist_manifest(
+            chain: chain,
+            chain_run_id: chain_run_id,
+            run_dir: run_dir,
+            started_at: started_at,
+            started_mono: started_mono,
+            state: state,
+            budget_sec: budget_sec,
+            cleanup: cleanup,
+            cleanup_result: cleanup_result
+          )
+        end
+        manifest
       rescue SignalException => e
         persist_interrupted_manifest(
           chain: chain,
@@ -130,10 +159,70 @@ module AuditManager
           started_at: started_at,
           started_mono: started_mono,
           state: state,
-          error: e
+          error: e,
+          budget_sec: budget_sec
         )
         raise
       end
+    end
+
+    def budget_exhausted?(budget_sec, elapsed, step_timeout)
+      return false unless budget_sec.positive?
+
+      elapsed >= budget_sec || elapsed + step_timeout > budget_sec
+    end
+
+    def step_timeout_sec(job_id)
+      job = @job_store.find(job_id)
+      parsed = Float(job && job["timeout_sec"].to_s.strip, exception: false)
+      return parsed.to_i if parsed&.finite? && parsed.positive? && parsed <= Config::MAX_TIMEOUT_SEC
+
+      Config::DEFAULT_TIMEOUT_SEC
+    end
+
+    def cleanup_policy_matches?(mode, state)
+      return false unless %w[success always].include?(mode)
+
+      mode == "always" || (state[:overall_status] == "ok" && state[:stop_reason].nil?)
+    end
+
+    def cleanup_run_artifacts!(state)
+      worktree_pairs = state[:step_records].filter_map do |record|
+        worktree_dir = record["worktree_dir"]
+        repo_dir = record["repo_dir"]
+        next if worktree_dir.to_s.strip.empty? || repo_dir.to_s.strip.empty?
+
+        [repo_dir, worktree_dir]
+      end.uniq
+      branch_pairs = state[:step_records].filter_map do |record|
+        branch = record["worktree_branch"]
+        repo_dir = record["repo_dir"]
+        next unless WorktreeManager.klim_branch?(branch) && !repo_dir.to_s.strip.empty?
+
+        [repo_dir, branch]
+      end.uniq
+
+      cleaned_worktrees = []
+      cleaned_branches = []
+      cleanup_errors = []
+      worktree_manager = WorktreeManager.new(@config)
+
+      worktree_pairs.each do |repo_dir, worktree_dir|
+        worktree_manager.cleanup_preserved_worktree!(repo_dir, worktree_dir)
+        cleaned_worktrees << worktree_dir
+      rescue StandardError => e
+        cleanup_errors << LogSanitizer.sanitize_message("Cannot clean up worktree '#{worktree_dir}': #{e.message}")
+      end
+
+      branch_pairs.each do |repo_dir, branch|
+        worktree_manager.delete_klim_branch!(repo_dir, branch)
+        cleaned_branches << branch
+      rescue StandardError => e
+        cleanup_errors << LogSanitizer.sanitize_message("Cannot delete branch '#{branch}': #{e.message}")
+      end
+
+      cleanup_errors.each { |message| warn("Klim: #{message}") }
+      { cleaned_worktrees: cleaned_worktrees, cleaned_branches: cleaned_branches, cleanup_errors: cleanup_errors }
     end
 
     def resolve_step_dir!(run_dir, step_index, job_id)
@@ -174,7 +263,7 @@ module AuditManager
           "job_id" => step[:job_id],
           "run_id" => completed && completed["run_id"],
           "status" => completed ? completed["status"] : "aborted",
-          "duration_sec" => (Process.clock_gettime(Process::CLOCK_MONOTONIC) - step[:started_mono]).round(2),
+          "duration_sec" => (@monotonic_clock.call - step[:started_mono]).round(2),
           "exit_code" => completed && completed["exit_code"],
           "report_file" => interrupt_context[:report_file],
           "repo_dir" => worktree && worktree["repo_dir"],
@@ -193,7 +282,7 @@ module AuditManager
       end
     end
 
-    def persist_interrupted_manifest(chain:, chain_run_id:, run_dir:, started_at:, started_mono:, state:, error:)
+    def persist_interrupted_manifest(chain:, chain_run_id:, run_dir:, started_at:, started_mono:, state:, error:, budget_sec: 0)
       state[:overall_status] = "aborted"
       state[:stop_reason] = "interrupted"
       if state[:in_flight_step]
@@ -213,7 +302,8 @@ module AuditManager
         run_dir: run_dir,
         started_at: started_at,
         started_mono: started_mono,
-        state: state
+        state: state,
+        budget_sec: budget_sec
       )
       log_interrupted_chain(chain: chain, step: state[:in_flight_step], interrupt_context: state[:interrupt_context], error: error)
       manifest
@@ -235,7 +325,7 @@ module AuditManager
       warn(LogSanitizer.sanitize_message(parts.join("; ")))
     end
 
-    def execute_step(chain:, chain_run_id:, step_index:, total_steps:, job_id:, step_dir:, state:)
+    def execute_step(chain:, chain_run_id:, step_index:, total_steps:, job_id:, step_dir:, state:, remaining_budget_sec: nil)
       FileUtils.mkdir_p(step_dir)
       input_path = File.join(step_dir, "input.json")
       handoff_path = File.join(step_dir, "handoff.json")
@@ -264,7 +354,9 @@ module AuditManager
         input_payload: input_payload,
         prev_step: prev_step,
         prev_worktree_branch: effective_prev_branch,
-        prev_repo_dir: effective_prev_repo
+        prev_repo_dir: effective_prev_repo,
+        step_job: step_job,
+        remaining_budget_sec: remaining_budget_sec
       )
       chain_context[:interrupt_context] = state[:interrupt_context]
 
@@ -293,6 +385,7 @@ module AuditManager
         "base_commit" => run_record["base_commit"],
         "dirty_tree" => run_record["dirty_tree"],
         "worktree_branch" => run_record["worktree_branch"],
+        "worktree_dir" => run_record["worktree_dir"],
         "input_file" => input_path,
         "handoff_file" => nil,
         "handoff_valid" => extracted[:valid],
@@ -347,16 +440,26 @@ module AuditManager
       canonical_path(step_repo) == canonical_path(prev_repo)
     end
 
-    def build_chain_context(chain:, chain_run_id:, step_index:, total_steps:, input_path:, input_payload:, prev_step:, prev_worktree_branch:, prev_repo_dir:)
+    def build_chain_context(chain:, chain_run_id:, step_index:, total_steps:, input_path:, input_payload:, prev_step:, prev_worktree_branch:, prev_repo_dir:, step_job: nil, remaining_budget_sec: nil)
       prev_excerpt = read_prev_excerpt(prev_step)
-      prompt_suffix = [
-        ChainHandoff.build_previous_context(
-          input_payload,
-          prev_report_excerpt: prev_excerpt,
-          handoff_file: input_payload["prev_handoff_file"]
-        ),
-        ChainHandoff.build_output_instructions(step_index: step_index, total_steps: total_steps)
-      ].reject(&:empty?).join("\n")
+      token_values = build_token_values(
+        chain: chain,
+        step_index: step_index,
+        total_steps: total_steps,
+        job_id: input_payload["job_id"],
+        step_job: step_job
+      )
+      prev_context = ChainHandoff.build_previous_context(
+        input_payload,
+        prev_report_excerpt: prev_excerpt,
+        handoff_file: input_payload["prev_handoff_file"]
+      )
+      expanded_suffix = ChainHandoff.expand_tokens(chain["prompt_suffix"].to_s, token_values)
+      output_instructions = ChainHandoff.build_output_instructions(step_index: step_index, total_steps: total_steps)
+      # Keep the klim-handoff output contract LAST so token values cannot
+      # accidentally place instructions after the contract.
+      prompt_suffix = [prev_context, expanded_suffix, output_instructions].reject(&:empty?).join("\n")
+      prompt_preamble = ChainHandoff.expand_tokens(chain["prompt_preamble"].to_s, token_values)
 
       strict = chain["handoff_mode"] == "strict"
       {
@@ -373,8 +476,21 @@ module AuditManager
         prev_repo_dir: prev_repo_dir,
         handoff_keys: strict ? chain["handoff_keys"] : nil,
         handoff_data_keys: strict ? chain["handoff_data_keys"] : nil,
-        prompt_suffix: prompt_suffix
+        prompt_preamble: prompt_preamble,
+        prompt_suffix: prompt_suffix,
+        token_values: token_values,
+        remaining_budget_sec: remaining_budget_sec
       }
+    end
+
+    def build_token_values(chain:, step_index:, total_steps:, job_id:, step_job:)
+      repo_dir = step_job ? step_job["repo_dir"] : nil
+      @repo_profile_store.token_values(repo_dir).merge(
+        "chain_id" => chain["id"].to_s,
+        "step_index" => step_index.to_s,
+        "total_steps" => total_steps.to_s,
+        "job_id" => job_id.to_s
+      )
     end
 
     def run_step_job(job_id, step_job, chain_context)
@@ -452,8 +568,8 @@ module AuditManager
       end
     end
 
-    def persist_manifest(chain:, chain_run_id:, run_dir:, started_at:, started_mono:, state:)
-      duration_sec = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_mono).round(2)
+    def persist_manifest(chain:, chain_run_id:, run_dir:, started_at:, started_mono:, state:, budget_sec: 0, cleanup: nil, cleanup_result: nil)
+      duration_sec = (@monotonic_clock.call - started_mono).round(2)
       manifest = {
         "chain_id" => chain["id"],
         "chain_name" => chain["name"],
@@ -465,10 +581,18 @@ module AuditManager
         "started_at" => started_at,
         "finished_at" => @clock.call.utc.iso8601,
         "duration_sec" => duration_sec,
+        "budget_sec" => budget_sec,
+        "budget_spent_sec" => duration_sec,
         "run_dir" => run_dir,
         "steps" => state[:step_records]
       }
       manifest["warnings"] = state[:warnings] if state[:warnings] && !state[:warnings].empty?
+      if cleanup
+        manifest["cleanup"] = cleanup
+        manifest["cleaned_worktrees"] = cleanup_result ? cleanup_result[:cleaned_worktrees] : []
+        manifest["cleaned_branches"] = cleanup_result ? cleanup_result[:cleaned_branches] : []
+        manifest["cleanup_errors"] = cleanup_result ? cleanup_result[:cleanup_errors] : []
+      end
 
       AtomicFile.write_json(File.join(run_dir, "manifest.json"), manifest)
       AtomicFile.write_json(
@@ -521,6 +645,8 @@ module AuditManager
         "started_at" => now,
         "finished_at" => now,
         "duration_sec" => 0.0,
+        "budget_sec" => chain["max_duration_sec"].to_i,
+        "budget_spent_sec" => 0.0,
         "run_dir" => nil,
         "steps" => []
       }

@@ -17,6 +17,7 @@ module AuditManager
     CHAIN_ID_REGEX = ResourceId::PATTERN
     ALLOWED_HANDOFF_MODES = %w[best_effort strict].freeze
     MAX_JSON_BYTES = AtomicFile::MAX_JSON_BYTES
+    MAX_PROMPT_BLOCK_BYTES = 16_384
 
     def initialize(config)
       @config = config
@@ -240,6 +241,9 @@ module AuditManager
 
       handoff_keys = parse_key_list(attrs["handoff_keys"], "handoff_keys")
       handoff_data_keys = parse_key_list(attrs["handoff_data_keys"], "handoff_data_keys")
+      prompt_preamble = parse_prompt_block(attrs["prompt_preamble"], "prompt_preamble")
+      prompt_suffix = parse_prompt_block(attrs["prompt_suffix"], "prompt_suffix")
+      max_duration_sec = parse_max_duration_sec(attrs["max_duration_sec"])
 
       cron_expr = attrs["cron_expr"].to_s.strip
       Scheduler.parse_cron(cron_expr) unless cron_expr.empty?
@@ -254,8 +258,63 @@ module AuditManager
         "stop_on_error" => truthy?(attrs.key?("stop_on_error") ? attrs["stop_on_error"] : Config::DEFAULT_CHAIN_STOP_ON_ERROR),
         "handoff_mode" => handoff_mode,
         "handoff_keys" => handoff_keys,
-        "handoff_data_keys" => handoff_data_keys
+        "handoff_data_keys" => handoff_data_keys,
+        "prompt_preamble" => prompt_preamble,
+        "prompt_suffix" => prompt_suffix,
+        "max_duration_sec" => max_duration_sec
       }
+    end
+
+    def parse_prompt_block(raw, label)
+      return "" if raw.nil? || raw == ""
+
+      unless raw.is_a?(String)
+        raise ValidationError, "Cannot save chain because #{label} must be a String. To fix, supply plain UTF-8 text."
+      end
+
+      text = TextNormalizer.to_utf8(raw)
+      if text.bytesize > MAX_PROMPT_BLOCK_BYTES
+        raise ValidationError, "Cannot save chain because #{label} exceeds #{MAX_PROMPT_BLOCK_BYTES} bytes. To fix, shorten #{label} to at most #{MAX_PROMPT_BLOCK_BYTES} bytes."
+      end
+
+      text
+    end
+
+    def parse_max_duration_sec(raw)
+      return Config::DEFAULT_CHAIN_MAX_DURATION_SEC if raw.nil? || raw == ""
+
+      text =
+        if raw.is_a?(Integer)
+          raw.to_s
+        elsif raw.is_a?(String)
+          TextNormalizer.to_utf8(raw).strip
+        end
+      unless text&.match?(/\A[0-9]+\z/)
+        raise ValidationError, "Cannot save chain because max_duration_sec '#{LogSanitizer.sanitize_message(raw.to_s)}' is not a non-negative whole number of seconds. To fix, enter 0 for unlimited or a whole number up to #{Config::MAX_CHAIN_DURATION_SEC}."
+      end
+
+      sec = text.to_i
+      if sec > Config::MAX_CHAIN_DURATION_SEC
+        raise ValidationError, "Cannot save chain because max_duration_sec #{sec} exceeds the maximum of #{Config::MAX_CHAIN_DURATION_SEC} seconds (7 days). To fix, choose a value between 0 and #{Config::MAX_CHAIN_DURATION_SEC}."
+      end
+
+      sec
+    end
+
+    # Hand-edited chains.json can carry malformed budgets; fall back to the
+    # default instead of raising while listing chains or running a different one.
+    def hydrate_max_duration_sec(raw)
+      return Config::DEFAULT_CHAIN_MAX_DURATION_SEC if raw.nil? || raw == ""
+
+      sec =
+        if raw.is_a?(Integer)
+          raw
+        elsif raw.is_a?(String)
+          Integer(TextNormalizer.to_utf8(raw).strip, 10, exception: false)
+        end
+      return Config::DEFAULT_CHAIN_MAX_DURATION_SEC unless sec&.between?(0, Config::MAX_CHAIN_DURATION_SEC)
+
+      sec
     end
 
     def parse_steps(raw)
@@ -289,6 +348,11 @@ module AuditManager
       hydrated["handoff_mode"] = Config::DEFAULT_HANDOFF_MODE unless ALLOWED_HANDOFF_MODES.include?(hydrated["handoff_mode"])
       hydrated["handoff_keys"] = [] unless hydrated["handoff_keys"].is_a?(Array)
       hydrated["handoff_data_keys"] = [] unless hydrated["handoff_data_keys"].is_a?(Array)
+      %w[prompt_preamble prompt_suffix].each do |field|
+        text = hydrated[field].is_a?(String) ? TextNormalizer.to_utf8(hydrated[field]) : ""
+        hydrated[field] = text.bytesize <= MAX_PROMPT_BLOCK_BYTES ? text : ""
+      end
+      hydrated["max_duration_sec"] = hydrate_max_duration_sec(hydrated["max_duration_sec"])
       hydrated["enabled"] = Config::DEFAULT_CHAIN_ENABLED if hydrated["enabled"].nil?
       hydrated
     end

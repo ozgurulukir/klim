@@ -1617,14 +1617,14 @@ class CliTest < AuditManagerTestCase
 
     seen_chain = nil
     fake_chain_runner = Object.new
-    fake_chain_runner.define_singleton_method(:run_chain) do |chain_id|
-      seen_chain = [chain_id, ENV["KLIM_FETCH_BEFORE_RUN"], ENV["KLIM_REQUIRE_CLEAN_REPO"], ENV["AUDIT_DRY_RUN"]]
+    fake_chain_runner.define_singleton_method(:run_chain) do |chain_id, cleanup: nil|
+      seen_chain = [chain_id, ENV["KLIM_FETCH_BEFORE_RUN"], ENV["KLIM_REQUIRE_CLEAN_REPO"], ENV["AUDIT_DRY_RUN"], cleanup]
       { "chain_id" => chain_id, "status" => "ok", "steps" => [] }
     end
     chain_cli = AuditManager::CLI.new(["chains", "run", "c1", "--fetch", "--require-clean", "--dry-run", "--json"],
                                       config: @config, stdout: StringIO.new, stderr: StringIO.new)
     assert_equal 0, chain_cli.stub(:chain_runner, fake_chain_runner) { chain_cli.run }
-    assert_equal ["c1", "1", "1", "1"], seen_chain
+    assert_equal ["c1", "1", "1", "1", nil], seen_chain
     assert_nil ENV["KLIM_FETCH_BEFORE_RUN"]
     assert_nil ENV["KLIM_REQUIRE_CLEAN_REPO"]
     assert_nil ENV["AUDIT_DRY_RUN"]
@@ -1633,5 +1633,105 @@ class CliTest < AuditManagerTestCase
     assert_equal 2, code
     assert_includes err, "invalid option"
     assert_empty out
+  end
+
+  def test_cli_chains_create_update_show_preamble_suffix_and_max_duration
+    create_sample_job("flag-job")
+    preamble_file = File.join(@tmp_dir, "preamble.md")
+    suffix_file = File.join(@tmp_dir, "suffix.md")
+    File.write(preamble_file, "PREAMBLE {{chain_id}}\n")
+    File.write(suffix_file, "SUFFIX {{step_index}}\n")
+
+    code, out, err = run_cli(["chains", "create", "--id", "flag-chain", "--name", "Flag Chain",
+                              "--steps", "flag-job", "--max-duration", "900",
+                              "--preamble-file", preamble_file, "--suffix-file", suffix_file, "--json"])
+    assert_equal 0, code, err
+    chain = JSON.parse(out)
+    assert_equal "PREAMBLE {{chain_id}}\n", chain["prompt_preamble"]
+    assert_equal "SUFFIX {{step_index}}\n", chain["prompt_suffix"]
+    assert_equal 900, chain["max_duration_sec"]
+
+    code, out, err = run_cli(["chains", "show", "flag-chain"])
+    assert_equal 0, code, err
+    assert_includes out, "Max Duration:  900s"
+    assert_includes out, "Prompt Preamble: #{chain["prompt_preamble"].bytesize} bytes"
+    assert_includes out, "Prompt Suffix:   #{chain["prompt_suffix"].bytesize} bytes"
+
+    code, out, err = run_cli(["chains", "update", "flag-chain", "--max-duration", "0", "--dry-run"])
+    assert_equal 0, code, err
+    assert_includes out, "Max Duration:  (unlimited)"
+
+    code, _out, err = run_cli(["chains", "create", "--id", "bad-file-chain", "--name", "Bad",
+                               "--steps", "flag-job", "--preamble-file", File.join(@tmp_dir, "missing.md")])
+    assert_equal 2, code
+    assert_includes err, "Cannot read --preamble-file"
+
+    oversized = File.join(@tmp_dir, "huge.md")
+    File.write(oversized, "x" * (AuditManager::ChainStore::MAX_PROMPT_BLOCK_BYTES + 1))
+    code, _out, err = run_cli(["chains", "update", "flag-chain", "--suffix-file", oversized])
+    assert_equal 2, code
+    assert_includes err, "exceeds #{AuditManager::ChainStore::MAX_PROMPT_BLOCK_BYTES} bytes"
+
+    invalid_utf8 = File.join(@tmp_dir, "bad.md")
+    File.binwrite(invalid_utf8, "\xFF\xFE".b)
+    code, _out, err = run_cli(["chains", "update", "flag-chain", "--preamble-file", invalid_utf8])
+    assert_equal 2, code
+    assert_includes err, "not valid UTF-8"
+  end
+
+  def test_cli_chains_run_cleanup_modes_and_default_hint
+    create_sample_job("cleanup-cli-job")
+    AuditManager::ChainStore.new(@config).save(
+      { "id" => "cleanup-cli-chain", "name" => "Cleanup", "steps" => ["cleanup-cli-job"] }, creating: true
+    )
+    seen = []
+    fake_chain_runner = Object.new
+    fake_chain_runner.define_singleton_method(:run_chain) do |chain_id, cleanup: nil|
+      seen << cleanup
+      {
+        "chain_id" => chain_id, "status" => "ok", "stop_reason" => nil, "duration_sec" => 0.1,
+        "cleanup" => cleanup, "cleaned_worktrees" => [], "cleaned_branches" => [], "cleanup_errors" => [],
+        "steps" => [
+          { "step_index" => 1, "job_id" => "cleanup-cli-job", "status" => "ok", "duration_sec" => 0.1,
+            "handoff_valid" => false, "handoff_error" => nil, "report_file" => "r.md",
+            "worktree_dir" => "/data/worktrees/abc123",
+            "worktree_branch" => "klim/cleanup-cli-job/20261229-120000-abcd" }
+        ]
+      }
+    end
+
+    run_cleanup_cli = lambda do |argv|
+      out = StringIO.new
+      err = StringIO.new
+      cli = AuditManager::CLI.new(argv, config: @config, stdout: out, stderr: err)
+      [cli.stub(:chain_runner, fake_chain_runner) { cli.run }, out.string, err.string]
+    end
+
+    code, out, err = run_cleanup_cli.call(["chains", "run", "cleanup-cli-chain"])
+    assert_equal 0, code, err
+    assert_nil seen.last
+    assert_includes out, "klim gc --dry-run"
+    assert_includes out, "git branch -D klim/cleanup-cli-job/20261229-120000-abcd"
+
+    code, out, err = run_cleanup_cli.call(["chains", "run", "cleanup-cli-chain", "--json"])
+    assert_equal 0, code, err
+    refute_includes out, "klim gc --dry-run"
+
+    code, _out, err = run_cleanup_cli.call(["chains", "run", "cleanup-cli-chain", "--cleanup"])
+    assert_equal 0, code, err
+    assert_equal "success", seen.last
+
+    code, _out, err = run_cleanup_cli.call(["chains", "run", "cleanup-cli-chain", "--cleanup=always"])
+    assert_equal 0, code, err
+    assert_equal "always", seen.last
+
+    code, _out, err = run_cleanup_cli.call(["chains", "run", "cleanup-cli-chain", "--cleanup", "always"])
+    assert_equal 0, code, err
+    assert_equal "always", seen.last
+
+    code, out, err = run_cleanup_cli.call(["chains", "run", "cleanup-cli-chain", "--cleanup=bogus"])
+    assert_equal 2, code
+    assert_empty out
+    assert_includes err, "--cleanup mode 'bogus' is invalid"
   end
 end

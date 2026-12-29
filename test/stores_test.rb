@@ -1170,4 +1170,105 @@ class StoresTest < AuditManagerTestCase
     refute_includes error.message, "\n"
     refute_includes error.message, "\e["
   end
+
+  def test_chain_store_prompt_blocks_and_max_duration_sec
+    AuditManager::JobStore.new(@config).save(
+      { "id" => "budget-job", "name" => "Budget Job", "repo_dir" => @repo_dir,
+        "source_type" => "prompt", "audit_prompt" => "check", "timeout_sec" => 30 },
+      creating: true
+    )
+    chains = AuditManager::ChainStore.new(@config)
+    base = { "id" => "prompt-budget-chain", "name" => "Prompt Budget Chain", "steps" => ["budget-job"] }
+
+    saved = chains.save(base.merge("prompt_preamble" => "PRE {{chain_id}}", "prompt_suffix" => "SUF", "max_duration_sec" => "600"), creating: true)
+    assert_equal "PRE {{chain_id}}", saved["prompt_preamble"]
+    assert_equal "SUF", saved["prompt_suffix"]
+    assert_equal 600, saved["max_duration_sec"]
+    loaded = chains.find("prompt-budget-chain")
+    assert_equal "PRE {{chain_id}}", loaded["prompt_preamble"]
+    assert_equal "SUF", loaded["prompt_suffix"]
+    assert_equal 600, loaded["max_duration_sec"]
+
+    defaults = chains.save(base.merge("id" => "prompt-defaults-chain"), creating: true)
+    assert_equal "", defaults["prompt_preamble"]
+    assert_equal "", defaults["prompt_suffix"]
+    assert_equal 0, defaults["max_duration_sec"]
+
+    too_long = "x" * (AuditManager::ChainStore::MAX_PROMPT_BLOCK_BYTES + 1)
+    assert_raises(AuditManager::ValidationError) { chains.validate(base.merge("prompt_preamble" => too_long)) }
+    assert_raises(AuditManager::ValidationError) { chains.validate(base.merge("prompt_suffix" => too_long)) }
+    assert_raises(AuditManager::ValidationError) { chains.validate(base.merge("prompt_preamble" => 123)) }
+
+    ["-1", "1.5", "abc", "1e3", 1.5, -5, AuditManager::Config::MAX_CHAIN_DURATION_SEC + 1].each do |bad|
+      assert_raises(AuditManager::ValidationError, "expected #{bad.inspect} to be rejected") do
+        chains.validate(base.merge("max_duration_sec" => bad))
+      end
+    end
+    error = assert_raises(AuditManager::ValidationError) { chains.validate(base.merge("max_duration_sec" => "bad\n\e[31mX\e[0m")) }
+    refute_includes error.message, "\n"
+    refute_includes error.message, "\e["
+
+    # Hand-edited chains.json with malformed fields hydrates safely.
+    AuditManager::AtomicFile.write_json(@config.chains_file, [
+                                          base.merge("id" => "legacy-budget", "max_duration_sec" => "oops",
+                                                     "prompt_preamble" => nil, "prompt_suffix" => 42)
+                                        ])
+    legacy = chains.find("legacy-budget")
+    assert_equal 0, legacy["max_duration_sec"]
+    assert_equal "", legacy["prompt_preamble"]
+    assert_equal "", legacy["prompt_suffix"]
+
+    AuditManager::AtomicFile.write_json(@config.chains_file, [
+                                          base.merge("id" => "oversized-prompt", "prompt_preamble" => too_long, "prompt_suffix" => too_long)
+                                        ])
+    oversized = chains.find("oversized-prompt")
+    assert_equal "", oversized["prompt_preamble"]
+    assert_equal "", oversized["prompt_suffix"]
+  end
+
+  def test_repo_profile_store_persists_profiles_and_token_values
+    store = AuditManager::RepoProfileStore.new(@config)
+    assert_equal({}, store.all)
+    assert_nil store.find(@repo_dir)
+    assert_equal "", store.token_values(@repo_dir)["repo.gates"]
+
+    profile = store.save({
+                           "repo_dir" => @repo_dir,
+                           "base_ref" => "origin/main",
+                           "default_branch" => "main",
+                           "gh_slug" => "acme/widgets",
+                           "gates" => ["bundle exec rubocop", "bundle exec rake test"],
+                           "invariants" => ["no secrets"],
+                           "test_isolation" => "use isolated worktrees"
+                         })
+    assert_equal AuditManager::WorktreeManager.canonical_path(@repo_dir), profile["repo_dir"]
+    assert_equal profile, store.find("#{@repo_dir}/.")
+
+    tokens = store.token_values(@repo_dir)
+    assert_equal "origin/main", tokens["repo.base_ref"]
+    assert_equal "main", tokens["repo.default_branch"]
+    assert_equal "acme/widgets", tokens["repo.gh_slug"]
+    assert_equal "- bundle exec rubocop\n- bundle exec rake test", tokens["repo.gates"]
+    assert_equal "- no secrets", tokens["repo.invariants"]
+    assert_equal "use isolated worktrees", tokens["repo.test_isolation"]
+    assert_equal 6, tokens.size
+    assert File.file?(@config.repos_file)
+    assert File.file?(File.join(@config.locks_dir, "repos.json.lock"))
+
+    assert store.delete(@repo_dir)
+    refute store.delete(@repo_dir)
+    assert_nil store.find(@repo_dir)
+    assert_equal "", store.token_values(@repo_dir)["repo.gates"]
+
+    assert_raises(AuditManager::ValidationError) { store.save({ "repo_dir" => @repo_dir, "gh_slug" => "not-a-slug" }) }
+    assert_raises(AuditManager::ValidationError) { store.save({ "repo_dir" => @repo_dir, "gates" => ["x"] * (AuditManager::RepoProfileStore::MAX_ARRAY_ITEMS + 1) }) }
+    assert_raises(AuditManager::ValidationError) { store.save({ "repo_dir" => @repo_dir, "base_ref" => "x" * (AuditManager::RepoProfileStore::MAX_FIELD_BYTES + 1) }) }
+    assert_raises(AuditManager::ValidationError) { store.save({ "name" => "missing repo_dir" }) }
+
+    # Corrupt or oversized repos.json fails closed instead of being wiped.
+    File.write(@config.repos_file, "{not json")
+    error = assert_raises(AuditManager::ValidationError) { store.all }
+    assert_includes error.message, "repos.json"
+    assert_equal "{not json", File.read(@config.repos_file)
+  end
 end

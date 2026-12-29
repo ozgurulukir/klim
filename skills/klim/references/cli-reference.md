@@ -14,10 +14,10 @@
 | `klim jobs create` | `--id`, `--name`, `--repo`, `--agent`, `--bin`, `--model`, `--args`, `--source`, `--workspace`, `--base-ref`, `--script`, `--inline-file`, `--prompt`, `--context-report`, `--prompt-id`, `--cron`, `--timeout`, `--report-dir`, `--disabled`, `--json` | Created job (`--workspace`: `read_only` [default], `worktree_write`, or `worktree_autonomous`; `--base-ref`: worktree base ref such as `origin/main`, empty means `HEAD`) |
 | `klim jobs update <id>` | `--name`, `--repo`, `--agent`, `--bin`, `--model`, `--args`, `--source`, `--workspace`, `--base-ref`, `--script`, `--inline-file`, `--prompt`, `--context-report`, `--prompt-id`, `--cron`, `--timeout`, `--report-dir`, `--disabled`, `--enabled`, `--confirm-workspace-mode`, `--dry-run`, `--json` | Updated job; only passed flags change (`--workspace`: `read_only`, `worktree_write`, or `worktree_autonomous`; escalation needs `--confirm-workspace-mode`; `--base-ref ""` clears the worktree base back to `HEAD`) |
 | `klim jobs enable\|disable\|delete <id>` | `--json` | JSON job record (enable/disable) or `{"deleted":true,"job_id":...}` (delete) with `--json`; confirmation line otherwise |
-| `klim chains list\|show\|create` | `--id`, `--name`, `--description`, `--steps`, `--cron`, `--handoff`, `--continue-on-error`, `--disabled`, `--json` | Chain definitions |
-| `klim chains update <id>` | `--name`, `--description`, `--steps`, `--cron`, `--handoff`, `--stop-on-error`, `--continue-on-error`, `--disabled`, `--enabled`, `--dry-run`, `--json` | Updated chain definition; historical run manifests are untouched |
+| `klim chains list\|show\|create` | `--id`, `--name`, `--description`, `--steps`, `--cron`, `--handoff`, `--max-duration`, `--preamble-file`, `--suffix-file`, `--continue-on-error`, `--disabled`, `--json` | Chain definitions |
+| `klim chains update <id>` | `--name`, `--description`, `--steps`, `--cron`, `--handoff`, `--max-duration`, `--preamble-file`, `--suffix-file`, `--stop-on-error`, `--continue-on-error`, `--disabled`, `--enabled`, `--dry-run`, `--json` | Updated chain definition; historical run manifests are untouched |
 | `klim chains delete\|enable\|disable <id>` | `--json` | JSON chain record (enable/disable) or `{"deleted":true,"chain_id":...}` (delete) with `--json`; confirmation line otherwise |
-| `klim chains run <id>` | `--dry-run`, `--fetch`, `--require-clean`, `--json` | Chain `manifest.json` with per-step statuses, parsed handoffs, and `default_branch`/`base_commit`/`dirty_tree` per step |
+| `klim chains run <id>` | `--dry-run`, `--fetch`, `--require-clean`, `--cleanup[=success\|always]`, `--json` | Chain `manifest.json` with per-step statuses, parsed handoffs, `budget_sec`/`budget_spent_sec`, and optional cleanup results |
 | `klim chains runs <id>` | `--limit`, `--json` | Recent chain run manifests (`[]` with exit `1` when no runs are recorded) |
 | `klim prompts list\|show\|create` | `--id`, `--title`, `--description`, `--content`, `--file`, `--json` | Prompt records |
 | `klim prompts update <id>` | `--title`, `--description`, `--content`, `--file`, `--dry-run`, `--json` | Updated prompt record; only passed flags change |
@@ -60,6 +60,9 @@ Scripts are only needed for custom pre/post processing, conditional logic, or no
 - `KLIM_REQUIRE_CLEAN_REPO=1`: Opt-in refusal of worktree runs on a dirty tree or a branch other than the default branch (also `--require-clean` on `klim run` and `klim chains run`).
 - `KLIM_AUTOCOMMIT=0`: Skip `git add -A` / `git commit` for leftover worktree changes and preserve the dirty worktree and branch for inspection.
 - `KLIM_RUN_HOOKS=1`: Allow the target repo's own hooks on the finalize commit (omits `--no-verify` and the `core.hooksPath` override); trusted repositories only.
+- `KLIM_CHAIN_PROMPT_PREAMBLE` / `KLIM_CHAIN_PROMPT_SUFFIX`: Chain-level prompt text supplied to script jobs; `prompt_suffix` includes previous-step context and the `klim-handoff` output contract last.
+
+Chain prompt tokens: `prompt_preamble`, `prompt_suffix` (`--preamble-file` / `--suffix-file`), and job prompts expand `{{chain_id}}`, `{{step_index}}`, `{{total_steps}}`, `{{job_id}}`, and `{{repo.*}}` values from `<data_dir>/repos.json` profiles (`gates`, `base_ref`, `default_branch`, `gh_slug`, `invariants`, `test_isolation`). Unknown tokens stay literal. `--max-duration <sec>` caps a chain's wall-clock budget (0 = unlimited); exceeding it stops with `stop_reason: "budget_exhausted"`.
 
 ## Exit Codes
 

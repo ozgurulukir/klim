@@ -5,6 +5,8 @@ set -euo pipefail
 # Environment variables provided by the runner:
 #   AUDIT_JOB_ID, AUDIT_JOB_NAME, AUDIT_REPO_DIR, AUDIT_PROMPT, AUDIT_WORKSPACE_MODE,
 #   AUDIT_AGENT_TYPE, AUDIT_AGENT_BIN, AUDIT_AGENT_MODEL, AUDIT_AGENT_ARGS, AUDIT_AGY_BIN
+#   KLIM_CHAIN_PROMPT_PREAMBLE (chain steps only): chain-level rules prepended
+#   to the prompt before the job's own body and suffix.
 #   KLIM_CHAIN_PROMPT_SUFFIX (chain steps only): previous-step context plus the
 #   klim-handoff output contract; appended to the prompt so script jobs get the
 #   same chain context as prompt jobs.
@@ -189,6 +191,12 @@ ${TODO_HITS}
 \`\`\`
 EOF
 )"
+
+if [ -n "${KLIM_CHAIN_PROMPT_PREAMBLE:-}" ]; then
+  FULL_PROMPT="${KLIM_CHAIN_PROMPT_PREAMBLE}
+
+${FULL_PROMPT}"
+fi
 
 if [ -n "${KLIM_CHAIN_PROMPT_SUFFIX:-}" ]; then
   FULL_PROMPT="${FULL_PROMPT}
