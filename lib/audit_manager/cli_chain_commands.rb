@@ -383,7 +383,7 @@ module AuditManager
         raise ValidationError, "Cannot validate chain with both --file and CHAIN_ID." unless rest.empty?
 
         attrs = read_chain_file!(opts[:file])
-        chain_id = attrs["id"].to_s.empty? ? nil : attrs["id"].to_s
+        chain_id = attrs["id"].to_s.empty? ? nil : ResourceId.normalize(attrs["id"].to_s)
       else
         if rest.empty?
           raise ValidationError, "Cannot validate chain because CHAIN_ID or --file PATH is missing. " \

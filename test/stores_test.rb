@@ -1217,6 +1217,13 @@ class StoresTest < AuditManagerTestCase
     assert_equal 0, legacy["max_duration_sec"]
     assert_equal "", legacy["prompt_preamble"]
     assert_equal "", legacy["prompt_suffix"]
+
+    AuditManager::AtomicFile.write_json(@config.chains_file, [
+                                          base.merge("id" => "oversized-prompt", "prompt_preamble" => too_long, "prompt_suffix" => too_long)
+                                        ])
+    oversized = chains.find("oversized-prompt")
+    assert_equal "", oversized["prompt_preamble"]
+    assert_equal "", oversized["prompt_suffix"]
   end
 
   def test_repo_profile_store_persists_profiles_and_token_values

@@ -50,7 +50,7 @@ A merge step must never trust the previous handoff blindly: a handoff is an agen
 ### Check status and failing-log read
 
 1. After pushing, read the forge's check status for the PR/branch.
-2. If a required check is pending, stop with a short `blocker` in the handoff; if it failed, read the failing log.
+2. If a required check is pending, stop with `continue: false` and a short `blocker` in the handoff; if it failed, read the failing log.
 3. Fix the failure on the same branch, push, and re-read check status before ending the step.
 4. Only merge when required checks are green and branch protection is enabled; `--admin` or forcing a merge is never valid chain behaviour.
 

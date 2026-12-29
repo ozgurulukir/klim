@@ -50,7 +50,7 @@ Birleştirme adımı önceki handoff'a körü körüne güvenmemelidir: handoff,
 ### Kontrol durumu ve hatalı log okuma
 
 1. Push sonrası PR/dal için forge kontrol durumunu okuyun.
-2. Zorunlu bir kontrol bekliyorsa kısa `blocker` ile durun; başarısız olduysa hatalı logu okuyun.
+2. Zorunlu bir kontrol bekliyorsa `continue: false` ve kısa `blocker` ile durun; başarısız olduysa hatalı logu okuyun.
 3. Sorunu aynı dalda düzeltip push edin ve kontrol durumunu yeniden okuyun.
 4. Yalnızca zorunlu kontroller yeşil ve branch protection açıkken birleştirin; `--admin` veya birleştirmeyi zorlamak geçerli zincir davranışı değildir.
 
