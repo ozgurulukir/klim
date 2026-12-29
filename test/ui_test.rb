@@ -975,6 +975,34 @@ class UiTest < AuditManagerTestCase
     assert_equal "t3", updated_status["last_run_at"]
   end
 
+  def test_api_status_includes_active_runs_for_held_job_and_chain_locks
+    create_sample_job("status-job")
+    @config.ensure_directories!
+    job_lock = File.join(@config.locks_dir, "status-job.lock")
+    chain_lock = File.join(@config.locks_dir, "chain-status-chain.lock")
+    File.write(job_lock, "")
+    File.write(chain_lock, "")
+
+    File.open(job_lock, File::RDWR) do |job_holder|
+      job_holder.flock(File::LOCK_EX | File::LOCK_NB)
+      File.open(chain_lock, File::RDWR) do |chain_holder|
+        chain_holder.flock(File::LOCK_EX | File::LOCK_NB)
+        get "/api/status"
+        assert_predicate last_response, :ok?
+        payload = JSON.parse(last_response.body)
+        assert_equal([
+          { "kind" => "chain", "id" => "status-chain", "lock_file" => chain_lock },
+          { "kind" => "job", "id" => "status-job", "lock_file" => job_lock }
+        ].sort_by { |e| e["lock_file"] }, payload["active_runs"].sort_by { |e| e["lock_file"] })
+        assert_includes payload["running_job_ids"], "status-job"
+      end
+    end
+
+    get "/api/status"
+    assert_predicate last_response, :ok?
+    assert_empty JSON.parse(last_response.body)["active_runs"]
+  end
+
   def test_api_jobs_requires_workspace_consent_and_validates_payload_shape
     post "/api/jobs", JSON.generate([]), "CONTENT_TYPE" => "application/json"
     assert_equal 400, last_response.status

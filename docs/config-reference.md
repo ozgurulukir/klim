@@ -109,7 +109,9 @@ All paths are defined in one place by `AuditManager::Platform.default_data_dir` 
 | `<data_dir>/reports/latest-<id>.md` | Symlink (or copy fallback on Windows) to latest report |
 | `<data_dir>/locks/<job_id>.lock` | Per-job non-blocking `flock` (`LOCK_EX \| LOCK_NB`) run lock |
 | `<data_dir>/locks/chain-<chain_id>.lock` | Per-chain non-blocking `flock` run lock |
+| `<data_dir>/locks/chains.lock` | Global non-blocking `flock` held by `klim chains run --exclusive` to serialize chain runs across all chain IDs |
 | `<data_dir>/locks/_worktree_gc.lock` | Exclusive lock serializing `klim gc` runs |
+| `klim locks` / `klim locks --prune` | Inspects `<data_dir>/locks/` for active and stale `<job_id>.lock` / `chain-<chain_id>.lock` files; `--prune` removes only unheld locks while holding `LOCK_EX \| LOCK_NB` |
 | `<data_dir>/locks/_jobs_store.lock`, `_prompts_store.lock`, `chains.json.lock`, `repos.json.lock`, `_history_store.lock`, `_scripts_store.lock`, `_bootstrap.lock` | Internal store locks serializing atomic JSON writes and first-run bootstrap |
 | `<data_dir>/logs/ui-spawn.log`, `cron.log` | Background UI and scheduled execution logs |
 | `<data_dir>/history.jsonl` | Append-only run history log |

@@ -397,45 +397,7 @@ module AuditManager
     end
 
     def chain_running?
-      return false unless Dir.exist?(@config.locks_dir)
-
-      mode = lock_probe_mode
-      # Dir.children + prefix/suffix checks instead of Dir.glob: glob
-      # metacharacters ([ ] * ? { }) in KLIM_DATA_DIR would otherwise
-      # silently miss live chain locks and weaken GC protection.
-      Dir.children(@config.locks_dir).any? do |entry|
-        next false unless entry.start_with?("chain-") && entry.end_with?(".lock")
-
-        path = File.join(@config.locks_dir, entry)
-        next true if File.symlink?(path)
-
-        File.open(path, mode) do |file|
-          if file.flock(File::LOCK_SH | File::LOCK_NB)
-            file.flock(File::LOCK_UN)
-            false
-          else
-            true
-          end
-        end
-      rescue Errno::ENOENT
-        false
-      rescue SystemCallError
-        true
-      end
-    rescue Errno::ENOENT
-      # The locks dir vanished between the exist? check and enumeration:
-      # no chain locks can be held under a missing directory.
-      false
-    rescue SystemCallError
-      # Enumeration itself failed (e.g. unreadable locks dir): fail safe
-      # and assume a chain may be running so GC deletes nothing.
-      true
-    end
-
-    def lock_probe_mode
-      mode = Platform.windows? ? File::RDWR : File::RDONLY
-      mode |= File::NOFOLLOW if !Platform.windows? && defined?(File::NOFOLLOW)
-      mode
+      @inspector.any_chain_running?
     end
 
     def with_job_prune_lock(job_id)

@@ -11,10 +11,11 @@ Global seçenek: `--lang <en|tr>` (veya `KLIM_LANG=en|tr`). Varsayılan dil kano
 | Komut | Amaç | Önemli Seçenekler |
 |---|---|---|
 | `klim run [JOB_ID]` | Tek bir işi veya tüm aktif işleri çalıştır | `--all`, `--dry-run`, `--fetch`, `--require-clean`, `--json` |
-| `klim status` | Özet metrikleri ve aktif veri dizinini göster | `--json` |
+| `klim status` | Özet metrikleri, aktif koşumları ve aktif veri dizinini göster | `--json` |
+| `klim locks` | Aktif ve bayat iş/zincir kilit dosyalarını incele, yalnızca tutulmayanları temizle | `--json`, `--prune` |
 | `klim doctor` | OS, Ruby, veri dizini, Git, zamanlayıcı ve agent durumunu kontrol et | `--json`, `--no-update-check` |
 | `klim jobs <action>` | İş yönetimi (`list`, `show`, `create`, `update`, `delete`, `enable`, `disable`) | `--id`, `--name`, `--repo`, `--agent`, `--prompt-id`, `--source`, `--workspace`, `--base-ref`, `--confirm-workspace-mode`, `--dry-run`, `--json` (tüm eylemler) |
-| `klim chains <action>` | Lineer iş zincirlerini yönetme ve çalıştırma (`list`, `show`, `create`, `update`, `delete`, `enable`, `disable`, `run`, `runs`) | `--id`, `--name`, `--steps`, `--cron`, `--handoff`, `--max-duration`, `--preamble-file`, `--suffix-file`, `--stop-on-error`, `--continue-on-error`, `--dry-run`, `--fetch`, `--require-clean`, `--cleanup[=success\|always]`, `--json` (tüm eylemler) |
+| `klim chains <action>` | Lineer iş zincirlerini yönetme ve çalıştırma (`list`, `show`, `create`, `update`, `delete`, `enable`, `disable`, `run`, `runs`, `validate`) | `--id`, `--name`, `--steps`, `--cron`, `--handoff`, `--max-duration`, `--preamble-file`, `--suffix-file`, `--stop-on-error`, `--continue-on-error`, `--strict`, `--dry-run`, `--exclusive`, `--fetch`, `--require-clean`, `--cleanup[=success\|always]`, `--check-refs`, `--file`, `--json` (tüm eylemler) |
 | `klim prompts <action>` | Yeniden kullanılabilir prompt yönetimi (`list`, `show`, `create`, `update`, `delete`) | `--id`, `--title`, `--content`, `--file`, `--dry-run`, `--json` (tüm eylemler) |
 | `klim agents` | Desteklenen headless agent'ları ve yerel kurulum durumlarını listele | `--json` |
 | `klim history` | Koşum geçmişini incele | `--job`, `--status`, `--limit`, `--json` |
@@ -29,13 +30,15 @@ Global seçenek: `--lang <en|tr>` (veya `KLIM_LANG=en|tr`). Varsayılan dil kano
 
 - `klim run --json` NDJSON üretir: çalıştırılan her iş için tek satırda tek kompakt JSON nesnesi; çalıştırılacak iş yoksa stdout boş kalır. `--all` tüm aktif işleri sırayla çalıştırır ve her iş için bir satır yazar.
 - Diğer tüm `--json` komutları tek bir biçimlendirilmiş JSON değeri üretir: tek kayıt komutlarında nesne (`status`, `doctor`, `version`, `jobs show|create|update|delete|enable|disable`, `chains show|create|update|delete|enable|disable|run`, `prompts show|create|update|delete`, `gc`), liste komutlarında dizi (boşsa `[]`) (`jobs list`, `chains list`, `chains runs`, `prompts list`, `agents`, `history`).
-- `--json`, `jobs`, `chains` ve `prompts` komutlarının `delete`, `enable` ve `disable` dahil tüm eylemleri tarafından kabul edilir.
+- `--json`, `jobs`, `chains` ve `prompts` komutlarının `delete`, `enable` ve `disable` dahil tüm eylemleri ve `klim locks` tarafından kabul edilir.
+- `klim status --json` ve `GET /api/status`, şu anda tutulan (veya okunamayan/bilinmeyen) koşum kilitleri için `{ "kind": "job"|"chain", "id": ..., "lock_file": ... }` girdileri içeren `active_runs` alanını ekler; bilinmeyen probeler `"status": "unknown"` ekler ve asla boşta olarak raporlanmaz. Dahili depo kilitleri hariç tutulur. Bu alan eklemeli ve geriye dönük uyumludur.
+- `klim locks --json`, aynı girdi şekliyle `{ "active": [...], "stale": [...] }` üretir; her girdide `"active": true|false|null` (`null` bilinmeyen probeler için) bulunur ve `lock_file` göre sıralanır. `--prune` ek olarak `"pruned": <sayı>` bildirir ve yalnızca tutulmayan (`:idle`) iş/zincir kilit dosyalarını `LOCK_EX | LOCK_NB` alarak kaldırır.
 
 ### Çıkış Kodları
 
 - `0`: Komut başarılı veya çalıştırılan tüm işler `ok` / `skipped_locked` durumunda bitti.
-- `1`: Bir veya daha fazla iş `error` ya da `timeout` ile bitti, bir zincir koşumu `error` veya `timeout` ile sonuçlandı, zamanlayıcı komutu başarısız oldu, `klim doctor` veri dizininin yazılabilir olmadığını saptadı, `klim gc` bayat bir worktree'yi veya yetim bir hooks dizinini kaldıramadı ya da `klim chains runs <CHAIN_ID>` mevcut bir zincirde kayıtlı koşum bulamadı (`--json` ile `[]` üretir).
-- `2`: Bilinmeyen komut, geçersiz bayrak, desteklenmeyen kabuk veya `ValidationError`.
+- `1`: Bir veya daha fazla iş `error` ya da `timeout` ile bitti, bir zincir koşumu `error` veya `timeout` ile sonuçlandı, zamanlayıcı komutu başarısız oldu, `klim doctor` veri dizininin yazılabilir olmadığını saptadı, `klim gc` bayat bir worktree'yi veya yetim bir hooks dizinini kaldıramadı, `klim chains validate` bir veya daha fazla hata bulgusu saptadı (yalnızca uyarılar `0` ile çıkar) ya da `klim chains runs <CHAIN_ID>` mevcut bir zincirde kayıtlı koşum bulamadı (`--json` ile `[]` üretir).
+- `2`: Bilinmeyen komut, geçersiz bayrak, desteklenmeyen kabuk veya `ValidationError` (`klim chains create/update --strict` lint hatalarında kaydetmeyi reddeder; `klim chains run --exclusive` global zincir kilidinde çakışırsa hata verir).
 
 ### CLI Argüman Doğrulaması
 
@@ -43,6 +46,7 @@ Global seçenek: `--lang <en|tr>` (veya `KLIM_LANG=en|tr`). Varsayılan dil kano
 - Sayısal seçenekler (`--timeout`, `--limit`, `--port`) yalnızca onluk basamak kabul eder (taban 10): `0x10` reddedilir, `010` ise `8` değil `10` anlamına gelir.
 - `klim jobs create` ve `klim jobs update` içinde `--prompt-id` ve `--prompt` birlikte kullanılamaz; bilinmeyen seçenekler ve fazla konumsal argümanlar `2` çıkış koduyla reddedilir.
 - `klim jobs|chains|prompts update <id>` kaydedilmiş bir kaydı yerinde düzenler: verilmeyen bayraklar saklanan alanı değiştirmez ve hiçbir değişiklik bayrağı vermemek kullanım hatasıdır (çıkış `2`). `--dry-run` birleştirilmiş kaydı yazmadan basar; `--json` kaydedilmiş kaydı basar. Çalışma alanı modu yükseltmesi `--confirm-workspace-mode` gerektirir, `--args` agent-arg yasak listesine karşı doğrulanır ve çalışmakta olan bir işi güncellemek yazma olmadan temiz bir şekilde `2` çıkış koduyla başarısız olur. `--inline-file`, `--source inline` anlamına gelir ve `--script`, `--source file` anlamına gelir (`inline` modundan çıkmak saklanan betiği kaldırır, web formundaki gibi); web formunun aksine CLI, operatörün kendi makinesinde çalıştığı için `report_dir` ayarlayabilir. Zincir güncellemeleri `chains/<id>/runs/` altındaki geçmiş koşum manifestlerine asla dokunmaz.
+- `klim chains validate <CHAIN_ID|--file PATH> [--check-refs] [--json]` salt okunurdur: temizlenmiş `{ "severity", "code", "message", "hint", "job_id"?, "step_index"? }` bulgularını `errors` ve `warnings` olarak ayırıp `ok` (hata yoksa `true`) ile raporlar; `--file` kaydetmeden önce aday zincir JSON nesnesini denetler, `--check-refs` adımların `base_ref` değerlerini inert Git ile çözer. `klim chains create/update --strict` aynı denetimi kaydetmeden önce ( `--dry-run` dahil) çalıştırır, hata bulgularında kaydı reddeder ve uyarıları stderr'e basar. `klim chains run --exclusive`, tüm zincir kimlikleri arasında koşumları seri hale getirmek için per-chain kilidinden önce `<data_dir>/locks/chains.lock` kilidini alır.
 
 ## HTTP Uç Noktaları (`klim ui`, varsayılan `http://127.0.0.1:4567`)
 
@@ -51,7 +55,7 @@ Global seçenek: `--lang <en|tr>` (veya `KLIM_LANG=en|tr`). Varsayılan dil kano
 | GET | `/` | Dashboard özeti, iş tablosu, canlı durum, filtrelenebilir koşumlar |
 | GET | `/lang/:locale` | `klim_lang` çerezi ile arayüz dilini değiştir (`en` veya `tr`) |
 | GET | `/health` | Sağlık kontrolü JSON (`{"status":"ok","jobs_count":...}`) |
-| GET | `/api/status` | Çalışan iş kimlikleri, toplam koşum sayısı, son koşum zamanı |
+| GET | `/api/status` | Çalışan iş kimlikleri, aktif koşumlar, toplam koşum sayısı, son koşum zamanı |
 | GET | `/api/agents` | Desteklenen headless agent profilleri ve yerel erişilebilirlik |
 | GET | `/api/prompts` | Kayıtlı promptlar JSON dizisi |
 | POST | `/api/repo-inspect` | Yerel dizinin Git durumunu, branch ve commit bilgisini incele (`path` form parametresi; aynı köken gerekir) |
@@ -152,3 +156,5 @@ Bir zincir içinde çalışan agent'lar, Markdown raporlarının sonuna çevreli
 Son olmayan adımda `"continue": false` sonraki adımları temiz bir şekilde durdurur (`stop_reason: "stopped_by_handoff"`, kalan adımlar `skipped_by_handoff` olarak işaretlenir); son adımda uyarıyla yok sayılır. Bir adım iş yapmadıysa `"skip": true` kullanın (zincir devam eder). `blocker` 300 baytla, `data` ise `KLIM_HANDOFF_DATA_MAX_BYTES` ile (varsayılan 8192 bayt) sınırlanır; satır içi bağlam taşarsa tam `handoff.json` dosyasına `full_handoff_file` ile işaret edilir. Klim, adım başına yapıları `<data_dir>/chains/<chain_id>/runs/<chain_run_id>/step-NN-<job_id>/{input.json, handoff.json}` altında, koşum özetini ise `manifest.json` + `<data_dir>/chains/<chain_id>/latest.json` içinde saklar. Manifestler her zaman `budget_sec` (yapılandırılan `max_duration_sec`) ve `budget_spent_sec` (`duration_sec` ile aynı yuvarlanmış değer) alanlarını içerir. Bir kesinti (SIGINT/SIGTERM) `status: "aborted"` / `stop_reason: "interrupted"` içeren bir manifest yazar, devam eden adımı `aborted` olarak kaydeder (korunan worktree, dal ve çocuk PID dahil) ve `interrupted` geçmiş satırı ile rapor üretir. `manifest.json` içermeyen koşum dizinleri `klim chains runs` çıktısında `status: "incomplete"` olarak görünür ve `klim gc` tarafından belirli bir süre sonra temizlenir.
 
 `klim chains run <CHAIN_ID> --cleanup[=success|always]`, o koşumun `<data_dir>/worktrees` altındaki korunan worktree'lerini ve oluşturduğu `klim/...` dallarını temizler; çıplak `--cleanup` varsayılan olarak `success` kullanır (yalnızca `status: "ok"` ve `stop_reason` null iken), `always` ise başarısız veya handoff ile durdurulmuş koşumları da temizler (kesintili koşumlarda asla çalışmaz). İstendiğinde manifeste `cleanup` (mod), `cleaned_worktrees`, `cleaned_branches` ve `cleanup_errors` (temizlenmiş; temizlik hataları zincir `status`'unu değiştirmez) eklenir. `--cleanup` verilmediğinde insan okunabilir çıktı, bu tür yapılar varsa tam `klim gc --dry-run` ve `git branch -D <klim/...>` sonraki adım komutlarını yazdırır (`--json` ipucunu atlar).
+
+`klim chains run <CHAIN_ID> --exclusive`, tüm zincir kimlikleri arasında tek koşum kalması için per-chain kilidinden önce `<data_dir>/locks/chains.lock` kilidini alır; çakışma durumunda `ValidationError` (çıkış `2`) ve bekleme veya `--exclusive` olmadan çalışma ipucu verir. `klim locks` aktif ve bayat iş/zincir kilitlerini listeler; `klim locks --prune` yalnızca tutulmayan kilitleri kilit üzerinde `LOCK_EX | LOCK_NB` alarak kaldırır.

@@ -32,6 +32,8 @@ module AuditManager
     # time in WorktreeManager; this is the save-time lexical gate.
     BASE_REF_MAX_BYTES = 255
     BASE_REF_INVALID = /[[:cntrl:] ~^:?*\[\\]|@{|\.\.|\/\/|\A\/|\/\z|\A\.|\/\.|\.lock(?:\/|\z)|\A-/
+    # Bound read-only script inspection during chain lint.
+    MAX_LINT_SCRIPT_BYTES = 1024 * 1024
 
     # Single source of truth for workspace-mode escalation consent, shared by
     # the web form/API and the headless `klim jobs update` command.
@@ -80,6 +82,30 @@ module AuditManager
 
     def read_inline_script(job_id)
       read_inline_script_content(job_id) || @config.default_inline_script
+    end
+
+    # Read-only prompt/script text backing a job, used by chain lint.
+    # Returns nil for missing, symlinked, unreadable, or oversized custom
+    # scripts so callers fail closed instead of treating a step as harmless.
+    def script_content(job)
+      return nil unless job.is_a?(Hash)
+
+      if job["source_type"].to_s == "prompt"
+        return TextNormalizer.to_utf8(job["audit_prompt"].to_s)
+      end
+
+      path = job["script_path"].to_s
+      return nil if path.empty? || File.symlink?(path) || !File.file?(path)
+
+      real = job["source_type"].to_s == "inline" ? contained_script_realpath(path) : File.realpath(path)
+      return nil unless real && File.file?(real)
+
+      raw = File.open(real, "rb") { |file| file.read(MAX_LINT_SCRIPT_BYTES + 1) }.to_s
+      return nil if raw.bytesize > MAX_LINT_SCRIPT_BYTES
+
+      TextNormalizer.to_utf8(raw)
+    rescue SystemCallError, EncodingError, ArgumentError, ValidationError
+      nil
     end
 
     def save(attrs, inline_script: nil, creating: false)

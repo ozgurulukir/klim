@@ -11,10 +11,11 @@ Global option: `--lang <en|tr>` (or `KLIM_LANG=en|tr`). Default is canonical Eng
 | Command | Purpose | Key Options |
 |---|---|---|
 | `klim run [JOB_ID]` | Run one job or all enabled jobs | `--all`, `--dry-run`, `--fetch`, `--require-clean`, `--json` |
-| `klim status` | Show summary metrics and active data directory | `--json` |
+| `klim status` | Show summary metrics, active runs, and active data directory | `--json` |
+| `klim locks` | Inspect active and stale job/chain lock files, optionally pruning only unheld locks | `--json`, `--prune` |
 | `klim doctor` | Diagnose OS, Ruby, data dir, Git, scheduler, and agents | `--json`, `--no-update-check` |
 | `klim jobs <action>` | Manage jobs (`list`, `show`, `create`, `update`, `delete`, `enable`, `disable`) | `--id`, `--name`, `--repo`, `--agent`, `--prompt-id`, `--source`, `--workspace`, `--base-ref`, `--confirm-workspace-mode`, `--dry-run`, `--json` (all actions) |
-| `klim chains <action>` | Manage and run linear job chains (`list`, `show`, `create`, `update`, `delete`, `enable`, `disable`, `run`, `runs`) | `--id`, `--name`, `--steps`, `--cron`, `--handoff`, `--max-duration`, `--preamble-file`, `--suffix-file`, `--stop-on-error`, `--continue-on-error`, `--dry-run`, `--fetch`, `--require-clean`, `--cleanup[=success\|always]`, `--json` (all actions) |
+| `klim chains <action>` | Manage and run linear job chains (`list`, `show`, `create`, `update`, `delete`, `enable`, `disable`, `run`, `runs`, `validate`) | `--id`, `--name`, `--steps`, `--cron`, `--handoff`, `--max-duration`, `--preamble-file`, `--suffix-file`, `--stop-on-error`, `--continue-on-error`, `--strict`, `--dry-run`, `--exclusive`, `--fetch`, `--require-clean`, `--cleanup[=success\|always]`, `--check-refs`, `--file`, `--json` (all actions) |
 | `klim prompts <action>` | Manage reusable prompts (`list`, `show`, `create`, `update`, `delete`) | `--id`, `--title`, `--content`, `--file`, `--dry-run`, `--json` (all actions) |
 | `klim agents` | List supported headless agents and local installation status | `--json` |
 | `klim history` | Inspect run history | `--job`, `--status`, `--limit`, `--json` |
@@ -29,13 +30,15 @@ Global option: `--lang <en|tr>` (or `KLIM_LANG=en|tr`). Default is canonical Eng
 
 - `klim run --json` emits NDJSON: one compact JSON object per executed job (one line each), and empty stdout when no jobs ran. `--all` runs every enabled job sequentially and emits one line per job.
 - All other `--json` commands emit a single pretty-printed JSON value: an object for single-record commands (`status`, `doctor`, `version`, `jobs show|create|update|delete|enable|disable`, `chains show|create|update|delete|enable|disable|run`, `prompts show|create|update|delete`, `gc`), and an array (`[]` when empty) for list commands (`jobs list`, `chains list`, `chains runs`, `prompts list`, `agents`, `history`).
-- `--json` is accepted by every action of `jobs`, `chains`, and `prompts`, including `delete`, `enable`, and `disable`.
+- `--json` is accepted by every action of `jobs`, `chains`, and `prompts`, including `delete`, `enable`, and `disable`, and by `klim locks`.
+- `klim status --json` and `GET /api/status` include `active_runs`: an array of `{ "kind": "job"|"chain", "id": ..., "lock_file": ... }` for currently held (or unreadable/unknown) run locks; unknown probes add `"status": "unknown"` and are never reported as idle. Internal store locks are excluded. This key is additive and backward compatible.
+- `klim locks --json` emits `{ "active": [...], "stale": [...] }` with the same entry shape plus `"active": true|false|null` (`null` for unknown probes), sorted by `lock_file`; `--prune` additionally reports `"pruned": <count>` and removes only unheld (`:idle`) job/chain lock files by claiming `LOCK_EX | LOCK_NB` before unlinking.
 
 ### Exit codes
 
 - `0`: Command succeeded, or all executed jobs finished with `ok` / `skipped_locked`.
-- `1`: One or more jobs finished with `error` or `timeout`, a chain run ended with `error` or `timeout`, a scheduler command failed, `klim doctor` found the data directory unwritable, `klim gc` failed to remove a stale worktree or orphan hooks dir, or `klim chains runs <CHAIN_ID>` found an existing chain with no recorded runs (emits `[]` with `--json`).
-- `2`: Unknown command, invalid flags, unsupported shell, or `ValidationError`.
+- `1`: One or more jobs finished with `error` or `timeout`, a chain run ended with `error` or `timeout`, a scheduler command failed, `klim doctor` found the data directory unwritable, `klim gc` failed to remove a stale worktree or orphan hooks dir, `klim chains validate` found one or more error findings (warnings alone exit `0`), or `klim chains runs <CHAIN_ID>` found an existing chain with no recorded runs (emits `[]` with `--json`).
+- `2`: Unknown command, invalid flags, unsupported shell, or `ValidationError` (including `klim chains create/update --strict` refusing to save on lint errors and `klim chains run --exclusive` contending on the global chain lock).
 
 ### CLI argument validation
 
@@ -43,6 +46,7 @@ Global option: `--lang <en|tr>` (or `KLIM_LANG=en|tr`). Default is canonical Eng
 - Numeric options (`--timeout`, `--limit`, `--port`) accept decimal digits only (base 10): `0x10` is rejected and `010` means `10`, not `8`.
 - `--prompt-id` and `--prompt` are mutually exclusive in `klim jobs create` and `klim jobs update`; unknown options and extra positional arguments are rejected with exit code `2`.
 - `klim jobs|chains|prompts update <id>` edits a saved record in place: flags that are not passed leave the stored field untouched, and passing no change flag is a usage error (exit `2`). `--dry-run` prints the merged record without writing; `--json` prints the saved record. A workspace-mode escalation requires `--confirm-workspace-mode`, `--args` is validated against the agent-arg denylist, and updating a running job fails cleanly with exit `2` and no write. `--inline-file` implies `--source inline` and `--script` implies `--source file` (leaving `inline` removes the stored script, as in the web form); unlike the web form, the CLI can set `report_dir` because it runs on the operator's own machine. Chain updates never touch historical run manifests under `chains/<id>/runs/`.
+- `klim chains validate <CHAIN_ID|--file PATH> [--check-refs] [--json]` is read-only: it reports sanitized `{ "severity", "code", "message", "hint", "job_id"?, "step_index"? }` findings split into `errors` and `warnings` with `ok` (no errors); `--file` lints a candidate chain JSON object before saving, and `--check-refs` resolves step `base_ref` values inertly via Git. `klim chains create/update --strict` runs the same lint before saving (including `--dry-run`) and refuses to save on error findings while printing warnings to stderr. `klim chains run --exclusive` holds `<data_dir>/locks/chains.lock` before the per-chain lock to serialize chain runs globally.
 
 ## HTTP endpoints (`klim ui`, default `http://127.0.0.1:4567`)
 
@@ -51,7 +55,7 @@ Global option: `--lang <en|tr>` (or `KLIM_LANG=en|tr`). Default is canonical Eng
 | GET | `/` | Dashboard summary, jobs table, live status, filterable runs |
 | GET | `/lang/:locale` | Switch UI locale (`en` or `tr`) via `klim_lang` cookie |
 | GET | `/health` | Health check JSON (`{"status":"ok","jobs_count":...}`) |
-| GET | `/api/status` | Running job IDs, total runs, last run timestamp |
+| GET | `/api/status` | Running job IDs, active runs, total runs, last run timestamp |
 | GET | `/api/agents` | Supported headless agent profiles and local availability |
 | GET | `/api/prompts` | Saved prompts JSON array |
 | POST | `/api/repo-inspect` | Inspect local directory Git status, branch, and commit (`path` form param; same-origin required) |
@@ -152,3 +156,5 @@ Agents running inside a chain append a fenced JSON block at the end of their Mar
 Setting `"continue": false` on a non-final step stops subsequent steps cleanly (`stop_reason: "stopped_by_handoff"`, remaining steps marked `skipped_by_handoff`); on the final step it is ignored with a warning. Use `"skip": true` when a step did no work (the chain continues). `blocker` is capped at 300 bytes and `data` at `KLIM_HANDOFF_DATA_MAX_BYTES` (8192 bytes by default); oversized inline context points to the full `handoff.json` via `full_handoff_file`. Klim stores per-step artifacts under `<data_dir>/chains/<chain_id>/runs/<chain_run_id>/step-NN-<job_id>/{input.json, handoff.json}` and a run summary in `manifest.json` + `<data_dir>/chains/<chain_id>/latest.json`. Manifests always include `budget_sec` (configured `max_duration_sec`) and `budget_spent_sec` (same rounded value as `duration_sec`). An interrupt (SIGINT/SIGTERM) persists a manifest with `status: "aborted"` / `stop_reason: "interrupted"`, records the in-flight step as `aborted` (including preserved worktree, branch, and child PID), and writes an `interrupted` history row plus report. Run directories without a manifest surface as `status: "incomplete"` in `klim chains runs` and are removed by `klim gc` after a bounded grace period.
 
 `klim chains run <CHAIN_ID> --cleanup[=success|always]` removes preserved worktrees under `<data_dir>/worktrees` and `klim/...` branches created by that run; bare `--cleanup` defaults to `success` (only when `status: "ok"` and `stop_reason` is null), while `always` also cleans failed or handoff-stopped runs (never an interrupted run). When requested, the manifest adds `cleanup` (mode), `cleaned_worktrees`, `cleaned_branches`, and `cleanup_errors` (sanitized; cleanup failures never change chain `status`). Without `--cleanup`, human output prints the exact `klim gc --dry-run` and `git branch -D <klim/...>` next-step hints when such artifacts exist (`--json` omits the hint).
+
+`klim chains run <CHAIN_ID> --exclusive` acquires `<data_dir>/locks/chains.lock` before the per-chain lock, so only one chain run proceeds at a time across all chain IDs; contention raises a `ValidationError` (exit `2`) with a hint to wait or omit `--exclusive`. `klim locks` lists active and stale job/chain locks; `klim locks --prune` unlinks only unheld locks, claiming each lock exclusively before removal.

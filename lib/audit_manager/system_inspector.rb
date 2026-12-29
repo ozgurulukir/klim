@@ -10,6 +10,9 @@ module AuditManager
       "ui-spawn" => "ui-spawn.log",
       "cron" => "cron.log"
     }.freeze
+    # Internal locks in <locks_dir> that are never job or chain run locks.
+    INTERNAL_LOCK_STEMS = %w[chains chains.json repos.json].freeze
+    INTERNAL_LOCK_PREFIXES = %w[_ log-].freeze
     TAIL_CHUNK_BYTES = 64 * 1024
     MAX_TAIL_SCAN_BYTES = 1 * 1024 * 1024
     MAX_TAIL_LINES = 2_000
@@ -22,28 +25,61 @@ module AuditManager
     def job_running?(job_id)
       return false unless ResourceId.valid?(job_id.to_s)
 
-      lock_path = File.join(@config.locks_dir, "#{job_id}.lock")
-      return :unknown if File.symlink?(lock_path)
-      return false unless File.exist?(lock_path)
+      lock_probe_result(File.join(@config.locks_dir, "#{job_id}.lock"))
+    end
 
-      mode = Platform.windows? ? File::RDWR : File::RDONLY
-      mode |= File::NOFOLLOW if !Platform.windows? && defined?(File::NOFOLLOW)
-      File.open(lock_path, mode) do |f|
-        # Shared probe: detects an active exclusive holder without claiming the
-        # lock exclusively or reporting other read-only probes as a running job.
-        if f.flock(File::LOCK_SH | File::LOCK_NB)
-          f.flock(File::LOCK_UN)
-          false
-        else
-          true
-        end
+    def chain_running?(chain_id)
+      return false unless ResourceId.valid?(chain_id.to_s)
+
+      lock_probe_result(File.join(@config.locks_dir, "chain-#{chain_id}.lock"))
+    end
+
+    # Currently held (or unreadable/unknown) job and chain run locks.
+    # Entries with an unknown probe state are included so they are never
+    # reported as idle; unheld lock files are omitted.
+    def active_runs
+      probe_lock_entries.filter_map do |entry|
+        next if entry["state"] == :idle
+
+        public_lock_entry(entry)
+      end
+    end
+
+    # Both active and stale job/chain lock files for `klim locks`.
+    # `active` is nil when the probe state is unknown (symlink/unreadable).
+    def lock_entries
+      probe_lock_entries.map do |entry|
+        public_lock_entry(entry).merge(
+          "active" => case entry["state"]
+                      when :active then true
+                      when :idle   then false
+                      end
+        )
+      end
+    end
+
+    # Fail-safe check used by GC: any active or unknown chain lock, or an
+    # unreadable locks directory, means a chain may be running.
+    def any_chain_running?
+      return false unless Dir.exist?(@config.locks_dir)
+
+      Dir.children(@config.locks_dir).any? do |entry|
+        kind, _id = classify_lock_entry(entry)
+        next false unless kind == "chain"
+
+        lock_state(File.join(@config.locks_dir, entry)) != :idle
+      rescue Errno::ENOENT
+        false
+      rescue SystemCallError
+        true
       end
     rescue Errno::ENOENT
+      # The locks dir vanished during enumeration: no chain locks can be held.
       false
     rescue SystemCallError
-      # A lock we cannot even open is not evidence of an idle job. Callers
-      # treat :unknown as busy so a duplicate run is never started.
-      :unknown
+      # Enumeration itself failed (e.g. unreadable locks dir): fail safe
+      # and assume a chain may be running so GC deletes nothing.
+      true
     end
 
     def latest_report_path(job)
@@ -169,6 +205,89 @@ module AuditManager
     end
 
     private
+
+    def lock_probe_result(lock_path)
+      case lock_state(lock_path)
+      when :active  then true
+      when :unknown then :unknown
+      else false
+      end
+    end
+
+    # Returns :active (exclusive holder), :idle (unheld lock file or missing),
+    # or :unknown (symlink/unreadable). A shared non-blocking probe detects an
+    # active exclusive holder without claiming the lock or reporting other
+    # read-only probes as a running job.
+    def lock_state(lock_path)
+      return :unknown if File.symlink?(lock_path)
+      return :idle unless File.exist?(lock_path)
+
+      mode = Platform.windows? ? File::RDWR : File::RDONLY
+      mode |= File::NOFOLLOW if !Platform.windows? && defined?(File::NOFOLLOW)
+      File.open(lock_path, mode) do |f|
+        if f.flock(File::LOCK_SH | File::LOCK_NB)
+          f.flock(File::LOCK_UN)
+          :idle
+        else
+          :active
+        end
+      end
+    rescue Errno::ENOENT
+      :idle
+    rescue SystemCallError
+      # A lock we cannot even open is not evidence of an idle run. Callers
+      # treat :unknown as busy so a duplicate run is never started.
+      :unknown
+    end
+
+    def probe_lock_entries
+      return [] unless Dir.exist?(@config.locks_dir)
+
+      entries = Dir.children(@config.locks_dir).filter_map do |entry|
+        kind, id = classify_lock_entry(entry)
+        next unless kind
+
+        path = File.join(@config.locks_dir, entry)
+        { "kind" => kind, "id" => id, "lock_file" => path, "state" => lock_state(path) }
+      rescue Errno::ENOENT
+        nil
+      rescue SystemCallError
+        { "kind" => kind, "id" => id, "lock_file" => path, "state" => :unknown }
+      end
+      entries.sort_by { |entry| entry["lock_file"] }
+    rescue SystemCallError
+      []
+    end
+
+    def classify_lock_entry(name)
+      return nil unless name.is_a?(String) && name.valid_encoding? && name.end_with?(".lock")
+
+      stem = name.delete_suffix(".lock")
+      return nil if INTERNAL_LOCK_STEMS.include?(stem)
+      return nil if INTERNAL_LOCK_PREFIXES.any? { |prefix| stem.start_with?(prefix) }
+      return nil if stem.include?(".")
+
+      if stem.start_with?("chain-")
+        id = stem.delete_prefix("chain-")
+        return ["chain", id] if ResourceId.valid?(id)
+
+        return nil
+      end
+
+      return ["job", stem] if ResourceId.valid?(stem)
+
+      nil
+    end
+
+    def public_lock_entry(entry)
+      result = {
+        "kind" => entry["kind"],
+        "id" => entry["id"],
+        "lock_file" => entry["lock_file"]
+      }
+      result["status"] = "unknown" if entry["state"] == :unknown
+      result
+    end
 
     def read_tail_lines_from_io(io, count, size: nil, max_scan_bytes: MAX_TAIL_SCAN_BYTES)
       return [] if count <= 0

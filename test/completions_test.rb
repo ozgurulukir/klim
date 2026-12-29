@@ -138,7 +138,7 @@ class CompletionsTest < AuditManagerTestCase
   def test_completion_scripts_match_cli_surface
     bash = AuditManager::Completions.generate("bash")
     assert_includes bash, "COMPREPLY"
-    assert_includes bash, 'compgen -W "list show create update delete enable disable run runs"'
+    assert_includes bash, 'compgen -W "list show create update delete enable disable run runs validate"'
     refute_includes bash, "CURRENT"
     refute_includes bash, "_describe"
 
@@ -161,7 +161,7 @@ class CompletionsTest < AuditManagerTestCase
       workspace base-ref script inline-file prompt prompt-id cron timeout report-dir disabled title description
       content file job status limit path host port steps handoff continue-on-error lang
       confirm-workspace-mode enabled stop-on-error fetch require-clean
-      preamble-file suffix-file max-duration cleanup
+      preamble-file suffix-file max-duration cleanup check-refs strict exclusive prune
     ]
     declared_flags.each do |flag|
       scripts.each do |shell, script|
@@ -174,9 +174,11 @@ class CompletionsTest < AuditManagerTestCase
       end
     end
 
-    # The `chain` alias and the version short flag are part of the surface too.
+    # The `chain` alias, `locks`, and the version short flag are part of the surface too.
     scripts.each do |shell, script|
       assert_includes script, "chain", "#{shell} completion is missing the chain alias"
+      assert_includes script, "locks", "#{shell} completion is missing the locks command"
+      assert_includes script, "validate", "#{shell} completion is missing the chains validate subcommand"
     end
     assert_includes scripts["bash"], "-c"
     assert_includes scripts["zsh"], "-c"
@@ -285,6 +287,28 @@ class CompletionsTest < AuditManagerTestCase
     end
     assert_empty bash_completion_candidates(bash, ["klim", "chains", "create", "--max-duration", ""])
     assert_includes bash_completion_candidates(bash, ["klim", "chains", "run", "--"]), "--cleanup"
+  end
+
+  def test_locks_and_chain_validation_completion_parity
+    scripts = %w[bash zsh fish pwsh].to_h { |shell| [shell, AuditManager::Completions.generate(shell)] }
+    %w[bash zsh fish pwsh].each do |shell|
+      %w[check-refs strict exclusive prune].each do |flag|
+        token = shell == "fish" ? "-l #{flag}" : "--#{flag}"
+        assert_includes scripts[shell], token, "#{shell} completion is missing #{token}"
+      end
+    end
+
+    bash = scripts["bash"]
+    assert_includes bash_completion_candidates(bash, ["klim", ""]), "locks"
+    assert_includes bash_completion_candidates(bash, ["klim", "locks", "--"]), "--prune"
+    assert_includes bash_completion_candidates(bash, ["klim", "locks", "--"]), "--json"
+    assert_includes bash_completion_candidates(bash, ["klim", "chains", ""]), "validate"
+    assert_includes bash_completion_candidates(bash, ["klim", "chains", "create", "--"]), "--strict"
+    assert_includes bash_completion_candidates(bash, ["klim", "chains", "update", "--"]), "--strict"
+    assert_includes bash_completion_candidates(bash, ["klim", "chains", "run", "--"]), "--exclusive"
+    assert_includes bash_completion_candidates(bash, ["klim", "chains", "validate", "--"]), "--check-refs"
+    assert_includes bash_completion_candidates(bash, ["klim", "chains", "validate", "--"]), "--file"
+    assert_includes bash_completion_candidates(bash, ["klim", "chains", "validate", "--file", ""]), "README.md"
   end
 
   def test_cli_history_ui_completion_and_cron_reject_leftover_and_unknown_arguments
