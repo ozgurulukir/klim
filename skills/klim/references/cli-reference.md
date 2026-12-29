@@ -59,7 +59,7 @@ Scripts are only needed for custom pre/post processing, conditional logic, or no
 - `KLIM_FETCH_BEFORE_RUN=1`: Opt-in inert `git fetch --prune origin` before worktree base-ref resolution (also `--fetch` on `klim run` and `klim chains run`).
 - `KLIM_REQUIRE_CLEAN_REPO=1`: Opt-in refusal of worktree runs on a dirty tree or a branch other than the default branch (also `--require-clean` on `klim run` and `klim chains run`).
 - `KLIM_AUTOCOMMIT=0`: Skip `git add -A` / `git commit` for leftover worktree changes and preserve the dirty worktree and branch for inspection.
-- `KLIM_RUN_HOOKS=1`: Allow the target repo's own hooks on the finalize commit (omits `--no-verify` and the `core.hooksPath` override).
+- `KLIM_RUN_HOOKS=1`: Allow the target repo's own hooks on the finalize commit (omits `--no-verify` and the `core.hooksPath` override); trusted repositories only.
 
 ## Exit Codes
 
