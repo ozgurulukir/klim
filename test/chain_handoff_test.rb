@@ -346,6 +346,26 @@ class ChainHandoffTest < AuditManagerTestCase
     end
   end
 
+  def test_strict_required_data_keys_are_validated_after_capping
+    report = "```json klim-handoff\n#{JSON.generate("continue" => true, "summary" => "ok", "data" => { "findings" => "x" * 12_000 })}\n```"
+
+    result = AuditManager::ChainHandoff.extract(report, max_data_bytes: 1024, expected_data_keys: ["findings"])
+    assert result[:found]
+    refute result[:valid], "capped-away required data key must fail strict validation"
+    assert_includes result[:error], "data.findings"
+  end
+
+  def test_inline_handoff_preserves_full_file_pointer_with_long_severity
+    handoff = { "continue" => true, "severity" => "E" * 150, "summary" => "ok", "data" => { "big" => "x" * 6000 } }
+    pointer = "/tmp/klim-data/chains/chain/runs/run-1/step-01-job/handoff.json"
+
+    inline = AuditManager::ChainHandoff.build_inline_handoff_json(handoff, 256, handoff_file: pointer)
+    parsed = JSON.parse(inline)
+    assert_operator inline.bytesize, :<=, 256
+    assert_equal pointer, parsed["full_handoff_file"]
+    assert_equal true, parsed["data_truncated"]
+  end
+
   def test_output_instructions_state_continue_false_contract_and_final_step_noop
     non_final = AuditManager::ChainHandoff.build_output_instructions(step_index: 1, total_steps: 2)
     assert_includes non_final, '"continue": true'

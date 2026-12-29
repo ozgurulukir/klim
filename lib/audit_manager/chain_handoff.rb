@@ -105,7 +105,8 @@ module AuditManager
         }
       end
 
-      missing = missing_required_keys(parsed, expected_keys, expected_data_keys)
+      normalized = normalize(parsed, max_data_bytes: max_data_bytes)
+      missing = missing_required_keys(parsed, normalized["data"], expected_keys, expected_data_keys)
       unless missing.empty?
         return {
           found: true,
@@ -119,7 +120,7 @@ module AuditManager
       {
         found: true,
         valid: true,
-        data: normalize(parsed, max_data_bytes: max_data_bytes),
+        data: normalized,
         error: nil,
         raw: raw_json
       }
@@ -228,7 +229,7 @@ module AuditManager
       base["data_truncated"] = true
       base["full_handoff_file"] = pointer unless pointer.empty?
 
-      base, best = shrink_to_fit(base, limit)
+      base, best = shrink_to_fit(base, limit, pointer)
       data = source["data"].is_a?(Hash) ? source["data"] : {}
       data.each do |key, value|
         trial = base.merge("data" => base["data"].merge(key => value))
@@ -267,7 +268,7 @@ module AuditManager
           "data": {}
         }
         ```
-        #{contract_rule} "data" is capped at #{Config::DEFAULT_HANDOFF_DATA_MAX_BYTES} bytes by default (KLIM_HANDOFF_DATA_MAX_BYTES); "blocker" is a short string (<= #{MAX_BLOCKER_BYTES} chars).
+        #{contract_rule} "data" is capped at #{Config::DEFAULT_HANDOFF_DATA_MAX_BYTES} bytes by default (KLIM_HANDOFF_DATA_MAX_BYTES); "blocker" is a short string (<= #{MAX_BLOCKER_BYTES} bytes).
         Output raw, unescaped JSON inside the block (do not escape quotes with backslashes).
       CONTRACT
     end
@@ -334,12 +335,11 @@ module AuditManager
       end
     end
 
-    def missing_required_keys(parsed, expected_keys, expected_data_keys)
+    def missing_required_keys(parsed, capped_data, expected_keys, expected_data_keys)
       missing = []
       missing.concat(expected_keys.select { |key| blank_handoff_value?(parsed[key]) }) if expected_keys
       if expected_data_keys
-        data = parsed["data"].is_a?(Hash) ? parsed["data"] : {}
-        data_missing = expected_data_keys.select { |key| blank_handoff_value?(data[key]) }
+        data_missing = expected_data_keys.select { |key| blank_handoff_value?(capped_data[key]) }
         missing.concat(data_missing.map { |key| "data.#{key}" })
       end
       missing.uniq
@@ -403,24 +403,31 @@ module AuditManager
       compact if compact.bytesize <= limit
     end
 
-    def shrink_to_fit(base, limit)
+    def shrink_to_fit(base, limit, pointer)
       candidate = base
       PROSE_SHRINK_CAPS.each do |cap|
         candidate = shrink_prose(base, cap)
         serialized = serialize_inline_json(candidate, limit)
         return [candidate, serialized] if serialized
       end
-      %w[next_focus blocker summary full_handoff_file].each do |field|
+      %w[next_focus blocker summary].each do |field|
         candidate = candidate.reject { |key, _| key == field }
         serialized = serialize_inline_json(candidate, limit)
         return [candidate, serialized] if serialized
       end
+      minimal = minimal_inline_json(limit, pointer)
+      return [candidate, minimal] if minimal
+
+      candidate = candidate.except("full_handoff_file")
+      serialized = serialize_inline_json(candidate, limit)
+      return [candidate, serialized] if serialized
+
       [candidate, nil]
     end
 
     def shrink_prose(hash, cap)
       candidate = hash.dup
-      %w[summary blocker].each do |field|
+      %w[severity summary blocker].each do |field|
         candidate[field] = byte_truncate(candidate[field], cap) if candidate[field].is_a?(String)
       end
       if candidate["next_focus"].is_a?(Array)
