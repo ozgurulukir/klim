@@ -831,7 +831,7 @@ class ChainRunnerTest < AuditManagerTestCase
     run_dir = File.join(chain_store.runs_dir("locked-chain"), "run-1")
     FileUtils.mkdir_p(run_dir)
     File.write(File.join(run_dir, "input.json"), "in-flight")
-    lock_path = File.join(@config.locks_dir, "chain-locked-chain.lock")
+    lock_path = File.join(@config.chain_locks_dir, "locked-chain.lock")
 
     File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |lock|
       lock.flock(File::LOCK_EX)
@@ -948,7 +948,7 @@ class ChainRunnerTest < AuditManagerTestCase
     create_sample_job("sample-local-audit")
     chain_store = AuditManager::ChainStore.new(@config)
     chain_store.save({ "id" => "active-chain", "name" => "Active", "steps" => ["sample-local-audit"] }, creating: true)
-    lock_path = File.join(@config.locks_dir, "chain-active-chain.lock")
+    lock_path = File.join(@config.chain_locks_dir, "active-chain.lock")
 
     File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |lock|
       lock.flock(File::LOCK_EX)
@@ -1489,7 +1489,9 @@ class ChainRunnerTest < AuditManagerTestCase
     )
 
     fake_now = 100.0
-    runner = AuditManager::ChainRunner.new(config: @config, clock: -> { Time.at(fake_now).utc }, monotonic_clock: -> { fake_now })
+    # Elapsed reaches the budget before step 1, so both steps are skipped.
+    times = [100.0, 110.0]
+    runner = AuditManager::ChainRunner.new(config: @config, clock: -> { Time.at(fake_now).utc }, monotonic_clock: -> { times.shift || 110.0 })
     manifest = runner.run_chain("budget-chain")
     assert_equal "ok", manifest["status"], "budget exhaustion is not a step failure"
     assert_equal "budget_exhausted", manifest["stop_reason"]
@@ -1632,7 +1634,7 @@ class ChainRunnerTest < AuditManagerTestCase
     assert_path_exists other_worktree
   end
 
-  def test_chain_runner_exclusive_global_lock_contention_and_release
+  def test_chain_runner_global_gate_serializes_exclusive_and_nonexclusive_runs
     AuditManager::JobStore.new(@config).save(
       { "id" => "exclusive-job", "name" => "Exclusive Job", "repo_dir" => @repo_dir,
         "source_type" => "inline", "timeout_sec" => 30, "enabled" => false },
@@ -1644,27 +1646,44 @@ class ChainRunnerTest < AuditManagerTestCase
     store.save({ "id" => "other-chain", "name" => "Other", "steps" => ["exclusive-job"] }, creating: true)
     runner = AuditManager::ChainRunner.new(config: @config)
     gate_path = File.join(@config.locks_dir, "chains.lock")
+    c1_lock = File.join(@config.chain_locks_dir, "exclusive-chain.lock")
 
+    # A non-exclusive run holds a shared gate plus its own per-chain lock.
     File.open(gate_path, File::RDWR | File::CREAT, 0o600) do |gate|
-      assert gate.flock(File::LOCK_EX | File::LOCK_NB)
-      err = assert_raises(AuditManager::ValidationError) do
-        runner.run_chain("exclusive-chain", exclusive: true)
-      end
-      assert_includes err.message, "another chain run is in progress"
-      assert_includes err.message, "run without --exclusive"
+      assert gate.flock(File::LOCK_SH | File::LOCK_NB)
+      File.open(c1_lock, File::RDWR | File::CREAT, 0o600) do |chain_holder|
+        assert chain_holder.flock(File::LOCK_EX | File::LOCK_NB)
+        err = assert_raises(AuditManager::ValidationError) do
+          runner.run_chain("other-chain", exclusive: true)
+        end
+        assert_includes err.message, "another chain run is in progress"
+        assert_includes err.message, "run without --exclusive"
 
-      # Default (non-exclusive) runs must be unaffected by the global gate.
-      manifest = nil
-      capture_io { manifest = runner.run_chain("other-chain") }
-      assert_equal "ok", manifest["status"]
+        # Non-exclusive runs of distinct chains can share the gate concurrently.
+        manifest = nil
+        capture_io { manifest = runner.run_chain("other-chain") }
+        assert_equal "ok", manifest["status"]
+      end
+    end
+
+    # An exclusive run holds an exclusive gate, blocking non-exclusive runs.
+    File.open(gate_path, File::RDWR) do |gate|
+      assert gate.flock(File::LOCK_EX | File::LOCK_NB)
+      locked = nil
+      capture_io { locked = runner.run_chain("other-chain") }
+      assert_equal "skipped_locked", locked["status"]
+      assert_equal "locked", locked["stop_reason"]
+
+      err = assert_raises(AuditManager::ValidationError) { runner.run_chain("exclusive-chain", exclusive: true) }
+      assert_includes err.message, "another chain run is in progress"
     end
 
     # A per-chain lock contention still returns the locked manifest, not an error.
-    chain_lock_path = File.join(@config.locks_dir, "chain-exclusive-chain.lock")
-    File.open(chain_lock_path, File::RDWR | File::CREAT, 0o600) do |holder|
+    File.open(c1_lock, File::RDWR | File::CREAT, 0o600) do |holder|
       assert holder.flock(File::LOCK_EX | File::LOCK_NB)
       locked = runner.run_chain("exclusive-chain", exclusive: true)
       assert_equal "skipped_locked", locked["status"]
+      assert_equal "locked", locked["stop_reason"]
     end
 
     manifest = nil
@@ -1674,5 +1693,86 @@ class ChainRunnerTest < AuditManagerTestCase
       assert probe.flock(File::LOCK_EX | File::LOCK_NB), "global gate must be released after run_chain"
       probe.flock(File::LOCK_UN)
     end
+  end
+
+  def test_chain_runner_two_nonexclusive_runs_hold_shared_gate_concurrently
+    job_store = AuditManager::JobStore.new(@config)
+    chain_store = AuditManager::ChainStore.new(@config)
+    script = "#!/usr/bin/env bash\necho ok\n"
+    %w[parallel-a parallel-b].each do |id|
+      job_store.save(
+        { "id" => id, "name" => id, "repo_dir" => @repo_dir, "source_type" => "inline",
+          "timeout_sec" => 30, "enabled" => false },
+        inline_script: script, creating: true
+      )
+      chain_store.save({ "id" => "gate-#{id}", "name" => id, "steps" => [id] }, creating: true)
+    end
+
+    gate_path = File.join(@config.locks_dir, "chains.lock")
+    # Hold a shared gate while both non-exclusive runs start, proving shared
+    # claims do not conflict with each other or with an existing reader.
+    File.open(gate_path, File::RDWR | File::CREAT, 0o600) do |gate|
+      assert gate.flock(File::LOCK_SH | File::LOCK_NB)
+      threads = %w[gate-parallel-a gate-parallel-b].map do |chain_id|
+        Thread.new { AuditManager::ChainRunner.new(config: @config).run_chain(chain_id) }
+      end
+      results = threads.map(&:value)
+      assert_equal(%w[ok ok], results.map { |manifest| manifest["status"] })
+      gate.flock(File::LOCK_UN)
+    end
+  end
+
+  def test_chain_prefixed_job_lock_does_not_collide_with_chain_lock_namespace
+    job_store = AuditManager::JobStore.new(@config)
+    chain_store = AuditManager::ChainStore.new(@config)
+    script = "#!/usr/bin/env bash\necho ok\n"
+    job_store.save(
+      { "id" => "chain-demo", "name" => "Chain Prefix Job", "repo_dir" => @repo_dir,
+        "source_type" => "inline", "timeout_sec" => 30, "enabled" => false },
+      inline_script: script, creating: true
+    )
+    job_store.save(
+      { "id" => "demo-step", "name" => "Demo Step", "repo_dir" => @repo_dir,
+        "source_type" => "inline", "timeout_sec" => 30, "enabled" => false },
+      inline_script: script, creating: true
+    )
+    chain_store.save({ "id" => "demo", "name" => "Demo Chain", "steps" => ["demo-step"] }, creating: true)
+    job_lock = File.join(@config.job_locks_dir, "chain-demo.lock")
+    File.write(job_lock, "")
+
+    File.open(job_lock, File::RDWR) do |holder|
+      assert holder.flock(File::LOCK_EX | File::LOCK_NB)
+      inspector = AuditManager::SystemInspector.new(@config)
+      assert_equal [{ "kind" => "job", "id" => "chain-demo", "lock_file" => job_lock }], inspector.active_runs
+      refute_predicate(inspector, :any_chain_running?)
+
+      manifest = AuditManager::ChainRunner.new(config: @config).run_chain("demo")
+      assert_equal "ok", manifest["status"]
+      assert_equal(["ok"], manifest["steps"].map { |step| step["status"] })
+    end
+  end
+
+  def test_chain_runner_equal_budget_and_timeout_runs_first_step
+    job_store = AuditManager::JobStore.new(@config)
+    chain_store = AuditManager::ChainStore.new(@config)
+    script = "#!/usr/bin/env bash\necho '```json klim-handoff'\necho '{\"continue\": true, \"severity\": \"info\", \"summary\": \"ok\"}'\necho '```'\n"
+    job_store.save(
+      { "id" => "equal-budget-job", "name" => "Equal Budget", "repo_dir" => @repo_dir,
+        "source_type" => "inline", "timeout_sec" => 30, "enabled" => false },
+      inline_script: script, creating: true
+    )
+    chain_store.save(
+      { "id" => "equal-budget-chain", "name" => "Equal Budget Chain",
+        "steps" => ["equal-budget-job"], "max_duration_sec" => 30 },
+      creating: true
+    )
+
+    dry_config = AuditManager::Config.new(data_dir: @data_dir, dry_run: true)
+    runner = AuditManager::ChainRunner.new(config: dry_config)
+    manifest = nil
+    capture_io { manifest = runner.run_chain("equal-budget-chain") }
+    assert_equal "ok", manifest["status"]
+    assert_nil manifest["stop_reason"]
+    assert_equal(["ok"], manifest["steps"].map { |s| s["status"] })
   end
 end

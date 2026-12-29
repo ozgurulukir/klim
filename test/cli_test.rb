@@ -1415,7 +1415,7 @@ class CliTest < AuditManagerTestCase
     jobs_file = @config.jobs_file
     before = File.read(jobs_file)
 
-    lock_path = File.join(@config.locks_dir, "update-job.lock")
+    lock_path = File.join(@config.job_locks_dir, "update-job.lock")
     File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |lock_file|
       lock_file.flock(File::LOCK_EX)
       code, out, err = run_cli(["jobs", "update", "update-job", "--prompt", "Should not save"])
@@ -1737,11 +1737,11 @@ class CliTest < AuditManagerTestCase
 
   def test_cli_status_and_locks_report_active_and_stale_locks
     @config.ensure_directories!
-    active_job = File.join(@config.locks_dir, "active-job.lock")
-    active_chain = File.join(@config.locks_dir, "chain-active-chain.lock")
-    stale_job = File.join(@config.locks_dir, "stale-job.lock")
+    active_job = File.join(@config.job_locks_dir, "active-job.lock")
+    active_chain = File.join(@config.chain_locks_dir, "active-chain.lock")
+    stale_job = File.join(@config.job_locks_dir, "stale-job.lock")
     internal_lock = File.join(@config.locks_dir, "chains.lock")
-    unknown_lock = File.join(@config.locks_dir, "chain-unknown-chain.lock")
+    unknown_lock = File.join(@config.chain_locks_dir, "unknown-chain.lock")
     [active_job, active_chain, stale_job, internal_lock].each { |path| File.write(path, "") }
     File.symlink(File.join(@tmp_dir, "missing-target.lock"), unknown_lock)
 
@@ -1790,6 +1790,51 @@ class CliTest < AuditManagerTestCase
         assert_includes out, "Pruned 0 stale lock(s)."
       end
     end
+  end
+
+  def test_cli_locks_prune_handles_readonly_and_unprunable_stale_locks
+    @config.ensure_directories!
+    readonly_lock = File.join(@config.job_locks_dir, "readonly-stale.lock")
+    active_lock = File.join(@config.job_locks_dir, "active-stale-probe.lock")
+    File.write(readonly_lock, "")
+    File.chmod(0o444, readonly_lock) unless AuditManager::Platform.windows?
+    File.write(active_lock, "")
+
+    File.open(active_lock, File::RDWR) do |holder|
+      assert holder.flock(File::LOCK_EX | File::LOCK_NB)
+      code, out, err = run_cli(["locks", "--prune", "--json"])
+      assert_equal 0, code, err
+      payload = JSON.parse(out)
+      if AuditManager::Platform.windows?
+        assert_equal 0, payload["pruned"]
+        assert_equal 1, payload["skipped"]
+        assert_path_exists readonly_lock
+      else
+        assert_equal 1, payload["pruned"], "read-only stale lock must open cleanly on POSIX"
+        assert_equal 0, payload["skipped"]
+        refute_path_exists readonly_lock
+      end
+      assert_path_exists active_lock
+    end
+
+    unprunable = File.join(@config.job_locks_dir, "unprunable.lock")
+    prunable = File.join(@config.job_locks_dir, "prunable.lock")
+    File.write(unprunable, "")
+    File.write(prunable, "")
+    original_unlink = File.method(:unlink)
+    File.open(active_lock, File::RDWR) do |holder|
+      assert holder.flock(File::LOCK_EX | File::LOCK_NB)
+      File.stub(:unlink, ->(path) { path == unprunable ? raise(Errno::EACCES, path) : original_unlink.call(path) }) do
+        code, out, err = run_cli(["locks", "--prune"])
+        assert_equal 0, code, err
+        assert_includes out, "Pruned 1 stale lock(s). Skipped 1."
+        assert_path_exists unprunable
+        refute_path_exists prunable
+        assert_path_exists active_lock, "pruning must never unlink an active lock"
+      end
+    end
+  ensure
+    File.chmod(0o600, readonly_lock) if readonly_lock && File.exist?(readonly_lock)
   end
 
   def test_cli_chains_validate_errors_warnings_check_refs_and_file
@@ -1875,6 +1920,14 @@ class CliTest < AuditManagerTestCase
     code, out, err = run_cli(["chains", "validate", "--file", candidate_path, "--json"])
     assert_equal 0, code, err
     assert_equal true, JSON.parse(out)["ok"]
+
+    # Validating a saved chain by ID succeeds (no stray unexpected-arguments check).
+    code, out, err = run_cli(["chains", "validate", "lint-disabled-chain"])
+    assert_equal 0, code, err
+    assert_includes out, "Chain 'lint-disabled-chain': OK"
+    code, _out, err = run_cli(["chains", "validate", "--file", candidate_path, "lint-disabled-chain"])
+    assert_equal 2, code
+    assert_includes err, "both --file and CHAIN_ID"
 
     File.write(candidate_path, JSON.generate({ "id" => " spaced-candidate ", "name" => "Candidate", "steps" => ["lint-disabled"] }))
     code, out, err = run_cli(["chains", "validate", "--file", candidate_path, "--json"])

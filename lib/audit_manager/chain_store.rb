@@ -87,7 +87,7 @@ module AuditManager
     def delete(chain_id)
       validate_chain_id!(chain_id)
 
-      # Chain runs hold locks/chain-<id>.lock for their whole execution and
+      # Chain runs hold locks/chains/<id>.lock for their whole execution and
       # recreate the run directory on each write. Take that same lock
       # non-blockingly first so we never delete artifacts under a live run,
       # then hold it while removing both the definition and its artifacts.
@@ -393,16 +393,10 @@ module AuditManager
     # a missing chain.
     def with_chain_lock(chain_id, nonblocking: false)
       @config.ensure_directories!
-      path = File.join(@config.locks_dir, "chain-#{chain_id}.lock")
-      File.open(path, File::RDWR | File::CREAT, 0o600) do |file|
-        return nil unless nonblocking ? AtomicFile.try_exclusive_lock(file) : file.flock(File::LOCK_EX)
-
-        begin
-          yield
-        ensure
-          file.flock(File::LOCK_UN)
-        end
-      end
+      path = File.join(@config.chain_locks_dir, "#{chain_id}.lock")
+      result = nil
+      claimed = AtomicFile.with_locked_open(path, blocking: !nonblocking) { result = yield }
+      claimed ? result : nil
     end
   end
 end

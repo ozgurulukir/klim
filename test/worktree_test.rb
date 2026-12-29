@@ -1052,7 +1052,7 @@ class WorktreeTest < AuditManagerTestCase
     gc = AuditManager::WorktreeGC.new(glob_config)
     refute gc.send(:chain_running?)
 
-    File.open(File.join(glob_config.locks_dir, "chain-demo.lock"), File::RDWR | File::CREAT, 0o600) do |lock|
+    File.open(File.join(glob_config.chain_locks_dir, "demo.lock"), File::RDWR | File::CREAT, 0o600) do |lock|
       assert lock.flock(File::LOCK_EX | File::LOCK_NB)
       assert gc.send(:chain_running?), "a held chain lock must be detected even when the data dir contains [1]"
     end
@@ -1075,7 +1075,7 @@ class WorktreeTest < AuditManagerTestCase
   def test_gc_chain_running_handles_symlink_and_readonly_locks
     @config.ensure_directories!
     gc = AuditManager::WorktreeGC.new(@config)
-    dangling_link = File.join(@config.locks_dir, "chain-symlink.lock")
+    dangling_link = File.join(@config.chain_locks_dir, "symlink.lock")
     File.symlink(File.join(@tmp_dir, "nonexistent-target.lock"), dangling_link)
     begin
       assert gc.send(:chain_running?), "dangling chain lock symlink must fail safe as running"
@@ -1085,7 +1085,7 @@ class WorktreeTest < AuditManagerTestCase
 
     skip "chmod-based permission checks do not apply to root" if Process.uid.zero? || AuditManager::Platform.windows?
 
-    ro_lock = File.join(@config.locks_dir, "chain-readonly.lock")
+    ro_lock = File.join(@config.chain_locks_dir, "readonly.lock")
     File.write(ro_lock, "")
     begin
       File.chmod(0o400, ro_lock)
@@ -1353,7 +1353,7 @@ class WorktreeTest < AuditManagerTestCase
 
     FileUtils.rm_f(manifest_link)
     write_worktree_manifest(name, job_id: "gc-sym-lock", repo_dir: @repo_dir)
-    job_lock_link = File.join(@config.locks_dir, "gc-sym-lock.lock")
+    job_lock_link = File.join(@config.job_locks_dir, "gc-sym-lock.lock")
     File.symlink(File.join(@tmp_dir, "missing-job.lock"), job_lock_link)
     begin
       summary = gc.run
@@ -1459,7 +1459,7 @@ class WorktreeTest < AuditManagerTestCase
 
     gc = AuditManager::WorktreeGC.new(@config)
     inspector = gc.instance_variable_get(:@inspector)
-    lock_path = File.join(@config.locks_dir, "gc-race-job.lock")
+    lock_path = File.join(@config.job_locks_dir, "gc-race-job.lock")
     locked = Queue.new
     release = Queue.new
     holder = nil
@@ -1510,7 +1510,7 @@ class WorktreeTest < AuditManagerTestCase
     stale_name = Dir.children(@config.worktrees_dir).first
     stale_branch = JSON.parse(File.read(File.join(@config.worktree_meta_dir, "#{stale_name}.json")))["branch"]
 
-    File.open(File.join(@config.locks_dir, "gc-active-job.lock"), File::RDWR | File::CREAT, 0o600) do |active_lock|
+    File.open(File.join(@config.job_locks_dir, "gc-active-job.lock"), File::RDWR | File::CREAT, 0o600) do |active_lock|
       assert active_lock.flock(File::LOCK_EX | File::LOCK_NB)
       AuditManager::ProcessRunner.stub(:capture, failing_commit) do
         assert_raises(AuditManager::WorktreeFinalizeError) do
@@ -1873,7 +1873,7 @@ class WorktreeTest < AuditManagerTestCase
     assert_path_exists incomplete
 
     # A held chain lock must protect even an old incomplete run dir.
-    lock_path = File.join(@config.locks_dir, "chain-gc-chain.lock")
+    lock_path = File.join(@config.chain_locks_dir, "gc-chain.lock")
     File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |lock|
       lock.flock(File::LOCK_EX)
       assert_empty gc.run["removed_incomplete_runs"]

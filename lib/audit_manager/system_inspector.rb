@@ -10,9 +10,6 @@ module AuditManager
       "ui-spawn" => "ui-spawn.log",
       "cron" => "cron.log"
     }.freeze
-    # Internal locks in <locks_dir> that are never job or chain run locks.
-    INTERNAL_LOCK_STEMS = %w[chains chains.json repos.json].freeze
-    INTERNAL_LOCK_PREFIXES = %w[_ log-].freeze
     TAIL_CHUNK_BYTES = 64 * 1024
     MAX_TAIL_SCAN_BYTES = 1 * 1024 * 1024
     MAX_TAIL_LINES = 2_000
@@ -25,13 +22,13 @@ module AuditManager
     def job_running?(job_id)
       return false unless ResourceId.valid?(job_id.to_s)
 
-      lock_probe_result(File.join(@config.locks_dir, "#{job_id}.lock"))
+      lock_probe_result(File.join(@config.job_locks_dir, "#{job_id}.lock"))
     end
 
     def chain_running?(chain_id)
       return false unless ResourceId.valid?(chain_id.to_s)
 
-      lock_probe_result(File.join(@config.locks_dir, "chain-#{chain_id}.lock"))
+      lock_probe_result(File.join(@config.chain_locks_dir, "#{chain_id}.lock"))
     end
 
     # Currently held (or unreadable/unknown) job and chain run locks.
@@ -59,22 +56,21 @@ module AuditManager
     end
 
     # Fail-safe check used by GC: any active or unknown chain lock, or an
-    # unreadable locks directory, means a chain may be running.
+    # unreadable chain locks directory, means a chain may be running.
     def any_chain_running?
-      return false unless Dir.exist?(@config.locks_dir)
+      return false unless Dir.exist?(@config.chain_locks_dir)
 
-      Dir.children(@config.locks_dir).any? do |entry|
-        kind, _id = classify_lock_entry(entry)
-        next false unless kind == "chain"
+      Dir.children(@config.chain_locks_dir).any? do |entry|
+        next false unless classify_lock_entry(entry, "chain")
 
-        lock_state(File.join(@config.locks_dir, entry)) != :idle
+        lock_state(File.join(@config.chain_locks_dir, entry)) != :idle
       rescue Errno::ENOENT
         false
       rescue SystemCallError
         true
       end
     rescue Errno::ENOENT
-      # The locks dir vanished during enumeration: no chain locks can be held.
+      # The chain locks dir vanished during enumeration: no chain locks can be held.
       false
     rescue SystemCallError
       # Enumeration itself failed (e.g. unreadable locks dir): fail safe
@@ -241,42 +237,34 @@ module AuditManager
     end
 
     def probe_lock_entries
-      return [] unless Dir.exist?(@config.locks_dir)
+      entries = []
+      [[@config.job_locks_dir, "job"], [@config.chain_locks_dir, "chain"]].each do |dir, kind|
+        next unless Dir.exist?(dir)
 
-      entries = Dir.children(@config.locks_dir).filter_map do |entry|
-        kind, id = classify_lock_entry(entry)
-        next unless kind
+        Dir.children(dir).each do |entry|
+          _kind, id = classify_lock_entry(entry, kind)
+          next unless id
 
-        path = File.join(@config.locks_dir, entry)
-        { "kind" => kind, "id" => id, "lock_file" => path, "state" => lock_state(path) }
-      rescue Errno::ENOENT
-        nil
-      rescue SystemCallError
-        { "kind" => kind, "id" => id, "lock_file" => path, "state" => :unknown }
+          path = File.join(dir, entry)
+          entries << { "kind" => kind, "id" => id, "lock_file" => path, "state" => lock_state(path) }
+        rescue Errno::ENOENT
+          nil
+        rescue SystemCallError
+          entries << { "kind" => kind, "id" => id, "lock_file" => path, "state" => :unknown }
+        end
       end
       entries.sort_by { |entry| entry["lock_file"] }
     rescue SystemCallError
       []
     end
 
-    def classify_lock_entry(name)
+    def classify_lock_entry(name, kind)
       return nil unless name.is_a?(String) && name.valid_encoding? && name.end_with?(".lock")
 
       stem = name.delete_suffix(".lock")
-      return nil if INTERNAL_LOCK_STEMS.include?(stem)
-      return nil if INTERNAL_LOCK_PREFIXES.any? { |prefix| stem.start_with?(prefix) }
-      return nil if stem.include?(".")
+      return nil unless ResourceId.valid?(stem)
 
-      if stem.start_with?("chain-")
-        id = stem.delete_prefix("chain-")
-        return ["chain", id] if ResourceId.valid?(id)
-
-        return nil
-      end
-
-      return ["job", stem] if ResourceId.valid?(stem)
-
-      nil
+      [kind, stem]
     end
 
     def public_lock_entry(entry)

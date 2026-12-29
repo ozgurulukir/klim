@@ -120,5 +120,46 @@ module AuditManager
       end
       false
     end
+
+    # Opens the path fresh on each attempt, claims flock, and verifies the
+    # locked inode is still the one at `path` before yielding the open file.
+    # A concurrent `klim locks --prune` unlinks the file while holding LOCK_EX;
+    # a launcher that opened the old inode before the unlink must not claim it
+    # afterwards. Returns true when the lock was claimed, false on contention
+    # or repeated inode replacement.
+    def with_locked_open(path, shared: false, blocking: false, readonly: false, attempts: 8, retry_delay: 0.001)
+      mode = shared ? File::LOCK_SH : File::LOCK_EX
+      attempts.times do |attempt|
+        file = open_lock_file(path, readonly: readonly)
+        begin
+          claimed = file.flock(blocking ? mode : mode | File::LOCK_NB)
+          matched = claimed && same_inode?(path, file)
+          if matched
+            begin
+              yield file
+              return true
+            ensure
+              file.flock(File::LOCK_UN)
+            end
+          end
+        ensure
+          file.close unless file.closed?
+        end
+        sleep(retry_delay) if attempt < attempts - 1
+      end
+      false
+    end
+
+    def open_lock_file(path, readonly: false)
+      flags = readonly && !Platform.windows? ? File::RDONLY : File::RDWR | File::CREAT
+      flags |= File::NOFOLLOW if !Platform.windows? && defined?(File::NOFOLLOW)
+      File.open(path, flags, 0o600)
+    end
+
+    def same_inode?(path, file)
+      File.lstat(path).ino == file.stat.ino
+    rescue SystemCallError
+      false
+    end
   end
 end

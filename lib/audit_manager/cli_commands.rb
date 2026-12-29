@@ -111,48 +111,59 @@ module AuditManager
       rest = parser.parse(args)
       raise ValidationError, "Unexpected arguments: #{rest.join(" ")}" unless rest.empty?
 
-      pruned = opts[:prune] ? prune_stale_locks : 0
+      prune_result = opts[:prune] ? prune_stale_locks : { pruned: 0, skipped: 0 }
       entries = AuditManager::SystemInspector.new(@config).lock_entries
       active, stale = entries.partition { |entry| entry["active"] != false }
 
       if opts[:json]
         payload = { "active" => active, "stale" => stale }
-        payload["pruned"] = pruned if opts[:prune]
+        if opts[:prune]
+          payload["pruned"] = prune_result[:pruned]
+          payload["skipped"] = prune_result[:skipped]
+        end
         @stdout.puts JSON.pretty_generate(payload)
       else
         print_lock_section("Active Locks", active)
         print_lock_section("Stale Locks", stale)
-        @stdout.puts "Pruned #{pruned} stale lock(s)." if opts[:prune]
+        if opts[:prune]
+          message = "Pruned #{prune_result[:pruned]} stale lock(s)."
+          message += " Skipped #{prune_result[:skipped]}." if prune_result[:skipped].positive?
+          @stdout.puts message
+        end
       end
       0
     end
 
     def prune_stale_locks
-      AuditManager::SystemInspector.new(@config).lock_entries.count do |entry|
-        entry["active"] == false && prune_stale_lock_file(entry["lock_file"])
+      result = { pruned: 0, skipped: 0 }
+      AuditManager::SystemInspector.new(@config).lock_entries.each do |entry|
+        next unless entry["active"] == false
+
+        if prune_stale_lock_file(entry["lock_file"])
+          result[:pruned] += 1
+        else
+          result[:skipped] += 1
+        end
       end
+      result
     end
 
     # Unlink only while holding LOCK_EX | LOCK_NB on the same inode, so a run
     # that claims the lock between the stale probe and prune cannot lose it.
+    # On Unix a read-only descriptor is enough for flock; unlink depends on
+    # directory permissions, and unprunable entries are skipped cleanly.
     def prune_stale_lock_file(path)
       return false if File.symlink?(path)
 
-      flags = File::RDWR
-      flags |= File::NOFOLLOW if !Platform.windows? && defined?(File::NOFOLLOW)
-      File.open(path, flags) do |file|
-        return false unless AtomicFile.try_exclusive_lock(file)
+      pruned = false
+      AtomicFile.with_locked_open(path, readonly: true) do |_file|
+        next if File.symlink?(path)
 
-        begin
-          return false if File.symlink?(path)
-
-          File.unlink(path)
-          true
-        ensure
-          file.flock(File::LOCK_UN)
-        end
+        File.unlink(path)
+        pruned = true
       end
-    rescue Errno::ENOENT, Errno::ELOOP
+      pruned
+    rescue SystemCallError
       false
     end
 

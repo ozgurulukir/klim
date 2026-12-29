@@ -252,23 +252,17 @@ module AuditManager
       end
     end
 
-    # Runner holds locks/<job_id>.lock for an entire run. Take that same lock
-    # non-blockingly before mutating a job or its inline script so delete,
+    # Runner holds locks/jobs/<job_id>.lock for an entire run. Take that same
+    # lock non-blockingly before mutating a job or its inline script so delete,
     # toggle, and source-type changes cannot race a live run.
     def with_job_lock!(job_id, action:)
       @config.ensure_directories!
-      path = File.join(@config.locks_dir, "#{job_id}.lock")
-      File.open(path, File::RDWR | File::CREAT, 0o600) do |file|
-        unless AtomicFile.try_exclusive_lock(file)
-          raise JobLockedError, "Cannot #{action} job '#{job_id}' because it is currently running. To fix, wait for the run to finish and try again."
-        end
+      path = File.join(@config.job_locks_dir, "#{job_id}.lock")
+      result = nil
+      claimed = AtomicFile.with_locked_open(path) { result = yield }
+      return result if claimed
 
-        begin
-          yield
-        ensure
-          file.flock(File::LOCK_UN)
-        end
-      end
+      raise JobLockedError, "Cannot #{action} job '#{job_id}' because it is currently running. To fix, wait for the run to finish and try again."
     end
 
     def load_jobs

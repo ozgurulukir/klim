@@ -83,7 +83,7 @@ schtasks /Create /F /TN '\Klim\klim-job-nightly-audit' /TR '<data_dir>\...\cron-
 
 ## 4. Troubleshooting scheduled runs
 
-- **Missed run or `skipped_locked`:** Klim enforces per-job non-blocking `flock` in `<data_dir>/locks/<job_id>.lock`. Check `klim history --status skipped_locked --json`.
+- **Missed run or `skipped_locked`:** Klim enforces per-job non-blocking `flock` in `<data_dir>/locks/jobs/<job_id>.lock`. Check `klim history --status skipped_locked --json`.
 - **Timeout (`timeout`):** Raise the job's `timeout_sec` (default `300` seconds) with `klim jobs update <job_id> --timeout <sec>` (preview with `--dry-run --json` first), or narrow the prompt.
 - **Agent binary not found in cron/launchd (`exit_code: 127`):** Scheduled environments have a minimal `PATH`. Run `klim agents --json` to get `resolved_path` and configure `--bin <resolved_path>` on the job.
 - **Inspect scheduler logs:** Read `<data_dir>/logs/cron.log` or run `klim history --status error --limit 5 --json`. `cron.log` is only written by the Linux crontab and macOS launchd schedulers; Windows Task Scheduler entries have no stdout/stderr redirection.
