@@ -115,7 +115,9 @@ module AuditManager
           findings << finding(
             "warning", "cron_overlap",
             "Enabled chain '#{chain["id"]}' has cron_expr '#{cron_expr}'; a scheduled run can overlap while the chain lock is held.",
-            "To fix, run with --exclusive or use an external ordering runner."
+            "To fix, stagger cron schedules or use an external ordering runner for scheduled chains; " \
+            "--exclusive only affects opt-in manual runs (LOCK_EX vs LOCK_SH on <data_dir>/locks/chains.lock), " \
+            "and scheduled commands do not pass it."
           )
         end
 

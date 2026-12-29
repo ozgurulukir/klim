@@ -1955,6 +1955,29 @@ class CliTest < AuditManagerTestCase
     assert_includes err, "was not found"
   end
 
+  def test_cli_chains_validate_cron_overlap_hint_explains_scheduled_exclusive_limit
+    create_sample_job("overlap-job")
+    AuditManager::ChainStore.new(@config).save({
+                                                 "id" => "overlap-chain",
+                                                 "name" => "Overlap chain",
+                                                 "steps" => ["overlap-job"],
+                                                 "cron_expr" => "0 2 * * *",
+                                                 "enabled" => true
+                                               }, creating: true)
+
+    code, out, err = run_cli(["chains", "validate", "overlap-chain", "--json"])
+    assert_equal 0, code, err
+    warning = JSON.parse(out)["warnings"].find { |f| f["code"] == "cron_overlap" }
+    refute_nil warning
+    hint = warning["hint"]
+    assert_includes hint, "stagger cron schedules"
+    assert_includes hint, "external ordering runner for scheduled chains"
+    assert_includes hint, "--exclusive only affects opt-in manual runs"
+    assert_includes hint, "LOCK_EX vs LOCK_SH on <data_dir>/locks/chains.lock"
+    assert_includes hint, "scheduled commands do not pass it"
+    refute_match(/run with --exclusive/, hint)
+  end
+
   def test_cli_chains_create_update_strict_lint
     script_path = File.join(@tmp_dir, "strict-lint.sh")
     File.write(script_path, "#!/bin/bash\necho ok\n")
