@@ -58,7 +58,8 @@ When executing a job with `source_type: "inline"` or `"file"`, `Runner` sets `cw
 | `KLIM_CHAIN_INPUT_FILE`, `KLIM_PREV_JOB_ID`, `KLIM_PREV_STATUS`, `KLIM_PREV_REPORT_FILE`, `KLIM_PREV_HANDOFF_FILE`, `KLIM_PREV_WORKTREE_BRANCH` | `ChainRunner` | Paths and metadata for the previous chain step's input/output artifacts (including `prev_worktree_branch` when the previous step committed changes in `worktree_write` mode) |
 | `AUDIT_WORKSPACE_MODE`, `AUDIT_WORKTREE_DIR`, `AUDIT_WORKTREE_BRANCH`, `AUDIT_SOURCE_REPO_DIR` | `Runner` | Set during execution; worktree variables are populated in both `worktree_write` and `worktree_autonomous` modes |
 | `AUDIT_BASE_REF` | `Runner` (`worktree[:base_ref]`) | Effective worktree base ref for script jobs in worktree modes (continued chain branch > previous step's worktree branch > `base_ref` > `HEAD`) |
-| `KLIM_CHAIN_PROMPT_SUFFIX` | `ChainRunner` | Previous-step context + `klim-handoff` contract appended to script-job prompts |
+| `KLIM_CHAIN_PROMPT_PREAMBLE` | `ChainRunner` | Expanded chain-level `prompt_preamble` prepended to script-job prompts before the job body and suffix |
+| `KLIM_CHAIN_PROMPT_SUFFIX` | `ChainRunner` | Expanded chain-level `prompt_suffix` + previous-step context + `klim-handoff` contract appended to script-job prompts |
 
 **Cross-platform script execution (`Runner#resolve_script_command`):**
 
@@ -80,6 +81,8 @@ Source: `lib/audit_manager/config.rb`
 | `DEFAULT_JOB_ENABLED` | `false` | Persisted jobs are paused unless explicitly enabled. |
 | `DEFAULT_CHAIN_ENABLED` | `true` | Chains are active unless paused. |
 | `DEFAULT_CHAIN_STOP_ON_ERROR` | `true` | Chains halt on a failed step unless configured to continue. |
+| `DEFAULT_CHAIN_MAX_DURATION_SEC` | `0` | Default chain wall-clock budget in seconds (`0` = unlimited). |
+| `MAX_CHAIN_DURATION_SEC` | `604800` | Maximum chain wall-clock budget (7 days). |
 | `DEFAULT_INLINE_REPORT_MAX_BYTES` | `16384` | Default cap for inlined report context (`KLIM_INLINE_REPORT_MAX_BYTES`). |
 | `DEFAULT_HANDOFF_DATA_MAX_BYTES` | `8192` | Default cap for chain handoff `data` (`KLIM_HANDOFF_DATA_MAX_BYTES`); clamped to `1024..65536`. |
 | `DEFAULT_DRAFT_TIMEOUT_SEC` | `120` | Default timeout in seconds for read-only AI form drafting (`KLIM_DRAFT_TIMEOUT_SEC`). |
@@ -93,6 +96,7 @@ All paths are defined in one place by `AuditManager::Platform.default_data_dir` 
 | `<data_dir>/jobs.json` | Configured job definitions |
 | `<data_dir>/prompts.json` | Reusable prompt library |
 | `<data_dir>/chains.json` | Linear job chain definitions |
+| `<data_dir>/repos.json` | Per-repository profiles keyed by canonical repo path (`base_ref`, `default_branch`, `gh_slug`, `gates`, `invariants`, `test_isolation`) supplying `{{repo.*}}` chain prompt tokens |
 | `<data_dir>/chains/<id>/latest.json` | Pointer to the latest `chain_run_id` (Windows-safe, no symlink required) |
 | `<data_dir>/chains/<id>/runs/<run_id>/manifest.json` | Chain run summary and step statuses |
 | `<data_dir>/chains/<id>/runs/<run_id>/step-NN-<job_id>/{input.json,handoff.json}` | Per-step input context and parsed `klim-handoff` JSON |
@@ -106,7 +110,7 @@ All paths are defined in one place by `AuditManager::Platform.default_data_dir` 
 | `<data_dir>/locks/<job_id>.lock` | Per-job non-blocking `flock` (`LOCK_EX \| LOCK_NB`) run lock |
 | `<data_dir>/locks/chain-<chain_id>.lock` | Per-chain non-blocking `flock` run lock |
 | `<data_dir>/locks/_worktree_gc.lock` | Exclusive lock serializing `klim gc` runs |
-| `<data_dir>/locks/_jobs_store.lock`, `_prompts_store.lock`, `chains.json.lock`, `_history_store.lock`, `_scripts_store.lock`, `_bootstrap.lock` | Internal store locks serializing atomic JSON writes and first-run bootstrap |
+| `<data_dir>/locks/_jobs_store.lock`, `_prompts_store.lock`, `chains.json.lock`, `repos.json.lock`, `_history_store.lock`, `_scripts_store.lock`, `_bootstrap.lock` | Internal store locks serializing atomic JSON writes and first-run bootstrap |
 | `<data_dir>/logs/ui-spawn.log`, `cron.log` | Background UI and scheduled execution logs |
 | `<data_dir>/history.jsonl` | Append-only run history log |
 | `<data_dir>/update_check.json` | 24-hour cached RubyGems latest-version check |

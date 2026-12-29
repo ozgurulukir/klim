@@ -60,7 +60,8 @@ $env:KLIM_DATA_DIR = "$env:LOCALAPPDATA\klim"
 | `KLIM_CHAIN_INPUT_FILE`, `KLIM_PREV_JOB_ID`, `KLIM_PREV_STATUS`, `KLIM_PREV_REPORT_FILE`, `KLIM_PREV_HANDOFF_FILE`, `KLIM_PREV_WORKTREE_BRANCH` | `ChainRunner` | Önceki zincir adımının girdi/çıktı yapılarının yolları ve meta verileri (`worktree_write` modunda önceki adım değişiklikleri commit ettiğinde `prev_worktree_branch` dahil). |
 | `AUDIT_WORKSPACE_MODE`, `AUDIT_WORKTREE_DIR`, `AUDIT_WORKTREE_BRANCH`, `AUDIT_SOURCE_REPO_DIR` | `Runner` | Çalıştırma sırasında ayarlanır; worktree değişkenleri hem `worktree_write` hem de `worktree_autonomous` modunda doldurulur. |
 | `AUDIT_BASE_REF` | `Runner` (`worktree[:base_ref]`) | Worktree modlarındaki betik işleri için etkili base ref (devam edilen zincir dalı > önceki adımın worktree dalı > `base_ref` > `HEAD`). |
-| `KLIM_CHAIN_PROMPT_SUFFIX` | `ChainRunner` | Önceki adım bağlamı + betik işlerinin prompt'una eklenen `klim-handoff` sözleşmesi. |
+| `KLIM_CHAIN_PROMPT_PREAMBLE` | `ChainRunner` | Betik işlerinin prompt'una iş gövdesinden ve sonekten önce eklenen, genişletilmiş zincir düzeyi `prompt_preamble`. |
+| `KLIM_CHAIN_PROMPT_SUFFIX` | `ChainRunner` | Genişletilmiş zincir düzeyi `prompt_suffix` + önceki adım bağlamı + betik işlerinin prompt'una eklenen `klim-handoff` sözleşmesi. |
 
 ## Sabit varsayılanlar
 
@@ -77,6 +78,8 @@ Source: `lib/audit_manager/config.rb`
 | `DEFAULT_JOB_ENABLED` | `false` | Kayıtlı işler açıkça etkinleştirilene kadar duraklatılmıştır. |
 | `DEFAULT_CHAIN_ENABLED` | `true` | Zincirler duraklatılmadıkça etkindir. |
 | `DEFAULT_CHAIN_STOP_ON_ERROR` | `true` | Zincirler aksini belirtmedikçe başarısız adımda durur. |
+| `DEFAULT_CHAIN_MAX_DURATION_SEC` | `0` | Varsayılan zincir duvar saati bütçesi (saniye, `0` = sınırsız). |
+| `MAX_CHAIN_DURATION_SEC` | `604800` | En yüksek zincir duvar saati bütçesi (7 gün). |
 | `DEFAULT_INLINE_REPORT_MAX_BYTES` | `16384` | Satır içine alınan rapor bağlamı için varsayılan sınır (`KLIM_INLINE_REPORT_MAX_BYTES`). |
 | `DEFAULT_HANDOFF_DATA_MAX_BYTES` | `8192` | Zincir handoff `data` nesnesi için varsayılan sınır (`KLIM_HANDOFF_DATA_MAX_BYTES`); `1024..65536` aralığına sıkıştırılır. |
 | `DEFAULT_DRAFT_TIMEOUT_SEC` | `120` | Salt-okunur AI form taslağı oluşturma için varsayılan zaman aşımı (`KLIM_DRAFT_TIMEOUT_SEC`). |
@@ -90,6 +93,7 @@ Tüm yollar `AuditManager::Platform.default_data_dir` ve `AuditManager::Config` 
 | `<data_dir>/jobs.json` | JSON dizisi | Kayıtlı tüm işler ([Job şeması](api-and-data-contracts.tr.md#job-data_dirjobsjson)). |
 | `<data_dir>/prompts.json` | JSON dizisi | Yeniden kullanılabilir prompt kütüphanesi. |
 | `<data_dir>/chains.json` | JSON dizisi | Lineer iş zinciri tanımları ([Chain şeması](api-and-data-contracts.tr.md#chain-data_dirchainsjson)). |
+| `<data_dir>/repos.json` | JSON nesnesi | Kanonik depo yolu ile anahtarlanan depo profilleri (`base_ref`, `default_branch`, `gh_slug`, `gates`, `invariants`, `test_isolation`); zincir prompt'ları için `{{repo.*}}` belirteçlerini sağlar. |
 | `<data_dir>/chains/<id>/latest.json` | JSON | Son `chain_run_id` göstergesi (symlink gerektirmez). |
 | `<data_dir>/chains/<id>/runs/<run_id>/manifest.json` | JSON | Zincir koşum özeti ve adım durumları. |
 | `<data_dir>/chains/<id>/runs/<run_id>/step-NN-<job_id>/{input.json,handoff.json}` | JSON | Adım başına girdi bağlamı ve ayrıştırılmış `klim-handoff` JSON'u. |
@@ -103,7 +107,7 @@ Tüm yollar `AuditManager::Platform.default_data_dir` ve `AuditManager::Config` 
 | `<data_dir>/locks/<job_id>.lock` | Lock dosyası | İş bazlı non-blocking `flock` (`LOCK_EX \| LOCK_NB`) koşum kilidi. |
 | `<data_dir>/locks/chain-<chain_id>.lock` | Lock dosyası | Zincir bazlı non-blocking `flock` koşum kilidi. |
 | `<data_dir>/locks/_worktree_gc.lock` | Lock dosyası | `klim gc` koşumlarını seri hale getiren kilit. |
-| `<data_dir>/locks/_jobs_store.lock`, `_prompts_store.lock`, `chains.json.lock`, `_history_store.lock`, `_scripts_store.lock`, `_bootstrap.lock` | Lock dosyaları | Atomik JSON yazımlarını ve ilk çalıştırma bootstrap'ını seri hale getiren dahili depo kilitleri. |
+| `<data_dir>/locks/_jobs_store.lock`, `_prompts_store.lock`, `chains.json.lock`, `repos.json.lock`, `_history_store.lock`, `_scripts_store.lock`, `_bootstrap.lock` | Lock dosyaları | Atomik JSON yazımlarını ve ilk çalıştırma bootstrap'ını seri hale getiren dahili depo kilitleri. |
 | `<data_dir>/logs/ui-spawn.log` | Log dosyası | UI üzerinden `Process.spawn` ile tetiklenen koşumların stdout/stderr kaydı. |
 | `<data_dir>/logs/cron.log` | Log dosyası | Zamanlanmış görevlerin çıktı kaydı. |
 | `<data_dir>/history.jsonl` | JSON Lines | Her koşum için tek satır [HistoryRecord](api-and-data-contracts.tr.md#historyrecord-data_dirhistoryjsonl). |

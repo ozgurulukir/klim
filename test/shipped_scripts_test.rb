@@ -337,6 +337,29 @@ class ShippedScriptsTest < AuditManagerTestCase
     assert_includes out, "CHAIN-SUFFIX-MARKER"
   end
 
+  def test_default_runner_script_chain_preamble_precedes_prompt_and_suffix
+    skip "default_agent_runner.sh bash-stub test requires POSIX" if AuditManager::Platform.windows?
+    fake_bin = File.join(@tmp_dir, "fake-agent")
+    File.write(fake_bin, "#!/usr/bin/env bash\nprintf 'ARG<%s>\\n' \"$@\"\n")
+    File.chmod(0o755, fake_bin)
+
+    env = scrubbed_audit_env(
+      "AUDIT_AGENT_TYPE" => "custom", "AUDIT_AGENT_BIN" => fake_bin,
+      "AUDIT_REPO_DIR" => @repo_dir, "AUDIT_PROMPT" => "BASE-PROMPT-MARKER",
+      "KLIM_CHAIN_PROMPT_PREAMBLE" => "CHAIN-PREAMBLE-MARKER",
+      "KLIM_CHAIN_PROMPT_SUFFIX" => "CHAIN-SUFFIX-MARKER"
+    )
+    out, err, st = Open3.capture3(env, "bash", File.join(@config.root_dir, "bin", "default_agent_runner.sh"), chdir: @repo_dir)
+    assert_predicate st, :success?, err
+    assert_operator out.index("CHAIN-PREAMBLE-MARKER"), :<, out.index("BASE-PROMPT-MARKER")
+    assert_operator out.index("BASE-PROMPT-MARKER"), :<, out.index("CHAIN-SUFFIX-MARKER")
+
+    # Static check for the Windows shipped script (pwsh may be unavailable).
+    ps1 = File.read(File.join(@config.root_dir, "bin", "default_agent_runner.ps1"))
+    assert_includes ps1, "$env:KLIM_CHAIN_PROMPT_PREAMBLE"
+    assert_operator ps1.index("KLIM_CHAIN_PROMPT_PREAMBLE"), :<, ps1.index("KLIM_CHAIN_PROMPT_SUFFIX")
+  end
+
   def test_sample_script_leading_dash_prompt_and_dir_flags
     skip "sample_file_audit.sh bash-stub test requires POSIX" if AuditManager::Platform.windows?
     fake_bin = File.join(@tmp_dir, "fake-codex")

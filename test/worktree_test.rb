@@ -2016,6 +2016,33 @@ class WorktreeTest < AuditManagerTestCase
     assert_path_exists marker
   end
 
+  def test_cleanup_preserved_worktree_and_delete_klim_branch_guards
+    manager = AuditManager::WorktreeManager.new(@config)
+
+    assert_raises(AuditManager::ValidationError) do
+      manager.cleanup_preserved_worktree!(@repo_dir, File.join(@tmp_dir, "outside-worktree"))
+    end
+    assert_raises(AuditManager::ValidationError) do
+      manager.delete_klim_branch!(@repo_dir, "main")
+    end
+
+    ENV["KLIM_AUTOCOMMIT"] = "0"
+    _stdout, warning = capture_io do
+      @preserved_result = manager.with_isolated_worktree(repo_dir: @repo_dir, job_id: "guard-job", timestamp_tag: "20261229-120000") do |wt|
+        File.write(File.join(wt[:path], "leftover.txt"), "keep\n")
+      end
+    end
+    assert_includes warning, "KLIM_AUTOCOMMIT=0"
+    preserved_result = @preserved_result
+
+    assert manager.cleanup_preserved_worktree!(@repo_dir, preserved_result["worktree_dir"])
+    refute_path_exists preserved_result["worktree_dir"]
+    refute_path_exists File.join(@config.worktree_meta_dir, "#{File.basename(preserved_result["worktree_dir"])}.json")
+    assert manager.delete_klim_branch!(@repo_dir, preserved_result["branch"])
+    _out, _err, st = Open3.capture3("git", "rev-parse", "--verify", "--quiet", "refs/heads/#{preserved_result["branch"]}", chdir: @repo_dir)
+    refute_predicate st, :success?
+  end
+
   private
 
   def write_worktree_manifest(name, job_id:, repo_dir:)

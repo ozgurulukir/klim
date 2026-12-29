@@ -161,6 +161,7 @@ class CompletionsTest < AuditManagerTestCase
       workspace base-ref script inline-file prompt prompt-id cron timeout report-dir disabled title description
       content file job status limit path host port steps handoff continue-on-error lang
       confirm-workspace-mode enabled stop-on-error fetch require-clean
+      preamble-file suffix-file max-duration cleanup
     ]
     declared_flags.each do |flag|
       scripts.each do |shell, script|
@@ -258,6 +259,32 @@ class CompletionsTest < AuditManagerTestCase
       assert_includes bash_completion_candidates(bash, ["klim", "run", "--"]), flag
       assert_includes bash_completion_candidates(bash, ["klim", "chains", "run", "--"]), flag
     end
+  end
+
+  def test_chain_preamble_suffix_max_duration_and_cleanup_completion_parity
+    %w[--preamble-file --suffix-file --max-duration].each do |flag|
+      assert_includes AuditManager::Completions::VALUE_TAKING_OPTIONS, flag
+      assert_includes AuditManager::CLI::VALUE_TAKING_OPTIONS, flag
+    end
+
+    scripts = %w[bash zsh fish pwsh].to_h { |shell| [shell, AuditManager::Completions.generate(shell)] }
+    %w[bash zsh fish pwsh].each do |shell|
+      %w[preamble-file suffix-file max-duration cleanup].each do |flag|
+        token = shell == "fish" ? "-l #{flag}" : "--#{flag}"
+        assert_includes scripts[shell], token, "#{shell} completion is missing #{token}"
+      end
+    end
+
+    bash = scripts["bash"]
+    %w[--preamble-file --suffix-file --max-duration].each do |flag|
+      assert_includes bash_completion_candidates(bash, ["klim", "chains", "create", "--"]), flag
+      assert_includes bash_completion_candidates(bash, ["klim", "chains", "update", "--"]), flag
+    end
+    %w[--preamble-file --suffix-file].each do |flag|
+      assert_includes bash_completion_candidates(bash, ["klim", "chains", "create", flag, ""]), "README.md"
+    end
+    assert_empty bash_completion_candidates(bash, ["klim", "chains", "create", "--max-duration", ""])
+    assert_includes bash_completion_candidates(bash, ["klim", "chains", "run", "--"]), "--cleanup"
   end
 
   def test_cli_history_ui_completion_and_cron_reject_leftover_and_unknown_arguments

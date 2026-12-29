@@ -189,7 +189,7 @@ class ChainRunnerTest < AuditManagerTestCase
     )
     assert_equal %w[continue summary], chain["handoff_keys"]
     assert_equal %w[verified count], chain["handoff_data_keys"]
-    assert_equal 12, chain.keys.size # 10 canonical fields + created_at/updated_at
+    assert_equal 15, chain.keys.size # 13 canonical fields + created_at/updated_at
     found = store.find("key-chain")
     assert_equal %w[continue summary], found["handoff_keys"]
     assert_equal %w[verified count], found["handoff_data_keys"]
@@ -1345,5 +1345,259 @@ class ChainRunnerTest < AuditManagerTestCase
     assert_equal "ok", step["status"]
     assert_equal history.first["run_id"], step["run_id"]
     assert_equal history.first["report_file"], step["report_file"]
+  end
+
+  def test_chain_runner_preamble_suffix_and_repo_token_expansion
+    skip "POSIX shell scripts required" if AuditManager::Platform.windows?
+
+    AuditManager::RepoProfileStore.new(@config).save({
+                                                       "repo_dir" => @repo_dir,
+                                                       "base_ref" => "origin/main",
+                                                       "default_branch" => "main",
+                                                       "gh_slug" => "acme/widgets",
+                                                       "gates" => ["rubocop", "minitest"],
+                                                       "invariants" => ["no secrets"],
+                                                       "test_isolation" => "isolated worktree"
+                                                     })
+    job_store = AuditManager::JobStore.new(@config)
+    chain_store = AuditManager::ChainStore.new(@config)
+
+    script_job = <<~SH
+      #!/usr/bin/env bash
+      set -euo pipefail
+      echo "PREAMBLE=${KLIM_CHAIN_PROMPT_PREAMBLE:-}"
+      echo "SUFFIX=${KLIM_CHAIN_PROMPT_SUFFIX:-}"
+      echo "AUDIT_PROMPT=${AUDIT_PROMPT}"
+      echo '```json klim-handoff'
+      echo '{"continue": true, "severity": "info", "summary": "step 1 done"}'
+      echo '```'
+    SH
+    job_store.save(
+      { "id" => "token-script", "name" => "Token Script", "repo_dir" => @repo_dir,
+        "source_type" => "inline", "audit_prompt" => "SCRIPT {{job_id}} {{step_index}} {{repo.gates}} UNKNOWN {{not.a.token}}",
+        "timeout_sec" => 30, "enabled" => false },
+      inline_script: script_job, creating: true
+    )
+
+    fake_agent = File.join(@tmp_dir, "fake-agent")
+    File.write(fake_agent, "#!/usr/bin/env bash\nprintf '%s\\n' \"$1\"\n")
+    File.chmod(0o755, fake_agent)
+    job_store.save(
+      { "id" => "token-prompt", "name" => "Token Prompt", "repo_dir" => @repo_dir,
+        "source_type" => "prompt", "agent_type" => "custom", "agent_bin" => fake_agent,
+        "audit_prompt" => "JOB {{job_id}} STEP {{step_index}}/{{total_steps}} CHAIN {{chain_id}} GATES {{repo.gates}} UNKNOWN {{not.a.token}}",
+        "timeout_sec" => 30, "enabled" => false },
+      creating: true
+    )
+
+    chain_store.save(
+      {
+        "id" => "token-chain", "name" => "Token Chain", "steps" => %w[token-script token-prompt],
+        "prompt_preamble" => "PREAMBLE {{chain_id}} {{repo.gh_slug}} {{repo.base_ref}}",
+        "prompt_suffix" => "SUFFIX {{step_index}}/{{total_steps}} {{job_id}} {{repo.test_isolation}} {{repo.invariants}} {{unknown.token}}",
+        "enabled" => false
+      },
+      creating: true
+    )
+
+    manifest = AuditManager::ChainRunner.new(config: @config).run_chain("token-chain")
+    assert_equal "ok", manifest["status"]
+    report1 = File.read(manifest["steps"][0]["report_file"])
+    assert_includes report1, "PREAMBLE=PREAMBLE token-chain acme/widgets origin/main"
+    assert_includes report1, "SUFFIX=SUFFIX 1/2 token-script isolated worktree - no secrets {{unknown.token}}"
+    assert_includes report1, "AUDIT_PROMPT=SCRIPT token-script 1 - rubocop\n- minitest UNKNOWN {{not.a.token}}"
+    assert_operator report1.index("PREAMBLE="), :<, report1.index("SUFFIX=")
+    assert_operator report1.index("SUFFIX="), :<, report1.index("Klim Chain Handoff Contract")
+
+    report2 = File.read(manifest["steps"][1]["report_file"])
+    assert_operator report2.index("PREAMBLE token-chain acme/widgets origin/main"), :<, report2.index("JOB token-prompt")
+    assert_includes report2, "STEP 2/2 CHAIN token-chain GATES - rubocop\n- minitest UNKNOWN {{not.a.token}}"
+    assert_includes report2, "SUFFIX 2/2 token-prompt isolated worktree - no secrets {{unknown.token}}"
+    assert_operator report2.index("SUFFIX 2/2"), :<, report2.index("Klim Chain Handoff Contract")
+
+    # Direct context check: token_values covers all repo.* and chain tokens.
+    runner = AuditManager::ChainRunner.new(config: @config)
+    context = runner.send(
+      :build_chain_context,
+      chain: chain_store.find("token-chain"),
+      chain_run_id: "run-1",
+      step_index: 2,
+      total_steps: 2,
+      input_path: File.join(@tmp_dir, "input.json"),
+      input_payload: { "chain_id" => "token-chain", "chain_run_id" => "run-1", "step_index" => 2, "total_steps" => 2, "job_id" => "token-prompt" },
+      prev_step: nil,
+      prev_worktree_branch: nil,
+      prev_repo_dir: nil,
+      step_job: job_store.find("token-prompt")
+    )
+    assert_equal "token-chain", context[:token_values]["chain_id"]
+    assert_equal "2", context[:token_values]["step_index"]
+    assert_equal "2", context[:token_values]["total_steps"]
+    assert_equal "token-prompt", context[:token_values]["job_id"]
+    assert_equal "- rubocop\n- minitest", context[:token_values]["repo.gates"]
+    assert_equal "PREAMBLE token-chain acme/widgets origin/main", context[:prompt_preamble]
+    assert context[:prompt_suffix].end_with?("Output raw, unescaped JSON inside the block (do not escape quotes with backslashes).\n"),
+           "klim-handoff output contract must stay LAST"
+  end
+
+  def test_chain_runner_max_duration_sec_budget_exhausted
+    job_store = AuditManager::JobStore.new(@config)
+    chain_store = AuditManager::ChainStore.new(@config)
+    ok_script = "#!/usr/bin/env bash\necho '```json klim-handoff'\necho '{\"continue\": true, \"severity\": \"info\", \"summary\": \"ok\"}'\necho '```'\n"
+    %w[budget-step-1 budget-step-2].each do |id|
+      job_store.save(
+        { "id" => id, "name" => id, "repo_dir" => @repo_dir, "source_type" => "inline",
+          "timeout_sec" => 30, "enabled" => false },
+        inline_script: ok_script, creating: true
+      )
+    end
+    chain_store.save(
+      { "id" => "budget-chain", "name" => "Budget Chain", "steps" => %w[budget-step-1 budget-step-2],
+        "max_duration_sec" => 10, "enabled" => false },
+      creating: true
+    )
+
+    fake_now = 100.0
+    runner = AuditManager::ChainRunner.new(config: @config, clock: -> { Time.at(fake_now).utc }, monotonic_clock: -> { fake_now })
+    manifest = runner.run_chain("budget-chain")
+    assert_equal "ok", manifest["status"], "budget exhaustion is not a step failure"
+    assert_equal "budget_exhausted", manifest["stop_reason"]
+    assert_equal 10, manifest["budget_sec"]
+    assert_equal manifest["duration_sec"], manifest["budget_spent_sec"]
+    assert_equal(%w[skipped skipped], manifest["steps"].map { |s| s["status"] })
+
+    # Budget large enough for step 1 but not step 1 + step 2: stop after step 1.
+    chain_store.save(chain_store.find("budget-chain").merge("max_duration_sec" => 50), creating: false)
+    times = [200.0, 200.0, 200.0, 240.0, 240.0, 240.0]
+    runner2 = AuditManager::ChainRunner.new(
+      config: @config,
+      clock: -> { Time.at(200).utc },
+      monotonic_clock: -> { times.shift || times.last }
+    )
+    manifest2 = runner2.run_chain("budget-chain")
+    assert_equal "ok", manifest2["status"]
+    assert_equal "budget_exhausted", manifest2["stop_reason"]
+    assert_equal(%w[ok skipped], manifest2["steps"].map { |s| s["status"] })
+    assert_equal 50, manifest2["budget_sec"]
+
+    # A prior step failure keeps overall_status "error" when budget stops the rest.
+    fail_script = "#!/usr/bin/env bash\necho 'bad'\nexit 1\n"
+    job_store.save(
+      { "id" => "budget-fail", "name" => "Fail", "repo_dir" => @repo_dir, "source_type" => "inline",
+        "timeout_sec" => 30, "enabled" => false },
+      inline_script: fail_script, creating: true
+    )
+    chain_store.save({ "id" => "budget-fail-chain", "name" => "Fail Budget", "steps" => %w[budget-fail budget-step-2],
+                       "max_duration_sec" => 60, "enabled" => false }, creating: true)
+    fake_now = 300.0
+    runner3 = AuditManager::ChainRunner.new(config: @config, clock: -> { Time.at(fake_now).utc }, monotonic_clock: -> { fake_now })
+    manifest3 = runner3.run_chain("budget-fail-chain")
+    assert_equal "error", manifest3["status"]
+    assert_equal "step_failed", manifest3["stop_reason"]
+    assert_equal "skipped", manifest3["steps"][1]["status"]
+  end
+
+  def test_runner_clamps_step_timeout_to_remaining_chain_budget_and_notes_timeout
+    runner = AuditManager::Runner.new(config: @config)
+    script_path = File.join(@tmp_dir, "clamp.sh")
+    File.write(script_path, "#!/usr/bin/env bash\necho ok\n")
+    job = { "id" => "clamp-job", "name" => "Clamp", "repo_dir" => @repo_dir,
+            "source_type" => "file", "script_path" => script_path, "timeout_sec" => 300 }
+    chain_context = { remaining_budget_sec: 12, chain_id: "c1", step_index: 1, total_steps: 2 }
+    captured_timeout = nil
+    runner.stub(:execute_with_timeout, lambda do |_env, _cmd, _chdir, timeout_sec|
+      captured_timeout = timeout_sec
+      ["", "", 124, "timeout"]
+    end) do
+      _stdout, stderr, _code, status = runner.send(:run_script, job, chain_context: chain_context)
+      assert_equal "timeout", status
+      assert_equal 12, captured_timeout
+      assert_includes stderr, "Chain remaining budget: 12s."
+    end
+  end
+
+  def test_chain_runner_cleanup_success_vs_always_and_isolation_from_other_runs
+    skip "POSIX shell scripts required" if AuditManager::Platform.windows?
+
+    ENV["KLIM_AUTOCOMMIT"] = "0"
+    other_repo = File.join(@tmp_dir, "other_repo")
+    FileUtils.mkdir_p(other_repo)
+    init_temp_git_repo(other_repo)
+
+    job_store = AuditManager::JobStore.new(@config)
+    chain_store = AuditManager::ChainStore.new(@config)
+    mutate_script = "#!/usr/bin/env bash\necho 'leftover' > leftover.txt\necho '```json klim-handoff'\necho '{\"continue\": true, \"severity\": \"info\", \"summary\": \"ok\"}'\necho '```'\n"
+    fail_script = "#!/usr/bin/env bash\necho 'leftover' > leftover.txt\nexit 1\n"
+
+    job_store.save(
+      { "id" => "cleanup-ok", "name" => "Cleanup OK", "repo_dir" => @repo_dir, "source_type" => "inline",
+        "workspace_mode" => "worktree_autonomous", "timeout_sec" => 30, "enabled" => false },
+      inline_script: mutate_script, creating: true
+    )
+    job_store.save(
+      { "id" => "cleanup-fail", "name" => "Cleanup Fail", "repo_dir" => @repo_dir, "source_type" => "inline",
+        "workspace_mode" => "worktree_autonomous", "timeout_sec" => 30, "enabled" => false },
+      inline_script: fail_script, creating: true
+    )
+    job_store.save(
+      { "id" => "other-repo-job", "name" => "Other Repo", "repo_dir" => other_repo, "source_type" => "inline",
+        "workspace_mode" => "worktree_autonomous", "timeout_sec" => 30, "enabled" => false },
+      inline_script: fail_script, creating: true
+    )
+    chain_store.save({ "id" => "cleanup-success-chain", "name" => "Success", "steps" => ["cleanup-ok"], "enabled" => false }, creating: true)
+    chain_store.save({ "id" => "cleanup-fail-chain", "name" => "Fail", "steps" => ["cleanup-fail"], "enabled" => false }, creating: true)
+    chain_store.save({ "id" => "cleanup-always-chain", "name" => "Always", "steps" => ["cleanup-ok"], "enabled" => false }, creating: true)
+    chain_store.save({ "id" => "other-repo-chain", "name" => "Other", "steps" => ["other-repo-job"], "enabled" => false }, creating: true)
+
+    chain_runner = AuditManager::ChainRunner.new(config: @config)
+    # A failing run with cleanup=success leaves its artifacts intact.
+    failed = nil
+    capture_io { failed = chain_runner.run_chain("cleanup-fail-chain", cleanup: "success") }
+    assert_equal "error", failed["status"]
+    assert_equal "success", failed["cleanup"]
+    assert_empty failed["cleaned_worktrees"]
+    assert_empty failed["cleaned_branches"]
+
+    other_manifest = nil
+    capture_io { other_manifest = chain_runner.run_chain("other-repo-chain", cleanup: "success") }
+    assert_equal "error", other_manifest["status"]
+
+    preserved_worktree = failed["steps"][0]["worktree_dir"]
+    preserved_branch = failed["steps"][0]["worktree_branch"]
+    other_worktree = other_manifest["steps"][0]["worktree_dir"]
+    other_branch = other_manifest["steps"][0]["worktree_branch"]
+    assert_path_exists preserved_worktree
+    assert_path_exists other_worktree
+    assert AuditManager::WorktreeManager.klim_branch?(preserved_branch)
+    assert AuditManager::WorktreeManager.klim_branch?(other_branch)
+
+    # cleanup=always on a failing run removes that run's own artifacts, not other runs'.
+    always_manifest = nil
+    _, warning = capture_io { always_manifest = chain_runner.run_chain("cleanup-fail-chain", cleanup: "always") }
+    assert_equal "error", always_manifest["status"]
+    assert_equal "always", always_manifest["cleanup"]
+    assert_equal [always_manifest["steps"][0]["worktree_dir"]], always_manifest["cleaned_worktrees"]
+    assert_equal [always_manifest["steps"][0]["worktree_branch"]], always_manifest["cleaned_branches"]
+    assert_empty always_manifest["cleanup_errors"]
+    refute_includes warning, "Cannot clean up"
+    refute_path_exists always_manifest["steps"][0]["worktree_dir"]
+    refute_path_exists File.join(@config.worktree_meta_dir, "#{File.basename(always_manifest["steps"][0]["worktree_dir"])}.json")
+    _branch_out, _branch_err, branch_st = Open3.capture3("git", "rev-parse", "--verify", "--quiet", "refs/heads/#{always_manifest["steps"][0]["worktree_branch"]}", chdir: @repo_dir)
+    refute_predicate branch_st, :success?, "cleaned branch must be deleted"
+    assert_path_exists preserved_worktree, "an earlier run's preserved worktree must be untouched"
+    assert_path_exists other_worktree
+    _other_out, _other_err, other_st = Open3.capture3("git", "rev-parse", "--verify", "--quiet", "refs/heads/#{other_branch}", chdir: other_repo)
+    assert_predicate other_st, :success?, "another run's branch must be untouched"
+
+    # cleanup=success on an ok run cleans its own artifacts and leaves other_repo alone.
+    success_manifest = nil
+    capture_io { success_manifest = chain_runner.run_chain("cleanup-success-chain", cleanup: "success") }
+    assert_equal "ok", success_manifest["status"]
+    assert_equal "success", success_manifest["cleanup"]
+    assert_equal 1, success_manifest["cleaned_worktrees"].size
+    assert_equal 1, success_manifest["cleaned_branches"].size
+    refute_includes success_manifest["cleaned_worktrees"], other_worktree
+    refute_includes success_manifest["cleaned_branches"], other_branch
+    assert_path_exists other_worktree
   end
 end
