@@ -1604,7 +1604,11 @@ class ChainRunnerTest < AuditManagerTestCase
   end
 
   def test_chain_runner_global_gate_serializes_exclusive_and_nonexclusive_runs
-    create_sample_job("exclusive-job")
+    AuditManager::JobStore.new(@config).save(
+      { "id" => "exclusive-job", "name" => "Exclusive Job", "repo_dir" => @repo_dir,
+        "source_type" => "inline", "timeout_sec" => 30, "enabled" => false },
+      inline_script: "#!/usr/bin/env bash\necho ok\n", creating: true
+    )
     store = AuditManager::ChainStore.new(@config)
     store.save({ "id" => "exclusive-chain", "name" => "Exclusive", "steps" => ["exclusive-job"] }, creating: true)
     store.save({ "id" => "other-chain", "name" => "Other", "steps" => ["exclusive-job"] }, creating: true)
