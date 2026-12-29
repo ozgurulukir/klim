@@ -188,9 +188,12 @@ module AuditManager
         lines << "- Previous Worktree Branch: #{input_payload["prev_worktree_branch"]} (inspect with: git show #{input_payload["prev_worktree_branch"]})"
       end
 
+      if input_payload["prev_handoff_file"] && !input_payload["prev_handoff_file"].to_s.strip.empty?
+        lines << "- Full Handoff File: #{input_payload["prev_handoff_file"]}"
+      end
+
       if input_payload["prev_handoff"].is_a?(Hash)
-        json_str = JSON.pretty_generate(input_payload["prev_handoff"])
-        json_str = truncate_bytes(json_str, max_inline_bytes)
+        json_str = inline_handoff_json(input_payload["prev_handoff"], max_inline_bytes)
         lines << "- Structured Handoff JSON:"
         lines << "```json"
         lines << json_str
@@ -207,6 +210,59 @@ module AuditManager
       stripped = content.strip
       stripped.start_with?("{") && stripped.end_with?("}") &&
         (stripped.include?('"summary"') || stripped.include?('"continue"') || stripped.include?('"next_focus"'))
+    end
+
+    # Serialize a handoff envelope for inlining in the next step's prompt.
+    # When the envelope is larger than the inline limit it is truncated
+    # structurally - long strings are capped, long arrays keep their first
+    # items, and a "truncated" flag is added - so the inlined block is always
+    # valid JSON, never a half-serialized object cut mid-token. The complete
+    # envelope stays in the handoff file named in the context lines.
+    def inline_handoff_json(handoff, limit)
+      json_str = JSON.pretty_generate(handoff)
+      return json_str if json_str.bytesize <= limit
+
+      string_limit = 1000
+      array_limit = 20
+      loop do
+        truncated = truncate_value(handoff, string_limit: string_limit, array_limit: array_limit)
+        truncated = truncated.merge("truncated" => true) if truncated.is_a?(Hash)
+        json_str = JSON.pretty_generate(truncated)
+        return json_str if json_str.bytesize <= limit
+        break if string_limit <= 40 && array_limit <= 1
+
+        string_limit = [string_limit / 2, 40].max
+        array_limit = [array_limit / 2, 1].max
+      end
+
+      # Even a heavily capped envelope can exceed a very small limit (for
+      # example many keys). Fall back to the fields the next step acts on.
+      summary = handoff["summary"].to_s
+      fallback = {
+        "continue" => handoff.key?("continue") ? handoff["continue"] : true,
+        "severity" => handoff["severity"].to_s.empty? ? DEFAULT_SEVERITY : handoff["severity"],
+        "summary" => summary.bytesize > 200 ? "#{summary.byteslice(0, 200).scrub("")}... [truncated]" : summary,
+        "next_focus" => [],
+        "data" => {},
+        "truncated" => true
+      }
+      json_str = JSON.pretty_generate(fallback)
+      json_str.bytesize <= limit ? json_str : JSON.generate({ "truncated" => true })
+    end
+
+    def truncate_value(value, string_limit:, array_limit:)
+      case value
+      when String
+        value.bytesize > string_limit ? "#{value.byteslice(0, string_limit).scrub("")}... [truncated]" : value
+      when Array
+        kept = value.first(array_limit).map { |item| truncate_value(item, string_limit: string_limit, array_limit: array_limit) }
+        kept << "... [truncated]" if value.size > array_limit
+        kept
+      when Hash
+        value.transform_values { |item| truncate_value(item, string_limit: string_limit, array_limit: array_limit) }
+      else
+        value
+      end
     end
 
     def truncate_bytes(str, limit)

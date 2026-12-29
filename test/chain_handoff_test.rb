@@ -228,4 +228,43 @@ class ChainHandoffTest < AuditManagerTestCase
     assert_equal "Fence with ``` inline", result[:data]["summary"]
     assert_equal "```", result[:data].dig("data", "snippet")
   end
+
+  def test_previous_context_inlines_valid_json_when_handoff_exceeds_inline_limit
+    handoff = {
+      "continue" => true,
+      "severity" => "high",
+      "summary" => "Many findings",
+      "next_focus" => ["first"],
+      "data" => { "findings" => Array.new(60) { |i| { "file" => "lib/file_#{i}.rb", "note" => "x" * 200 } } }
+    }
+    payload = {
+      "prev_job_id" => "job-1", "step_index" => 2, "total_steps" => 2,
+      "chain_id" => "chain-1", "chain_run_id" => "run-1", "prev_status" => "completed",
+      "prev_report_file" => "/tmp/report.md", "prev_handoff_file" => "/tmp/handoff.json",
+      "prev_handoff" => handoff
+    }
+
+    context = AuditManager::ChainHandoff.build_previous_context(payload)
+    json_block = context[/```json\n(.*)\n```/m, 1]
+    parsed = JSON.parse(json_block)
+
+    assert_operator json_block.bytesize, :<=, AuditManager::ChainHandoff::MAX_INLINE_BYTES
+    assert_equal true, parsed["truncated"]
+    assert_equal "Many findings", parsed["summary"]
+    assert_includes context, "- Full Handoff File: /tmp/handoff.json"
+  end
+
+  def test_previous_context_inlines_small_handoff_unchanged
+    handoff = { "continue" => true, "severity" => "info", "summary" => "ok", "next_focus" => [], "data" => {} }
+    payload = {
+      "prev_job_id" => "job-1", "step_index" => 2, "total_steps" => 2,
+      "chain_id" => "chain-1", "chain_run_id" => "run-1", "prev_status" => "completed",
+      "prev_handoff" => handoff
+    }
+
+    context = AuditManager::ChainHandoff.build_previous_context(payload)
+    parsed = JSON.parse(context[/```json\n(.*)\n```/m, 1])
+
+    assert_equal handoff, parsed
+  end
 end
