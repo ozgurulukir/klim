@@ -135,7 +135,7 @@ Satır başına tek JSON nesnesi: `run_id`, `timestamp`, `job_id`, `job_name`, `
 
 Kanonik depo yolu (`WorktreeManager.canonical_path`) ile anahtarlanan bir JSON nesnesi; `<data_dir>/locks/repos.json.lock` altında atomik olarak yazılır. Her profil `repo_dir`, `base_ref`, `default_branch`, `gh_slug` (ayarlıysa `owner/repo`), `gates` (string dizisi), `invariants` (string dizisi) ve `test_isolation` (string) alanlarını içerir. String alanlar 4.096 baytla, diziler her biri 512 baytlık en fazla 16 öğeyle, her profil ise 16.384 baytla sınırlanır.
 
-`prompt_preamble`, `prompt_suffix` ve iş `audit_prompt` metni (ayrıca betik ortam değişkenleri) `{{token}}` yer tutucularını `{{chain_id}}`, `{{step_index}}`, `{{total_steps}}`, `{{job_id}}` ve geçerli adımın depo profili belirteçleri `{{repo.gates}}`, `{{repo.base_ref}}`, `{{repo.default_branch}}`, `{{repo.gh_slug}}`, `{{repo.invariants}}`, `{{repo.test_isolation}}` ile genişletir. Dizi belirteçleri `"\n- "` ve baştaki `"- "` ile birleştirilir (dizi boşsa `""`). Bilinmeyen veya eksik belirteçler olduğu gibi kalır; mevcut prompt'lar etkilenmez.
+`prompt_preamble`, `prompt_suffix` ve iş `audit_prompt` metni (betik işlerinde `AUDIT_PROMPT`) `{{token}}` yer tutucularını `{{chain_id}}`, `{{step_index}}`, `{{total_steps}}`, `{{job_id}}` ve geçerli adımın depo profili belirteçleri `{{repo.gates}}`, `{{repo.base_ref}}`, `{{repo.default_branch}}`, `{{repo.gh_slug}}`, `{{repo.invariants}}`, `{{repo.test_isolation}}` ile genişletir. Dizi belirteçleri `"\n- "` ve baştaki `"- "` ile birleştirilir (dizi boşsa `""`). Bilinmeyen veya eksik belirteçler olduğu gibi kalır; mevcut prompt'lar etkilenmez.
 
 ### Yapılandırılmış handoff zarfı (`klim-handoff`)
 
@@ -164,7 +164,7 @@ Bir zincir içinde çalışan agent'lar, Markdown raporlarının sonuna çevreli
 
 #### Yük sınırları ve kırpma
 
-`data`, `KLIM_HANDOFF_DATA_MAX_BYTES` ile (varsayılan 8192 bayt, `1024..65536` aralığına sıkıştırılır) sınırlanır; `blocker` 300 baytla sınırlanır ve string uzunlukları, anahtar sayıları ile iç içe derinlik temizlenir. Önceki handoff 4096 baytlık satır içi bağlam bütçesini aştığında `ChainHandoff.build_inline_handoff_json` yapısal olarak geçerli JSON'a kırpar ve `"data_truncated": true` ile tam `handoff.json` dosyasına işaret eden `full_handoff_file` ekler. Ayrıştırılmış handoff'u olmayan `best_effort` zincirler kırpılmış rapor alıntısına geri döner.
+`data`, `KLIM_HANDOFF_DATA_MAX_BYTES` ile sınırlanır (varsayılan 8192 bayt; kabul edilen aralık `1024..65536`, aralık dışı değerler 8192'ye döner); `blocker` 300 baytla sınırlanır ve string uzunlukları, anahtar sayıları ile iç içe derinlik temizlenir. Önceki handoff 4096 baytlık satır içi bağlam bütçesini aştığında `ChainHandoff.build_inline_handoff_json` yapısal olarak geçerli JSON'a kırpar ve `"data_truncated": true` ile tam `handoff.json` dosyasına işaret eden `full_handoff_file` ekler. Ayrıştırılmış handoff'u olmayan `best_effort` zincirler kırpılmış rapor alıntısına geri döner.
 
 #### Doğrulama (`best_effort` ve `strict`)
 

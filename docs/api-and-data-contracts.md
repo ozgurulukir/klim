@@ -135,7 +135,7 @@ One JSON object per line: `run_id`, `timestamp`, `job_id`, `job_name`, `repo_dir
 
 A JSON object keyed by canonical repository path (`WorktreeManager.canonical_path`), written atomically under `<data_dir>/locks/repos.json.lock`. Each profile has `repo_dir`, `base_ref`, `default_branch`, `gh_slug` (`owner/repo` when set), `gates` (array of strings), `invariants` (array of strings), and `test_isolation` (string). String fields are capped at 4,096 bytes, arrays at 16 items of 512 bytes each, and each profile at 16,384 bytes.
 
-`prompt_preamble`, `prompt_suffix`, and job `audit_prompt` (plus script env values) expand `{{token}}` placeholders against `{{chain_id}}`, `{{step_index}}`, `{{total_steps}}`, `{{job_id}}`, and the current step's repo profile tokens `{{repo.gates}}`, `{{repo.base_ref}}`, `{{repo.default_branch}}`, `{{repo.gh_slug}}`, `{{repo.invariants}}`, `{{repo.test_isolation}}`. Array tokens join with `"\n- "` and a leading `"- "` (empty when the array is empty). Unknown or missing tokens stay literal so existing prompts are unaffected.
+`prompt_preamble`, `prompt_suffix`, and job `audit_prompt` (`AUDIT_PROMPT` for script jobs) expand `{{token}}` placeholders against `{{chain_id}}`, `{{step_index}}`, `{{total_steps}}`, `{{job_id}}`, and the current step's repo profile tokens `{{repo.gates}}`, `{{repo.base_ref}}`, `{{repo.default_branch}}`, `{{repo.gh_slug}}`, `{{repo.invariants}}`, `{{repo.test_isolation}}`. Array tokens join with `"\n- "` and a leading `"- "` (empty when the array is empty). Unknown or missing tokens stay literal so existing prompts are unaffected.
 
 ### Structured handoff envelope (`klim-handoff`)
 
@@ -164,7 +164,7 @@ Agents running inside a chain append a fenced JSON block at the end of their Mar
 
 #### Payload limits and truncation
 
-`data` is capped at `KLIM_HANDOFF_DATA_MAX_BYTES` (8192 bytes by default, clamped to `1024..65536`); `blocker` is capped at 300 bytes, and string lengths, key counts, and nesting depth are sanitized. When the previous handoff exceeds the 4096-byte inline context budget, `ChainHandoff.build_inline_handoff_json` structurally truncates it to still-valid JSON with `"data_truncated": true` and a `full_handoff_file` pointer to the full `handoff.json`. `best_effort` chains with no parsed handoff fall back to a truncated report excerpt.
+`data` is capped at `KLIM_HANDOFF_DATA_MAX_BYTES` (8192 bytes by default; accepted range `1024..65536`, out-of-range values fall back to 8192); `blocker` is capped at 300 bytes, and string lengths, key counts, and nesting depth are sanitized. When the previous handoff exceeds the 4096-byte inline context budget, `ChainHandoff.build_inline_handoff_json` structurally truncates it to still-valid JSON with `"data_truncated": true` and a `full_handoff_file` pointer to the full `handoff.json`. `best_effort` chains with no parsed handoff fall back to a truncated report excerpt.
 
 #### Validation (`best_effort` vs `strict`)
 
