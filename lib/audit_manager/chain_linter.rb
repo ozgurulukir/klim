@@ -10,6 +10,7 @@ module AuditManager
   # lint logic stays separate from persistence.
   class ChainLinter
     WRITE_COMMAND = /\bgit\s+(?:commit|push)\b|\bgh\s+pr\s+(?:create|merge)\b/i
+    NEGATED_WRITE = /\b(?:do\s+not|don't|never|avoid|without)\b/i
     PR_MERGE_COMMAND = /\bgh\s+pr\s+merge\b/i
     HANDOFF_REFERENCE = /KLIM_CHAIN_PROMPT_SUFFIX|klim-handoff/
     WRITER_MODES = %w[worktree_write worktree_autonomous].freeze
@@ -52,7 +53,7 @@ module AuditManager
           )
         end
 
-        if job["workspace_mode"].to_s == "read_only" && text.to_s.match?(WRITE_COMMAND)
+        if job["workspace_mode"].to_s == "read_only" && write_command?(text, prompt_job: job["source_type"].to_s == "prompt")
           findings << finding(
             "error", "readonly_step_writes",
             "Step #{step_index} (#{job_id}) is read_only but its prompt/script instructs a write (git commit/push or gh pr create/merge).",
@@ -212,6 +213,14 @@ module AuditManager
       gaps = values.each_cons(2).map { |a, b| b - a }
       gaps << (values.first + modulus - values.last)
       gaps.min || modulus
+    end
+
+    # Prompt text often states what NOT to do ("Do NOT run git push"); only
+    # script bodies are treated as unconditional write instructions.
+    def write_command?(text, prompt_job:)
+      return text.to_s.match?(WRITE_COMMAND) unless prompt_job
+
+      text.to_s.each_line.any? { |line| line.match?(WRITE_COMMAND) && !line.match?(NEGATED_WRITE) }
     end
 
     def finding(severity, code, message, hint, job_id: nil, step_index: nil)
