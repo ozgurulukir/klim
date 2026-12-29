@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-29
+
 ### Added
 
 - **Bounded handoff `data` and strict key validation (#326):** Handoff `data` is capped in depth, key/string length, and serialized bytes (`KLIM_HANDOFF_DATA_MAX_BYTES`, default 8192), `blocker` is capped at 300 bytes and promoted to a first-class envelope/manifest field, and strict chains enforce `handoff_keys` / `handoff_data_keys` after capping so required keys cannot disappear silently.
@@ -22,6 +24,12 @@ All notable changes to this project will be documented in this file.
 - **Interrupted status across the dashboard and summaries (#320):** The dashboard status filter and dropdown now reuse `AuditManager::VALID_STATUSES`, interrupted runs appear in the status chips and needs-attention panel, and `HistoryStore#summary` / `#dashboard_summary` (plus `klim status`) include an `interrupted` count so status counts add up to `total`.
 - **Repo-inspect discovery hardening (#317):** `POST /api/repo-inspect` now fails closed when `GitInspector.discover_local_repos` raises, falling back to configured roots rather than returning a 500.
 - **Repo-inspect containment now includes discovered local repos:** `POST /api/repo-inspect` accepted only the Klim install root and configured jobs' `repo_dir` roots, while the job form's quick-pick dropdown lists `GitInspector.discover_local_repos` results (e.g. any Git repo under `~/Projects`). Picking a fresh repo such as `~/Projects/rubik-web` therefore failed verification with "Path is not a configured local repository." even though the UI offered it. Discovered repos (and their descendants) are now allowed roots too; arbitrary existing paths outside every allowed root still return `403`.
+- **Detached HEAD refuses worktree runs under `KLIM_REQUIRE_CLEAN_REPO=1` (#357):** A clean detached HEAD or a target repo whose branch is unknown now emits the worktree-base warning by default and fails closed under the strict clean-repo gate (including when `base_ref` is set), persisting an error record with remediation instead of cutting a worktree from a fallback base. `KLIM_REQUIRE_CLEAN_REPO=0` keeps warn-only behavior.
+- **`cron_overlap` lint hint reflects scheduled-chain locking (#358):** `klim chains validate` now explains that scheduled chain commands never pass `--exclusive`, pointing operators to staggered cron schedules or an external ordering runner; `--exclusive` remains available for opt-in manual runs.
+
+### Changed
+
+- **Docs deployment trigger & dependency bump (#318):** Added a GitHub Actions workflow that triggers `docs-site` deployment on `README*.md` / `docs/**` changes, set `GH_REPO` and a timeout on the trigger job, and bumped `puma` to 8.2.1.
 
 ## [0.12.1] - 2026-12-27
 

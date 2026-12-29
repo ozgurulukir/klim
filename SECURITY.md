@@ -6,9 +6,9 @@ Only the latest published release line receives security fixes.
 
 | Version | Supported | Notes |
 | --- | --- | --- |
-| `0.12.x` | Yes | Current release line |
-| `0.11.x` | No | Previous release line; security fixes require upgrading to `0.12.x` |
-| `< 0.12.0` | No | Upgrade to `0.12.x` for current security fixes (including the `0.5.1+` `ProcessRunner` child-process `PWD`, `GIT_*`, and `BUNDLE_*` repository isolation) |
+| `0.13.x` | Yes | Current release line |
+| `0.12.x` | No | Previous release line; security fixes require upgrading to `0.13.x` |
+| `< 0.13.0` | No | Upgrade to `0.13.x` for current security fixes (including the `0.5.1+` `ProcessRunner` child-process `PWD`, `GIT_*`, and `BUNDLE_*` repository isolation) |
 
 ## Reporting a vulnerability
 
