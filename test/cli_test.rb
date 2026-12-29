@@ -1617,14 +1617,14 @@ class CliTest < AuditManagerTestCase
 
     seen_chain = nil
     fake_chain_runner = Object.new
-    fake_chain_runner.define_singleton_method(:run_chain) do |chain_id, cleanup: nil|
-      seen_chain = [chain_id, ENV["KLIM_FETCH_BEFORE_RUN"], ENV["KLIM_REQUIRE_CLEAN_REPO"], ENV["AUDIT_DRY_RUN"], cleanup]
+    fake_chain_runner.define_singleton_method(:run_chain) do |chain_id, exclusive: false, cleanup: nil|
+      seen_chain = [chain_id, ENV["KLIM_FETCH_BEFORE_RUN"], ENV["KLIM_REQUIRE_CLEAN_REPO"], ENV["AUDIT_DRY_RUN"], cleanup, exclusive]
       { "chain_id" => chain_id, "status" => "ok", "steps" => [] }
     end
-    chain_cli = AuditManager::CLI.new(["chains", "run", "c1", "--fetch", "--require-clean", "--dry-run", "--json"],
+    chain_cli = AuditManager::CLI.new(["chains", "run", "c1", "--fetch", "--require-clean", "--dry-run", "--exclusive", "--json"],
                                       config: @config, stdout: StringIO.new, stderr: StringIO.new)
     assert_equal 0, chain_cli.stub(:chain_runner, fake_chain_runner) { chain_cli.run }
-    assert_equal ["c1", "1", "1", "1", nil], seen_chain
+    assert_equal ["c1", "1", "1", "1", nil, true], seen_chain
     assert_nil ENV["KLIM_FETCH_BEFORE_RUN"]
     assert_nil ENV["KLIM_REQUIRE_CLEAN_REPO"]
     assert_nil ENV["AUDIT_DRY_RUN"]
@@ -1686,7 +1686,7 @@ class CliTest < AuditManagerTestCase
     )
     seen = []
     fake_chain_runner = Object.new
-    fake_chain_runner.define_singleton_method(:run_chain) do |chain_id, cleanup: nil|
+    fake_chain_runner.define_singleton_method(:run_chain) do |chain_id, cleanup: nil, **_opts|
       seen << cleanup
       {
         "chain_id" => chain_id, "status" => "ok", "stop_reason" => nil, "duration_sec" => 0.1,
@@ -1733,5 +1733,206 @@ class CliTest < AuditManagerTestCase
     assert_equal 2, code
     assert_empty out
     assert_includes err, "--cleanup mode 'bogus' is invalid"
+  end
+
+  def test_cli_status_and_locks_report_active_and_stale_locks
+    @config.ensure_directories!
+    active_job = File.join(@config.locks_dir, "active-job.lock")
+    active_chain = File.join(@config.locks_dir, "chain-active-chain.lock")
+    stale_job = File.join(@config.locks_dir, "stale-job.lock")
+    internal_lock = File.join(@config.locks_dir, "chains.lock")
+    unknown_lock = File.join(@config.locks_dir, "chain-unknown-chain.lock")
+    [active_job, active_chain, stale_job, internal_lock].each { |path| File.write(path, "") }
+    File.symlink(File.join(@tmp_dir, "missing-target.lock"), unknown_lock)
+
+    File.open(active_job, File::RDWR) do |job_holder|
+      job_holder.flock(File::LOCK_EX | File::LOCK_NB)
+      File.open(active_chain, File::RDWR) do |chain_holder|
+        chain_holder.flock(File::LOCK_EX | File::LOCK_NB)
+
+        code, out, err = run_cli(["status", "--json"])
+        assert_equal 0, code, err
+        payload = JSON.parse(out)
+        assert_equal 3, payload["active_runs"].size
+        assert_includes payload["active_runs"], { "kind" => "job", "id" => "active-job", "lock_file" => active_job }
+        assert_includes payload["active_runs"], { "kind" => "chain", "id" => "active-chain", "lock_file" => active_chain }
+        assert_includes payload["active_runs"],
+                        { "kind" => "chain", "id" => "unknown-chain", "lock_file" => unknown_lock, "status" => "unknown" }
+
+        code, out, err = run_cli(["status"])
+        assert_equal 0, code, err
+        assert_includes out, "Active Runs: 3"
+
+        code, out, err = run_cli(["locks", "--json"])
+        assert_equal 0, code, err
+        locks = JSON.parse(out)
+        assert_equal 3, locks["active"].size
+        assert_equal [{ "kind" => "job", "id" => "stale-job", "lock_file" => stale_job, "active" => false }], locks["stale"]
+        assert_nil locks["pruned"]
+
+        code, out, err = run_cli(["locks", "--prune", "--json"])
+        assert_equal 0, code, err
+        pruned = JSON.parse(out)
+        assert_equal 1, pruned["pruned"]
+        assert_equal 3, pruned["active"].size
+        assert_empty pruned["stale"]
+        refute_path_exists stale_job
+        assert_path_exists active_job
+        assert_path_exists active_chain
+        assert_path_exists internal_lock
+        assert File.symlink?(unknown_lock)
+
+        code, out, err = run_cli(["locks", "--prune"])
+        assert_equal 0, code, err
+        assert_includes out, "Active Locks (3):"
+        assert_includes out, "Stale Locks (0):"
+        assert_includes out, "[unknown]"
+        assert_includes out, "Pruned 0 stale lock(s)."
+      end
+    end
+  end
+
+  def test_cli_chains_validate_errors_warnings_check_refs_and_file
+    create_sample_job("lint-ro-writer")
+    AuditManager::JobStore.new(@config).save({
+                                               "id" => "lint-ro-writer",
+                                               "name" => "Read-only writer",
+                                               "repo_dir" => @repo_dir,
+                                               "workspace_mode" => "read_only",
+                                               "audit_prompt" => "Inspect repo, then git commit -m x && git push"
+                                             })
+    AuditManager::JobStore.new(@config).save({
+                                               "id" => "lint-merger",
+                                               "name" => "PR merger",
+                                               "repo_dir" => @repo_dir,
+                                               "workspace_mode" => "worktree_autonomous",
+                                               "audit_prompt" => "Run gh pr merge 12 --squash"
+                                             })
+    script_path = File.join(@tmp_dir, "lint-script.sh")
+    File.write(script_path, "#!/bin/bash\necho ok\n")
+    AuditManager::JobStore.new(@config).save({
+                                               "id" => "lint-script-job",
+                                               "name" => "Script job",
+                                               "repo_dir" => @repo_dir,
+                                               "source_type" => "file",
+                                               "script_path" => script_path,
+                                               "workspace_mode" => "worktree_write",
+                                               "base_ref" => "no-such-ref",
+                                               "timeout_sec" => 10_000
+                                             })
+    AuditManager::JobStore.new(@config).save({
+                                               "id" => "lint-disabled",
+                                               "name" => "Disabled job",
+                                               "repo_dir" => @repo_dir,
+                                               "enabled" => false,
+                                               "audit_prompt" => "Read-only check"
+                                             })
+
+    store = AuditManager::ChainStore.new(@config)
+    store.save({ "id" => "lint-chain", "name" => "Lint chain", "steps" => %w[lint-ro-writer lint-merger],
+                 "handoff_mode" => "strict", "cron_expr" => "0 2 * * *" }, creating: true)
+
+    code, out, err = run_cli(["chains", "validate", "lint-chain", "--json"])
+    assert_equal 1, code, err
+    result = JSON.parse(out)
+    assert_equal "lint-chain", result["chain_id"]
+    assert_equal false, result["ok"]
+    error_codes = result["errors"].map { |f| f["code"] }
+    assert_includes error_codes, "readonly_step_writes"
+    assert_includes error_codes, "merge_without_writer"
+    warning_codes = result["warnings"].map { |f| f["code"] }
+    assert_includes warning_codes, "cron_overlap"
+    assert(result["errors"].all? { |f| f["hint"] && f["message"] })
+
+    code, out, err = run_cli(["chains", "validate", "lint-chain"])
+    assert_equal 1, code, err
+    assert_includes out, "INVALID (2 error(s), 2 warning(s))"
+    assert_includes out, "Hint:"
+
+    store.save({ "id" => "lint-disabled-chain", "name" => "Disabled chain", "steps" => ["lint-disabled"],
+                 "cron_expr" => "0 2 * * *" }, creating: true)
+    code, out, err = run_cli(["chains", "validate", "lint-disabled-chain", "--json"])
+    assert_equal 0, code, err
+    assert_includes JSON.parse(out)["warnings"].map { |f| f["code"] }, "cron_all_jobs_disabled"
+
+    store.save({ "id" => "lint-refs", "name" => "Refs chain", "steps" => %w[lint-script-job lint-script-job],
+                 "cron_expr" => "* * * * *" }, creating: true)
+    code, out, err = run_cli(["chains", "validate", "lint-refs", "--check-refs", "--json"])
+    assert_equal 1, code, err
+    result = JSON.parse(out)
+    codes = result["errors"].map { |f| f["code"] } + result["warnings"].map { |f| f["code"] }
+    assert_includes codes, "base_ref_missing"
+    assert_includes codes, "duplicate_repo_writer"
+    assert_includes codes, "timeout_sum_exceeds_cron"
+
+    candidate_path = File.join(@tmp_dir, "candidate.json")
+    File.write(candidate_path, JSON.generate({ "steps" => ["lint-disabled"] }))
+    code, out, err = run_cli(["chains", "validate", "--file", candidate_path, "--json"])
+    assert_equal 1, code, err
+    assert_equal "invalid_chain", JSON.parse(out)["errors"].first["code"]
+
+    File.write(candidate_path, JSON.generate({ "id" => "candidate", "name" => "Candidate", "steps" => ["lint-disabled"] }))
+    code, out, err = run_cli(["chains", "validate", "--file", candidate_path, "--json"])
+    assert_equal 0, code, err
+    assert_equal true, JSON.parse(out)["ok"]
+
+    File.write(candidate_path, JSON.generate({ "id" => " spaced-candidate ", "name" => "Candidate", "steps" => ["lint-disabled"] }))
+    code, out, err = run_cli(["chains", "validate", "--file", candidate_path, "--json"])
+    assert_equal 0, code, err
+    assert_equal "spaced-candidate", JSON.parse(out)["chain_id"]
+
+    # A negated write instruction in a read-only prompt is not a write command.
+    AuditManager::JobStore.new(@config).save({
+                                               "id" => "lint-ro-negated",
+                                               "name" => "Read-only with negation",
+                                               "repo_dir" => @repo_dir,
+                                               "workspace_mode" => "read_only",
+                                               "audit_prompt" => "Do NOT run `git push` or `git commit`; inspect only."
+                                             })
+    File.write(candidate_path, JSON.generate({ "id" => "negated", "name" => "Negated", "steps" => ["lint-ro-negated"] }))
+    code, out, err = run_cli(["chains", "validate", "--file", candidate_path, "--json"])
+    assert_equal 0, code, err
+    assert_equal true, JSON.parse(out)["ok"]
+
+    code, _out, err = run_cli(["chains", "validate"])
+    assert_equal 2, code
+    assert_includes err, "CHAIN_ID or --file PATH is missing"
+    code, _out, err = run_cli(["chains", "validate", "missing-chain"])
+    assert_equal 2, code
+    assert_includes err, "was not found"
+  end
+
+  def test_cli_chains_create_update_strict_lint
+    script_path = File.join(@tmp_dir, "strict-lint.sh")
+    File.write(script_path, "#!/bin/bash\necho ok\n")
+    AuditManager::JobStore.new(@config).save({
+                                               "id" => "strict-script",
+                                               "name" => "Strict script",
+                                               "repo_dir" => @repo_dir,
+                                               "source_type" => "file",
+                                               "script_path" => script_path,
+                                               "workspace_mode" => "worktree_write"
+                                             })
+
+    code, out, err = run_cli(["chains", "create", "--id", "strict-chain", "--name", "Strict",
+                              "--steps", "strict-script", "--handoff", "strict", "--strict"])
+    assert_equal 2, code, err
+    assert_empty out
+    assert_includes err, "strict_script_without_handoff"
+    assert_nil AuditManager::ChainStore.new(@config).find("strict-chain")
+
+    code, _out, err = run_cli(["chains", "create", "--id", "strict-chain", "--name", "Strict",
+                               "--steps", "strict-script", "--handoff", "strict"])
+    assert_equal 0, code, err
+
+    code, out, err = run_cli(["chains", "update", "strict-chain", "--strict", "--dry-run", "--handoff", "strict"])
+    assert_equal 2, code, err
+    assert_empty out
+    assert_includes err, "strict_script_without_handoff"
+
+    code, _out, err = run_cli(["chains", "update", "strict-chain", "--strict", "--handoff", "best_effort", "--cron", "0 2 * * *"])
+    assert_equal 0, code, err
+    assert_includes err, "cron_overlap"
+    assert_equal "best_effort", AuditManager::ChainStore.new(@config).find("strict-chain")["handoff_mode"]
   end
 end

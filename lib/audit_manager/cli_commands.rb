@@ -76,12 +76,14 @@ module AuditManager
       json_mode = parse_json_flag(args, "Usage: klim status [--json]")
       jobs = job_store.all
       summary = history_store.summary
+      active_runs = AuditManager::SystemInspector.new(@config).active_runs
       payload = {
         "version" => AuditManager::VERSION,
         "data_dir" => @config.data_dir,
         "jobs_total" => jobs.size,
         "jobs_enabled" => jobs.count { |j| j["enabled"] == true },
-        "summary" => summary
+        "summary" => summary,
+        "active_runs" => active_runs
       }
 
       if json_mode
@@ -94,9 +96,78 @@ module AuditManager
           summary["total"], summary["ok"], summary["error"],
           summary["timeout"], summary["skipped_locked"], summary["interrupted"], summary["avg_duration_sec"]
         )
+        @stdout.puts "Active Runs: #{active_runs.size}"
         @stdout.puts "Last run: #{summary["last_run_at"] || "never"}"
       end
       0
+    end
+
+    def cmd_locks(args)
+      opts = { json: false, prune: false }
+      parser = build_option_parser("Usage: klim locks [--json] [--prune]") do |o|
+        o.on("-j", "--json", "Emit JSON output") { opts[:json] = true }
+        o.on("--prune", "Remove unheld (stale) job and chain lock files") { opts[:prune] = true }
+      end
+      rest = parser.parse(args)
+      raise ValidationError, "Unexpected arguments: #{rest.join(" ")}" unless rest.empty?
+
+      pruned = opts[:prune] ? prune_stale_locks : 0
+      entries = AuditManager::SystemInspector.new(@config).lock_entries
+      active, stale = entries.partition { |entry| entry["active"] != false }
+
+      if opts[:json]
+        payload = { "active" => active, "stale" => stale }
+        payload["pruned"] = pruned if opts[:prune]
+        @stdout.puts JSON.pretty_generate(payload)
+      else
+        print_lock_section("Active Locks", active)
+        print_lock_section("Stale Locks", stale)
+        @stdout.puts "Pruned #{pruned} stale lock(s)." if opts[:prune]
+      end
+      0
+    end
+
+    def prune_stale_locks
+      AuditManager::SystemInspector.new(@config).lock_entries.count do |entry|
+        entry["active"] == false && prune_stale_lock_file(entry["lock_file"])
+      end
+    end
+
+    # Unlink only while holding LOCK_EX | LOCK_NB on the same inode, so a run
+    # that claims the lock between the stale probe and prune cannot lose it.
+    def prune_stale_lock_file(path)
+      return false if File.symlink?(path)
+
+      flags = File::RDWR
+      flags |= File::NOFOLLOW if !Platform.windows? && defined?(File::NOFOLLOW)
+      File.open(path, flags) do |file|
+        return false unless AtomicFile.try_exclusive_lock(file)
+
+        begin
+          return false if File.symlink?(path)
+
+          File.unlink(path)
+          true
+        ensure
+          file.flock(File::LOCK_UN)
+        end
+      end
+    rescue Errno::ENOENT, Errno::ELOOP
+      false
+    end
+
+    def print_lock_section(title, entries)
+      @stdout.puts "#{title} (#{entries.size}):"
+      if entries.empty?
+        @stdout.puts "  (none)"
+        return
+      end
+
+      @stdout.puts format("  %-6s %-22s %s", "KIND", "ID", "LOCK_FILE")
+      entries.each do |entry|
+        suffix = entry["status"] == "unknown" ? " [unknown]" : ""
+        @stdout.puts format("  %-6s %-22s %s%s", entry["kind"], entry["id"], entry["lock_file"], suffix)
+      end
     end
 
     def cmd_version(args)

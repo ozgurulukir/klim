@@ -1631,4 +1631,48 @@ class ChainRunnerTest < AuditManagerTestCase
     refute_includes success_manifest["cleaned_branches"], other_branch
     assert_path_exists other_worktree
   end
+
+  def test_chain_runner_exclusive_global_lock_contention_and_release
+    AuditManager::JobStore.new(@config).save(
+      { "id" => "exclusive-job", "name" => "Exclusive Job", "repo_dir" => @repo_dir,
+        "source_type" => "inline", "timeout_sec" => 30, "enabled" => false },
+      inline_script: "#!/usr/bin/env bash\necho '```json klim-handoff'\necho '{\"continue\": true, \"severity\": \"info\", \"summary\": \"ok\"}'\necho '```'\n",
+      creating: true
+    )
+    store = AuditManager::ChainStore.new(@config)
+    store.save({ "id" => "exclusive-chain", "name" => "Exclusive", "steps" => ["exclusive-job"] }, creating: true)
+    store.save({ "id" => "other-chain", "name" => "Other", "steps" => ["exclusive-job"] }, creating: true)
+    runner = AuditManager::ChainRunner.new(config: @config)
+    gate_path = File.join(@config.locks_dir, "chains.lock")
+
+    File.open(gate_path, File::RDWR | File::CREAT, 0o600) do |gate|
+      assert gate.flock(File::LOCK_EX | File::LOCK_NB)
+      err = assert_raises(AuditManager::ValidationError) do
+        runner.run_chain("exclusive-chain", exclusive: true)
+      end
+      assert_includes err.message, "another chain run is in progress"
+      assert_includes err.message, "run without --exclusive"
+
+      # Default (non-exclusive) runs must be unaffected by the global gate.
+      manifest = nil
+      capture_io { manifest = runner.run_chain("other-chain") }
+      assert_equal "ok", manifest["status"]
+    end
+
+    # A per-chain lock contention still returns the locked manifest, not an error.
+    chain_lock_path = File.join(@config.locks_dir, "chain-exclusive-chain.lock")
+    File.open(chain_lock_path, File::RDWR | File::CREAT, 0o600) do |holder|
+      assert holder.flock(File::LOCK_EX | File::LOCK_NB)
+      locked = runner.run_chain("exclusive-chain", exclusive: true)
+      assert_equal "skipped_locked", locked["status"]
+    end
+
+    manifest = nil
+    capture_io { manifest = runner.run_chain("exclusive-chain", exclusive: true) }
+    assert_equal "ok", manifest["status"]
+    File.open(gate_path, File::RDWR) do |probe|
+      assert probe.flock(File::LOCK_EX | File::LOCK_NB), "global gate must be released after run_chain"
+      probe.flock(File::LOCK_UN)
+    end
+  end
 end

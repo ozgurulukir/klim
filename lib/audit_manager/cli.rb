@@ -14,7 +14,7 @@ module AuditManager
     include CLIChainCommands
 
     PASSIVE_NOTICE_COMMANDS = %w[
-      status jobs chains chain prompts agents history reports cron schedule
+      status locks jobs chains chain prompts agents history reports cron schedule
     ].freeze
 
     # Options whose following token is a required value. The global --lang
@@ -55,6 +55,7 @@ module AuditManager
         case cmd
         when "run"                   then cmd_run(@argv)
         when "status"                then cmd_status(@argv)
+        when "locks"                 then cmd_locks(@argv)
         when "doctor"                then cmd_doctor(@argv)
         when "jobs"                  then cmd_jobs(@argv)
         when "chains", "chain"       then cmd_chains(@argv)
@@ -258,9 +259,10 @@ module AuditManager
         Commands:
           run [JOB_ID]       Run a single job or all enabled jobs (--all, --dry-run, --fetch, --require-clean, --json)
           status             Show summary metrics and data directory (--json)
+          locks              Inspect active and stale run locks (--json, --prune)
           doctor             Check OS, Ruby, data dir, git, scheduler, and agents (--json)
           jobs               Manage jobs (list, show, create, update, delete, enable, disable)
-          chains             Manage & run linear job chains (list, show, create, update, delete, enable, disable, run, runs)
+          chains             Manage & run linear job chains (list, show, create, update, delete, enable, disable, run, runs, validate)
           chain              Alias for chains (same subcommands)
           prompts            Manage reusable prompts (list, show, create, update, delete)
           agents             List supported headless agents and local availability (--json)

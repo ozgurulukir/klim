@@ -22,7 +22,7 @@ module AuditManager
       @runner = Runner.new(config: @config, clock: @clock)
     end
 
-    def run_chain(chain_id, cleanup: nil)
+    def run_chain(chain_id, exclusive: false, cleanup: nil)
       validate_chain_id!(chain_id)
 
       chain = @chain_store.find(chain_id)
@@ -33,28 +33,51 @@ module AuditManager
       validate_chain_id!(chain["id"])
 
       @config.ensure_directories!
-      lock_path = File.join(@config.locks_dir, "chain-#{chain["id"]}.lock")
-      File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |lock_file|
-        unless AtomicFile.try_exclusive_lock(lock_file)
-          return build_locked_manifest(chain)
-        end
-
-        begin
-          # Re-read under the lock: a concurrent delete may have removed the
-          # chain definition between the pre-lock find and acquiring the lock.
-          live_chain = @chain_store.find(chain_id)
-          unless live_chain
-            raise ValidationError, "Cannot run chain '#{chain_id}' because it was not found in #{@config.chains_file}."
+      with_exclusive_gate(chain_id, exclusive: exclusive) do
+        lock_path = File.join(@config.locks_dir, "chain-#{chain["id"]}.lock")
+        File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |lock_file|
+          unless AtomicFile.try_exclusive_lock(lock_file)
+            return build_locked_manifest(chain)
           end
 
-          execute_locked_chain(live_chain, cleanup: cleanup)
-        ensure
-          lock_file.flock(File::LOCK_UN)
+          begin
+            # Re-read under the lock: a concurrent delete may have removed the
+            # chain definition between the pre-lock find and acquiring the lock.
+            live_chain = @chain_store.find(chain_id)
+            unless live_chain
+              raise ValidationError, "Cannot run chain '#{chain_id}' because it was not found in #{@config.chains_file}."
+            end
+
+            execute_locked_chain(live_chain, cleanup: cleanup)
+          ensure
+            lock_file.flock(File::LOCK_UN)
+          end
         end
       end
     end
 
     private
+
+    # --exclusive serializes chain runs across all chain IDs via a global
+    # <locks_dir>/chains.lock held before the per-chain lock.
+    def with_exclusive_gate(chain_id, exclusive:)
+      return yield unless exclusive
+
+      gate_path = File.join(@config.locks_dir, "chains.lock")
+      File.open(gate_path, File::RDWR | File::CREAT, 0o600) do |gate_file|
+        unless AtomicFile.try_exclusive_lock(gate_file)
+          raise ValidationError,
+                "Cannot run chain '#{LogSanitizer.sanitize_message(chain_id)}' because another chain run is in progress. " \
+                "To fix, wait for it to finish or run without --exclusive."
+        end
+
+        begin
+          yield
+        ensure
+          gate_file.flock(File::LOCK_UN)
+        end
+      end
+    end
 
     def validate_chain_id!(chain_id)
       text = chain_id.to_s

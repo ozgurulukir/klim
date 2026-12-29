@@ -963,4 +963,67 @@ class HistoryAndLogsTest < AuditManagerTestCase
     history.dashboard_page(limit: 2, job_id: "a") { |summary, _counts| yielded = summary }
     assert_equal expected, yielded, "dashboard_page and dashboard_summary must derive identical snapshots"
   end
+
+  def test_system_inspector_chain_running_and_active_runs_probe_locks
+    @config.ensure_directories!
+    inspector = AuditManager::SystemInspector.new(@config)
+    job_lock = File.join(@config.locks_dir, "active-job.lock")
+    chain_lock = File.join(@config.locks_dir, "chain-active-chain.lock")
+    stale_lock = File.join(@config.locks_dir, "stale-job.lock")
+    File.write(job_lock, "")
+    File.write(chain_lock, "")
+    File.write(stale_lock, "")
+    File.write(File.join(@config.locks_dir, "chains.lock"), "")
+    File.write(File.join(@config.locks_dir, "_worktree_gc.lock"), "")
+    File.write(File.join(@config.locks_dir, "log-abc123.lock"), "")
+
+    assert_equal false, inspector.chain_running?("../escape")
+    assert_equal false, inspector.chain_running?("active-chain")
+    assert_equal false, inspector.any_chain_running?
+
+    File.open(job_lock, File::RDWR) do |job_holder|
+      job_holder.flock(File::LOCK_EX | File::LOCK_NB)
+      File.open(chain_lock, File::RDWR) do |chain_holder|
+        chain_holder.flock(File::LOCK_EX | File::LOCK_NB)
+        assert_equal true, inspector.chain_running?("active-chain")
+        assert_equal true, inspector.any_chain_running?
+
+        active = inspector.active_runs
+        assert_equal [
+          { "kind" => "job", "id" => "active-job", "lock_file" => job_lock },
+          { "kind" => "chain", "id" => "active-chain", "lock_file" => chain_lock }
+        ], active
+        assert_equal(false, active.any? { |entry| entry["lock_file"].include?("chains.lock") })
+        assert_equal(false, active.any? { |entry| entry["lock_file"].include?("_worktree_gc.lock") })
+
+        entries = inspector.lock_entries
+        assert_equal([job_lock, chain_lock, stale_lock], entries.map { |e| e["lock_file"] })
+        assert_equal([true, true, false], entries.map { |e| e["active"] })
+      end
+    end
+    assert_empty inspector.active_runs
+    assert_equal false, inspector.any_chain_running?
+  end
+
+  def test_system_inspector_unknown_locks_are_never_reported_as_idle
+    @config.ensure_directories!
+    inspector = AuditManager::SystemInspector.new(@config)
+    symlink_path = File.join(@config.locks_dir, "chain-symlink-chain.lock")
+    File.symlink(File.join(@tmp_dir, "missing-target.lock"), symlink_path)
+
+    begin
+      assert_equal :unknown, inspector.chain_running?("symlink-chain")
+      assert_equal true, inspector.any_chain_running?
+      active = inspector.active_runs
+      assert_equal 1, active.size
+      assert_equal({ "kind" => "chain", "id" => "symlink-chain", "lock_file" => symlink_path, "status" => "unknown" }, active.first)
+      entries = inspector.lock_entries
+      assert_equal 1, entries.size
+      assert_nil entries.first["active"]
+      assert_equal "unknown", entries.first["status"]
+      assert_equal true, AuditManager::WorktreeGC.new(@config).send(:chain_running?)
+    ensure
+      FileUtils.rm_f(symlink_path)
+    end
+  end
 end

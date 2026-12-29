@@ -176,7 +176,8 @@ module AuditManager
               {
                 running_job_ids: running_job_ids(jobs),
                 total_runs: snapshot[:total],
-                last_run_at: snapshot[:last_run_at]
+                last_run_at: snapshot[:last_run_at],
+                active_runs: inspector.active_runs
               }
             )
           end

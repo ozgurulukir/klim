@@ -80,7 +80,7 @@ module AuditManager
           subcmd="${tokens[1]:-}"
           word_idx=$((${#tokens[@]} + 1))
 
-          local top_cmds="run status doctor jobs chain chains prompts agents history reports cron schedule gc ui completion version help"
+          local top_cmds="run status locks doctor jobs chain chains prompts agents history reports cron schedule gc ui completion version help"
 
           # A value-taking option owns the next token; never fall through to
           # option flags when it has no dynamic candidates.
@@ -146,6 +146,9 @@ module AuditManager
             status|agents)
               COMPREPLY=( $(compgen -W "--json -j" -- "${cur}") )
               ;;
+            locks)
+              COMPREPLY=( $(compgen -W "--json --prune -j" -- "${cur}") )
+              ;;
             doctor)
               COMPREPLY=( $(compgen -W "--json -j --no-update-check" -- "${cur}") )
               ;;
@@ -169,15 +172,17 @@ module AuditManager
               ;;
             chains|chain)
               if [[ ${word_idx} -eq 2 ]]; then
-                COMPREPLY=( $(compgen -W "list show create update delete enable disable run runs" -- "${cur}") )
+                COMPREPLY=( $(compgen -W "list show create update delete enable disable run runs validate" -- "${cur}") )
               elif [[ "${subcmd}" == "create" ]]; then
-                COMPREPLY=( $(compgen -W "--id --name --description --steps --cron --handoff --max-duration --preamble-file --suffix-file --continue-on-error --disabled --json" -- "${cur}") )
+                COMPREPLY=( $(compgen -W "--id --name --description --steps --cron --handoff --max-duration --preamble-file --suffix-file --continue-on-error --disabled --strict --json" -- "${cur}") )
               elif [[ "${subcmd}" == "update" ]]; then
-                COMPREPLY=( $(compgen -W "--name --description --steps --cron --handoff --max-duration --preamble-file --suffix-file --stop-on-error --continue-on-error --disabled --enabled --dry-run --json" -- "${cur}") )
+                COMPREPLY=( $(compgen -W "--name --description --steps --cron --handoff --max-duration --preamble-file --suffix-file --stop-on-error --continue-on-error --disabled --enabled --strict --dry-run --json" -- "${cur}") )
               elif [[ "${subcmd}" == "run" && ${dash_opt} -eq 1 ]]; then
-                COMPREPLY=( $(compgen -W "--dry-run --fetch --require-clean --cleanup --json -n -j" -- "${cur}") )
+                COMPREPLY=( $(compgen -W "--dry-run --exclusive --fetch --require-clean --cleanup --json -n -j" -- "${cur}") )
               elif [[ "${subcmd}" == "runs" && ${dash_opt} -eq 1 ]]; then
                 COMPREPLY=( $(compgen -W "--limit --json -l -j" -- "${cur}") )
+              elif [[ "${subcmd}" == "validate" && ${dash_opt} -eq 1 ]]; then
+                COMPREPLY=( $(compgen -W "--check-refs --file --json -j" -- "${cur}") )
               elif [[ "${subcmd}" == "list" || ${dash_opt} -eq 1 ]]; then
                 COMPREPLY=( $(compgen -W "--json -j" -- "${cur}") )
               else
@@ -263,6 +268,7 @@ module AuditManager
           commands=(
             'run:Run a single job or all enabled jobs'
             'status:Show summary metrics and data directory'
+            'locks:Inspect active and stale run locks'
             'doctor:Check OS, Ruby, data dir, git, scheduler, and agents'
             'jobs:Manage jobs (list, show, create, update, delete, enable, disable)'
             'chains:Manage and run linear job chains'
@@ -378,6 +384,9 @@ module AuditManager
             status|agents)
               _arguments '(-j --json)'{-j,--json}'[Emit JSON output]'
               ;;
+            locks)
+              _arguments '(-j --json)'{-j,--json}'[Emit JSON output]' '--prune[Remove unheld stale lock files]'
+              ;;
             doctor)
               _arguments '(-j --json)'{-j,--json}'[Emit JSON output]' '--no-update-check[Skip RubyGems update check]'
               ;;
@@ -453,7 +462,7 @@ module AuditManager
               ;;
             chains|chain)
               if (( cur_idx == 3 )); then
-                local -a subcmds=(list show create update delete enable disable run runs)
+                local -a subcmds=(list show create update delete enable disable run runs validate)
                 _describe 'chains subcommand' subcmds
               else
                 case "$subcmd" in
@@ -470,6 +479,7 @@ module AuditManager
                       '--suffix-file[Read prompt suffix from file]:file:_files' \
                       '--continue-on-error[Continue on step failure]' \
                       '--disabled[Create disabled]' \
+                      '--strict[Refuse to save when chain lint reports errors]' \
                       '(-j --json)'{-j,--json}'[Emit JSON output]'
                     ;;
                   update)
@@ -486,15 +496,19 @@ module AuditManager
                       '--continue-on-error[Continue on step failure]' \
                       '--disabled[Pause chain]' \
                       '--enabled[Enable chain]' \
+                      '--strict[Refuse to save when chain lint reports errors]' \
                       '(-n --dry-run)'{-n,--dry-run}'[Print merged record without writing]' \
                       '(-j --json)'{-j,--json}'[Emit JSON output]' \
                       '1:chain:_klim_chains'
                     ;;
                   run)
-                    _arguments '(-n --dry-run)'{-n,--dry-run}'[Dry-run]' '--fetch[Fetch origin before resolving the worktree base]' '--require-clean[Refuse worktree runs on dirty or non-default branches]' '--cleanup[Clean up worktrees and klim branches]:mode:(success always)' '(-j --json)'{-j,--json}'[Emit JSON output]' '1:chain:_klim_chains'
+                    _arguments '(-n --dry-run)'{-n,--dry-run}'[Dry-run]' '--exclusive[Serialize chain runs with a global chain lock]' '--fetch[Fetch origin before resolving the worktree base]' '--require-clean[Refuse worktree runs on dirty or non-default branches]' '--cleanup[Clean up worktrees and klim branches]:mode:(success always)' '(-j --json)'{-j,--json}'[Emit JSON output]' '1:chain:_klim_chains'
                     ;;
                   runs)
                     _arguments '(-l --limit)'{-l,--limit}'[Max records]:count:' '(-j --json)'{-j,--json}'[Emit JSON output]' '1:chain:_klim_chains'
+                    ;;
+                  validate)
+                    _arguments '--check-refs[Resolve step base_refs inertly]' '--file[Read candidate chain JSON]:file:_files' '(-j --json)'{-j,--json}'[Emit JSON output]' '1:chain:_klim_chains'
                     ;;
                   show|delete|enable|disable)
                     _arguments '(-j --json)'{-j,--json}'[Emit JSON output]' '1:chain:_klim_chains'
@@ -625,6 +639,7 @@ module AuditManager
         # Top-level commands
         complete -c klim -n "__fish_klim_use_subcommand" -a "run" -d "Run a single job or all enabled jobs"
         complete -c klim -n "__fish_klim_use_subcommand" -a "status" -d "Show summary metrics"
+        complete -c klim -n "__fish_klim_use_subcommand" -a "locks" -d "Inspect active and stale run locks"
         complete -c klim -n "__fish_klim_use_subcommand" -a "doctor" -d "Check environment and dependencies"
         complete -c klim -n "__fish_klim_use_subcommand" -a "jobs" -d "Manage jobs"
         complete -c klim -n "__fish_klim_use_subcommand" -a "chains" -d "Manage and run linear job chains"
@@ -652,8 +667,10 @@ module AuditManager
         complete -c klim -n "__fish_seen_subcommand_from run" -s j -l json -d "Emit JSON output"
         complete -c klim -n "__fish_seen_subcommand_from run" -a "(klim __complete jobs 2>/dev/null)"
 
-        # status, doctor & agents
+        # status, locks, doctor & agents
         complete -c klim -n "__fish_seen_subcommand_from status agents" -s j -l json -d "Emit JSON output"
+        complete -c klim -n "__fish_seen_subcommand_from locks" -s j -l json -d "Emit JSON output"
+        complete -c klim -n "__fish_seen_subcommand_from locks" -l prune -d "Remove unheld stale lock files"
         complete -c klim -n "__fish_seen_subcommand_from doctor" -s j -l json -d "Emit JSON output"
         complete -c klim -n "__fish_seen_subcommand_from doctor" -l no-update-check -d "Skip RubyGems update check"
 
@@ -707,8 +724,8 @@ module AuditManager
         complete -c klim -n "__fish_seen_subcommand_from jobs" -s j -l json -d "Emit JSON output"
 
         # chains
-        complete -c klim -n "__fish_seen_subcommand_from chains chain; and not __fish_seen_subcommand_from list show create update delete enable disable run runs" -a "list show create update delete enable disable run runs"
-        complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from show update delete enable disable run runs" -a "(klim __complete chains 2>/dev/null)"
+        complete -c klim -n "__fish_seen_subcommand_from chains chain; and not __fish_seen_subcommand_from list show create update delete enable disable run runs validate" -a "list show create update delete enable disable run runs validate"
+        complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from show update delete enable disable run runs validate" -a "(klim __complete chains 2>/dev/null)"
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from create" -l id -r -d "Unique chain ID"
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from create" -l name -r -d "Display name"
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from create" -l description -r -d "Description"
@@ -720,6 +737,7 @@ module AuditManager
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from create" -l suffix-file -r -F -d "Read prompt suffix from file"
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from create" -l continue-on-error -d "Continue on step failure"
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from create" -l disabled -d "Create disabled"
+        complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from create" -l strict -d "Refuse to save when chain lint reports errors"
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from update" -l name -r -d "Display name"
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from update" -l description -r -d "Description"
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from update" -l steps -r -a "(klim __complete jobs 2>/dev/null)" -d "Job IDs in this chain"
@@ -732,12 +750,16 @@ module AuditManager
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from update" -l continue-on-error -d "Continue on step failure"
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from update" -l disabled -d "Pause chain"
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from update" -l enabled -d "Enable chain"
+        complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from update" -l strict -d "Refuse to save when chain lint reports errors"
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from update" -s n -l dry-run -d "Print merged record without writing"
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from run" -s n -l dry-run -d "Dry-run without invoking agents or scripts"
+        complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from run" -l exclusive -d "Serialize chain runs with a global chain lock"
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from run" -l fetch -d "Fetch origin before resolving the worktree base"
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from run" -l require-clean -d "Refuse worktree runs on dirty or non-default branches"
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from run" -l cleanup -r -a "success always" -d "Clean up worktrees and klim branches"
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from runs" -s l -l limit -r -d "Max records"
+        complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from validate" -l check-refs -d "Resolve step base_refs inertly"
+        complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from validate" -l file -r -F -d "Read candidate chain JSON"
         complete -c klim -n "__fish_seen_subcommand_from chains chain" -s j -l json -d "Emit JSON output"
 
         # prompts
@@ -847,7 +869,7 @@ module AuditManager
                     if ($afterDoubleDash) {
                         $candidates = @()
                     } else {
-                        $candidates = @('run', 'status', 'doctor', 'jobs', 'chains', 'chain', 'prompts', 'agents', 'history', 'reports', 'cron', 'schedule', 'gc', 'ui', 'completion', 'version', 'help', '--lang')
+                        $candidates = @('run', 'status', 'locks', 'doctor', 'jobs', 'chains', 'chain', 'prompts', 'agents', 'history', 'reports', 'cron', 'schedule', 'gc', 'ui', 'completion', 'version', 'help', '--lang')
                     }
                 } else {
                     $candidates = switch ($cmd) {
@@ -856,6 +878,7 @@ module AuditManager
                             else { & $dynamic 'jobs' }
                         }
                         'status' { @('--json', '-j') }
+                        'locks' { @('--json', '--prune', '-j') }
                         'doctor' { @('--json', '-j', '--no-update-check') }
                         'agents' { @('--json', '-j') }
                         'version' { @('--check', '-c', '--json', '-j') }
@@ -874,15 +897,17 @@ module AuditManager
                         }
                         'chains' {
                             if ($subcmd -eq '') {
-                                @('list', 'show', 'create', 'update', 'delete', 'enable', 'disable', 'run', 'runs')
+                                @('list', 'show', 'create', 'update', 'delete', 'enable', 'disable', 'run', 'runs', 'validate')
                             } elseif ($subcmd -eq 'create') {
-                                @('--id', '--name', '--description', '--steps', '--cron', '--handoff', '--max-duration', '--preamble-file', '--suffix-file', '--continue-on-error', '--disabled', '--json')
+                                @('--id', '--name', '--description', '--steps', '--cron', '--handoff', '--max-duration', '--preamble-file', '--suffix-file', '--continue-on-error', '--disabled', '--strict', '--json')
                             } elseif ($subcmd -eq 'update') {
-                                @('--name', '--description', '--steps', '--cron', '--handoff', '--max-duration', '--preamble-file', '--suffix-file', '--stop-on-error', '--continue-on-error', '--disabled', '--enabled', '--dry-run', '--json')
+                                @('--name', '--description', '--steps', '--cron', '--handoff', '--max-duration', '--preamble-file', '--suffix-file', '--stop-on-error', '--continue-on-error', '--disabled', '--enabled', '--strict', '--dry-run', '--json')
                             } elseif ($subcmd -eq 'run' -and $optionPrefix) {
-                                @('--dry-run', '--fetch', '--require-clean', '--cleanup', '--json', '-n', '-j')
+                                @('--dry-run', '--exclusive', '--fetch', '--require-clean', '--cleanup', '--json', '-n', '-j')
                             } elseif ($subcmd -eq 'runs' -and $optionPrefix) {
                                 @('--limit', '--json', '-l', '-j')
+                            } elseif ($subcmd -eq 'validate' -and $optionPrefix) {
+                                @('--check-refs', '--file', '--json', '-j')
                             } elseif ($subcmd -eq 'list' -or $optionPrefix) {
                                 @('--json', '-j')
                             } else {

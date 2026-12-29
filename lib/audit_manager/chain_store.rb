@@ -5,6 +5,7 @@ require "fileutils"
 require "time"
 require_relative "atomic_file"
 require_relative "chain_handoff"
+require_relative "chain_linter"
 require_relative "resource_id"
 require_relative "text_normalizer"
 require_relative "worktree_manager"
@@ -74,6 +75,13 @@ module AuditManager
     # records a real save would, without writing anything.
     def validate(attrs)
       normalize_and_validate(attrs)
+    end
+
+    # Structural errors raise ValidationError as in #validate; semantic checks
+    # return sanitized finding hashes for `klim chains validate` / `--strict`.
+    def lint(attrs, check_refs: false)
+      chain = normalize_and_validate(attrs)
+      ChainLinter.new(@config, @job_store).lint(chain, check_refs: check_refs)
     end
 
     def delete(chain_id)

@@ -20,8 +20,9 @@ module AuditManager
       when "disable"      then chains_toggle(args, false)
       when "run"          then chains_run(args)
       when "runs"         then chains_runs(args)
+      when "validate"     then chains_validate(args)
       else
-        raise ValidationError, "Unknown chains subcommand '#{action}'. Expected: list, show, create, update, delete, enable, disable, run, runs."
+        raise ValidationError, "Unknown chains subcommand '#{action}'. Expected: list, show, create, update, delete, enable, disable, run, runs, validate."
       end
     end
 
@@ -88,8 +89,9 @@ module AuditManager
         "max_duration_sec" => Config::DEFAULT_CHAIN_MAX_DURATION_SEC
       }
       json_mode = false
+      strict = false
 
-      parser = build_option_parser("Usage: klim chains create --id ID --name NAME --steps JOB1,JOB2 [options]") do |o|
+      parser = build_option_parser("Usage: klim chains create --id ID --name NAME --steps JOB1,JOB2 [--strict] [options]") do |o|
         o.on("--id ID", "Unique chain ID") { |v| opts["id"] = v }
         o.on("--name NAME", "Display name") { |v| opts["name"] = v }
         o.on("--description DESC", "Optional description") { |v| opts["description"] = v }
@@ -101,11 +103,13 @@ module AuditManager
         o.on("--suffix-file PATH", "Read chain prompt suffix from UTF-8 file") { |v| opts["prompt_suffix"] = read_prompt_file!(v, "--suffix-file") }
         o.on("--continue-on-error", "Continue remaining steps even if a step fails") { opts["stop_on_error"] = false }
         o.on("--disabled", "Create chain in paused state") { opts["enabled"] = false }
+        o.on("--strict", "Refuse to save when chain lint reports errors") { strict = true }
         o.on("-j", "--json", "Emit JSON output") { json_mode = true }
       end
       rest = parser.parse!(args)
       raise ValidationError, "Unexpected arguments: #{rest.join(" ")}" unless rest.empty?
 
+      enforce_strict_lint!(opts) if strict
       chain = chain_store.save(opts, creating: true)
       if json_mode
         @stdout.puts JSON.pretty_generate(chain)
@@ -122,8 +126,9 @@ module AuditManager
       opts = {}
       dry_run = false
       json_mode = false
+      strict = false
 
-      parser = build_option_parser("Usage: klim chains update <CHAIN_ID> [options]") do |o|
+      parser = build_option_parser("Usage: klim chains update <CHAIN_ID> [--strict] [options]") do |o|
         o.on("--name NAME", "Display name") { |v| opts["name"] = v }
         o.on("--description DESC", "Optional description") { |v| opts["description"] = v }
         o.on("--steps LIST", "Comma-separated ordered job IDs (e.g. audit,review)") { |v| opts["steps"] = v }
@@ -136,6 +141,7 @@ module AuditManager
         o.on("--continue-on-error", "Continue remaining steps even if a step fails") { opts["stop_on_error"] = false }
         o.on("--disabled", "Pause chain") { opts["enabled"] = false }
         o.on("--enabled", "Enable chain") { opts["enabled"] = true }
+        o.on("--strict", "Refuse to save when chain lint reports errors") { strict = true }
         o.on("-n", "--dry-run", "Print the merged record without writing") { dry_run = true }
         o.on("-j", "--json", "Emit JSON output") { json_mode = true }
       end
@@ -155,6 +161,8 @@ module AuditManager
 
       merged = existing.merge(opts)
       merged["id"] = existing["id"]
+
+      enforce_strict_lint!(merged) if strict
 
       if dry_run
         chain_store.validate(merged)
@@ -227,9 +235,10 @@ module AuditManager
     end
 
     def chains_run(args)
-      opts = { dry_run: false, fetch: false, require_clean: false, cleanup: nil, json: false }
-      parser = build_option_parser("Usage: klim chains run <CHAIN_ID> [--dry-run] [--fetch] [--require-clean] [--cleanup[=success|always]] [--json]") do |o|
+      opts = { dry_run: false, exclusive: false, fetch: false, require_clean: false, cleanup: nil, json: false }
+      parser = build_option_parser("Usage: klim chains run <CHAIN_ID> [--dry-run] [--exclusive] [--fetch] [--require-clean] [--cleanup[=success|always]] [--json]") do |o|
         o.on("-n", "--dry-run", "Run without invoking AI agents or custom scripts (AUDIT_DRY_RUN=1)") { opts[:dry_run] = true }
+        o.on("--exclusive", "Serialize chain runs with a global chain lock") { opts[:exclusive] = true }
         o.on("--fetch", "Fetch origin before resolving the worktree base (KLIM_FETCH_BEFORE_RUN=1)") { opts[:fetch] = true }
         o.on("--require-clean", "Refuse worktree runs on dirty or non-default branches (KLIM_REQUIRE_CLEAN_REPO=1)") { opts[:require_clean] = true }
         o.on("--cleanup [MODE]", "Clean up worktrees and klim/... branches (success|always, default success)") do |mode|
@@ -250,7 +259,7 @@ module AuditManager
       manifest = with_dry_run(opts[:dry_run]) do
         with_env("KLIM_FETCH_BEFORE_RUN", "1", enabled: opts[:fetch]) do
           with_env("KLIM_REQUIRE_CLEAN_REPO", "1", enabled: opts[:require_clean]) do
-            chain_runner.run_chain(chain_id, cleanup: opts[:cleanup])
+            chain_runner.run_chain(chain_id, exclusive: opts[:exclusive], cleanup: opts[:cleanup])
           end
         end
       end
@@ -359,6 +368,103 @@ module AuditManager
         end
       end
       runs.empty? ? 1 : 0
+    end
+
+    def chains_validate(args)
+      opts = { check_refs: false, json: false, file: nil }
+      parser = build_option_parser("Usage: klim chains validate <CHAIN_ID|--file PATH> [--check-refs] [--json]") do |o|
+        o.on("--check-refs", "Resolve each step's base_ref inertly in its repo_dir") { opts[:check_refs] = true }
+        o.on("--file PATH", "Lint a candidate chain JSON object before saving") { |v| opts[:file] = v }
+        o.on("-j", "--json", "Emit JSON output") { opts[:json] = true }
+      end
+      rest = parser.parse(args)
+
+      if opts[:file]
+        raise ValidationError, "Cannot validate chain with both --file and CHAIN_ID." unless rest.empty?
+
+        attrs = read_chain_file!(opts[:file])
+        chain_id = attrs["id"].to_s.empty? ? nil : ResourceId.normalize(attrs["id"].to_s)
+      else
+        if rest.empty?
+          raise ValidationError, "Cannot validate chain because CHAIN_ID or --file PATH is missing. " \
+                                 "Usage: klim chains validate <CHAIN_ID|--file PATH> [--check-refs] [--json]."
+        end
+        raise ValidationError, "Unexpected arguments: #{rest.drop(1).join(" ")}" if rest.length > 1
+
+        chain_id = rest.first
+        chain = chain_store.find(chain_id)
+        raise ValidationError, "Chain '#{LogSanitizer.sanitize_message(chain_id)}' was not found." unless chain
+
+        attrs = chain
+      end
+
+      findings =
+        begin
+          chain_store.lint(attrs, check_refs: opts[:check_refs])
+        rescue ValidationError => e
+          [{
+            "severity" => "error",
+            "code" => "invalid_chain",
+            "message" => LogSanitizer.sanitize_message(e.message),
+            "hint" => "To fix, correct the chain definition and retry."
+          }]
+        end
+
+      errors = findings.select { |f| f["severity"] == "error" }
+      warnings = findings.select { |f| f["severity"] == "warning" }
+      ok = errors.empty?
+
+      if opts[:json]
+        @stdout.puts JSON.pretty_generate({
+                                            "chain_id" => chain_id,
+                                            "errors" => errors,
+                                            "warnings" => warnings,
+                                            "ok" => ok
+                                          })
+      else
+        label = chain_id ? "Chain '#{chain_id}'" : "Candidate chain"
+        @stdout.puts "#{label}: #{ok ? "OK" : "INVALID"} (#{errors.size} error(s), #{warnings.size} warning(s))"
+        findings.each { |finding| @stdout.puts format_lint_finding(finding) }
+      end
+
+      ok ? 0 : 1
+    end
+
+    def enforce_strict_lint!(candidate)
+      findings = chain_store.lint(candidate)
+      findings.each { |finding| @stderr.puts format_lint_finding(finding) }
+      errors = findings.select { |f| f["severity"] == "error" }
+      return if errors.empty?
+
+      details = errors.map { |f| "#{f["message"]} #{f["hint"]}".strip }.join(" | ")
+      raise ValidationError, "Cannot save chain because lint found #{errors.size} error(s): #{details}"
+    end
+
+    def format_lint_finding(finding)
+      location = []
+      location << "step #{finding["step_index"]}" if finding["step_index"]
+      location << "(#{finding["job_id"]})" if finding["job_id"]
+      prefix = [finding["severity"].upcase, "[#{finding["code"]}]", *location].join(" ")
+      "#{prefix} #{finding["message"]}\n  Hint: #{finding["hint"]}"
+    end
+
+    def read_chain_file!(path)
+      label = LogSanitizer.sanitize_message(path)
+      unless !path.to_s.strip.empty? && !File.symlink?(path) && File.file?(path)
+        raise ValidationError, "Cannot read chain file '#{label}' because it is missing or not a regular file. " \
+                               "To fix, pass an existing chain JSON file to --file."
+      end
+
+      parsed = AtomicFile.read_utf8_json(path, max_bytes: ChainStore::MAX_JSON_BYTES)
+      unless parsed
+        raise ValidationError, "Cannot read chain file '#{label}' because it is not a valid UTF-8 JSON object " \
+                               "within #{ChainStore::MAX_JSON_BYTES} bytes. To fix, supply a single chain JSON object."
+      end
+
+      parsed
+    rescue SystemCallError => e
+      raise ValidationError, "Cannot read chain file '#{label}' (#{LogSanitizer.sanitize_message(e.message)}). " \
+                             "To fix, check the path and permissions."
     end
   end
 end

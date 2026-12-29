@@ -7,18 +7,20 @@
 | Command | Flags | Output |
 |---|---|---|
 | `klim run [JOB_ID]` | `--all`, `--dry-run`, `--fetch`, `--require-clean`, `--json` | NDJSON run records with `--json` (one compact JSON object per line; empty stdout when no results), table otherwise |
-| `klim status` | `--json` | Version, data dir, enabled/total jobs, run summary |
+| `klim status` | `--json` | Version, data dir, enabled/total jobs, run summary, `active_runs` |
+| `klim locks` | `--json`, `--prune` | Active and stale job/chain lock files (`{"active":[...],"stale":[...]}` with `--json`; `--prune` removes only unheld locks and adds `pruned` count) |
 | `klim doctor` | `--json`, `--no-update-check` | OS, Ruby, data dir writability, Git, scheduler, installed agents |
 | `klim jobs list` | `--json` | Configured jobs |
 | `klim jobs show <id>` | `--json` | Single job definition |
 | `klim jobs create` | `--id`, `--name`, `--repo`, `--agent`, `--bin`, `--model`, `--args`, `--source`, `--workspace`, `--base-ref`, `--script`, `--inline-file`, `--prompt`, `--context-report`, `--prompt-id`, `--cron`, `--timeout`, `--report-dir`, `--disabled`, `--json` | Created job (`--workspace`: `read_only` [default], `worktree_write`, or `worktree_autonomous`; `--base-ref`: worktree base ref such as `origin/main`, empty means `HEAD`) |
 | `klim jobs update <id>` | `--name`, `--repo`, `--agent`, `--bin`, `--model`, `--args`, `--source`, `--workspace`, `--base-ref`, `--script`, `--inline-file`, `--prompt`, `--context-report`, `--prompt-id`, `--cron`, `--timeout`, `--report-dir`, `--disabled`, `--enabled`, `--confirm-workspace-mode`, `--dry-run`, `--json` | Updated job; only passed flags change (`--workspace`: `read_only`, `worktree_write`, or `worktree_autonomous`; escalation needs `--confirm-workspace-mode`; `--base-ref ""` clears the worktree base back to `HEAD`) |
 | `klim jobs enable\|disable\|delete <id>` | `--json` | JSON job record (enable/disable) or `{"deleted":true,"job_id":...}` (delete) with `--json`; confirmation line otherwise |
-| `klim chains list\|show\|create` | `--id`, `--name`, `--description`, `--steps`, `--cron`, `--handoff`, `--max-duration`, `--preamble-file`, `--suffix-file`, `--continue-on-error`, `--disabled`, `--json` | Chain definitions |
-| `klim chains update <id>` | `--name`, `--description`, `--steps`, `--cron`, `--handoff`, `--max-duration`, `--preamble-file`, `--suffix-file`, `--stop-on-error`, `--continue-on-error`, `--disabled`, `--enabled`, `--dry-run`, `--json` | Updated chain definition; historical run manifests are untouched |
+| `klim chains list\|show\|create` | `--id`, `--name`, `--description`, `--steps`, `--cron`, `--handoff`, `--max-duration`, `--preamble-file`, `--suffix-file`, `--continue-on-error`, `--disabled`, `--strict`, `--json` | Chain definitions (`--strict` refuses to save on lint errors) |
+| `klim chains update <id>` | `--name`, `--description`, `--steps`, `--cron`, `--handoff`, `--max-duration`, `--preamble-file`, `--suffix-file`, `--stop-on-error`, `--continue-on-error`, `--disabled`, `--enabled`, `--strict`, `--dry-run`, `--json` | Updated chain definition; historical run manifests are untouched (`--strict` refuses to save on lint errors) |
 | `klim chains delete\|enable\|disable <id>` | `--json` | JSON chain record (enable/disable) or `{"deleted":true,"chain_id":...}` (delete) with `--json`; confirmation line otherwise |
-| `klim chains run <id>` | `--dry-run`, `--fetch`, `--require-clean`, `--cleanup[=success\|always]`, `--json` | Chain `manifest.json` with per-step statuses, parsed handoffs, `budget_sec`/`budget_spent_sec`, and optional cleanup results |
+| `klim chains run <id>` | `--dry-run`, `--exclusive`, `--fetch`, `--require-clean`, `--cleanup[=success\|always]`, `--json` | Chain `manifest.json` with per-step statuses, parsed handoffs, `budget_sec`/`budget_spent_sec`, and optional cleanup results (`--exclusive` holds `<data_dir>/locks/chains.lock`) |
 | `klim chains runs <id>` | `--limit`, `--json` | Recent chain run manifests (`[]` with exit `1` when no runs are recorded) |
+| `klim chains validate <id\|--file PATH>` | `--check-refs`, `--json` | Read-only lint findings (`errors`, `warnings`, `ok`); exit `1` when errors exist, `2` on usage/structural errors |
 | `klim prompts list\|show\|create` | `--id`, `--title`, `--description`, `--content`, `--file`, `--json` | Prompt records |
 | `klim prompts update <id>` | `--title`, `--description`, `--content`, `--file`, `--dry-run`, `--json` | Updated prompt record; only passed flags change |
 | `klim prompts delete <id>` | `--json` | `{"deleted":true,"prompt_id":...}` with `--json`; confirmation line otherwise |
@@ -67,5 +69,5 @@ Chain prompt tokens: `prompt_preamble`, `prompt_suffix` (`--preamble-file` / `--
 ## Exit Codes
 
 - `0`: Success (`ok` or `skipped_locked`).
-- `1`: One or more jobs ended in `error` or `timeout`, a chain run ended in `error` or `timeout`, scheduler command failed, `klim doctor` found the data dir unwritable, `klim gc` failed to remove a stale worktree or orphan hooks dir, or `klim chains runs <id>` found no recorded runs for an existing chain.
-- `2`: Invalid CLI syntax, unknown command, unsupported shell, or `ValidationError`.
+- `1`: One or more jobs ended in `error` or `timeout`, a chain run ended in `error` or `timeout`, scheduler command failed, `klim doctor` found the data dir unwritable, `klim gc` failed to remove a stale worktree or orphan hooks dir, `klim chains runs <id>` found no recorded runs for an existing chain, or `klim chains validate` found error findings.
+- `2`: Invalid CLI syntax, unknown command, unsupported shell, or `ValidationError` (including `chains create/update --strict` lint failures and `chains run --exclusive` lock contention).
