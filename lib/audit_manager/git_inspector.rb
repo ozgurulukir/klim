@@ -107,21 +107,83 @@ module AuditManager
       ProcessRunner.capture("git", *INERT_GIT_OPTIONS, *, chdir: chdir, env: resolved_env)
     end
 
-    def read_repo_summary(repo_dir, env:)
-      hash_out, _err, hash_st = capture_inert_git("rev-parse", "--short", "HEAD", chdir: repo_dir, env: env)
-      msg_out, _err, msg_st = capture_inert_git("log", "-1", "--pretty=%s", chdir: repo_dir, env: env)
-      porcelain_out, _err, st_st = capture_inert_git("status", "--porcelain", "--ignore-submodules=all", chdir: repo_dir, env: env)
+    # The remote's default branch as recorded by the last fetch
+    # (refs/remotes/origin/HEAD), falling back to the local HEAD branch.
+    # Returns nil for detached/unborn HEAD so callers can tell "unknown" apart
+    # from a real branch name.
+    def default_branch(repo_dir, env: UNSET_ENV)
+      resolved = env.equal?(UNSET_ENV) ? inert_git_env(chdir: repo_dir) : env
+      return nil if resolved.nil?
 
-      commit_hash = hash_st.success? ? scrub_output(hash_out).strip : nil
-      commit_msg = msg_st.success? ? scrub_output(msg_out).strip : nil
+      resolve_default_branch(repo_dir, env: resolved)
+    end
+
+    # Resolves the default branch to a concrete revspec, preferring the
+    # remote-tracking ref (origin/<branch>), then the local branch, then HEAD.
+    def default_base_ref(repo_dir, env: UNSET_ENV)
+      resolved = env.equal?(UNSET_ENV) ? inert_git_env(chdir: repo_dir) : env
+      return "HEAD" if resolved.nil?
+
+      branch = resolve_default_branch(repo_dir, env: resolved)
+      if branch
+        _out, _err, remote_st = capture_inert_git("rev-parse", "--verify", "--quiet", "refs/remotes/origin/#{branch}",
+                                                  chdir: repo_dir, env: resolved)
+        return "origin/#{branch}" if remote_st.success?
+
+        _out, _err, local_st = capture_inert_git("rev-parse", "--verify", "--quiet", "refs/heads/#{branch}",
+                                                 chdir: repo_dir, env: resolved)
+        return branch if local_st.success?
+      end
+      "HEAD"
+    end
+
+    # `head_branch` lets callers reuse an already-probed local branch (e.g.
+    # inspect_detailed's `rev-parse --abbrev-ref HEAD`) without spawning git
+    # again.
+    def resolve_default_branch(repo_dir, env:, head_branch: :__probe__)
+      origin_out, _err, st = capture_inert_git("symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD",
+                                               chdir: repo_dir, env: env)
+      if st.success?
+        branch = scrub_output(origin_out).strip.sub(%r{\Aorigin/}, "")
+        return branch unless branch.empty? || branch == "HEAD"
+      end
+
+      if head_branch == :__probe__
+        head_out, _err, head_st = capture_inert_git("symbolic-ref", "--quiet", "--short", "HEAD",
+                                                    chdir: repo_dir, env: env)
+        return nil unless head_st.success?
+
+        head_branch = scrub_output(head_out).strip
+      end
+      head_branch.nil? || head_branch.empty? || head_branch == "HEAD" ? nil : head_branch
+    end
+    private_class_method :resolve_default_branch
+
+    # One `git log` call yields both the short hash and subject, keeping
+    # inspect_detailed within its subprocess budget when default_branch is
+    # added. Callers that already probed either value can pass it in.
+    def read_repo_summary(repo_dir, env:, commit_result: nil, default_branch_name: :__probe__)
+      commit_result ||= capture_inert_git("log", "-1", "--pretty=%h%x00%s", chdir: repo_dir, env: env)
+      commit_out, _err, commit_st = commit_result
+      commit_hash = nil
+      commit_msg = nil
+      if commit_st.success?
+        raw_hash, raw_msg = scrub_output(commit_out).split("\0", 2)
+        commit_hash = raw_hash.to_s.strip
+        commit_hash = nil if commit_hash.empty?
+        commit_msg = raw_msg.to_s.strip
+      end
+      porcelain_out, _err, st_st = capture_inert_git("status", "--porcelain", "--ignore-submodules=all", chdir: repo_dir, env: env)
       dirty_tree = st_st.success? ? !scrub_output(porcelain_out).strip.empty? : false
+      default_branch_name = resolve_default_branch(repo_dir, env: env) if default_branch_name == :__probe__
 
       {
         "dirty_tree" => dirty_tree,
         "commit" => {
           "hash" => commit_hash,
           "message" => commit_msg
-        }
+        },
+        "default_branch" => default_branch_name
       }
     end
     private_class_method :read_repo_summary
@@ -152,12 +214,14 @@ module AuditManager
       end
 
       branch_out, _err, br_st = capture_inert_git("rev-parse", "--abbrev-ref", "HEAD", chdir: expanded, env: env)
-      info = read_repo_summary(expanded, env: env)
+      branch = br_st.success? ? scrub_output(branch_out).strip : nil
+      default_branch_name = resolve_default_branch(expanded, env: env, head_branch: branch)
+      info = read_repo_summary(expanded, env: env, default_branch_name: default_branch_name)
       info.merge(
         "exists" => true,
         "is_git_repo" => true,
         "path" => expanded,
-        "branch" => br_st.success? ? scrub_output(branch_out).strip : nil
+        "branch" => branch
       )
     rescue SystemCallError, EncodingError
       { "exists" => Dir.exist?(expanded), "is_git_repo" => false, "path" => expanded, "branch" => nil }.merge(default_info)
@@ -218,7 +282,8 @@ module AuditManager
         "commit" => {
           "hash" => nil,
           "message" => nil
-        }
+        },
+        "default_branch" => nil
       }
     end
   end

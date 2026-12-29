@@ -6,7 +6,7 @@
 
 | Command | Flags | Output |
 |---|---|---|
-| `klim run [JOB_ID]` | `--all`, `--dry-run`, `--json` | NDJSON run records with `--json` (one compact JSON object per line; empty stdout when no results), table otherwise |
+| `klim run [JOB_ID]` | `--all`, `--dry-run`, `--fetch`, `--require-clean`, `--json` | NDJSON run records with `--json` (one compact JSON object per line; empty stdout when no results), table otherwise |
 | `klim status` | `--json` | Version, data dir, enabled/total jobs, run summary |
 | `klim doctor` | `--json`, `--no-update-check` | OS, Ruby, data dir writability, Git, scheduler, installed agents |
 | `klim jobs list` | `--json` | Configured jobs |
@@ -17,7 +17,7 @@
 | `klim chains list\|show\|create` | `--id`, `--name`, `--description`, `--steps`, `--cron`, `--handoff`, `--continue-on-error`, `--disabled`, `--json` | Chain definitions |
 | `klim chains update <id>` | `--name`, `--description`, `--steps`, `--cron`, `--handoff`, `--stop-on-error`, `--continue-on-error`, `--disabled`, `--enabled`, `--dry-run`, `--json` | Updated chain definition; historical run manifests are untouched |
 | `klim chains delete\|enable\|disable <id>` | `--json` | JSON chain record (enable/disable) or `{"deleted":true,"chain_id":...}` (delete) with `--json`; confirmation line otherwise |
-| `klim chains run <id>` | `--dry-run`, `--json` | Chain `manifest.json` with per-step statuses and parsed handoffs |
+| `klim chains run <id>` | `--dry-run`, `--fetch`, `--require-clean`, `--json` | Chain `manifest.json` with per-step statuses, parsed handoffs, and `default_branch`/`base_commit`/`dirty_tree` per step |
 | `klim chains runs <id>` | `--limit`, `--json` | Recent chain run manifests (`[]` with exit `1` when no runs are recorded) |
 | `klim prompts list\|show\|create` | `--id`, `--title`, `--description`, `--content`, `--file`, `--json` | Prompt records |
 | `klim prompts update <id>` | `--title`, `--description`, `--content`, `--file`, `--dry-run`, `--json` | Updated prompt record; only passed flags change |
@@ -56,6 +56,10 @@ Scripts are only needed for custom pre/post processing, conditional logic, or no
 - `KLIM_DRAFT_TIMEOUT_SEC`: Timeout in seconds for read-only local-agent AI form drafting (default `120`, range `1..86400`).
 - `KLIM_COMMIT_USER_NAME` / `KLIM_COMMIT_USER_EMAIL`: Optional commit identity pin used only for Klim's own finalize commit in worktree modes (blank values ignored; by default the target repo's git config applies).
 - `KLIM_NO_COMMIT_TRAILERS=1`: Opt-in prompt rule forbidding `Co-Authored-By:` / `Signed-off-by:` trailers and commit identity changes in worktree agent prompts.
+- `KLIM_FETCH_BEFORE_RUN=1`: Opt-in inert `git fetch --prune origin` before worktree base-ref resolution (also `--fetch` on `klim run` and `klim chains run`).
+- `KLIM_REQUIRE_CLEAN_REPO=1`: Opt-in refusal of worktree runs on a dirty tree or a branch other than the default branch (also `--require-clean` on `klim run` and `klim chains run`).
+- `KLIM_AUTOCOMMIT=0`: Skip `git add -A` / `git commit` for leftover worktree changes and preserve the dirty worktree and branch for inspection.
+- `KLIM_RUN_HOOKS=1`: Allow the target repo's own hooks on the finalize commit (omits `--no-verify` and the `core.hooksPath` override); trusted repositories only.
 
 ## Exit Codes
 

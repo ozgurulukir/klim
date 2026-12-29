@@ -160,7 +160,7 @@ class CompletionsTest < AuditManagerTestCase
       all dry-run json no-update-check check context-report id name repo agent bin model args source
       workspace base-ref script inline-file prompt prompt-id cron timeout report-dir disabled title description
       content file job status limit path host port steps handoff continue-on-error lang
-      confirm-workspace-mode enabled stop-on-error
+      confirm-workspace-mode enabled stop-on-error fetch require-clean
     ]
     declared_flags.each do |flag|
       scripts.each do |shell, script|
@@ -242,6 +242,22 @@ class CompletionsTest < AuditManagerTestCase
     assert_includes results["klim jobs create "], "--base-ref"
     assert_includes results["klim jobs update "], "--base-ref"
     assert_empty results["klim jobs create --base-ref "]
+  end
+
+  def test_fetch_and_require_clean_completion_parity
+    scripts = %w[bash zsh fish pwsh].to_h { |shell| [shell, AuditManager::Completions.generate(shell)] }
+    %w[bash zsh fish pwsh].each do |shell|
+      %w[fetch require-clean].each do |flag|
+        token = shell == "fish" ? "-l #{flag}" : "--#{flag}"
+        assert_includes scripts[shell], token, "#{shell} completion is missing #{token}"
+      end
+    end
+
+    bash = scripts["bash"]
+    %w[--fetch --require-clean].each do |flag|
+      assert_includes bash_completion_candidates(bash, ["klim", "run", "--"]), flag
+      assert_includes bash_completion_candidates(bash, ["klim", "chains", "run", "--"]), flag
+    end
   end
 
   def test_cli_history_ui_completion_and_cron_reject_leftover_and_unknown_arguments

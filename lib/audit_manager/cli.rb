@@ -221,6 +221,20 @@ module AuditManager
       end
     end
 
+    # Temporarily sets an opt-in env var for one CLI invocation, restoring the
+    # previous value (or deleting it) on exit even if the command raises.
+    def with_env(key, value, enabled: true)
+      return yield unless enabled
+
+      previous = ENV[key]
+      ENV[key] = value
+      yield
+    ensure
+      if enabled
+        previous.nil? ? ENV.delete(key) : ENV[key] = previous
+      end
+    end
+
     def maybe_print_update_notice(cmd, json_requested:)
       return if json_requested
       return unless PASSIVE_NOTICE_COMMANDS.include?(cmd)
@@ -242,7 +256,7 @@ module AuditManager
           klim <command> [subcommand] [options]
 
         Commands:
-          run [JOB_ID]       Run a single job or all enabled jobs (--all, --dry-run, --json)
+          run [JOB_ID]       Run a single job or all enabled jobs (--all, --dry-run, --fetch, --require-clean, --json)
           status             Show summary metrics and data directory (--json)
           doctor             Check OS, Ruby, data dir, git, scheduler, and agents (--json)
           jobs               Manage jobs (list, show, create, update, delete, enable, disable)

@@ -138,7 +138,7 @@ module AuditManager
           case "${cmd}" in
             run)
               if [[ ${dash_opt} -eq 1 ]]; then
-                COMPREPLY=( $(compgen -W "--all --dry-run --json -a -n -j" -- "${cur}") )
+                COMPREPLY=( $(compgen -W "--all --dry-run --fetch --require-clean --json -a -n -j" -- "${cur}") )
               else
                 COMPREPLY=( $(compgen -W "$(klim __complete jobs 2>/dev/null)" -- "${cur}") )
               fi
@@ -175,7 +175,7 @@ module AuditManager
               elif [[ "${subcmd}" == "update" ]]; then
                 COMPREPLY=( $(compgen -W "--name --description --steps --cron --handoff --stop-on-error --continue-on-error --disabled --enabled --dry-run --json" -- "${cur}") )
               elif [[ "${subcmd}" == "run" && ${dash_opt} -eq 1 ]]; then
-                COMPREPLY=( $(compgen -W "--dry-run --json -n -j" -- "${cur}") )
+                COMPREPLY=( $(compgen -W "--dry-run --fetch --require-clean --json -n -j" -- "${cur}") )
               elif [[ "${subcmd}" == "runs" && ${dash_opt} -eq 1 ]]; then
                 COMPREPLY=( $(compgen -W "--limit --json -l -j" -- "${cur}") )
               elif [[ "${subcmd}" == "list" || ${dash_opt} -eq 1 ]]; then
@@ -370,6 +370,8 @@ module AuditManager
               _arguments \
                 '(-a --all)'{-a,--all}'[Run all enabled jobs]' \
                 '(-n --dry-run)'{-n,--dry-run}'[Dry-run without invoking agents or scripts]' \
+                '--fetch[Fetch origin before resolving the worktree base]' \
+                '--require-clean[Refuse worktree runs on dirty or non-default branches]' \
                 '(-j --json)'{-j,--json}'[Emit JSON output]' \
                 '1:job:_klim_jobs'
               ;;
@@ -483,7 +485,7 @@ module AuditManager
                       '1:chain:_klim_chains'
                     ;;
                   run)
-                    _arguments '(-n --dry-run)'{-n,--dry-run}'[Dry-run]' '(-j --json)'{-j,--json}'[Emit JSON output]' '1:chain:_klim_chains'
+                    _arguments '(-n --dry-run)'{-n,--dry-run}'[Dry-run]' '--fetch[Fetch origin before resolving the worktree base]' '--require-clean[Refuse worktree runs on dirty or non-default branches]' '(-j --json)'{-j,--json}'[Emit JSON output]' '1:chain:_klim_chains'
                     ;;
                   runs)
                     _arguments '(-l --limit)'{-l,--limit}'[Max records]:count:' '(-j --json)'{-j,--json}'[Emit JSON output]' '1:chain:_klim_chains'
@@ -639,6 +641,8 @@ module AuditManager
         # run
         complete -c klim -n "__fish_seen_subcommand_from run" -s a -l all -d "Run all enabled jobs"
         complete -c klim -n "__fish_seen_subcommand_from run" -s n -l dry-run -d "Dry-run without invoking agents or scripts"
+        complete -c klim -n "__fish_seen_subcommand_from run" -l fetch -d "Fetch origin before resolving the worktree base"
+        complete -c klim -n "__fish_seen_subcommand_from run" -l require-clean -d "Refuse worktree runs on dirty or non-default branches"
         complete -c klim -n "__fish_seen_subcommand_from run" -s j -l json -d "Emit JSON output"
         complete -c klim -n "__fish_seen_subcommand_from run" -a "(klim __complete jobs 2>/dev/null)"
 
@@ -718,6 +722,8 @@ module AuditManager
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from update" -l enabled -d "Enable chain"
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from update" -s n -l dry-run -d "Print merged record without writing"
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from run" -s n -l dry-run -d "Dry-run without invoking agents or scripts"
+        complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from run" -l fetch -d "Fetch origin before resolving the worktree base"
+        complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from run" -l require-clean -d "Refuse worktree runs on dirty or non-default branches"
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from runs" -s l -l limit -r -d "Max records"
         complete -c klim -n "__fish_seen_subcommand_from chains chain" -s j -l json -d "Emit JSON output"
 
@@ -833,7 +839,7 @@ module AuditManager
                 } else {
                     $candidates = switch ($cmd) {
                         'run' {
-                            if ($optionPrefix) { @('--all', '--dry-run', '--json', '-a', '-n', '-j') }
+                            if ($optionPrefix) { @('--all', '--dry-run', '--fetch', '--require-clean', '--json', '-a', '-n', '-j') }
                             else { & $dynamic 'jobs' }
                         }
                         'status' { @('--json', '-j') }
@@ -861,7 +867,7 @@ module AuditManager
                             } elseif ($subcmd -eq 'update') {
                                 @('--name', '--description', '--steps', '--cron', '--handoff', '--stop-on-error', '--continue-on-error', '--disabled', '--enabled', '--dry-run', '--json')
                             } elseif ($subcmd -eq 'run' -and $optionPrefix) {
-                                @('--dry-run', '--json', '-n', '-j')
+                                @('--dry-run', '--fetch', '--require-clean', '--json', '-n', '-j')
                             } elseif ($subcmd -eq 'runs' -and $optionPrefix) {
                                 @('--limit', '--json', '-l', '-j')
                             } elseif ($subcmd -eq 'list' -or $optionPrefix) {

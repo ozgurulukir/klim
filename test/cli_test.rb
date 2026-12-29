@@ -1594,4 +1594,44 @@ class CliTest < AuditManagerTestCase
     assert_empty out
     assert_includes err, "script content is empty"
   end
+
+  def test_cli_run_and_chains_run_fetch_and_require_clean_flags
+    seen = nil
+    fake_runner = Object.new
+    fake_runner.define_singleton_method(:run_all) do
+      seen = [ENV["KLIM_FETCH_BEFORE_RUN"], ENV["KLIM_REQUIRE_CLEAN_REPO"], ENV["AUDIT_DRY_RUN"]]
+      []
+    end
+    run_argv = ["run", "--fetch", "--require-clean", "--dry-run", "--json"]
+    cli = AuditManager::CLI.new(run_argv, config: @config, stdout: StringIO.new, stderr: StringIO.new)
+    assert_equal 0, cli.stub(:runner, fake_runner) { cli.run }
+    assert_equal ["1", "1", "1"], seen
+    assert_nil ENV["KLIM_FETCH_BEFORE_RUN"]
+    assert_nil ENV["KLIM_REQUIRE_CLEAN_REPO"]
+    assert_nil ENV["AUDIT_DRY_RUN"]
+
+    seen = nil
+    default_cli = AuditManager::CLI.new(["run", "--dry-run"], config: @config, stdout: StringIO.new, stderr: StringIO.new)
+    assert_equal 0, default_cli.stub(:runner, fake_runner) { default_cli.run }
+    assert_equal [nil, nil, "1"], seen
+
+    seen_chain = nil
+    fake_chain_runner = Object.new
+    fake_chain_runner.define_singleton_method(:run_chain) do |chain_id|
+      seen_chain = [chain_id, ENV["KLIM_FETCH_BEFORE_RUN"], ENV["KLIM_REQUIRE_CLEAN_REPO"], ENV["AUDIT_DRY_RUN"]]
+      { "chain_id" => chain_id, "status" => "ok", "steps" => [] }
+    end
+    chain_cli = AuditManager::CLI.new(["chains", "run", "c1", "--fetch", "--require-clean", "--dry-run", "--json"],
+                                      config: @config, stdout: StringIO.new, stderr: StringIO.new)
+    assert_equal 0, chain_cli.stub(:chain_runner, fake_chain_runner) { chain_cli.run }
+    assert_equal ["c1", "1", "1", "1"], seen_chain
+    assert_nil ENV["KLIM_FETCH_BEFORE_RUN"]
+    assert_nil ENV["KLIM_REQUIRE_CLEAN_REPO"]
+    assert_nil ENV["AUDIT_DRY_RUN"]
+
+    code, out, err = run_cli(["run", "--bogus"])
+    assert_equal 2, code
+    assert_includes err, "invalid option"
+    assert_empty out
+  end
 end

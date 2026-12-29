@@ -39,6 +39,11 @@ module AuditManager
       branch.to_s.match?(KLIM_BRANCH_REGEX)
     end
 
+    # Resolves the default branch's base revspec using inert git inspection.
+    def self.default_base_ref(repo_dir, env: GitInspector::UNSET_ENV)
+      GitInspector.default_base_ref(repo_dir, env: env)
+    end
+
     # Canonicalizes a (possibly not-yet-existing) path by resolving the
     # existing parent directory, so symlinked data dirs compare correctly
     # on both sides instead of realpath-root vs unresolved-candidate
@@ -190,6 +195,25 @@ module AuditManager
       @config = config
     end
 
+    # Opt-in refresh of the `origin` remote before base-ref resolution:
+    # `KLIM_FETCH_BEFORE_RUN=1` (or `klim run --fetch` / `klim chains run --fetch`).
+    # The remote name is fixed so no user input reaches git argv, and the call
+    # inherits ProcessRunner's default timeout and inert environment. Clear
+    # credential helpers / askpass so a 401 challenge cannot execute repo-local
+    # credential.helper commands, and disable terminal prompts.
+    def fetch_origin!(repo_dir)
+      return unless @config.fetch_before_run?
+
+      _out, err, st = git_capture("fetch", "--prune", "origin", chdir: repo_dir,
+                                                                git_options: ["-c", "credential.helper=", "-c", "core.askPass="],
+                                                                env: { "GIT_TERMINAL_PROMPT" => "0" })
+      return if st.success?
+
+      raise ValidationError,
+            "Cannot fetch origin for '#{repo_dir}' because git fetch failed: #{LogSanitizer.sanitize_message(err.strip)}. " \
+            "To fix, check the 'origin' remote and network access, or unset KLIM_FETCH_BEFORE_RUN."
+    end
+
     # Creates an isolated git worktree on a new branch `klim/<job_id>/<tag>`
     # cut from `base_ref` (a branch, tag, remote-tracking ref, or commit;
     # defaults to HEAD), or attaches an existing `klim/...` branch when
@@ -275,7 +299,7 @@ module AuditManager
       begin
         write_worktree_meta!(worktree_path, job_id: job_id, branch: branch, repo_dir: repo_dir, timestamp_tag: timestamp_tag)
         yield({ path: worktree_path, branch: branch, base_commit: base_commit, reused_branch: reused_branch,
-                base_ref: result["base_ref"] })
+                base_ref: result["base_ref"], job_id: job_id })
         finalize_changes!(worktree_path, base_commit, job_id, timestamp_tag, result)
         completed = true
       ensure
@@ -384,7 +408,7 @@ module AuditManager
 
       base_commit, err, st = git_capture("rev-parse", "--verify", "#{ref}^{commit}", chdir: repo_dir)
       unless st.success?
-        hint = ref == "HEAD" ? "" : " To fix, check that the ref exists in '#{repo_dir}' (for a remote-tracking ref such as 'origin/main', run 'git fetch' first; Klim never fetches on its own)."
+        hint = ref == "HEAD" ? "" : " To fix, check that the ref exists in '#{repo_dir}' (for a remote-tracking ref such as 'origin/main', run 'git fetch' first or opt in with KLIM_FETCH_BEFORE_RUN=1 / --fetch; Klim never fetches on its own otherwise)."
         raise ValidationError, "Cannot create worktree because '#{repo_dir}' has no valid commit for '#{ref}': #{err.strip}.#{hint}"
       end
 
@@ -427,37 +451,50 @@ module AuditManager
       end
 
       unless porcelain.strip.empty?
-        add_out, add_err, add_st = git_capture("add", "-A", chdir: worktree_path)
-        unless add_st.success?
-          preserve_and_raise!(result, worktree_path, branch: result["branch"], action: "git add -A",
-                                                     detail: add_err, raw_output: combined_output(add_out, add_err))
-        end
+        if @config.autocommit?
+          add_out, add_err, add_st = git_capture("add", "-A", chdir: worktree_path)
+          unless add_st.success?
+            preserve_and_raise!(result, worktree_path, branch: result["branch"], action: "git add -A",
+                                                       detail: add_err, raw_output: combined_output(add_out, add_err))
+          end
 
-        # Route the commit through the same inert git_capture path as
-        # `git add`: --no-verify alone still lets fsmonitor, filters and
-        # non-verify hooks (prepare-commit-msg, post-commit,
-        # reference-transaction, post-index-change) execute repo-local code.
-        # The commit identity is the target repo's own git configuration
-        # (local > global user.name/user.email, or GIT_AUTHOR_*/GIT_COMMITTER_*
-        # env): Klim never substitutes its own author on the user's branches.
-        # An operator may still pin an identity for scheduled runs via the
-        # KLIM_COMMIT_USER_NAME / KLIM_COMMIT_USER_EMAIL env vars.
-        commit_git_options = ["-c", "commit.gpgsign=false"]
-        commit_user_name = ENV["KLIM_COMMIT_USER_NAME"].to_s.strip
-        commit_user_email = ENV["KLIM_COMMIT_USER_EMAIL"].to_s.strip
-        commit_git_options.push("-c", "user.name=#{commit_user_name}") unless commit_user_name.empty?
-        commit_git_options.push("-c", "user.email=#{commit_user_email}") unless commit_user_email.empty?
-        commit_out, commit_err, commit_st = git_capture(
-          "commit", "--no-verify",
-          "-m", "klim(#{job_id}): automated changes from run #{timestamp_tag}",
-          chdir: worktree_path,
-          # Autonomous commits must never depend on the user's signing setup:
-          # the branch is isolated and CI/review re-run checks.
-          git_options: commit_git_options
-        )
-        unless commit_st.success?
-          preserve_and_raise!(result, worktree_path, branch: result["branch"], action: "git commit",
-                                                     detail: commit_err, raw_output: combined_output(commit_out, commit_err))
+          # Route the commit through the same inert git_capture path as
+          # `git add`: --no-verify alone still lets fsmonitor, filters and
+          # non-verify hooks (prepare-commit-msg, post-commit,
+          # reference-transaction, post-index-change) execute repo-local code.
+          # With KLIM_RUN_HOOKS=1 the operator opts into the repo's own hooks
+          # (core.hooksPath) and --no-verify is dropped; inert env and
+          # commit.gpgsign=false still apply.
+          # The commit identity is the target repo's own git configuration
+          # (local > global user.name/user.email, or GIT_AUTHOR_*/GIT_COMMITTER_*
+          # env): Klim never substitutes its own author on the user's branches.
+          # An operator may still pin an identity for scheduled runs via the
+          # KLIM_COMMIT_USER_NAME / KLIM_COMMIT_USER_EMAIL env vars.
+          commit_git_options = ["-c", "commit.gpgsign=false"]
+          commit_user_name = ENV["KLIM_COMMIT_USER_NAME"].to_s.strip
+          commit_user_email = ENV["KLIM_COMMIT_USER_EMAIL"].to_s.strip
+          commit_git_options.push("-c", "user.name=#{commit_user_name}") unless commit_user_name.empty?
+          commit_git_options.push("-c", "user.email=#{commit_user_email}") unless commit_user_email.empty?
+          commit_args = ["commit"]
+          commit_args << "--no-verify" unless @config.run_hooks?
+          commit_args.push("-m", "klim(#{job_id}): automated changes from run #{timestamp_tag}")
+          commit_out, commit_err, commit_st = git_capture(
+            *commit_args,
+            chdir: worktree_path,
+            # Autonomous commits must never depend on the user's signing setup:
+            # the branch is isolated and CI/review re-run checks.
+            git_options: commit_git_options,
+            allow_hooks: @config.run_hooks?
+          )
+          unless commit_st.success?
+            preserve_and_raise!(result, worktree_path, branch: result["branch"], action: "git commit",
+                                                       detail: commit_err, raw_output: combined_output(commit_out, commit_err))
+          end
+        else
+          result["autocommit_skipped"] = true
+          result["kept_branch"] = true
+          result["preserve_worktree"] = true
+          warn_sanitized("Autocommit disabled (KLIM_AUTOCOMMIT=0); preserving uncommitted changes in worktree '#{worktree_path}' on branch '#{result["branch"]}' for inspection.")
         end
       end
 
@@ -502,6 +539,12 @@ module AuditManager
       )
     end
 
+    def warn_sanitized(message)
+      warn("Klim: #{LogSanitizer.sanitize_message(message)}")
+    rescue StandardError
+      warn("Klim: worktree warning could not be displayed")
+    end
+
     def combined_output(stdout, stderr)
       out = stdout.to_s
       err = stderr.to_s
@@ -531,12 +574,16 @@ module AuditManager
     # through here, so untrusted repo-local config cannot execute code:
     # GitInspector neutralizes fsmonitor and clean/smudge/process filters, and
     # core.hooksPath disables prepare-commit-msg, post-commit,
-    # reference-transaction and friends (the commit also passes --no-verify).
-    def git_capture(*, chdir:, git_options: [])
-      env = inert_git_env_for(chdir)
+    # reference-transaction and friends (the commit also passes --no-verify
+    # unless hooks are explicitly allowed). `allow_hooks: true` (opt-in via
+    # KLIM_RUN_HOOKS=1) omits the hooksPath override for the finalize commit
+    # only; inert env still applies.
+    def git_capture(*, chdir:, git_options: [], allow_hooks: false, env: {})
+      inert_env = inert_git_env_for(chdir).merge(env)
+      hook_args = allow_hooks ? [] : ["-c", "core.hooksPath=#{self.class.no_hooks_dir(@config.data_dir)}"]
       ProcessRunner.capture("git", *GitInspector::INERT_GIT_OPTIONS, *git_options,
-                            "-c", "core.hooksPath=#{self.class.no_hooks_dir(@config.data_dir)}",
-                            *, chdir: chdir, env: env)
+                            *hook_args,
+                            *, chdir: chdir, env: inert_env)
     end
 
     # Fail closed, mirroring GitInspector.capture_inert_git: the

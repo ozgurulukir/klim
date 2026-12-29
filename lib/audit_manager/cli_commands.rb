@@ -25,10 +25,12 @@ module AuditManager
     end
 
     def cmd_run(args)
-      opts = { all: false, dry_run: false, json: false }
-      parser = build_option_parser("Usage: klim run [JOB_ID] [--all] [--dry-run] [--json]") do |o|
+      opts = { all: false, dry_run: false, fetch: false, require_clean: false, json: false }
+      parser = build_option_parser("Usage: klim run [JOB_ID] [--all] [--dry-run] [--fetch] [--require-clean] [--json]") do |o|
         o.on("-a", "--all", "Run all enabled jobs") { opts[:all] = true }
         o.on("-n", "--dry-run", "Run without invoking the AI agent or custom scripts (AUDIT_DRY_RUN=1)") { opts[:dry_run] = true }
+        o.on("--fetch", "Fetch origin before resolving the worktree base (KLIM_FETCH_BEFORE_RUN=1)") { opts[:fetch] = true }
+        o.on("--require-clean", "Refuse worktree runs on dirty or non-default branches (KLIM_REQUIRE_CLEAN_REPO=1)") { opts[:require_clean] = true }
         o.on("-j", "--json", "Emit JSON output") { opts[:json] = true }
       end
       rest = parser.parse(args)
@@ -38,10 +40,14 @@ module AuditManager
       job_id = rest.first
 
       results = with_dry_run(opts[:dry_run]) do
-        if job_id && !opts[:all]
-          [runner.run_job(job_id)]
-        else
-          runner.run_all
+        with_env("KLIM_FETCH_BEFORE_RUN", "1", enabled: opts[:fetch]) do
+          with_env("KLIM_REQUIRE_CLEAN_REPO", "1", enabled: opts[:require_clean]) do
+            if job_id && !opts[:all]
+              [runner.run_job(job_id)]
+            else
+              runner.run_all
+            end
+          end
         end
       end
 

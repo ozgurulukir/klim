@@ -125,6 +125,34 @@ module AuditManager
       self.class.dry_run?(env: @env)
     end
 
+    # Opt-in safety gates: only the explicit "1" sentinel enables them.
+    def self.fetch_before_run?(env: ENV)
+      env["KLIM_FETCH_BEFORE_RUN"] == "1"
+    end
+
+    def fetch_before_run?
+      self.class.fetch_before_run?(env: @env)
+    end
+
+    def self.require_clean_repo?(env: ENV)
+      env["KLIM_REQUIRE_CLEAN_REPO"] == "1"
+    end
+
+    def require_clean_repo?
+      self.class.require_clean_repo?(env: @env)
+    end
+
+    # Autocommit is on by default; only "0" disables it.
+    def autocommit?
+      @env["KLIM_AUTOCOMMIT"] != "0"
+    end
+
+    # Repo hooks stay off by default; only "1" opts into running them on the
+    # finalize commit.
+    def run_hooks?
+      @env["KLIM_RUN_HOOKS"] == "1"
+    end
+
     # Unparseable or non-positive values fall back to the documented cap so a
     # malformed env value cannot disable prompt-context bounding.
     def inline_report_max_bytes
