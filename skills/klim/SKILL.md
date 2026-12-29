@@ -109,10 +109,86 @@ klim chains runs audit-second-opinion --limit 5 --json
 How `klim-handoff` and worktree chains work:
 
 - Create resources in order: `klim prompts create` -> `klim jobs create` -> `klim chains create` (use `--disabled` for manual-trigger or test chains so they do not run on cron unexpectedly).
-- Klim appends a compact output contract to chained steps asking the agent to finish its Markdown report with a fenced ```` ```json klim-handoff ```` block (`continue`, `severity`, `summary`, `next_focus`, `data`).
+- Klim appends a compact output contract to chained steps asking the agent to finish its Markdown report with a fenced ```` ```json klim-handoff ```` block (`continue`, `severity`, `summary`, `next_focus`, `blocker`, `skip`, `data`).
 - Klim parses the block and writes `<data_dir>/chains/<chain_id>/runs/<run_id>/step-NN-<job_id>/{input.json, handoff.json}` plus `manifest.json` and `latest.json` (never touching target repos).
-- Returning `"continue": false` cleanly stops remaining steps (`skipped_by_handoff`), saving tokens.
+
+`continue` semantics for non-final steps:
+
+| Handoff value | Effect |
+|---|---|
+| `true` or omitted (default) | Run the next step. |
+| `false` (non-final step) | **Stop the chain** (`stop_reason: "stopped_by_handoff"`); remaining steps are `skipped_by_handoff`. |
+| `false` (final step) | Ignored with a warning; there is no next step. |
+| `"skip": true` | Step did no work (no-op); the chain continues. |
+
+Plain rule: normal and no-op non-final steps always emit `continue: true`. "Ready to merge", "nothing to do", and "already done" belong in `summary`, `next_focus`, or `data` — never in `continue`. Reserve `continue: false` for a genuine blocker such as an unmet prerequisite or a red required check, with a short `blocker`. After a stop, look at `stop_reason` in `manifest.json` (see [Inspect a chain run](#inspect-a-chain-run) and [API and data contracts](../../docs/api-and-data-contracts.md#structured-handoff-envelope-klim-handoff)).
+
 - **Worktree branch flow:** On the same repo, `worktree_write` bases new branches on the latest chain branch (local-only, never pushes). `worktree_autonomous` (use ONLY when the user explicitly requests push/PR/merge automation) **reuses the exact same `klim/...` branch** across consecutive steps so follow-up fixes update the same PR; intermediate `read_only` steps receive `KLIM_PREV_WORKTREE_BRANCH`. `--mode` is rejected in `agent_args` as a sandbox/approval override; Klim automatically appends `--mode accept-edits` for `agy` in `worktree_write`/`worktree_autonomous` modes. For autonomous shell commands (`git push`, `gh pr`), grant shell permissions in the agent's own CLI/settings rather than `agent_args`.
+
+### Chain authoring checklist
+
+Copy these checks into a prompt template when designing a chain:
+
+1. **Prerequisite gate:** Start with a forge CLI check that depended-on issues/PRs are closed; when a prerequisite is unmet, stop with a `klim-handoff` block carrying `continue: false` and a short `blocker` instead of doing partial work.
+2. **Base freshness:** Run `git fetch origin <base>` and rebase or fast-forward before starting. Klim cuts worktrees from local refs and only fetches with `--fetch` / `KLIM_FETCH_BEFORE_RUN=1`; name the repo's real default branch (for example `main`, not a placeholder).
+3. **Repository gates:** Take test and lint commands from the repo's own `AGENTS.md` / `CONTRIBUTING.md` and put them in the step prompt or chain `--suffix-file`.
+4. **CI self-check:** After pushing, read the forge's check status; if a required check failed, read its failing log and fix it on the same branch before ending the step.
+5. **Structured output:** Put machine-readable ids/status and a short blocker in `data` (or `blocker`), and a human-readable summary in `summary`; keep `blocker` short.
+6. **Safe defaults:** Use `--disabled` for manually-triggered chains, `klim chains run <id> --dry-run` first, and `klim chains validate <id>` plus `--strict` on create/update.
+
+### Chain recipes
+
+Pattern knowledge lives in prose and step lists, not importable JSON assets: the repo and built gem ship NO prompt library and NO example chain/job JSON (`data/` stays gitignored and excluded from `klim.gemspec`; see [CONTRIBUTING.md](../../CONTRIBUTING.md)). Author your own jobs and prompts; use placeholders only (`<data_dir>`, `<org>/<repo>`, `<base>`, `<chain_id>`), never personal prompts, paths, or account-specific identifiers. Full walkthroughs are in [Chain patterns](../../docs/chain-patterns.md).
+
+**Per-issue wave** — one chain per issue, ordered by prerequisites by an external runner (a script, cron job, or scheduler outside Klim, because chains are linear):
+
+1. Implement step: resolves the issue on an isolated branch, runs the repo's gates, pushes, and opens a draft PR; handoff carries the issue id, PR number, branch, and check status in `data`.
+2. Read-only review step: reviews the PR diff and reports findings in `data` and `summary`.
+3. Fix step: continues on the same `klim/...` branch, pushes fixes, and re-reads CI status.
+4. Merge step: verifies required checks itself and merges only when green.
+
+**Repository sweep** — one chain over the whole queue:
+
+1. Solve issues: produce one PR per issue, stacking PRs when files overlap.
+2. Review opened PRs: verify each PR and record its status and blockers in `data`.
+3. Merge in dependency order and sync base: never merge a dependent before its prerequisite; after merging a prerequisite, retarget and rebase the dependent, re-run checks, then merge.
+
+| Step role | Workspace mode | Handoff fields produced / consumed |
+|---|---|---|
+| Implement / fix / push | `worktree_autonomous` | Produces issue/PR ids, branch, check status in `data`; consumes `next_focus` and `data` ids |
+| Review / verify | `read_only` | Produces findings and a short `blocker` in `data`; consumes ids, report path, branch |
+| Merge gate | `worktree_autonomous` | Consumes ids and its own fresh check-status read; produces merged state in `data` |
+
+Ordering and stop conditions: never merge a dependent before its prerequisite; after merging a prerequisite, retarget and rebase the dependent, re-run checks, then merge. Stop with `continue: false` and a short `blocker` when a required check is red or a blocker appears in `data`/`blocker`; otherwise emit `continue: true`. Use `worktree_autonomous` for steps that push, and `read_only` only when a step is truly read-only.
+
+### Inspect a chain run
+
+Per-step artifacts live under `<data_dir>/chains/<chain_id>/runs/<run_id>/step-NN-<job_id>/{input.json,handoff.json}`, with the run summary in `manifest.json` and a pointer in `<data_dir>/chains/<chain_id>/latest.json`. These files stay in the user data dir and never touch target repositories.
+
+| File | Key fields |
+|---|---|
+| `input.json` | `chain_id`, `chain_run_id`, `step_index`, `total_steps`, `job_id`, `prev_job_id`, `prev_status`, `prev_report_file`, `prev_handoff_file`, `prev_worktree_branch`, `prev_handoff` |
+| `handoff.json` | `chain_id`, `chain_run_id`, `step_index`, `job_id`, `status`, `report_file`, `found`, `valid`, `error`, `blocker`, `data_truncated`, `data` |
+| `manifest.json` | `chain_id`, `chain_name`, `chain_run_id`, `status`, `stop_reason`, `handoff_mode`, `stop_on_error`, `started_at`, `finished_at`, `duration_sec`, `budget_sec`, `budget_spent_sec`, `run_dir`, `steps`, optional `warnings`, `cleanup`, `cleaned_worktrees`, `cleaned_branches`, `cleanup_errors` |
+| `latest.json` | `chain_id`, `chain_run_id`, `updated_at` |
+
+Each `manifest.steps` entry (also returned by `klim chains runs --json`) carries `step_index`, `job_id`, `run_id`, `status`, `duration_sec`, `exit_code`, `report_file`, `repo_dir`, `default_branch`, `base_commit`, `dirty_tree`, `worktree_branch`, `worktree_dir`, `input_file`, `handoff_file`, `handoff_valid`, `handoff_error`, `handoff`, `blocker`, `handoff_data_keys`, `handoff_data_truncated`, and optional `noop` / `child_pid`; skipped steps have `duration_sec: 0.0` and `null` artifact fields.
+
+`stop_reason` in the manifest tells you why a chain stopped:
+
+| `stop_reason` | Meaning and next action |
+|---|---|
+| `nil` | No stop; inspect individual step statuses. |
+| `step_failed` | A step ended `error`/`timeout`/`skipped_locked` with `stop_on_error` on; read that step's report and `.err.log`. |
+| `invalid_handoff` | Strict chain got an invalid/missing `klim-handoff` block; check `handoff_error` and the report tail. |
+| `stopped_by_handoff` | A non-final step set `continue: false`; check `blocker` and `data` in its `handoff.json`. |
+| `budget_exhausted` | `max_duration_sec` cannot fit the next step; raise the budget or narrow steps. |
+| `interrupted` | SIGINT/SIGTERM aborted the run; inspect the `aborted` step and preserved worktree/branch. |
+| `locked` | Per-chain lock was held (`status: "skipped_locked"`); wait and retry. |
+
+`status` values on the manifest or a step: `ok` (done), `error` / `timeout` (read report and `.err.log`, then fix or raise `timeout_sec`), `aborted` (interrupted; inspect preserved worktree/branch), `skipped_locked` (wait for lock holder), `incomplete` (run dir without `manifest.json`, removed by `klim gc` after a grace period), `invalid_output` (emit a valid handoff block), `skipped` (check `stop_reason`), and `skipped_by_handoff` (expected after a handoff stop; check `blocker`/`data`). Full schemas and next actions are in [API and data contracts](../../docs/api-and-data-contracts.md).
+
+**Dry-run caveat:** `klim chains run <id> --dry-run --json` invokes no agent or script and creates no worktrees, but still writes a synthetic run directory with synthetic step reports whose handoffs contain `"data": {"dry_run": true}`, plus `manifest.json`, `latest.json`, and `history.jsonl` entries. Those runs appear in `klim chains runs` unless you inspect `dry_run` or clean them up.
 
 ### Manage jobs and reusable prompts
 
@@ -191,5 +267,6 @@ klim completion pwsh | Out-String | Invoke-Expression
 - **Check exit codes:** `0` = success (or `skipped_locked`), `1` = job or chain run `error`/`timeout`, scheduler failure, unwritable data dir (`doctor`), failed stale worktree removal (`gc`), or no recorded runs for an existing chain (`chains runs`), `2` = invalid usage or `ValidationError`.
 - **Never touch system directories:** Klim operates strictly in the user data directory (`$XDG_DATA_HOME/klim`, `~/Library/Application Support/klim`, `%LOCALAPPDATA%\klim`, or `KLIM_DATA_DIR`).
 - **Keep CLI commands canonical English:** Use `--lang tr` or `KLIM_LANG=tr` only if localized CLI messages/UI are requested; CLI subcommands and flags are always English.
+- **Gate PR merges on real checks:** A chain that ends in `gh pr merge` must either run behind branch protection with required checks, or contain a step that reads the forge's check status itself and refuses to merge while a required check is pending or failed. `--admin` / forcing a merge is never a valid chain behaviour. The step that opens the PR ends with a check-status read; if a required check failed, it reads the failing log and fixes it on the same branch before handing over. See [Use cases](../../docs/use-cases.md#autonomous-pr-lifecycle-worktree_autonomous) and [Chain patterns](../../docs/chain-patterns.md).
 
 For full option flags, environment variables, and JSON schemas, read [references/cli-reference.md](references/cli-reference.md).

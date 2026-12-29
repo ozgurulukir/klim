@@ -184,5 +184,6 @@ Tarayıcıda `http://127.0.0.1:4567` adresini açın:
 ## İlgili dokümantasyon
 
 - Kurulum ve ilk iş için [Hızlı başlangıç](getting-started.tr.md)
+- İş başına dalga, depo geneli tarama, doğrulama döngüsü ve `AGENTS.md` ile zincir prompt'u ayrımı için [Zincir desenleri](chain-patterns.tr.md)
 - CLI çıkış kodları, JSON şemaları ve `klim-handoff` alanları için [API ve veri kontratları](api-and-data-contracts.tr.md)
 - Zamanlayıcı yönetimi ve sorun giderme için [Runbook](runbook.tr.md)

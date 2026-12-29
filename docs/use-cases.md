@@ -184,5 +184,6 @@ Open `http://127.0.0.1:4567`:
 ## Related documentation
 
 - [Getting started](getting-started.md) for installation and first-job setup
+- [Chain patterns](chain-patterns.md) for per-issue waves, repository sweeps, verification loops, and what belongs in `AGENTS.md` vs a chain prompt
 - [API and data contracts](api-and-data-contracts.md) for CLI exit codes, JSON schemas, and `klim-handoff` fields
 - [Runbook](runbook.md) for OS scheduler management and troubleshooting

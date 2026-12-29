@@ -28,6 +28,33 @@ klim schedule status
 klim schedule remove
 ```
 
+### Cron time zone
+
+Cron expressions are evaluated in the **host's local time zone**, not UTC: user `crontab`, macOS launchd `StartCalendarInterval`, and Windows Task Scheduler `/ST` all default to local system time, and Klim does not set `TZ` or `CRON_TZ` or perform UTC conversion. Daylight saving time shifts local runs.
+
+Platform caveats: a `CRON_TZ` / `TZ` line placed above the managed block in the user crontab survives `klim schedule install` (and affects the whole user crontab); macOS launchd plists have no time-zone key; Windows `schtasks /Create ... /ST HH:MM` uses local machine time.
+
+`klim schedule preview` renders the exact native schedule (for `0 2 * * *`, local 02:00 with no UTC conversion):
+
+```text
+# Linux (user crontab)
+# BEGIN KLIM MANAGED BLOCK
+0 2 * * * '<data_dir>/cron-run.sh' 'run' 'nightly-audit' >> '<data_dir>/logs/cron.log' 2>&1
+# END KLIM MANAGED BLOCK
+
+# macOS (launchd plist)
+<key>StartCalendarInterval</key>
+<dict>
+      <key>Minute</key>
+      <integer>0</integer>
+      <key>Hour</key>
+      <integer>2</integer>
+</dict>
+
+# Windows (Task Scheduler)
+schtasks /Create /F /TN '\Klim\klim-job-nightly-audit' /TR '<data_dir>\...\cron-run.cmd' /SC DAILY /ST 02:00
+```
+
 ## Troubleshooting
 
 - **Job exits with `skipped_locked`:** Another run for the same `job_id` holds `<data_dir>/locks/<job_id>.lock`. Wait for it to finish or inspect running processes.

@@ -50,7 +50,38 @@ To remove only Klim-managed entries without affecting other user schedules:
 klim schedule remove
 ```
 
-## 3. Troubleshooting scheduled runs
+## 3. Time zone of scheduled runs
+
+Cron expressions are evaluated in the **host's local time zone**, not UTC. The user crontab, macOS launchd `StartCalendarInterval`, and Windows Task Scheduler `/ST` all default to the machine's local system time, and Klim does not set `TZ` or `CRON_TZ` or convert expression fields to UTC. DST shifts local runs accordingly.
+
+Platform caveats:
+
+- **Linux user crontab:** A `CRON_TZ` or `TZ` line you place *above* `# BEGIN KLIM MANAGED BLOCK` survives `klim schedule install` (Klim only replaces the managed block); any such setting applies to the whole user crontab, including Klim's entries.
+- **macOS launchd:** The generated plist has no time-zone key; `StartCalendarInterval` uses the machine's local time zone.
+- **Windows Task Scheduler:** `schtasks /Create ... /ST HH:MM` uses the local machine time; there is no UTC conversion.
+
+`klim schedule preview` shows the exact native schedule for `0 2 * * *` with no UTC conversion:
+
+```text
+# Linux user crontab
+# BEGIN KLIM MANAGED BLOCK
+0 2 * * * '<data_dir>/cron-run.sh' 'run' 'nightly-audit' >> '<data_dir>/logs/cron.log' 2>&1
+# END KLIM MANAGED BLOCK
+
+# macOS launchd plist (StartCalendarInterval keys)
+<key>StartCalendarInterval</key>
+<dict>
+      <key>Minute</key>
+      <integer>0</integer>
+      <key>Hour</key>
+      <integer>2</integer>
+</dict>
+
+# Windows Task Scheduler
+schtasks /Create /F /TN '\Klim\klim-job-nightly-audit' /TR '<data_dir>\...\cron-run.cmd' /SC DAILY /ST 02:00
+```
+
+## 4. Troubleshooting scheduled runs
 
 - **Missed run or `skipped_locked`:** Klim enforces per-job non-blocking `flock` in `<data_dir>/locks/<job_id>.lock`. Check `klim history --status skipped_locked --json`.
 - **Timeout (`timeout`):** Raise the job's `timeout_sec` (default `300` seconds) with `klim jobs update <job_id> --timeout <sec>` (preview with `--dry-run --json` first), or narrow the prompt.

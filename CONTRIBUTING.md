@@ -49,6 +49,10 @@ gem build klim.gemspec
 - **Isolated tests:** Add or update Minitest cases in the matching `test/*_test.rb` file (inheriting from `AuditManagerTestCase`) using `Dir.mktmpdir` and an isolated `KLIM_DATA_DIR` path.
 - **Canonical language:** Keep code, CLI commands/flags, `README.md`, `docs/*.md`, and `skills/` in English (`en`). Update Turkish counterparts (`locales/tr.yml`, `README.tr.md`, `docs/*.tr.md`) when user-facing text or docs change.
 
+## No prompt library or example JSON assets
+
+The repository and the built gem ship NO prompt library and NO example chain/job JSON: `data/` stays gitignored and excluded from `klim.gemspec`, and pattern knowledge lives in prose docs and step lists (see [Chain patterns](docs/chain-patterns.md) and the [klim skill](skills/klim/SKILL.md#chain-recipes)), not importable JSON assets. Do not commit personal prompts, personal paths, or account-specific identifiers to `data/`, tests, docs, or `examples/` — use placeholders only (`<data_dir>`, `<org>/<repo>`, `<base>`, `<chain_id>`). Test fixtures are created inline in tests (`Dir.mktmpdir`), never committed as reusable prompt/chain JSON assets.
+
 ## Pull request process
 
 1. Fork the repository and create a feature branch from `master`.

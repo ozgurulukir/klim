@@ -28,6 +28,33 @@ klim schedule status
 klim schedule remove
 ```
 
+### Cron saat dilimi
+
+Cron ifadeleri **ana makinenin yerel saat diliminde** değerlendirilir, UTC'de değil: kullanıcı `crontab`'ı, macOS launchd `StartCalendarInterval` ve Windows Görev Zamanlayıcısı `/ST` tümü yerel sistem saatini varsayılan kabul eder; Klim `TZ` veya `CRON_TZ` ayarlamaz ve UTC dönüşümü yapmaz. Yaz saati uygulaması yerel koşumları kaydırır.
+
+Platform notları: kullanıcı crontab'ında yönetilen bloğun *üstüne* eklenen bir `CRON_TZ` / `TZ` satırı `klim schedule install` sonrasında korunur (tüm kullanıcı crontab'ını etkiler); macOS launchd plist dosyasında saat dilimi anahtarı yoktur; Windows `schtasks /Create ... /ST HH:MM` yerel makine saatini kullanır.
+
+`klim schedule preview`, UTC dönüşümü olmadan (`0 2 * * *` için yerel 02:00) tam yerel zamanlama çıktısını gösterir:
+
+```text
+# Linux (kullanıcı crontab'ı)
+# BEGIN KLIM MANAGED BLOCK
+0 2 * * * '<data_dir>/cron-run.sh' 'run' 'nightly-audit' >> '<data_dir>/logs/cron.log' 2>&1
+# END KLIM MANAGED BLOCK
+
+# macOS (launchd plist)
+<key>StartCalendarInterval</key>
+<dict>
+      <key>Minute</key>
+      <integer>0</integer>
+      <key>Hour</key>
+      <integer>2</integer>
+</dict>
+
+# Windows (Görev Zamanlayıcısı)
+schtasks /Create /F /TN '\Klim\klim-job-nightly-audit' /TR '<data_dir>\...\cron-run.cmd' /SC DAILY /ST 02:00
+```
+
 ## Sorun Giderme
 
 - **İş `skipped_locked` ile çıkıyor:** Aynı `job_id` için başka bir koşum `<data_dir>/locks/<job_id>.lock` kilidini tutuyor. Bitmesini bekleyin veya çalışan süreçleri kontrol edin.

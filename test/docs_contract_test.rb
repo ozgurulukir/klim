@@ -136,6 +136,28 @@ class DocsContractTest < AuditManagerTestCase
     assert_equal expected, match[1], "SECURITY.md current release line must match gem version"
   end
 
+  def test_no_prompt_library_or_example_job_chain_json_assets
+    spec = Gem::Specification.load(File.expand_path("../klim.gemspec", __dir__))
+    assert spec, "klim.gemspec must load"
+
+    forbidden = spec.files.select do |path|
+      path.start_with?("data/") ||
+        path.match?(%r{\Aexamples/.*\.json\z}) ||
+        path.match?(/(?:job|chain|prompt)s?[-_].*\.json\z/i)
+    end
+    assert_empty forbidden,
+                 "klim.gemspec must not package data/** or example job/chain/prompt JSON assets: #{forbidden.join(", ")}"
+
+    root = File.expand_path("..", __dir__)
+    out, _err, status = Open3.capture3("git", "ls-files", "data", chdir: root)
+    skip "not a git repo" unless status.success?
+
+    tracked = out.lines.map(&:strip).reject(&:empty?)
+    assert_empty tracked, "tracked files under data/ must stay empty: #{tracked.join(", ")}"
+  rescue Errno::ENOENT
+    nil
+  end
+
   def test_config_reference_env_vars_match_between_english_and_turkish
     english = documented_env_var_names("docs/config-reference.md")
     turkish = documented_env_var_names("docs/config-reference.tr.md")
