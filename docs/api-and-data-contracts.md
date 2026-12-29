@@ -32,7 +32,7 @@ Global option: `--lang <en|tr>` (or `KLIM_LANG=en|tr`). Default is canonical Eng
 - All other `--json` commands emit a single pretty-printed JSON value: an object for single-record commands (`status`, `doctor`, `version`, `jobs show|create|update|delete|enable|disable`, `chains show|create|update|delete|enable|disable|run`, `prompts show|create|update|delete`, `gc`), and an array (`[]` when empty) for list commands (`jobs list`, `chains list`, `chains runs`, `prompts list`, `agents`, `history`).
 - `--json` is accepted by every action of `jobs`, `chains`, and `prompts`, including `delete`, `enable`, and `disable`, and by `klim locks`.
 - `klim status --json` and `GET /api/status` include `active_runs`: an array of `{ "kind": "job"|"chain", "id": ..., "lock_file": ... }` for currently held (or unreadable/unknown) run locks; unknown probes add `"status": "unknown"` and are never reported as idle. Internal store locks are excluded. This key is additive and backward compatible.
-- `klim locks --json` emits `{ "active": [...], "stale": [...] }` with the same entry shape plus `"active": true|false|null` (`null` for unknown probes), sorted by `lock_file`; `--prune` additionally reports `"pruned": <count>` and removes only unheld (`:idle`) job/chain lock files by claiming `LOCK_EX | LOCK_NB` before unlinking.
+- `klim locks --json` emits `{ "active": [...], "stale": [...] }` with the same entry shape plus `"active": true|false|null` (`null` for unknown probes), sorted by `lock_file`; `--prune` additionally reports `"pruned": <count>` and `"skipped": <count>` and removes only unheld (`:idle`) job/chain lock files by claiming `LOCK_EX | LOCK_NB` before unlinking.
 
 ### Exit codes
 
@@ -196,7 +196,7 @@ Klim stores per-step artifacts under `<data_dir>/chains/<chain_id>/runs/<chain_r
 | `stopped_by_handoff` | A non-final step set `continue: false`; check `blocker` and `data` in its `handoff.json`. |
 | `budget_exhausted` | `max_duration_sec` cannot fit the next step; raise the budget or narrow steps. |
 | `interrupted` | SIGINT/SIGTERM aborted the run; inspect the `aborted` step and preserved worktree/branch. |
-| `locked` | Per-chain lock was held (`status: "skipped_locked"`); wait and retry. |
+| `locked` | Per-chain lock or the global chain gate was held (`status: "skipped_locked"`); wait and retry. |
 
 `status` values on the manifest or a step and their next action:
 

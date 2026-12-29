@@ -32,7 +32,7 @@ Global seçenek: `--lang <en|tr>` (veya `KLIM_LANG=en|tr`). Varsayılan dil kano
 - Diğer tüm `--json` komutları tek bir biçimlendirilmiş JSON değeri üretir: tek kayıt komutlarında nesne (`status`, `doctor`, `version`, `jobs show|create|update|delete|enable|disable`, `chains show|create|update|delete|enable|disable|run`, `prompts show|create|update|delete`, `gc`), liste komutlarında dizi (boşsa `[]`) (`jobs list`, `chains list`, `chains runs`, `prompts list`, `agents`, `history`).
 - `--json`, `jobs`, `chains` ve `prompts` komutlarının `delete`, `enable` ve `disable` dahil tüm eylemleri ve `klim locks` tarafından kabul edilir.
 - `klim status --json` ve `GET /api/status`, şu anda tutulan (veya okunamayan/bilinmeyen) koşum kilitleri için `{ "kind": "job"|"chain", "id": ..., "lock_file": ... }` girdileri içeren `active_runs` alanını ekler; bilinmeyen probeler `"status": "unknown"` ekler ve asla boşta olarak raporlanmaz. Dahili depo kilitleri hariç tutulur. Bu alan eklemeli ve geriye dönük uyumludur.
-- `klim locks --json`, aynı girdi şekliyle `{ "active": [...], "stale": [...] }` üretir; her girdide `"active": true|false|null` (`null` bilinmeyen probeler için) bulunur ve `lock_file` göre sıralanır. `--prune` ek olarak `"pruned": <sayı>` bildirir ve yalnızca tutulmayan (`:idle`) iş/zincir kilit dosyalarını `LOCK_EX | LOCK_NB` alarak kaldırır.
+- `klim locks --json`, aynı girdi şekliyle `{ "active": [...], "stale": [...] }` üretir; her girdide `"active": true|false|null` (`null` bilinmeyen probeler için) bulunur ve `lock_file` göre sıralanır. `--prune` ek olarak `"pruned": <sayı>` ve `"skipped": <sayı>` bildirir ve yalnızca tutulmayan (`:idle`) iş/zincir kilit dosyalarını `LOCK_EX | LOCK_NB` alarak kaldırır.
 
 ### Çıkış Kodları
 
@@ -196,7 +196,7 @@ Manifestteki `stop_reason` zincirin neden durduğunu gösterir:
 | `stopped_by_handoff` | Son olmayan bir adım `continue: false` verdi; `handoff.json` içindeki `blocker` ve `data` alanlarına bakın. |
 | `budget_exhausted` | `max_duration_sec` sonraki adıma yetmiyor; bütçeyi artırın veya adımları daraltın. |
 | `interrupted` | SIGINT/SIGTERM koşumu iptal etti; `aborted` adımı ve korunan worktree/dalı inceleyin. |
-| `locked` | Per-chain kilidi tutuluyordu (`status: "skipped_locked"`); bekleyip yeniden deneyin. |
+| `locked` | Per-chain kilidi veya global zincir kapısı tutuluyordu (`status: "skipped_locked"`); bekleyip yeniden deneyin. |
 
 Manifest veya adımdaki `status` değerleri ve sonraki adımlar:
 

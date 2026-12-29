@@ -1264,4 +1264,28 @@ class StoresTest < AuditManagerTestCase
     assert_includes error.message, "repos.json"
     assert_equal "{not json", File.read(@config.repos_file)
   end
+
+  def test_atomic_file_with_locked_open_retries_after_inode_replacement
+    skip "unlinking an open file is not supported on Windows" if AuditManager::Platform.windows?
+
+    path = File.join(@tmp_dir, "inode-swap.lock")
+    original_open = AuditManager::AtomicFile.method(:open_lock_file)
+    calls = 0
+    swap_open = lambda do |target, **kwargs|
+      calls += 1
+      file = original_open.call(target, **kwargs)
+      if calls == 1
+        File.unlink(target)
+        File.write(target, "replacement\n")
+      end
+      file
+    end
+    outcome = nil
+    claimed = AuditManager::AtomicFile.stub(:open_lock_file, swap_open) do
+      AuditManager::AtomicFile.with_locked_open(path) { |_file| outcome = :claimed }
+    end
+    assert_equal 2, calls, "a replaced inode must be re-opened before yielding"
+    assert_equal true, claimed
+    assert_equal :claimed, outcome
+  end
 end

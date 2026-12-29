@@ -58,7 +58,9 @@ module AuditManager
     def with_chain_gate(chain, exclusive:)
       gate_path = File.join(@config.locks_dir, "chains.lock")
       mode = exclusive ? File::LOCK_EX : File::LOCK_SH
-      File.open(gate_path, File::RDWR | File::CREAT, 0o600) do |gate_file|
+      flags = File::RDWR | File::CREAT
+      flags |= File::NOFOLLOW if !Platform.windows? && defined?(File::NOFOLLOW)
+      File.open(gate_path, flags, 0o600) do |gate_file|
         unless try_gate_lock(gate_file, mode)
           return build_locked_manifest(chain) unless exclusive
 

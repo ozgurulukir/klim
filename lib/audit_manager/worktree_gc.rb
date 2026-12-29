@@ -404,26 +404,9 @@ module AuditManager
       lock_path = File.join(@config.job_locks_dir, "#{job_id}.lock")
       return nil if File.symlink?(lock_path)
 
-      open_mode = File::RDWR | File::CREAT
-      open_mode |= File::NOFOLLOW if !Platform.windows? && defined?(File::NOFOLLOW)
-      lock_file = open_job_lock(lock_path, open_mode)
-      return nil unless lock_file
-
-      begin
-        return nil unless AtomicFile.try_exclusive_lock(lock_file)
-
-        begin
-          yield
-        ensure
-          lock_file.flock(File::LOCK_UN)
-        end
-      ensure
-        lock_file.close unless lock_file.closed?
-      end
-    end
-
-    def open_job_lock(lock_path, open_mode)
-      File.open(lock_path, open_mode, 0o600)
+      outcome = nil
+      claimed = AtomicFile.with_locked_open(lock_path) { |_lock_file| outcome = yield }
+      claimed ? outcome : nil
     rescue SystemCallError
       nil
     end

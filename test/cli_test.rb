@@ -1797,7 +1797,7 @@ class CliTest < AuditManagerTestCase
     readonly_lock = File.join(@config.job_locks_dir, "readonly-stale.lock")
     active_lock = File.join(@config.job_locks_dir, "active-stale-probe.lock")
     File.write(readonly_lock, "")
-    File.chmod(0o444, readonly_lock)
+    File.chmod(0o444, readonly_lock) unless AuditManager::Platform.windows?
     File.write(active_lock, "")
 
     File.open(active_lock, File::RDWR) do |holder|
@@ -1805,9 +1805,15 @@ class CliTest < AuditManagerTestCase
       code, out, err = run_cli(["locks", "--prune", "--json"])
       assert_equal 0, code, err
       payload = JSON.parse(out)
-      assert_equal 1, payload["pruned"], "read-only stale lock must open cleanly on POSIX"
-      assert_equal 0, payload["skipped"]
-      refute_path_exists readonly_lock
+      if AuditManager::Platform.windows?
+        assert_equal 0, payload["pruned"]
+        assert_equal 1, payload["skipped"]
+        assert_path_exists readonly_lock
+      else
+        assert_equal 1, payload["pruned"], "read-only stale lock must open cleanly on POSIX"
+        assert_equal 0, payload["skipped"]
+        refute_path_exists readonly_lock
+      end
       assert_path_exists active_lock
     end
 
