@@ -198,11 +198,15 @@ module AuditManager
     # Opt-in refresh of the `origin` remote before base-ref resolution:
     # `KLIM_FETCH_BEFORE_RUN=1` (or `klim run --fetch` / `klim chains run --fetch`).
     # The remote name is fixed so no user input reaches git argv, and the call
-    # inherits ProcessRunner's default timeout and inert environment.
+    # inherits ProcessRunner's default timeout and inert environment. Clear
+    # credential helpers / askpass so a 401 challenge cannot execute repo-local
+    # credential.helper commands, and disable terminal prompts.
     def fetch_origin!(repo_dir)
       return unless @config.fetch_before_run?
 
-      _out, err, st = git_capture("fetch", "--prune", "origin", chdir: repo_dir)
+      _out, err, st = git_capture("fetch", "--prune", "origin", chdir: repo_dir,
+                                                                git_options: ["-c", "credential.helper=", "-c", "core.askPass="],
+                                                                env: { "GIT_TERMINAL_PROMPT" => "0" })
       return if st.success?
 
       raise ValidationError,
@@ -592,15 +596,16 @@ module AuditManager
     # through here, so untrusted repo-local config cannot execute code:
     # GitInspector neutralizes fsmonitor and clean/smudge/process filters, and
     # core.hooksPath disables prepare-commit-msg, post-commit,
-    # reference-transaction and friends (the commit also passes --no-verify).
-    # `allow_hooks: true` (opt-in via KLIM_RUN_HOOKS=1) omits the hooksPath
-    # override for the finalize commit only; inert env still applies.
-    def git_capture(*, chdir:, git_options: [], allow_hooks: false)
-      env = inert_git_env_for(chdir)
+    # reference-transaction and friends (the commit also passes --no-verify
+    # unless hooks are explicitly allowed). `allow_hooks: true` (opt-in via
+    # KLIM_RUN_HOOKS=1) omits the hooksPath override for the finalize commit
+    # only; inert env still applies.
+    def git_capture(*, chdir:, git_options: [], allow_hooks: false, env: {})
+      inert_env = inert_git_env_for(chdir).merge(env)
       hook_args = allow_hooks ? [] : ["-c", "core.hooksPath=#{self.class.no_hooks_dir(@config.data_dir)}"]
       ProcessRunner.capture("git", *GitInspector::INERT_GIT_OPTIONS, *git_options,
                             *hook_args,
-                            *, chdir: chdir, env: env)
+                            *, chdir: chdir, env: inert_env)
     end
 
     # Fail closed, mirroring GitInspector.capture_inert_git: the

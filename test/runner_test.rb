@@ -1067,7 +1067,11 @@ class RunnerTest < AuditManagerTestCase
     refute_nil @allowed_rec["base_commit"]
 
     ENV["KLIM_REQUIRE_CLEAN_REPO"] = "1"
-    refused = AuditManager::Runner.new(config: @config).run_job("safety-job")
+    refused = nil
+    _out, refusal_warning = capture_io do
+      refused = AuditManager::Runner.new(config: @config).run_job("safety-job")
+    end
+    assert_empty refusal_warning, "a refusal should not also emit advisory warnings"
     assert_equal "error", refused["status"]
     assert_equal 1, refused["exit_code"]
     refusal_text = File.read(refused["report_file"])
@@ -1099,6 +1103,28 @@ class RunnerTest < AuditManagerTestCase
     assert_equal "main", chain_json.first["steps"].first["default_branch"]
     assert_equal @allowed_rec["base_commit"], chain_json.first["steps"].first["base_commit"]
     assert_equal true, chain_json.first["steps"].first["dirty_tree"]
+  end
+
+  def test_runner_autocommit_skipped_is_recorded_in_history
+    skip "sh hook scripts are not applicable on Windows" if AuditManager::Platform.windows?
+
+    AuditManager::JobStore.new(@config).save(
+      {
+        "id" => "no-autocommit-history-job", "name" => "No Autocommit History Job", "enabled" => true,
+        "repo_dir" => @repo_dir, "source_type" => "inline", "workspace_mode" => "worktree_write",
+        "timeout_sec" => 30
+      },
+      inline_script: "#!/usr/bin/env bash\necho '# leftover'\necho leftover > leftover.txt\n", creating: true
+    )
+
+    ENV["KLIM_AUTOCOMMIT"] = "0"
+    rec = nil
+    capture_io { rec = AuditManager::Runner.new(config: @config).run_job("no-autocommit-history-job") }
+    assert_equal "ok", rec["status"]
+    assert_equal true, rec["autocommit_skipped"]
+    history = AuditManager::HistoryStore.new(@config).all.first
+    assert_equal true, history["autocommit_skipped"]
+    assert_equal rec["worktree_branch"], history["worktree_branch"]
   end
 
   private

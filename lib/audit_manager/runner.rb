@@ -110,8 +110,8 @@ module AuditManager
             worktree_manager.fetch_origin!(job["repo_dir"])
             detailed_info = GitInspector.inspect_detailed(job["repo_dir"])
             git_info = git_info.merge("default_branch" => detailed_info["default_branch"]) if detailed_info
-            warn_worktree_safety!(job, detailed_info)
             refusal = @config.require_clean_repo? ? clean_repo_refusal(job, detailed_info) : nil
+            warn_worktree_safety!(job, detailed_info) unless refusal
             if refusal
               stdout = ""
               stderr = refusal
@@ -369,7 +369,7 @@ module AuditManager
 
       warnings = []
       if detailed_info["dirty_tree"]
-        warnings << "Warning - target repo '#{job["repo_dir"]}' has a dirty working tree; the isolated branch is cut from its HEAD commit, not uncommitted files."
+        warnings << "Warning - target repo '#{job["repo_dir"]}' has a dirty working tree; uncommitted files are never included in the isolated branch."
       end
       default_branch = detailed_info["default_branch"]
       branch = detailed_info["branch"]
@@ -452,8 +452,10 @@ module AuditManager
         env["AUDIT_BASE_REF"] = worktree[:base_ref].to_s
       end
 
+      # Expand tokens only in the prompt text: expanding arbitrary env values
+      # would let repo-profile tokens inject agent args or redirect agent_bin.
       if chain_context && chain_context[:token_values]
-        env.transform_values! { |value| ChainHandoff.expand_tokens(value, chain_context[:token_values]) }
+        env["AUDIT_PROMPT"] = ChainHandoff.expand_tokens(env["AUDIT_PROMPT"], chain_context[:token_values])
       end
 
       if chain_context
@@ -813,6 +815,7 @@ module AuditManager
         record["changed_files_count"] = worktree_result["changed_files"].size
         record["worktree_base_ref"] = worktree_result["base_ref"] unless worktree_result["base_ref"].to_s.strip.empty?
         record["worktree_base_source"] = worktree_result["base_source"] unless worktree_result["base_source"].to_s.strip.empty?
+        record["autocommit_skipped"] = worktree_result["autocommit_skipped"] == true
       end
       if chain_context
         record["chain_id"] = chain_context[:chain_id]

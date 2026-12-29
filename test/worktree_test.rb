@@ -1930,9 +1930,12 @@ class WorktreeTest < AuditManagerTestCase
     assert_includes args, "--prune"
     assert_includes args, "origin"
     assert_includes args, "-c"
+    assert_includes args, "credential.helper="
+    assert_includes args, "core.askPass="
     assert_includes args, "core.hooksPath=#{AuditManager::WorktreeManager.no_hooks_dir(@config.data_dir)}"
     assert_kind_of Hash, kwargs[:env]
     assert kwargs[:env].key?("GIT_CONFIG_COUNT")
+    assert_equal "0", kwargs[:env]["GIT_TERMINAL_PROMPT"]
 
     failure = lambda do |*f_args, **f_kwargs|
       if f_args.include?("fetch")

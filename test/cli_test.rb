@@ -1876,6 +1876,24 @@ class CliTest < AuditManagerTestCase
     assert_equal 0, code, err
     assert_equal true, JSON.parse(out)["ok"]
 
+    File.write(candidate_path, JSON.generate({ "id" => " spaced-candidate ", "name" => "Candidate", "steps" => ["lint-disabled"] }))
+    code, out, err = run_cli(["chains", "validate", "--file", candidate_path, "--json"])
+    assert_equal 0, code, err
+    assert_equal "spaced-candidate", JSON.parse(out)["chain_id"]
+
+    # A negated write instruction in a read-only prompt is not a write command.
+    AuditManager::JobStore.new(@config).save({
+                                               "id" => "lint-ro-negated",
+                                               "name" => "Read-only with negation",
+                                               "repo_dir" => @repo_dir,
+                                               "workspace_mode" => "read_only",
+                                               "audit_prompt" => "Do NOT run `git push` or `git commit`; inspect only."
+                                             })
+    File.write(candidate_path, JSON.generate({ "id" => "negated", "name" => "Negated", "steps" => ["lint-ro-negated"] }))
+    code, out, err = run_cli(["chains", "validate", "--file", candidate_path, "--json"])
+    assert_equal 0, code, err
+    assert_equal true, JSON.parse(out)["ok"]
+
     code, _out, err = run_cli(["chains", "validate"])
     assert_equal 2, code
     assert_includes err, "CHAIN_ID or --file PATH is missing"

@@ -356,8 +356,10 @@ module AuditManager
       hydrated["handoff_mode"] = Config::DEFAULT_HANDOFF_MODE unless ALLOWED_HANDOFF_MODES.include?(hydrated["handoff_mode"])
       hydrated["handoff_keys"] = [] unless hydrated["handoff_keys"].is_a?(Array)
       hydrated["handoff_data_keys"] = [] unless hydrated["handoff_data_keys"].is_a?(Array)
-      hydrated["prompt_preamble"] = hydrated["prompt_preamble"].is_a?(String) ? TextNormalizer.to_utf8(hydrated["prompt_preamble"]) : ""
-      hydrated["prompt_suffix"] = hydrated["prompt_suffix"].is_a?(String) ? TextNormalizer.to_utf8(hydrated["prompt_suffix"]) : ""
+      %w[prompt_preamble prompt_suffix].each do |field|
+        text = hydrated[field].is_a?(String) ? TextNormalizer.to_utf8(hydrated[field]) : ""
+        hydrated[field] = text.bytesize <= MAX_PROMPT_BLOCK_BYTES ? text : ""
+      end
       hydrated["max_duration_sec"] = hydrate_max_duration_sec(hydrated["max_duration_sec"])
       hydrated["enabled"] = Config::DEFAULT_CHAIN_ENABLED if hydrated["enabled"].nil?
       hydrated
