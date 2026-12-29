@@ -4,6 +4,7 @@ require "json"
 require "fileutils"
 require "time"
 require_relative "atomic_file"
+require_relative "chain_handoff"
 require_relative "resource_id"
 require_relative "text_normalizer"
 require_relative "worktree_manager"
@@ -237,6 +238,9 @@ module AuditManager
         raise ValidationError, "Cannot save chain because handoff_mode '#{handoff_mode}' is invalid. To fix, choose 'best_effort' or 'strict'."
       end
 
+      handoff_keys = parse_key_list(attrs["handoff_keys"], "handoff_keys")
+      handoff_data_keys = parse_key_list(attrs["handoff_data_keys"], "handoff_data_keys")
+
       cron_expr = attrs["cron_expr"].to_s.strip
       Scheduler.parse_cron(cron_expr) unless cron_expr.empty?
 
@@ -248,7 +252,9 @@ module AuditManager
         "steps" => steps,
         "cron_expr" => cron_expr,
         "stop_on_error" => truthy?(attrs.key?("stop_on_error") ? attrs["stop_on_error"] : Config::DEFAULT_CHAIN_STOP_ON_ERROR),
-        "handoff_mode" => handoff_mode
+        "handoff_mode" => handoff_mode,
+        "handoff_keys" => handoff_keys,
+        "handoff_data_keys" => handoff_data_keys
       }
     end
 
@@ -262,6 +268,18 @@ module AuditManager
       list.map { |s| s.to_s.strip }.reject(&:empty?)
     end
 
+    def parse_key_list(raw, label)
+      list =
+        case raw
+        when Array then raw.map { |item| item.is_a?(String) ? item.strip : item }
+        when String then raw.split(/[\s,]+/)
+        when nil then []
+        else
+          raise ValidationError, "Cannot save chain because #{label} must be an Array or a comma/space-separated String. To fix, supply key names as a list."
+        end
+      ChainHandoff.validate_key_list!(list, label: label) || []
+    end
+
     def hydrate_defaults(chain)
       hydrated = chain.is_a?(Hash) ? chain.dup : {}
       hydrated["description"] ||= ""
@@ -269,6 +287,8 @@ module AuditManager
       hydrated["cron_expr"] = hydrated["cron_expr"].to_s.strip
       hydrated["stop_on_error"] = Config::DEFAULT_CHAIN_STOP_ON_ERROR if hydrated["stop_on_error"].nil?
       hydrated["handoff_mode"] = Config::DEFAULT_HANDOFF_MODE unless ALLOWED_HANDOFF_MODES.include?(hydrated["handoff_mode"])
+      hydrated["handoff_keys"] = [] unless hydrated["handoff_keys"].is_a?(Array)
+      hydrated["handoff_data_keys"] = [] unless hydrated["handoff_data_keys"].is_a?(Array)
       hydrated["enabled"] = Config::DEFAULT_CHAIN_ENABLED if hydrated["enabled"].nil?
       hydrated
     end

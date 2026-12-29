@@ -316,6 +316,21 @@ class ConfigPlatformTest < AuditManagerTestCase
     end
   end
 
+  def test_config_handoff_data_max_bytes_defaults_and_clamps_env_override
+    assert_equal 8192, AuditManager::Config::DEFAULT_HANDOFF_DATA_MAX_BYTES
+    assert_equal 8192, @config.handoff_data_max_bytes
+
+    ["", "0", "-5", "abc", "512", "100000"].each do |raw|
+      ENV["KLIM_HANDOFF_DATA_MAX_BYTES"] = raw
+      assert_equal 8192, @config.handoff_data_max_bytes, "handoff data cap for #{raw.inspect}"
+    end
+
+    ENV["KLIM_HANDOFF_DATA_MAX_BYTES"] = "1024"
+    assert_equal 1024, @config.handoff_data_max_bytes
+    ENV["KLIM_HANDOFF_DATA_MAX_BYTES"] = "65536"
+    assert_equal 65_536, @config.handoff_data_max_bytes
+  end
+
   def test_config_draft_timeout_uses_120s_default_and_honors_env_override
     assert_equal 120, AuditManager::Config::DEFAULT_DRAFT_TIMEOUT_SEC
     assert_equal 120, AuditManager::AgentDrafter::DEFAULT_TIMEOUT_SEC

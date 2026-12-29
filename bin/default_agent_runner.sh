@@ -158,10 +158,7 @@ ${TODO_HITS}
 \`\`\`
 EOF
   if [ -n "${KLIM_CHAIN_ID:-}" ]; then
-    case "${KLIM_CHAIN_STEP_INDEX:-}" in ''|*[!0-9]*) STEP_NUM=0 ;; *) STEP_NUM="$KLIM_CHAIN_STEP_INDEX" ;; esac
-    case "${KLIM_CHAIN_TOTAL_STEPS:-}" in ''|*[!0-9]*) TOTAL_NUM=0 ;; *) TOTAL_NUM="$KLIM_CHAIN_TOTAL_STEPS" ;; esac
-    if [ "$TOTAL_NUM" -gt 0 ] && [ "$STEP_NUM" -ge "$TOTAL_NUM" ]; then CONTINUE="false"; else CONTINUE="true"; fi
-    printf '%s\n' '```json klim-handoff' "{\"continue\": $CONTINUE, \"severity\": \"info\", \"summary\": \"Dry-run completed.\", \"next_focus\": [], \"data\": {\"dry_run\": true}}" '```'
+    printf '%s\n' '```json klim-handoff' '{"continue": true, "severity": "info", "summary": "Dry-run completed.", "next_focus": [], "blocker": "", "data": {"dry_run": true}}' '```'
   fi
   exit 0
 fi

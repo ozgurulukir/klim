@@ -30,6 +30,11 @@ module AuditManager
     DEFAULT_CHAIN_STOP_ON_ERROR = true
     # Cap on report context inlined into a prompt; prevents prompt blow-up.
     DEFAULT_INLINE_REPORT_MAX_BYTES = 16_384
+    # Cap on the `data` object of a klim-handoff envelope; keeps manifests and
+    # inlined previous-step context bounded even when an agent emits huge data.
+    DEFAULT_HANDOFF_DATA_MAX_BYTES = 8192
+    MIN_HANDOFF_DATA_MAX_BYTES = 1024
+    MAX_HANDOFF_DATA_MAX_BYTES = 65_536
     # Slow local or reasoning CLIs (e.g. opencode) can exceed 60s when drafting
     # structured JSON; override via KLIM_DRAFT_TIMEOUT_SEC.
     DEFAULT_DRAFT_TIMEOUT_SEC = 120
@@ -126,6 +131,14 @@ module AuditManager
       raw = @env["KLIM_INLINE_REPORT_MAX_BYTES"].to_s.strip
       limit = Integer(raw, 10, exception: false)
       limit&.positive? ? limit : DEFAULT_INLINE_REPORT_MAX_BYTES
+    end
+
+    # Unparseable or out-of-range values fall back to the default so a
+    # malformed env value cannot disable handoff data bounding.
+    def handoff_data_max_bytes
+      raw = @env["KLIM_HANDOFF_DATA_MAX_BYTES"].to_s.strip
+      limit = Integer(raw, 10, exception: false)
+      limit&.between?(MIN_HANDOFF_DATA_MAX_BYTES, MAX_HANDOFF_DATA_MAX_BYTES) ? limit : DEFAULT_HANDOFF_DATA_MAX_BYTES
     end
 
     # Unparseable or out-of-range values fall back to the default so a

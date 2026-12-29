@@ -34,7 +34,7 @@ class AuditManagerTestCase < Minitest::Test
   # temp dir or UI tests would read/write the developer's real data dir.
   ISOLATED_ENV_KEYS = %w[
     AUDIT_DATA_DIR KLIM_DATA_DIR KLIM_LANG AUDIT_DRY_RUN KLIM_NO_UPDATE_CHECK
-    KLIM_INLINE_REPORT_MAX_BYTES KLIM_DRAFT_TIMEOUT_SEC
+    KLIM_INLINE_REPORT_MAX_BYTES KLIM_DRAFT_TIMEOUT_SEC KLIM_HANDOFF_DATA_MAX_BYTES
   ].freeze
 
   def setup
@@ -53,6 +53,7 @@ class AuditManagerTestCase < Minitest::Test
     ENV.delete("AUDIT_DRY_RUN")
     ENV.delete("KLIM_INLINE_REPORT_MAX_BYTES")
     ENV.delete("KLIM_DRAFT_TIMEOUT_SEC")
+    ENV.delete("KLIM_HANDOFF_DATA_MAX_BYTES")
     @probe_app = nil
     Thread.current[:klim_locale] = nil
     @config = AuditManager::Config.new(data_dir: @data_dir)
