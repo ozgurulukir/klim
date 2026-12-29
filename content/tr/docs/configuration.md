@@ -40,6 +40,7 @@ $env:KLIM_DATA_DIR = "$env:LOCALAPPDATA\klim"
 | `KLIM_DRAFT_TIMEOUT_SEC` | `120` | Salt-okunur AI form taslağı oluşturma zaman aşımı (`1..86400`). |
 | `KLIM_COMMIT_USER_NAME` / `KLIM_COMMIT_USER_EMAIL` | tanımlı değil | Yalnızca Klim'in worktree finalize commit'inde kullanılan opsiyonel commit kimliği sabitleme. |
 | `KLIM_NO_COMMIT_TRAILERS` | tanımlı değil | `1` olduğunda worktree agent prompt'una `Co-Authored-By:` / `Signed-off-by:` trailer yasağı ekler. |
+| `KLIM_REQUIRE_CLEAN_REPO` | tanımlı değil (yalnızca uyarı) | Worktree koşumları için opt-in güvenlikle ilgili ayar: varsayılan olarak kirli çalışma ağacı, varsayılan dal dışındaki dal veya güvenilir dal saptanamayan detached HEAD / bilinmeyen dal için uyarı verir (chain ya da `base_ref` geçersiz kılması yoksa worktree tabanı varsayılan dala ya da `HEAD`'e düşebilir). `1` olduğunda worktree kesilmek yerine koşumu reddeder ve düzeltme ipucu içeren `error` kaydı yazar; temiz detached HEAD istisna değildir (varsayılan dalı checkout edin veya `KLIM_REQUIRE_CLEAN_REPO=0` ayarlayın). `klim run --require-clean` / `klim chains run --require-clean` ile de etkinleştirilir. Dry-run'da yok sayılır. |
 
 ## Runner tarafından betiklere aktarılan değişkenler
 

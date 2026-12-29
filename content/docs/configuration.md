@@ -40,6 +40,7 @@ $env:KLIM_DATA_DIR = "$env:LOCALAPPDATA\klim"
 | `KLIM_DRAFT_TIMEOUT_SEC` | `120` | Timeout in seconds for read-only AI form drafting (`1..86400`). |
 | `KLIM_COMMIT_USER_NAME` / `KLIM_COMMIT_USER_EMAIL` | unset | Optional commit identity pin used only for Klim's own finalize commit in worktree modes. |
 | `KLIM_NO_COMMIT_TRAILERS` | unset | When `1`, adds a prompt rule forbidding `Co-Authored-By:` / `Signed-off-by:` trailers and changing commit identity. |
+| `KLIM_REQUIRE_CLEAN_REPO` | unset (warn only) | Opt-in security-adjacent knob for worktree runs: warns by default on a dirty working tree, a non-default branch, or a detached HEAD / unknown branch (where the worktree base may fall back to the default branch or `HEAD` unless a chain or `base_ref` override applies). When `1`, refuses to start and persists an `error` run record with remediation instead of cutting a worktree — a clean detached HEAD is not an exception (check out the default branch or set `KLIM_REQUIRE_CLEAN_REPO=0`). Also available as `klim run --require-clean` / `klim chains run --require-clean`. Ignored in dry-run. |
 
 ## Script environment variables (`inline` and `file` modes)
 
