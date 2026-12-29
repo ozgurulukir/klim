@@ -61,7 +61,7 @@ $env:KLIM_DATA_DIR = "$env:LOCALAPPDATA\klim"
 | `AUDIT_WORKSPACE_MODE`, `AUDIT_WORKTREE_DIR`, `AUDIT_WORKTREE_BRANCH`, `AUDIT_SOURCE_REPO_DIR` | `Runner` | Çalıştırma sırasında ayarlanır; worktree değişkenleri hem `worktree_write` hem de `worktree_autonomous` modunda doldurulur. |
 | `AUDIT_BASE_REF` | `Runner` (`worktree[:base_ref]`) | Worktree modlarındaki betik işleri için etkili base ref (devam edilen zincir dalı > önceki adımın worktree dalı > `base_ref` > `HEAD`). |
 | `KLIM_CHAIN_PROMPT_PREAMBLE` | `ChainRunner` | Betik işlerinin prompt'una iş gövdesinden ve sonekten önce eklenen, genişletilmiş zincir düzeyi `prompt_preamble`. |
-| `KLIM_CHAIN_PROMPT_SUFFIX` | `ChainRunner` | Genişletilmiş zincir düzeyi `prompt_suffix` + önceki adım bağlamı + betik işlerinin prompt'una eklenen `klim-handoff` sözleşmesi. |
+| `KLIM_CHAIN_PROMPT_SUFFIX` | `ChainRunner` | Önceki adım bağlamı + genişletilmiş zincir düzeyi `prompt_suffix` + betik işlerinin prompt'una eklenen `klim-handoff` sözleşmesi. |
 
 ## Sabit varsayılanlar
 

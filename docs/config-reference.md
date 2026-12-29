@@ -59,7 +59,7 @@ When executing a job with `source_type: "inline"` or `"file"`, `Runner` sets `cw
 | `AUDIT_WORKSPACE_MODE`, `AUDIT_WORKTREE_DIR`, `AUDIT_WORKTREE_BRANCH`, `AUDIT_SOURCE_REPO_DIR` | `Runner` | Set during execution; worktree variables are populated in both `worktree_write` and `worktree_autonomous` modes |
 | `AUDIT_BASE_REF` | `Runner` (`worktree[:base_ref]`) | Effective worktree base ref for script jobs in worktree modes (continued chain branch > previous step's worktree branch > `base_ref` > `HEAD`) |
 | `KLIM_CHAIN_PROMPT_PREAMBLE` | `ChainRunner` | Expanded chain-level `prompt_preamble` prepended to script-job prompts before the job body and suffix |
-| `KLIM_CHAIN_PROMPT_SUFFIX` | `ChainRunner` | Expanded chain-level `prompt_suffix` + previous-step context + `klim-handoff` contract appended to script-job prompts |
+| `KLIM_CHAIN_PROMPT_SUFFIX` | `ChainRunner` | Previous-step context + expanded chain-level `prompt_suffix` + `klim-handoff` contract appended to script-job prompts |
 
 **Cross-platform script execution (`Runner#resolve_script_command`):**
 

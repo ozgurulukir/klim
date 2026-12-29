@@ -452,8 +452,10 @@ module AuditManager
         env["AUDIT_BASE_REF"] = worktree[:base_ref].to_s
       end
 
+      # Expand tokens only in the prompt text: expanding arbitrary env values
+      # would let repo-profile tokens inject agent args or redirect agent_bin.
       if chain_context && chain_context[:token_values]
-        env.transform_values! { |value| ChainHandoff.expand_tokens(value, chain_context[:token_values]) }
+        env["AUDIT_PROMPT"] = ChainHandoff.expand_tokens(env["AUDIT_PROMPT"], chain_context[:token_values])
       end
 
       if chain_context

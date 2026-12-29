@@ -131,7 +131,7 @@ Satır başına tek JSON nesnesi: `run_id`, `timestamp`, `job_id`, `job_name`, `
 
 Kanonik depo yolu (`WorktreeManager.canonical_path`) ile anahtarlanan bir JSON nesnesi; `<data_dir>/locks/repos.json.lock` altında atomik olarak yazılır. Her profil `repo_dir`, `base_ref`, `default_branch`, `gh_slug` (ayarlıysa `owner/repo`), `gates` (string dizisi), `invariants` (string dizisi) ve `test_isolation` (string) alanlarını içerir. String alanlar 4.096 baytla, diziler her biri 512 baytlık en fazla 16 öğeyle, her profil ise 16.384 baytla sınırlanır.
 
-`prompt_preamble`, `prompt_suffix` ve iş `audit_prompt` metni (ayrıca betik ortam değişkenleri) `{{token}}` yer tutucularını `{{chain_id}}`, `{{step_index}}`, `{{total_steps}}`, `{{job_id}}` ve geçerli adımın depo profili belirteçleri `{{repo.gates}}`, `{{repo.base_ref}}`, `{{repo.default_branch}}`, `{{repo.gh_slug}}`, `{{repo.invariants}}`, `{{repo.test_isolation}}` ile genişletir. Dizi belirteçleri `"\n- "` ve baştaki `"- "` ile birleştirilir (dizi boşsa `""`). Bilinmeyen veya eksik belirteçler olduğu gibi kalır; mevcut prompt'lar etkilenmez.
+`prompt_preamble`, `prompt_suffix` ve iş `audit_prompt` metni (betik işlerinde `AUDIT_PROMPT`) `{{token}}` yer tutucularını `{{chain_id}}`, `{{step_index}}`, `{{total_steps}}`, `{{job_id}}` ve geçerli adımın depo profili belirteçleri `{{repo.gates}}`, `{{repo.base_ref}}`, `{{repo.default_branch}}`, `{{repo.gh_slug}}`, `{{repo.invariants}}`, `{{repo.test_isolation}}` ile genişletir. Dizi belirteçleri `"\n- "` ve baştaki `"- "` ile birleştirilir (dizi boşsa `""`). Bilinmeyen veya eksik belirteçler olduğu gibi kalır; mevcut prompt'lar etkilenmez.
 
 ### Yapılandırılmış handoff zarfı (`klim-handoff`)
 

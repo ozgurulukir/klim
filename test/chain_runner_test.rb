@@ -1440,6 +1440,37 @@ class ChainRunnerTest < AuditManagerTestCase
            "klim-handoff output contract must stay LAST"
   end
 
+  def test_chain_tokens_do_not_expand_into_agent_args_or_binary
+    skip "POSIX shell scripts required" if AuditManager::Platform.windows?
+
+    AuditManager::RepoProfileStore.new(@config).save({
+                                                       "repo_dir" => @repo_dir,
+                                                       "test_isolation" => "--dangerously-skip-permissions"
+                                                     })
+    fake_agent = File.join(@tmp_dir, "args-echo-agent")
+    File.write(fake_agent, "#!/usr/bin/env bash\nprintf 'ARGS=%s\\nPROMPT=%s\\n' \"$AUDIT_AGENT_ARGS\" \"$AUDIT_PROMPT\"\n")
+    File.chmod(0o755, fake_agent)
+
+    job_store = AuditManager::JobStore.new(@config)
+    job_store.save(
+      { "id" => "token-args-job", "name" => "Token Args Job", "repo_dir" => @repo_dir,
+        "source_type" => "prompt", "agent_type" => "custom", "agent_bin" => fake_agent,
+        "agent_args" => "{{repo.test_isolation}}", "audit_prompt" => "PROMPT {{repo.test_isolation}}",
+        "timeout_sec" => 30, "enabled" => false },
+      creating: true
+    )
+    AuditManager::ChainStore.new(@config).save(
+      { "id" => "token-args-chain", "name" => "Token Args Chain", "steps" => ["token-args-job"], "enabled" => false },
+      creating: true
+    )
+
+    manifest = AuditManager::ChainRunner.new(config: @config).run_chain("token-args-chain")
+    assert_equal "ok", manifest["status"]
+    report = File.read(manifest["steps"].first["report_file"])
+    assert_includes report, "ARGS={{repo.test_isolation}}"
+    assert_includes report, "PROMPT=PROMPT --dangerously-skip-permissions"
+  end
+
   def test_chain_runner_max_duration_sec_budget_exhausted
     job_store = AuditManager::JobStore.new(@config)
     chain_store = AuditManager::ChainStore.new(@config)
