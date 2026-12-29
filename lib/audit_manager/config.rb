@@ -69,6 +69,9 @@ module AuditManager
     def worktrees_dir = File.join(data_dir, "worktrees")
     def worktree_meta_dir = File.join(data_dir, "worktree_meta")
     def locks_dir = File.join(data_dir, "locks")
+    # Separate namespaces so a valid `chain-*` job ID can never collide with a chain lock.
+    def job_locks_dir = File.join(locks_dir, "jobs")
+    def chain_locks_dir = File.join(locks_dir, "chains")
     def logs_dir = File.join(data_dir, "logs")
     def history_file = File.join(data_dir, "history.jsonl")
     def update_check_file = File.join(data_dir, "update_check.json")
@@ -186,7 +189,8 @@ module AuditManager
     end
 
     def ensure_directories!
-      [data_dir, scripts_dir, inline_scripts_dir, reports_dir, chains_dir, worktrees_dir, worktree_meta_dir, locks_dir, logs_dir].each do |dir|
+      [data_dir, scripts_dir, inline_scripts_dir, reports_dir, chains_dir, worktrees_dir, worktree_meta_dir,
+       locks_dir, job_locks_dir, chain_locks_dir, logs_dir].each do |dir|
         FileUtils.mkdir_p(dir)
         begin
           File.chmod(0o700, dir)

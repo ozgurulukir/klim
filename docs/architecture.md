@@ -35,7 +35,7 @@ Most jobs do **not** need a script. Klim provides three explicit modes:
 
 ## Concurrency and timeout model
 
-1. Before running a job, `Runner#run_job` acquires `File::LOCK_EX | File::LOCK_NB` on `<data_dir>/locks/<job_id>.lock`. If another run holds the lock, it appends a `skipped_locked` record to `history.jsonl` and exits cleanly.
+1. Before running a job, `Runner#run_job` acquires `File::LOCK_EX | File::LOCK_NB` on `<data_dir>/locks/jobs/<job_id>.lock`, verifying the locked inode is still the one at that path. If another run holds the lock, it appends a `skipped_locked` record to `history.jsonl` and exits cleanly.
 2. `Runner` spawns child processes without shell interpolation (`Open3.popen3`) in their own process group (`pgroup: true` on POSIX, `new_pgroup: true` on Windows).
 3. On timeout, POSIX sends `SIGTERM` then `SIGKILL` to `-pid`; Windows invokes `taskkill /T /F /PID <pid>`.
 

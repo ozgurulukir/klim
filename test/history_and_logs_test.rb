@@ -176,7 +176,7 @@ class HistoryAndLogsTest < AuditManagerTestCase
 
     @config.ensure_directories!
     job_id = "lock-probe"
-    lock_path = File.join(@config.locks_dir, "#{job_id}.lock")
+    lock_path = File.join(@config.job_locks_dir, "#{job_id}.lock")
     File.write(lock_path, "")
     inspector = AuditManager::SystemInspector.new(@config)
 
@@ -203,7 +203,7 @@ class HistoryAndLogsTest < AuditManagerTestCase
     inspector = AuditManager::SystemInspector.new(@config)
 
     dangling_id = "dangling-lock"
-    dangling_path = File.join(@config.locks_dir, "#{dangling_id}.lock")
+    dangling_path = File.join(@config.job_locks_dir, "#{dangling_id}.lock")
     File.symlink(File.join(@tmp_dir, "missing-target.lock"), dangling_path)
     begin
       assert_equal :unknown, inspector.job_running?(dangling_id)
@@ -214,7 +214,7 @@ class HistoryAndLogsTest < AuditManagerTestCase
     target = File.join(@tmp_dir, "real-target.lock")
     File.write(target, "")
     live_id = "live-symlink-lock"
-    live_path = File.join(@config.locks_dir, "#{live_id}.lock")
+    live_path = File.join(@config.job_locks_dir, "#{live_id}.lock")
     File.symlink(target, live_path)
     begin
       assert_equal :unknown, inspector.job_running?(live_id)
@@ -223,7 +223,7 @@ class HistoryAndLogsTest < AuditManagerTestCase
     end
 
     vanished_id = "vanished-lock"
-    vanished_path = File.join(@config.locks_dir, "#{vanished_id}.lock")
+    vanished_path = File.join(@config.job_locks_dir, "#{vanished_id}.lock")
     File.write(vanished_path, "")
     File.stub(:open, ->(*_args, **_kwargs) { raise Errno::ENOENT, vanished_path }) do
       assert_equal false, inspector.job_running?(vanished_id)
@@ -329,8 +329,8 @@ class HistoryAndLogsTest < AuditManagerTestCase
     inspector = AuditManager::SystemInspector.new(@config)
     gc = AuditManager::WorktreeGC.new(@config)
     job_id = "shared-probe-job"
-    job_lock = File.join(@config.locks_dir, "#{job_id}.lock")
-    chain_lock = File.join(@config.locks_dir, "chain-shared-probe.lock")
+    job_lock = File.join(@config.job_locks_dir, "#{job_id}.lock")
+    chain_lock = File.join(@config.chain_locks_dir, "shared-probe.lock")
 
     File.open(job_lock, File::RDWR | File::CREAT, 0o600) do |holder|
       assert holder.flock(File::LOCK_EX | File::LOCK_NB)
@@ -967,9 +967,9 @@ class HistoryAndLogsTest < AuditManagerTestCase
   def test_system_inspector_chain_running_and_active_runs_probe_locks
     @config.ensure_directories!
     inspector = AuditManager::SystemInspector.new(@config)
-    job_lock = File.join(@config.locks_dir, "active-job.lock")
-    chain_lock = File.join(@config.locks_dir, "chain-active-chain.lock")
-    stale_lock = File.join(@config.locks_dir, "stale-job.lock")
+    job_lock = File.join(@config.job_locks_dir, "active-job.lock")
+    chain_lock = File.join(@config.chain_locks_dir, "active-chain.lock")
+    stale_lock = File.join(@config.job_locks_dir, "stale-job.lock")
     File.write(job_lock, "")
     File.write(chain_lock, "")
     File.write(stale_lock, "")
@@ -990,14 +990,14 @@ class HistoryAndLogsTest < AuditManagerTestCase
 
         active = inspector.active_runs
         assert_equal [
-          { "kind" => "job", "id" => "active-job", "lock_file" => job_lock },
-          { "kind" => "chain", "id" => "active-chain", "lock_file" => chain_lock }
+          { "kind" => "chain", "id" => "active-chain", "lock_file" => chain_lock },
+          { "kind" => "job", "id" => "active-job", "lock_file" => job_lock }
         ], active
         assert_equal(false, active.any? { |entry| entry["lock_file"].include?("chains.lock") })
         assert_equal(false, active.any? { |entry| entry["lock_file"].include?("_worktree_gc.lock") })
 
         entries = inspector.lock_entries
-        assert_equal([job_lock, chain_lock, stale_lock], entries.map { |e| e["lock_file"] })
+        assert_equal([chain_lock, job_lock, stale_lock], entries.map { |e| e["lock_file"] })
         assert_equal([true, true, false], entries.map { |e| e["active"] })
       end
     end
@@ -1008,7 +1008,7 @@ class HistoryAndLogsTest < AuditManagerTestCase
   def test_system_inspector_unknown_locks_are_never_reported_as_idle
     @config.ensure_directories!
     inspector = AuditManager::SystemInspector.new(@config)
-    symlink_path = File.join(@config.locks_dir, "chain-symlink-chain.lock")
+    symlink_path = File.join(@config.chain_locks_dir, "symlink-chain.lock")
     File.symlink(File.join(@tmp_dir, "missing-target.lock"), symlink_path)
 
     begin

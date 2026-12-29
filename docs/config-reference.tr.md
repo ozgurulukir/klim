@@ -108,11 +108,11 @@ Tüm yollar `AuditManager::Platform.default_data_dir` ve `AuditManager::Config` 
 | `<data_dir>/reports/audit-<job_id>-YYYYMMDD-HHMMSS.md` | Markdown | Tarihli rapor çıktısı. |
 | `<data_dir>/reports/audit-<job_id>-YYYYMMDD-HHMMSS.err.log` | Düz metin | `stderr` çıktısı (yalnızca boş değilse oluşturulur). |
 | `<data_dir>/reports/latest-<job_id>.md` | Symlink (Windows'ta kopya) | İlgili işin en son üretilen `.md` raporuna işaret eder. |
-| `<data_dir>/locks/<job_id>.lock` | Lock dosyası | İş bazlı non-blocking `flock` (`LOCK_EX \| LOCK_NB`) koşum kilidi. |
-| `<data_dir>/locks/chain-<chain_id>.lock` | Lock dosyası | Zincir bazlı non-blocking `flock` koşum kilidi. |
-| `<data_dir>/locks/chains.lock` | Lock dosyası | Tüm zincir koşumlarını seri hale getirmek için `klim chains run --exclusive` tarafından tutulan global non-blocking `flock` kilidi. |
+| `<data_dir>/locks/jobs/<job_id>.lock` | Lock dosyası | İş bazlı non-blocking `flock` (`LOCK_EX \| LOCK_NB`) koşum kilidi. |
+| `<data_dir>/locks/chains/<chain_id>.lock` | Lock dosyası | Zincir bazlı non-blocking `flock` koşum kilidi. |
+| `<data_dir>/locks/chains.lock` | Lock dosyası | Her zincir koşumu tarafından `LOCK_SH`, `klim chains run --exclusive` tarafından `LOCK_EX` olarak tutulan ve tüm zincir koşumlarını seri hale getiren global non-blocking `flock` kilidi. |
 | `<data_dir>/locks/_worktree_gc.lock` | Lock dosyası | `klim gc` koşumlarını seri hale getiren kilit. |
-| `klim locks` / `klim locks --prune` | CLI komutu | `<data_dir>/locks/` altındaki aktif ve bayat `<job_id>.lock` / `chain-<chain_id>.lock` dosyalarını inceler; `--prune` yalnızca tutulmayan kilitleri `LOCK_EX \| LOCK_NB` tutarak kaldırır. |
+| `klim locks` / `klim locks --prune` | CLI komutu | `<data_dir>/locks/jobs/` ve `<data_dir>/locks/chains/` altındaki aktif ve bayat `<job_id>.lock` / `<chain_id>.lock` dosyalarını inceler; `--prune` doğrulanmış inode üzerinde `LOCK_EX \| LOCK_NB` tutarak yalnızca tutulmayan kilitleri kaldırır ve atlananları raporlar. |
 | `<data_dir>/locks/_jobs_store.lock`, `_prompts_store.lock`, `chains.json.lock`, `repos.json.lock`, `_history_store.lock`, `_scripts_store.lock`, `_bootstrap.lock` | Lock dosyaları | Atomik JSON yazımlarını ve ilk çalıştırma bootstrap'ını seri hale getiren dahili depo kilitleri. |
 | `<data_dir>/logs/ui-spawn.log` | Log dosyası | UI üzerinden `Process.spawn` ile tetiklenen koşumların stdout/stderr kaydı. |
 | `<data_dir>/logs/cron.log` | Log dosyası | Zamanlanmış görevlerin çıktı kaydı. |

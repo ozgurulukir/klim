@@ -110,7 +110,7 @@ class UiTest < AuditManagerTestCase
     assert_includes last_response.body, "No matching runs found"
 
     # Running indicator when lock is held + /api/status reports running job
-    lock_path = File.join(@config.locks_dir, "filter-job.lock")
+    lock_path = File.join(@config.job_locks_dir, "filter-job.lock")
     File.open(lock_path, File::RDWR | File::CREAT, 0o644) do |f|
       assert f.flock(File::LOCK_EX | File::LOCK_NB)
       get "/"
@@ -978,8 +978,8 @@ class UiTest < AuditManagerTestCase
   def test_api_status_includes_active_runs_for_held_job_and_chain_locks
     create_sample_job("status-job")
     @config.ensure_directories!
-    job_lock = File.join(@config.locks_dir, "status-job.lock")
-    chain_lock = File.join(@config.locks_dir, "chain-status-chain.lock")
+    job_lock = File.join(@config.job_locks_dir, "status-job.lock")
+    chain_lock = File.join(@config.chain_locks_dir, "status-chain.lock")
     File.write(job_lock, "")
     File.write(chain_lock, "")
 
@@ -1179,7 +1179,7 @@ class UiTest < AuditManagerTestCase
     assert_match(/<div id="dashboard-poll-state"[^>]*data-total-runs="0"[^>]*data-running-ids=""[^>]*data-last-run-at=""/, last_response.body)
 
     create_sample_job
-    lock_path = File.join(@config.locks_dir, "sample-local-audit.lock")
+    lock_path = File.join(@config.job_locks_dir, "sample-local-audit.lock")
     File.open(lock_path, File::RDWR | File::CREAT, 0o644) do |f|
       assert f.flock(File::LOCK_EX | File::LOCK_NB)
       get "/"

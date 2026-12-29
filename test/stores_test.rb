@@ -761,7 +761,7 @@ class StoresTest < AuditManagerTestCase
     jobs.save({ "id" => "running-edit", "name" => "Running Edit", "repo_dir" => @repo_dir,
                 "source_type" => "inline", "enabled" => true, "timeout_sec" => 30 },
               inline_script: "#!/usr/bin/env bash\necho original\n", creating: true)
-    lock_path = File.join(@config.locks_dir, "running-edit.lock")
+    lock_path = File.join(@config.job_locks_dir, "running-edit.lock")
 
     File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |lock|
       lock.flock(File::LOCK_EX)
@@ -810,7 +810,7 @@ class StoresTest < AuditManagerTestCase
     jobs.save({ "id" => "transient-lock", "name" => "Transient Lock", "repo_dir" => @repo_dir,
                 "source_type" => "prompt", "audit_prompt" => "check", "timeout_sec" => 30 },
               creating: true)
-    lock_path = File.join(@config.locks_dir, "transient-lock.lock")
+    lock_path = File.join(@config.job_locks_dir, "transient-lock.lock")
     called = false
     File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |probe|
       assert probe.flock(File::LOCK_SH | File::LOCK_NB)

@@ -401,7 +401,7 @@ module AuditManager
     end
 
     def with_job_prune_lock(job_id)
-      lock_path = File.join(@config.locks_dir, "#{job_id}.lock")
+      lock_path = File.join(@config.job_locks_dir, "#{job_id}.lock")
       return nil if File.symlink?(lock_path)
 
       open_mode = File::RDWR | File::CREAT

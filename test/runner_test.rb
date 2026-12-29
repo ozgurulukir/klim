@@ -70,7 +70,7 @@ class RunnerTest < AuditManagerTestCase
     assert_nil timeout_rec["exit_code"]
 
     # Hold exclusive flock to simulate concurrent run
-    lock_path = File.join(@config.locks_dir, "slow-job.lock")
+    lock_path = File.join(@config.job_locks_dir, "slow-job.lock")
     File.open(lock_path, File::RDWR | File::CREAT, 0o644) do |f|
       assert f.flock(File::LOCK_EX | File::LOCK_NB)
       skipped_rec = runner.run_job("slow-job")
@@ -237,7 +237,7 @@ class RunnerTest < AuditManagerTestCase
     chain_runner = AuditManager::ChainRunner.new(config: @config)
     err_chain = assert_raises(AuditManager::ValidationError) { chain_runner.run_chain("../../evil-chain") }
     assert_includes err_chain.message, "ID is invalid"
-    assert_empty Dir.glob(File.join(@config.locks_dir, "chain-*"))
+    assert_empty Dir.glob(File.join(@config.chain_locks_dir, "*"))
 
     # SystemInspector must return false / nil early for invalid ids without probing outside files.
     File.write(outside_lock, "")
@@ -595,7 +595,7 @@ class RunnerTest < AuditManagerTestCase
     )
 
     runner = AuditManager::Runner.new(config: @config)
-    lock_path = File.join(@config.locks_dir, "dry-locked-job.lock")
+    lock_path = File.join(@config.job_locks_dir, "dry-locked-job.lock")
     ENV["AUDIT_DRY_RUN"] = "1"
     begin
       File.open(lock_path, File::RDWR | File::CREAT, 0o644) do |f|

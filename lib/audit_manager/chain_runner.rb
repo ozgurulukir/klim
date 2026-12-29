@@ -33,41 +33,37 @@ module AuditManager
       validate_chain_id!(chain["id"])
 
       @config.ensure_directories!
-      with_exclusive_gate(chain_id, exclusive: exclusive) do
-        lock_path = File.join(@config.locks_dir, "chain-#{chain["id"]}.lock")
-        File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |lock_file|
-          unless AtomicFile.try_exclusive_lock(lock_file)
-            return build_locked_manifest(chain)
+      with_chain_gate(chain, exclusive: exclusive) do
+        lock_path = File.join(@config.chain_locks_dir, "#{chain["id"]}.lock")
+        result = nil
+        claimed = AtomicFile.with_locked_open(lock_path) do |_lock_file|
+          # Re-read under the lock: a concurrent delete may have removed the
+          # chain definition between the pre-lock find and acquiring the lock.
+          live_chain = @chain_store.find(chain_id)
+          unless live_chain
+            raise ValidationError, "Cannot run chain '#{chain_id}' because it was not found in #{@config.chains_file}."
           end
 
-          begin
-            # Re-read under the lock: a concurrent delete may have removed the
-            # chain definition between the pre-lock find and acquiring the lock.
-            live_chain = @chain_store.find(chain_id)
-            unless live_chain
-              raise ValidationError, "Cannot run chain '#{chain_id}' because it was not found in #{@config.chains_file}."
-            end
-
-            execute_locked_chain(live_chain, cleanup: cleanup)
-          ensure
-            lock_file.flock(File::LOCK_UN)
-          end
+          result = execute_locked_chain(live_chain, cleanup: cleanup)
         end
+        claimed ? result : build_locked_manifest(chain)
       end
     end
 
     private
 
-    # --exclusive serializes chain runs across all chain IDs via a global
-    # <locks_dir>/chains.lock held before the per-chain lock.
-    def with_exclusive_gate(chain_id, exclusive:)
-      return yield unless exclusive
-
+    # Every chain run holds <locks_dir>/chains.lock before its per-chain lock:
+    # LOCK_SH for normal runs (concurrent across distinct chains), LOCK_EX for
+    # --exclusive (mutually excludes both exclusive and non-exclusive runs).
+    def with_chain_gate(chain, exclusive:)
       gate_path = File.join(@config.locks_dir, "chains.lock")
+      mode = exclusive ? File::LOCK_EX : File::LOCK_SH
       File.open(gate_path, File::RDWR | File::CREAT, 0o600) do |gate_file|
-        unless AtomicFile.try_exclusive_lock(gate_file)
+        unless try_gate_lock(gate_file, mode)
+          return build_locked_manifest(chain) unless exclusive
+
           raise ValidationError,
-                "Cannot run chain '#{LogSanitizer.sanitize_message(chain_id)}' because another chain run is in progress. " \
+                "Cannot run chain '#{LogSanitizer.sanitize_message(chain["id"])}' because another chain run is in progress. " \
                 "To fix, wait for it to finish or run without --exclusive."
         end
 
@@ -77,6 +73,17 @@ module AuditManager
           gate_file.flock(File::LOCK_UN)
         end
       end
+    end
+
+    # Bounded retry mirrors AtomicFile.try_exclusive_lock so microsecond shared
+    # probes do not cause false contention while a genuine holder still blocks.
+    def try_gate_lock(file, mode, attempts: 8, retry_delay: 0.001)
+      attempts.times do |attempt|
+        return true if file.flock(mode | File::LOCK_NB)
+
+        sleep(retry_delay) if attempt < attempts - 1
+      end
+      false
     end
 
     def validate_chain_id!(chain_id)
@@ -118,7 +125,7 @@ module AuditManager
           end
 
           elapsed = @monotonic_clock.call - started_mono
-          if budget_exhausted?(budget_sec, elapsed, step_timeout_sec(job_id))
+          if budget_exhausted?(budget_sec, elapsed, step_timeout_sec(job_id), first_step: step_index == 1)
             state[:stop_reason] = "budget_exhausted"
             state[:stopped] = true
             state[:step_records] << build_skipped_step(step_index, job_id, state[:stop_reason])
@@ -189,10 +196,14 @@ module AuditManager
       end
     end
 
-    def budget_exhausted?(budget_sec, elapsed, step_timeout)
+    def budget_exhausted?(budget_sec, elapsed, step_timeout, first_step:)
       return false unless budget_sec.positive?
+      return true if elapsed >= budget_sec
+      # Step 1's timeout equals the budget in the common single-step case;
+      # only reserve headroom for subsequent steps.
+      return false if first_step
 
-      elapsed >= budget_sec || elapsed + step_timeout > budget_sec
+      elapsed + step_timeout > budget_sec
     end
 
     def step_timeout_sec(job_id)

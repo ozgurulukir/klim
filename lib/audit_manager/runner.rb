@@ -39,26 +39,22 @@ module AuditManager
       # without ever calling Scheduler#install!, so rotate on each run to keep
       # the log and its bounded archives from growing without limit.
       LogWriter.rotate_if_needed!(File.join(@config.logs_dir, "cron.log"))
-      lock_path = File.join(@config.locks_dir, "#{job["id"]}.lock")
-      File.open(lock_path, File::RDWR | File::CREAT, 0o600) do |lock_file|
-        unless AtomicFile.try_exclusive_lock(lock_file)
-          return record_skipped_locked(job, chain_context: chain_context)
+      lock_path = File.join(@config.job_locks_dir, "#{job["id"]}.lock")
+      result = nil
+      claimed = AtomicFile.with_locked_open(lock_path) do |_lock_file|
+        # Re-read under the lock: a concurrent delete or edit may have
+        # changed the job definition between the pre-lock find and acquiring
+        # the lock.
+        live_job = @job_store.find(job_id)
+        unless live_job
+          raise ValidationError, "Cannot run job '#{job_id}' because it was not found in #{@config.jobs_file}."
         end
 
-        begin
-          # Re-read under the lock: a concurrent delete or edit may have
-          # changed the job definition between the pre-lock find and acquiring
-          # the lock.
-          live_job = @job_store.find(job_id)
-          unless live_job
-            raise ValidationError, "Cannot run job '#{job_id}' because it was not found in #{@config.jobs_file}."
-          end
-
-          execute_locked_job(live_job, chain_context: chain_context)
-        ensure
-          lock_file.flock(File::LOCK_UN)
-        end
+        result = execute_locked_job(live_job, chain_context: chain_context)
       end
+      return record_skipped_locked(job, chain_context: chain_context) unless claimed
+
+      result
     end
 
     private

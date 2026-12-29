@@ -35,7 +35,7 @@ Klim, headless bir çekirdek (`lib/audit_manager/`) ve isteğe bağlı Sinatra +
 
 ## Eşzamanlılık ve Zaman Aşımı Modeli
 
-1. Bir işi çalıştırmadan önce `Runner#run_job`, `<data_dir>/locks/<job_id>.lock` üzerinde `File::LOCK_EX | File::LOCK_NB` kilidi alır. Başka bir koşum kilidi tutuyorsa `history.jsonl` dosyasına `skipped_locked` kaydı ekler ve temiz çıkar.
+1. Bir işi çalıştırmadan önce `Runner#run_job`, `<data_dir>/locks/jobs/<job_id>.lock` üzerinde `File::LOCK_EX | File::LOCK_NB` kilidi alır ve kilitlenen inode'un hâlâ bu yoldaki dosya olduğunu doğrular. Başka bir koşum kilidi tutuyorsa `history.jsonl` dosyasına `skipped_locked` kaydı ekler ve temiz çıkar.
 2. Alt süreçler kabuk interpolasyonu olmadan (`Open3.popen3`) kendi süreç grubunda başlatılır (POSIX'te `pgroup: true`, Windows'ta `new_pgroup: true`).
 3. Zaman aşımında POSIX `-pid`'e `SIGTERM` ardından `SIGKILL` gönderir; Windows `taskkill /T /F /PID <pid>` çağırır.
 
