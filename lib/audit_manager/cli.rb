@@ -256,7 +256,7 @@ module AuditManager
           klim <command> [subcommand] [options]
 
         Commands:
-          run [JOB_ID]       Run a single job or all enabled jobs (--all, --dry-run, --json)
+          run [JOB_ID]       Run a single job or all enabled jobs (--all, --dry-run, --fetch, --require-clean, --json)
           status             Show summary metrics and data directory (--json)
           doctor             Check OS, Ruby, data dir, git, scheduler, and agents (--json)
           jobs               Manage jobs (list, show, create, update, delete, enable, disable)
