@@ -282,11 +282,7 @@ $TodoHits
 ``````
 "@
   if ($env:KLIM_CHAIN_ID) {
-    $stepNum = 0; $totalNum = 0
-    [void][int]::TryParse($env:KLIM_CHAIN_STEP_INDEX, [ref]$stepNum)
-    [void][int]::TryParse($env:KLIM_CHAIN_TOTAL_STEPS, [ref]$totalNum)
-    $continueVal = if ($totalNum -gt 0 -and $stepNum -ge $totalNum) { "false" } else { "true" }
-    $handoffJson = '{{"continue": {0}, "severity": "info", "summary": "Dry-run completed.", "next_focus": [], "data": {{"dry_run": true}}}}' -f $continueVal
+    $handoffJson = '{"continue": true, "severity": "info", "summary": "Dry-run completed.", "next_focus": [], "blocker": "", "data": {"dry_run": true}}'
     Write-Output ""
     Write-Output '```json klim-handoff'
     Write-Output $handoffJson

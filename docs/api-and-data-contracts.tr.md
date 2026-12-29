@@ -121,6 +121,8 @@ Satır başına tek JSON nesnesi: `run_id`, `timestamp`, `job_id`, `job_name`, `
 - `cron_expr` (string, opsiyonel): Zincirin zamanlanmış çalıştırılması için 5 alanlı cron ifadesi
 - `stop_on_error` (boolean, varsayılan `true`): `error`/`timeout`/`skipped_locked` durumunda kalan adımları durdur
 - `handoff_mode` (string, varsayılan `best_effort`): `best_effort` (rapor alıntısına geri dönüş) veya `strict` (geçerli `klim-handoff` JSON'u yoksa adımı `invalid_output` ile başarısız sayma)
+- `handoff_keys` (string dizisi, varsayılan `[]`): Her handoff zarfında zorunlu üst düzey anahtarlar; yalnızca `strict` modunda uygulanır
+- `handoff_data_keys` (string dizisi, varsayılan `[]`): Handoff `data` nesnesinde zorunlu anahtarlar; yalnızca `strict` modunda uygulanır
 
 ### Yapılandırılmış handoff zarfı (`klim-handoff`)
 
@@ -132,8 +134,10 @@ Bir zincir içinde çalışan agent'lar, Markdown raporlarının sonuna çevreli
   "severity": "info|low|medium|high|critical",
   "summary": "Sonraki adım için özlü özet",
   "next_focus": ["Doğrulanacak belirli dosya veya bulgu"],
+  "blocker": "",
+  "skip": false,
   "data": {}
 }
 ```
 
-`"continue": false` ayarı sonraki adımları temiz bir şekilde durdurur (`stop_reason: "stopped_by_handoff"`, kalan adımlar `skipped_by_handoff` olarak işaretlenir). Klim, adım başına yapıları `<data_dir>/chains/<chain_id>/runs/<chain_run_id>/step-NN-<job_id>/{input.json, handoff.json}` altında, koşum özetini ise `manifest.json` + `<data_dir>/chains/<chain_id>/latest.json` içinde saklar. Bir kesinti (SIGINT/SIGTERM) `status: "aborted"` / `stop_reason: "interrupted"` içeren bir manifest yazar, devam eden adımı `aborted` olarak kaydeder (korunan worktree, dal ve çocuk PID dahil) ve `interrupted` geçmiş satırı ile rapor üretir. `manifest.json` içermeyen koşum dizinleri `klim chains runs` çıktısında `status: "incomplete"` olarak görünür ve `klim gc` tarafından belirli bir süre sonra temizlenir.
+Son olmayan adımda `"continue": false` sonraki adımları temiz bir şekilde durdurur (`stop_reason: "stopped_by_handoff"`, kalan adımlar `skipped_by_handoff` olarak işaretlenir); son adımda uyarıyla yok sayılır. Bir adım iş yapmadıysa `"skip": true` kullanın (zincir devam eder). `blocker` 300 baytla, `data` ise `KLIM_HANDOFF_DATA_MAX_BYTES` ile (varsayılan 8192 bayt) sınırlanır; satır içi bağlam taşarsa tam `handoff.json` dosyasına `full_handoff_file` ile işaret edilir. Klim, adım başına yapıları `<data_dir>/chains/<chain_id>/runs/<chain_run_id>/step-NN-<job_id>/{input.json, handoff.json}` altında, koşum özetini ise `manifest.json` + `<data_dir>/chains/<chain_id>/latest.json` içinde saklar. Bir kesinti (SIGINT/SIGTERM) `status: "aborted"` / `stop_reason: "interrupted"` içeren bir manifest yazar, devam eden adımı `aborted` olarak kaydeder (korunan worktree, dal ve çocuk PID dahil) ve `interrupted` geçmiş satırı ile rapor üretir. `manifest.json` içermeyen koşum dizinleri `klim chains runs` çıktısında `status: "incomplete"` olarak görünür ve `klim gc` tarafından belirli bir süre sonra temizlenir.

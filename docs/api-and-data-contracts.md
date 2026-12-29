@@ -121,6 +121,8 @@ One JSON object per line: `run_id`, `timestamp`, `job_id`, `job_name`, `repo_dir
 - `cron_expr` (string, optional): 5-field cron expression for scheduled chain execution
 - `stop_on_error` (boolean, default `true`): Halt remaining steps on `error`/`timeout`/`skipped_locked`
 - `handoff_mode` (string, default `best_effort`): `best_effort` (fallback to report excerpt) or `strict` (fail step with `invalid_output` if valid `klim-handoff` JSON is missing)
+- `handoff_keys` (array of strings, default `[]`): Required top-level keys in every handoff envelope; enforced in `strict` mode only
+- `handoff_data_keys` (array of strings, default `[]`): Required keys inside handoff `data`; enforced in `strict` mode only
 
 ### Structured handoff envelope (`klim-handoff`)
 
@@ -132,8 +134,10 @@ Agents running inside a chain append a fenced JSON block at the end of their Mar
   "severity": "info|low|medium|high|critical",
   "summary": "Concise summary for the next step",
   "next_focus": ["Specific file or finding to verify"],
+  "blocker": "",
+  "skip": false,
   "data": {}
 }
 ```
 
-Setting `"continue": false` stops subsequent steps cleanly (`stop_reason: "stopped_by_handoff"`, remaining steps marked `skipped_by_handoff`). Klim stores per-step artifacts under `<data_dir>/chains/<chain_id>/runs/<chain_run_id>/step-NN-<job_id>/{input.json, handoff.json}` and a run summary in `manifest.json` + `<data_dir>/chains/<chain_id>/latest.json`. An interrupt (SIGINT/SIGTERM) persists a manifest with `status: "aborted"` / `stop_reason: "interrupted"`, records the in-flight step as `aborted` (including preserved worktree, branch, and child PID), and writes an `interrupted` history row plus report. Run directories without a manifest surface as `status: "incomplete"` in `klim chains runs` and are removed by `klim gc` after a bounded grace period.
+Setting `"continue": false` on a non-final step stops subsequent steps cleanly (`stop_reason: "stopped_by_handoff"`, remaining steps marked `skipped_by_handoff`); on the final step it is ignored with a warning. Use `"skip": true` when a step did no work (the chain continues). `blocker` is capped at 300 bytes and `data` at `KLIM_HANDOFF_DATA_MAX_BYTES` (8192 bytes by default); oversized inline context points to the full `handoff.json` via `full_handoff_file`. Klim stores per-step artifacts under `<data_dir>/chains/<chain_id>/runs/<chain_run_id>/step-NN-<job_id>/{input.json, handoff.json}` and a run summary in `manifest.json` + `<data_dir>/chains/<chain_id>/latest.json`. An interrupt (SIGINT/SIGTERM) persists a manifest with `status: "aborted"` / `stop_reason: "interrupted"`, records the in-flight step as `aborted` (including preserved worktree, branch, and child PID), and writes an `interrupted` history row plus report. Run directories without a manifest surface as `status: "incomplete"` in `klim chains runs` and are removed by `klim gc` after a bounded grace period.

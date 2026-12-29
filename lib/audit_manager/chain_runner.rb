@@ -278,6 +278,8 @@ module AuditManager
         step_status = "invalid_output"
       end
 
+      handoff_data = extracted[:data]
+      blocker = handoff_data && handoff_data["blocker"]
       step_entry = {
         "step_index" => step_index,
         "job_id" => job_id,
@@ -292,8 +294,12 @@ module AuditManager
         "handoff_file" => nil,
         "handoff_valid" => extracted[:valid],
         "handoff_error" => extracted[:error],
-        "handoff" => extracted[:data]
+        "handoff" => handoff_data,
+        "blocker" => blocker.to_s.empty? ? nil : blocker,
+        "handoff_data_keys" => (handoff_data && handoff_data["data"].is_a?(Hash) ? handoff_data["data"].keys.sort : []),
+        "handoff_data_truncated" => handoff_data.is_a?(Hash) && handoff_data["data_truncated"] == true
       }
+      step_entry["noop"] = true if extracted[:valid] && handoff_data && handoff_data["skip"] == true
       # Runner has already persisted the report and history row. Publish the
       # completed step before the handoff envelope write so an interrupt in
       # that window keeps the real status/report instead of relabeling it as
@@ -341,10 +347,15 @@ module AuditManager
     def build_chain_context(chain:, chain_run_id:, step_index:, total_steps:, input_path:, input_payload:, prev_step:, prev_worktree_branch:, prev_repo_dir:)
       prev_excerpt = read_prev_excerpt(prev_step)
       prompt_suffix = [
-        ChainHandoff.build_previous_context(input_payload, prev_report_excerpt: prev_excerpt),
+        ChainHandoff.build_previous_context(
+          input_payload,
+          prev_report_excerpt: prev_excerpt,
+          handoff_file: input_payload["prev_handoff_file"]
+        ),
         ChainHandoff.build_output_instructions(step_index: step_index, total_steps: total_steps)
       ].reject(&:empty?).join("\n")
 
+      strict = chain["handoff_mode"] == "strict"
       {
         chain_id: chain["id"],
         chain_run_id: chain_run_id,
@@ -357,6 +368,8 @@ module AuditManager
         prev_handoff_file: prev_step ? prev_step["handoff_file"] : nil,
         prev_worktree_branch: prev_worktree_branch,
         prev_repo_dir: prev_repo_dir,
+        handoff_keys: strict ? chain["handoff_keys"] : nil,
+        handoff_data_keys: strict ? chain["handoff_data_keys"] : nil,
         prompt_suffix: prompt_suffix
       }
     end
@@ -364,7 +377,13 @@ module AuditManager
     def run_step_job(job_id, step_job, chain_context)
       run_record = @runner.run_job(job_id, chain_context: chain_context)
       report_body = run_record["report_file"] && File.file?(run_record["report_file"]) ? @report_store.read_safe_text(run_record["report_file"]) : ""
-      [run_record, ChainHandoff.extract(report_body)]
+      extracted = ChainHandoff.extract(
+        report_body,
+        max_data_bytes: @config.handoff_data_max_bytes,
+        expected_keys: chain_context[:handoff_keys],
+        expected_data_keys: chain_context[:handoff_data_keys]
+      )
+      [run_record, extracted]
     rescue StandardError => e
       failed_record = {
         "run_id" => nil,
@@ -379,6 +398,7 @@ module AuditManager
     end
 
     def write_handoff_envelope(handoff_path, chain:, chain_run_id:, step_index:, job_id:, run_record:, extracted:)
+      handoff_data = extracted[:data]
       AtomicFile.write_json(handoff_path, {
                               "chain_id" => chain["id"],
                               "chain_run_id" => chain_run_id,
@@ -389,11 +409,14 @@ module AuditManager
                               "found" => extracted[:found],
                               "valid" => extracted[:valid],
                               "error" => extracted[:error],
-                              "data" => extracted[:data]
+                              "blocker" => handoff_data && handoff_data["blocker"],
+                              "data_truncated" => !!(handoff_data && handoff_data["data_truncated"]),
+                              "data" => handoff_data
                             })
     end
 
     def apply_step_outcome!(state, chain:, step_entry:, extracted:, total_steps:)
+      state[:warnings] ||= []
       step_status = step_entry["status"]
       if step_status == "invalid_output"
         state[:overall_status] = "error"
@@ -407,9 +430,22 @@ module AuditManager
           state[:stop_reason] = "step_failed"
           state[:stopped] = true
         end
-      elsif extracted[:valid] && extracted[:data]["continue"] == false && step_entry["step_index"] < total_steps
-        state[:stop_reason] = "stopped_by_handoff"
-        state[:stopped] = true
+      elsif extracted[:valid] && extracted[:data]["continue"] == false
+        if step_entry["step_index"] >= total_steps
+          message = "Step #{step_entry["step_index"]} (#{step_entry["job_id"]}) set continue: false on the final step; " \
+                    "continue: false is ignored there and does not stop the chain."
+          warn("Klim: #{LogSanitizer.sanitize_message(message)}")
+        else
+          state[:stop_reason] = "stopped_by_handoff"
+          state[:stopped] = true
+          data = extracted[:data]["data"]
+          if extracted[:data]["severity"] == "info" && (!data.is_a?(Hash) || data.empty?)
+            state[:warnings] << LogSanitizer.sanitize_message(
+              "Step #{step_entry["step_index"]} (#{step_entry["job_id"]}) stopped the chain with severity=info and empty data; " \
+              "this usually means 'nothing to do', not a real stop."
+            )
+          end
+        end
       end
     end
 
@@ -429,6 +465,7 @@ module AuditManager
         "run_dir" => run_dir,
         "steps" => state[:step_records]
       }
+      manifest["warnings"] = state[:warnings] if state[:warnings] && !state[:warnings].empty?
 
       AtomicFile.write_json(File.join(run_dir, "manifest.json"), manifest)
       AtomicFile.write_json(

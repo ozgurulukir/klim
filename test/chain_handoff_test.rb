@@ -228,4 +228,137 @@ class ChainHandoffTest < AuditManagerTestCase
     assert_equal "Fence with ``` inline", result[:data]["summary"]
     assert_equal "```", result[:data].dig("data", "snippet")
   end
+
+  def test_inline_handoff_json_always_valid_for_oversized_data
+    pointer = File.join(@data_dir, "handoff.json")
+    handoff = {
+      "continue" => true,
+      "severity" => "high",
+      "summary" => "S" * 900,
+      "next_focus" => ["F" * 900, "check auth.rb"],
+      "blocker" => "B" * 900,
+      "skip" => false,
+      "data" => { "blob" => "x" * 12_000, "small" => "ok", "nested" => { "k" => "y" * 9000 } }
+    }
+
+    inline = AuditManager::ChainHandoff.build_inline_handoff_json(handoff, 4096, handoff_file: pointer)
+    assert_operator inline.bytesize, :<=, 4096
+    parsed = JSON.parse(inline)
+    assert_equal true, parsed["data_truncated"]
+    assert_equal pointer, parsed["full_handoff_file"]
+    assert_equal true, parsed["continue"]
+
+    context = AuditManager::ChainHandoff.build_previous_context(
+      { "prev_job_id" => "step-1", "step_index" => 2, "total_steps" => 3,
+        "chain_id" => "c", "chain_run_id" => "r", "prev_handoff_file" => pointer, "prev_handoff" => handoff }
+    )
+    fence = context[/```json\n(.*?)\n```/m, 1]
+    assert fence, "expected fenced JSON block in previous context"
+    assert_operator fence.bytesize, :<=, 4096
+    fenced_data = JSON.parse(fence)
+    assert_equal true, fenced_data["data_truncated"]
+    assert_equal pointer, fenced_data["full_handoff_file"]
+    assert_equal "ok", fenced_data["data"]["small"]
+
+    [0, 10, 64, 256, 300].each do |limit|
+      tiny = AuditManager::ChainHandoff.build_inline_handoff_json(handoff, limit, handoff_file: pointer)
+      assert_operator tiny.bytesize, :<=, [limit, 256].max
+      tiny_data = JSON.parse(tiny)
+      assert_equal true, tiny_data["data_truncated"]
+    end
+  end
+
+  def test_normalize_caps_data_blocker_and_honors_env_limit
+    deep = { "leaf" => "deep" }
+    10.times { deep = { "nested" => deep } }
+    data = {
+      "long" => "x" * 10_000,
+      "deep" => deep,
+      "many" => (1..100).to_h { |i| ["k#{i}", i] },
+      "small" => 7
+    }
+
+    normalized = AuditManager::ChainHandoff.normalize(
+      { "blocker" => "B" * 900, "data" => data, "skip" => "true" }
+    )
+    assert_operator normalized["blocker"].bytesize, :<=, AuditManager::ChainHandoff::MAX_BLOCKER_BYTES
+    assert normalized["blocker"].end_with?("...")
+    assert_equal false, normalized["skip"]
+    assert_equal true, normalized["data_truncated"]
+    assert_equal 7, normalized["data"]["small"]
+    assert_includes JSON.generate(normalized["data"]["deep"]), "[truncated]"
+    refute_includes JSON.generate(normalized["data"]["deep"]), "leaf"
+    assert_operator JSON.generate(normalized["data"]).bytesize, :<=, AuditManager::Config::DEFAULT_HANDOFF_DATA_MAX_BYTES
+
+    ENV["KLIM_HANDOFF_DATA_MAX_BYTES"] = "1024"
+    tight = AuditManager::ChainHandoff.extract(
+      "```json klim-handoff\n#{JSON.generate("data" => data)}\n```",
+      max_data_bytes: AuditManager::Config.new.handoff_data_max_bytes
+    )
+    assert tight[:valid], tight[:error]
+    assert_equal true, tight[:data]["data_truncated"]
+    assert_operator JSON.generate(tight[:data]["data"]).bytesize, :<=, 1024
+
+    ENV["KLIM_HANDOFF_DATA_MAX_BYTES"] = "invalid"
+    assert_equal AuditManager::Config::DEFAULT_HANDOFF_DATA_MAX_BYTES, @config.handoff_data_max_bytes
+  end
+
+  def test_extract_validates_expected_keys_and_rejects_invalid_key_lists
+    report = "```json klim-handoff\n#{JSON.generate("continue" => true, "summary" => "ok", "data" => { "verified" => true })}\n```"
+
+    missing = AuditManager::ChainHandoff.extract(report, expected_keys: ["continue", "blocker"], expected_data_keys: ["findings"])
+    assert missing[:found]
+    refute missing[:valid]
+    assert_includes missing[:error], "Missing required handoff key(s):"
+    assert_includes missing[:error], "blocker"
+    assert_includes missing[:error], "data.findings"
+
+    ok = AuditManager::ChainHandoff.extract(report, expected_keys: ["continue", "summary"], expected_data_keys: ["verified"])
+    assert ok[:valid], ok[:error]
+    assert_equal true, ok[:data]["data"]["verified"]
+    assert_equal false, ok[:data]["data_truncated"]
+
+    empty = AuditManager::ChainHandoff.extract(
+      "```json klim-handoff\n#{JSON.generate("continue" => false, "summary" => "  ", "data" => { "count" => [] })}\n```",
+      expected_keys: ["summary"], expected_data_keys: ["count"]
+    )
+    refute empty[:valid]
+    assert_includes empty[:error], "summary"
+    assert_includes empty[:error], "data.count"
+
+    false_values = AuditManager::ChainHandoff.extract(
+      "```json klim-handoff\n#{JSON.generate("continue" => false, "summary" => "done", "data" => { "ok" => false })}\n```",
+      expected_keys: ["continue"], expected_data_keys: ["ok"]
+    )
+    assert false_values[:valid], false_values[:error]
+
+    assert_raises(AuditManager::ValidationError) do
+      AuditManager::ChainHandoff.extract(report, expected_keys: "continue")
+    end
+    assert_raises(AuditManager::ValidationError) do
+      AuditManager::ChainHandoff.extract(report, expected_data_keys: [""])
+    end
+    assert_raises(AuditManager::ValidationError) do
+      AuditManager::ChainHandoff.extract(report, expected_keys: ["x" * 129])
+    end
+    assert_raises(AuditManager::ValidationError) do
+      AuditManager::ChainHandoff.extract(report, expected_keys: Array.new(33, "k"))
+    end
+  end
+
+  def test_output_instructions_state_continue_false_contract_and_final_step_noop
+    non_final = AuditManager::ChainHandoff.build_output_instructions(step_index: 1, total_steps: 2)
+    assert_includes non_final, '"continue": true'
+    assert_includes non_final, "continue: false STOPS the chain and skips all remaining steps (skipped_by_handoff)"
+    assert_includes non_final, 'Set "skip": true'
+    assert_includes non_final, '"blocker": ""'
+    assert_includes non_final, '"data": {}'
+    assert_includes non_final, "8192"
+    assert_includes non_final, "300"
+    assert_includes non_final, "raw, unescaped JSON"
+
+    final = AuditManager::ChainHandoff.build_output_instructions(step_index: 2, total_steps: 2)
+    assert_includes final, '"continue": true'
+    assert_includes final, 'Final step: "continue" is ignored here (continue: false is a no-op).'
+  end
 end

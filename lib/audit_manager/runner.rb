@@ -503,12 +503,12 @@ module AuditManager
         - **Repo Inspection:** Skipped in dry-run mode; no repository state or commit was read.
       MD
       if chain_context
-        is_last = chain_context[:step_index].to_i >= chain_context[:total_steps].to_i
         handoff_json = JSON.pretty_generate(
-          "continue" => !is_last,
+          "continue" => true,
           "severity" => ChainHandoff::DEFAULT_SEVERITY,
           "summary" => "Dry-run completed for #{job["id"]} (step #{chain_context[:step_index]}/#{chain_context[:total_steps]}).",
           "next_focus" => [],
+          "blocker" => "",
           "data" => { "dry_run" => true }
         )
         body += "\n```json klim-handoff\n#{handoff_json}\n```\n"

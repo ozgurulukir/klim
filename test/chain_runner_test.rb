@@ -174,6 +174,265 @@ class ChainRunnerTest < AuditManagerTestCase
     assert_equal manifest["chain_run_id"], chain_store.latest_run("resilient-chain")["chain_run_id"]
   end
 
+  def test_chain_store_validates_and_persists_handoff_key_requirements
+    store = AuditManager::ChainStore.new(@config)
+    AuditManager::JobStore.new(@config).save(
+      { "id" => "key-job", "name" => "Key Job", "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 15 },
+      inline_script: "#!/usr/bin/env bash\necho ok\n", creating: true
+    )
+
+    chain = store.save(
+      { "id" => "key-chain", "name" => "Key Chain", "steps" => ["key-job"],
+        "handoff_mode" => "strict", "handoff_keys" => "continue, summary",
+        "handoff_data_keys" => ["verified", "count"], "enabled" => false },
+      creating: true
+    )
+    assert_equal %w[continue summary], chain["handoff_keys"]
+    assert_equal %w[verified count], chain["handoff_data_keys"]
+    assert_equal 12, chain.keys.size # 10 canonical fields + created_at/updated_at
+    found = store.find("key-chain")
+    assert_equal %w[continue summary], found["handoff_keys"]
+    assert_equal %w[verified count], found["handoff_data_keys"]
+
+    assert_raises(AuditManager::ValidationError) do
+      store.save({ "id" => "bad-keys", "name" => "Bad Keys", "steps" => ["key-job"], "handoff_keys" => [""] }, creating: true)
+    end
+    assert_raises(AuditManager::ValidationError) do
+      store.validate({ "id" => "bad-keys", "name" => "Bad Keys", "steps" => ["key-job"], "handoff_data_keys" => ["k" * 129] })
+    end
+
+    AuditManager::AtomicFile.write_json(@config.chains_file, [{ "id" => "legacy", "name" => "Legacy", "steps" => ["key-job"] }])
+    legacy = store.find("legacy")
+    assert_equal [], legacy["handoff_keys"]
+    assert_equal [], legacy["handoff_data_keys"]
+  end
+
+  def test_strict_chain_enforces_required_handoff_keys
+    job_store = AuditManager::JobStore.new(@config)
+    chain_store = AuditManager::ChainStore.new(@config)
+
+    missing_data_script = <<~SH
+      #!/usr/bin/env bash
+      echo '```json klim-handoff'
+      echo '{"continue": true, "severity": "info", "summary": "Partial", "data": {}}'
+      echo '```'
+    SH
+    complete_script = <<~SH
+      #!/usr/bin/env bash
+      echo '```json klim-handoff'
+      echo '{"continue": true, "severity": "info", "summary": "Complete", "data": {"findings": 3}}'
+      echo '```'
+    SH
+    job_store.save(
+      { "id" => "key-partial", "name" => "Partial", "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 15 },
+      inline_script: missing_data_script, creating: true
+    )
+    job_store.save(
+      { "id" => "key-complete", "name" => "Complete", "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 15 },
+      inline_script: complete_script, creating: true
+    )
+
+    chain_store.save(
+      { "id" => "required-keys-chain", "name" => "Required Keys", "steps" => %w[key-partial key-complete],
+        "handoff_mode" => "strict", "handoff_keys" => ["continue", "summary"],
+        "handoff_data_keys" => "findings", "stop_on_error" => true, "enabled" => false },
+      creating: true
+    )
+    manifest = AuditManager::ChainRunner.new(config: @config).run_chain("required-keys-chain")
+    assert_equal "error", manifest["status"]
+    assert_equal "invalid_handoff", manifest["stop_reason"]
+    assert_equal "invalid_output", manifest["steps"][0]["status"]
+    assert_includes manifest["steps"][0]["handoff_error"], "Missing required handoff key(s):"
+    assert_includes manifest["steps"][0]["handoff_error"], "data.findings"
+    assert_equal "skipped", manifest["steps"][1]["status"]
+
+    chain_store.save(
+      { "id" => "required-keys-ok-chain", "name" => "Required Keys OK", "steps" => ["key-complete"],
+        "handoff_mode" => "strict", "handoff_keys" => ["continue", "summary"],
+        "handoff_data_keys" => ["findings"], "enabled" => false },
+      creating: true
+    )
+    ok_manifest = AuditManager::ChainRunner.new(config: @config).run_chain("required-keys-ok-chain")
+    assert_equal "ok", ok_manifest["status"]
+    assert_equal "ok", ok_manifest["steps"][0]["status"]
+    assert_equal 3, ok_manifest["steps"][0]["handoff"]["data"]["findings"]
+  end
+
+  def test_apply_step_outcome_final_step_continue_false_and_info_stop_warning
+    runner = AuditManager::ChainRunner.new(config: @config)
+    chain = { "stop_on_error" => true }
+
+    final_state = { overall_status: "ok", stop_reason: nil, stopped: false }
+    _out, err = capture_io do
+      runner.send(
+        :apply_step_outcome!, final_state, chain: chain,
+                                           step_entry: { "status" => "ok", "step_index" => 2, "job_id" => "last-job" },
+                                           extracted: { valid: true, data: { "continue" => false, "severity" => "info", "data" => {} } },
+                                           total_steps: 2
+      )
+    end
+    assert_equal "ok", final_state[:overall_status]
+    assert_nil final_state[:stop_reason]
+    assert_equal false, final_state[:stopped]
+    assert_includes err, "Klim:"
+    assert_includes err, "ignored"
+
+    info_state = { overall_status: "ok", stop_reason: nil, stopped: false }
+    runner.send(
+      :apply_step_outcome!, info_state, chain: chain,
+                                        step_entry: { "status" => "ok", "step_index" => 1, "job_id" => "nothing-job" },
+                                        extracted: { valid: true, data: { "continue" => false, "severity" => "info", "data" => {} } },
+                                        total_steps: 2
+    )
+    assert_equal "stopped_by_handoff", info_state[:stop_reason]
+    assert_equal true, info_state[:stopped]
+    assert_equal 1, info_state[:warnings].size
+    assert_includes info_state[:warnings].first, "severity=info and empty data"
+
+    high_state = { overall_status: "ok", stop_reason: nil, stopped: false }
+    runner.send(
+      :apply_step_outcome!, high_state, chain: chain,
+                                        step_entry: { "status" => "ok", "step_index" => 1, "job_id" => "real-stop" },
+                                        extracted: { valid: true, data: { "continue" => false, "severity" => "high", "data" => { "reason" => "blocked" } } },
+                                        total_steps: 2
+    )
+    assert_equal "stopped_by_handoff", high_state[:stop_reason]
+    assert_empty high_state[:warnings]
+
+    skip_state = { overall_status: "ok", stop_reason: nil, stopped: false }
+    runner.send(
+      :apply_step_outcome!, skip_state, chain: chain,
+                                        step_entry: { "status" => "ok", "step_index" => 1, "job_id" => "noop-job" },
+                                        extracted: { valid: true, data: { "continue" => true, "skip" => true, "severity" => "info", "data" => {} } },
+                                        total_steps: 2
+    )
+    assert_equal false, skip_state[:stopped]
+    assert_nil skip_state[:stop_reason]
+  end
+
+  def test_manifest_warns_on_info_empty_data_stop_and_honors_skip_true
+    job_store = AuditManager::JobStore.new(@config)
+    chain_store = AuditManager::ChainStore.new(@config)
+
+    info_stop = <<~SH
+      #!/usr/bin/env bash
+      echo '```json klim-handoff'
+      echo '{"continue": false, "severity": "info", "summary": "Nothing to do", "data": {}}'
+      echo '```'
+    SH
+    noop = <<~SH
+      #!/usr/bin/env bash
+      echo '```json klim-handoff'
+      echo '{"continue": true, "severity": "info", "summary": "No changes", "skip": true, "data": {}}'
+      echo '```'
+    SH
+    normal = <<~SH
+      #!/usr/bin/env bash
+      echo '```json klim-handoff'
+      echo '{"continue": true, "severity": "info", "summary": "Done", "data": {"ok": true}}'
+      echo '```'
+    SH
+    { "info-stop" => info_stop, "noop-step" => noop, "normal-step" => normal }.each do |id, script|
+      job_store.save(
+        { "id" => id, "name" => id, "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 15 },
+        inline_script: script, creating: true
+      )
+    end
+
+    chain_store.save(
+      { "id" => "info-stop-chain", "name" => "Info Stop", "steps" => %w[info-stop normal-step], "enabled" => false },
+      creating: true
+    )
+    manifest = AuditManager::ChainRunner.new(config: @config).run_chain("info-stop-chain")
+    assert_equal "stopped_by_handoff", manifest["stop_reason"]
+    assert(manifest["warnings"].any? { |w| w.include?("severity=info and empty data") })
+
+    chain_store.save(
+      { "id" => "noop-chain", "name" => "Noop", "steps" => %w[noop-step normal-step], "enabled" => false },
+      creating: true
+    )
+    noop_manifest = AuditManager::ChainRunner.new(config: @config).run_chain("noop-chain")
+    assert_equal "ok", noop_manifest["status"]
+    assert_nil noop_manifest["stop_reason"]
+    assert_equal 2, noop_manifest["steps"].size
+    assert_equal true, noop_manifest["steps"][0]["noop"]
+    assert_equal "ok", noop_manifest["steps"][1]["status"]
+  end
+
+  def test_full_chain_run_with_large_handoff_payload_keeps_valid_inline_json
+    job_store = AuditManager::JobStore.new(@config)
+    chain_store = AuditManager::ChainStore.new(@config)
+    payload = JSON.generate(
+      "continue" => true,
+      "severity" => "high",
+      "summary" => "S" * 800,
+      "next_focus" => ["F" * 500],
+      "blocker" => "B" * 600,
+      "data" => { "blob" => "A" * 12_000, "small" => 42 }
+    )
+    step1_script = <<~SH
+      #!/usr/bin/env bash
+      set -euo pipefail
+      echo "# Step 1 Large Handoff"
+      echo '```json klim-handoff'
+      echo '#{payload}'
+      echo '```'
+    SH
+    step2_script = <<~SH
+      #!/usr/bin/env bash
+      set -euo pipefail
+      ruby -rjson -e '
+        text = ENV.fetch("KLIM_CHAIN_PROMPT_SUFFIX")
+        block = text[/```json\\n(.*?)\\n```/m, 1]
+        raise "missing fenced JSON" unless block
+        parsed = JSON.parse(block)
+        raise "expected data_truncated" unless parsed["data_truncated"] == true
+        raise "expected full_handoff_file" unless parsed["full_handoff_file"]
+      '
+      echo "# Step 2 Validated Inline Handoff"
+      echo '```json klim-handoff'
+      echo '{"continue": true, "severity": "info", "summary": "Validated inline handoff", "data": {"validated": true}}'
+      echo '```'
+    SH
+    job_store.save(
+      { "id" => "large-step-1", "name" => "Large 1", "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 30 },
+      inline_script: step1_script, creating: true
+    )
+    job_store.save(
+      { "id" => "large-step-2", "name" => "Large 2", "repo_dir" => @repo_dir, "source_type" => "inline", "timeout_sec" => 30 },
+      inline_script: step2_script, creating: true
+    )
+    chain_store.save(
+      { "id" => "large-handoff-chain", "name" => "Large Handoff", "steps" => %w[large-step-1 large-step-2],
+        "handoff_mode" => "strict", "enabled" => false },
+      creating: true
+    )
+
+    manifest = AuditManager::ChainRunner.new(config: @config).run_chain("large-handoff-chain")
+    assert_equal "ok", manifest["status"], manifest["steps"].map { |s| s["handoff_error"] }.inspect
+    assert_equal 2, manifest["steps"].size
+    assert_equal "ok", manifest["steps"][1]["status"]
+
+    first = manifest["steps"][0]
+    assert_equal %w[blob small], first["handoff_data_keys"]
+    assert_equal true, first["handoff_data_truncated"]
+    assert first["blocker"].start_with?("B")
+    assert_operator first["blocker"].bytesize, :<=, AuditManager::ChainHandoff::MAX_BLOCKER_BYTES
+    envelope = JSON.parse(File.read(first["handoff_file"]))
+    assert_equal first["blocker"], envelope["blocker"]
+    assert_equal true, envelope["data_truncated"]
+
+    step2_input = JSON.parse(File.read(manifest["steps"][1]["input_file"]))
+    context = AuditManager::ChainHandoff.build_previous_context(
+      step2_input, handoff_file: step2_input["prev_handoff_file"]
+    )
+    inline_block = context[/```json\n(.*?)\n```/m, 1]
+    assert inline_block, "expected valid JSON fence in step 2 context"
+    inline = JSON.parse(inline_block)
+    assert_equal true, inline["data_truncated"]
+    assert_equal first["handoff_file"], inline["full_handoff_file"]
+  end
+
   def test_chain_step_outcomes_honor_stop_on_error
     runner = AuditManager::ChainRunner.new(config: @config)
 
