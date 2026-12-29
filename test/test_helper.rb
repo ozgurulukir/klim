@@ -35,6 +35,7 @@ class AuditManagerTestCase < Minitest::Test
   ISOLATED_ENV_KEYS = %w[
     AUDIT_DATA_DIR KLIM_DATA_DIR KLIM_LANG AUDIT_DRY_RUN KLIM_NO_UPDATE_CHECK
     KLIM_INLINE_REPORT_MAX_BYTES KLIM_DRAFT_TIMEOUT_SEC KLIM_HANDOFF_DATA_MAX_BYTES
+    KLIM_FETCH_BEFORE_RUN KLIM_REQUIRE_CLEAN_REPO KLIM_AUTOCOMMIT KLIM_RUN_HOOKS
   ].freeze
 
   def setup
@@ -54,6 +55,10 @@ class AuditManagerTestCase < Minitest::Test
     ENV.delete("KLIM_INLINE_REPORT_MAX_BYTES")
     ENV.delete("KLIM_DRAFT_TIMEOUT_SEC")
     ENV.delete("KLIM_HANDOFF_DATA_MAX_BYTES")
+    ENV.delete("KLIM_FETCH_BEFORE_RUN")
+    ENV.delete("KLIM_REQUIRE_CLEAN_REPO")
+    ENV.delete("KLIM_AUTOCOMMIT")
+    ENV.delete("KLIM_RUN_HOOKS")
     @probe_app = nil
     Thread.current[:klim_locale] = nil
     @config = AuditManager::Config.new(data_dir: @data_dir)

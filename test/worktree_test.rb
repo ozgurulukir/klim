@@ -1895,6 +1895,127 @@ class WorktreeTest < AuditManagerTestCase
     refute_path_exists completed
   end
 
+  def test_fetch_origin_opt_in_runs_inert_fetch_and_fails_with_hint
+    manager = AuditManager::WorktreeManager.new(@config)
+    original_capture = AuditManager::ProcessRunner.method(:capture)
+    fetch_calls = []
+    spy = lambda do |*args, **kwargs|
+      fetch_calls << [args, kwargs] if args.include?("fetch")
+      original_capture.call(*args, **kwargs)
+    end
+
+    # Opt-in off: no fetch at all.
+    AuditManager::ProcessRunner.stub(:capture, spy) do
+      manager.fetch_origin!(@repo_dir)
+    end
+    assert_empty fetch_calls
+
+    # Opt-in on: one inert `git fetch --prune origin` with fixed remote name.
+    ENV["KLIM_FETCH_BEFORE_RUN"] = "1"
+    fetch_success = lambda do |*args, **kwargs|
+      if args.include?("fetch")
+        fetch_calls << [args, kwargs]
+        ["", "", AuditManager::ProcessRunner::ResultStatus.new(0)]
+      else
+        original_capture.call(*args, **kwargs)
+      end
+    end
+    AuditManager::ProcessRunner.stub(:capture, fetch_success) do
+      manager.fetch_origin!(@repo_dir)
+    end
+    assert_equal 1, fetch_calls.size
+    args, kwargs = fetch_calls.first
+    assert_equal "git", args.first
+    assert_includes args, "fetch"
+    assert_includes args, "--prune"
+    assert_includes args, "origin"
+    assert_includes args, "-c"
+    assert_includes args, "core.hooksPath=#{AuditManager::WorktreeManager.no_hooks_dir(@config.data_dir)}"
+    assert_kind_of Hash, kwargs[:env]
+    assert kwargs[:env].key?("GIT_CONFIG_COUNT")
+
+    failure = lambda do |*f_args, **f_kwargs|
+      if f_args.include?("fetch")
+        ["", "fatal: could not read from remote repository\n", AuditManager::ProcessRunner::ResultStatus.new(128)]
+      else
+        original_capture.call(*f_args, **f_kwargs)
+      end
+    end
+    err = AuditManager::ProcessRunner.stub(:capture, failure) do
+      assert_raises(AuditManager::ValidationError) { manager.fetch_origin!(@repo_dir) }
+    end
+    assert_includes err.message, "Cannot fetch origin"
+    assert_includes err.message, "KLIM_FETCH_BEFORE_RUN"
+  end
+
+  def test_autocommit_disabled_preserves_dirty_worktree_and_branch
+    skip "sh hook scripts are not applicable on Windows" if AuditManager::Platform.windows?
+
+    ENV["KLIM_AUTOCOMMIT"] = "0"
+    manager = AuditManager::WorktreeManager.new(@config)
+    _out, warning = capture_io do
+      @result = manager.with_isolated_worktree(repo_dir: @repo_dir, job_id: "no-autocommit-job",
+                                               timestamp_tag: "20261229-100000") do |wt|
+        File.write(File.join(wt[:path], "leftover.txt"), "uncommitted\n")
+      end
+    end
+    result = @result
+    assert_equal true, result["autocommit_skipped"]
+    assert_equal true, result["preserve_worktree"]
+    assert_equal true, result["kept_branch"]
+    assert_path_exists File.join(result["worktree_dir"], "leftover.txt")
+    assert_includes warning, "KLIM_AUTOCOMMIT=0"
+
+    status_out, = Open3.capture3("git", "status", "--porcelain", chdir: result["worktree_dir"])
+    assert_includes status_out, "leftover.txt"
+    head_out, = Open3.capture3("git", "rev-parse", "HEAD", chdir: @repo_dir)
+    branch_head, = Open3.capture3("git", "rev-parse", result["branch"], chdir: @repo_dir)
+    assert_equal head_out.strip, branch_head.strip, "no commit should have been created on the isolated branch"
+
+    # Agent-made commits are still summarized even when autocommit is off.
+    agent_result = manager.with_isolated_worktree(repo_dir: @repo_dir, job_id: "no-autocommit-agent-job",
+                                                  timestamp_tag: "20261229-100100") do |wt|
+      File.write(File.join(wt[:path], "agent_committed.txt"), "committed\n")
+      Open3.capture3("git", "add", "agent_committed.txt", chdir: wt[:path])
+      Open3.capture3("git", "-c", "user.name=Test User", "-c", "user.email=test@example.local",
+                     "commit", "-m", "agent commit", chdir: wt[:path])
+      File.write(File.join(wt[:path], "still_leftover.txt"), "leftover\n")
+    end
+    assert_equal true, agent_result["autocommit_skipped"]
+    assert_equal ["agent_committed.txt"], agent_result["changed_files"]
+    assert_includes agent_result["diff_stat"], "agent_committed.txt"
+  end
+
+  def test_run_hooks_opt_in_runs_repo_pre_commit_hook_and_omits_no_verify
+    skip "sh hook scripts are not applicable on Windows" if AuditManager::Platform.windows?
+
+    marker = File.join(@tmp_dir, "pre-commit-opt-in.marker")
+    hook = File.join(@repo_dir, ".git", "hooks", "pre-commit")
+    File.write(hook, "#!/bin/sh\ntouch \"#{marker}\"\n")
+    File.chmod(0o755, hook)
+
+    ENV["KLIM_RUN_HOOKS"] = "1"
+    original_capture = AuditManager::ProcessRunner.method(:capture)
+    commit_args = nil
+    spy = lambda do |*args, **kwargs|
+      commit_args = args if args.include?("commit")
+      original_capture.call(*args, **kwargs)
+    end
+    result = AuditManager::ProcessRunner.stub(:capture, spy) do
+      AuditManager::WorktreeManager.new(@config).with_isolated_worktree(
+        repo_dir: @repo_dir, job_id: "hooks-opt-in-job", timestamp_tag: "20261229-110000"
+      ) do |wt|
+        File.write(File.join(wt[:path], "hooked.txt"), "hooked\n")
+      end
+    end
+    assert_equal ["hooked.txt"], result["changed_files"]
+    refute_includes commit_args, "--no-verify"
+    refute_includes commit_args, "core.hooksPath="
+    assert_includes commit_args, "-c"
+    assert_includes commit_args, "commit.gpgsign=false"
+    assert_path_exists marker
+  end
+
   private
 
   def write_worktree_manifest(name, job_id:, repo_dir:)

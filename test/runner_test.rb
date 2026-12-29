@@ -929,4 +929,182 @@ class RunnerTest < AuditManagerTestCase
     assert_equal "standalone-append-job", history.first["job_id"]
     assert_path_exists history.first["report_file"]
   end
+
+  def test_runner_default_branch_base_resolution_and_metadata
+    skip "sh hook scripts are not applicable on Windows" if AuditManager::Platform.windows?
+
+    first_commit = `git -C #{@repo_dir} rev-parse HEAD`.strip
+    File.write(File.join(@repo_dir, "head_only.txt"), "head only\n")
+    assert_system("git", "add", "head_only.txt", chdir: @repo_dir)
+    assert_system("git", "commit", "-m", "head only", chdir: @repo_dir)
+    assert_system("git", "update-ref", "refs/remotes/origin/main", first_commit, chdir: @repo_dir)
+    assert_system("git", "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main", chdir: @repo_dir)
+
+    script = <<~SH
+      #!/usr/bin/env bash
+      set -euo pipefail
+      test ! -f head_only.txt
+      test "${AUDIT_BASE_REF}" = "origin/main"
+      echo "from default" > from_default.txt
+    SH
+    AuditManager::JobStore.new(@config).save(
+      {
+        "id" => "default-base-job", "name" => "Default Base Job", "enabled" => true,
+        "repo_dir" => @repo_dir, "source_type" => "inline", "workspace_mode" => "worktree_write",
+        "timeout_sec" => 30
+      },
+      inline_script: script, creating: true
+    )
+
+    rec = AuditManager::Runner.new(config: @config).run_job("default-base-job")
+    assert_equal "ok", rec["status"], File.read(rec["report_file"])
+    assert_equal "origin/main", rec["worktree_base_ref"]
+    assert_equal "default_branch", rec["worktree_base_source"]
+    assert_equal "main", rec["default_branch"]
+    assert_equal first_commit[0, 7], rec["base_commit"]
+    assert_equal false, rec["dirty_tree"]
+    report = File.read(rec["report_file"])
+    assert_includes report, "**Default Branch:** `main`"
+    assert_includes report, "**Base Ref:** `origin/main` (source: default_branch)"
+
+    history = AuditManager::HistoryStore.new(@config).all
+    assert_equal 1, history.size
+    assert_equal "main", history.first["default_branch"]
+    assert_equal first_commit[0, 7], history.first["base_commit"]
+    assert_equal false, history.first["dirty_tree"]
+
+    prompt = AuditManager::Runner.new(config: @config).send(
+      :build_contextual_prompt, "Fix issue", @repo_dir,
+      { "commit" => { "hash" => "abc1234", "message" => "init" }, "default_branch" => "main", "dirty_tree" => false },
+      worktree: { path: @repo_dir, branch: "klim/default-base-job/20261229-120000-abcd", base_ref: "origin/main" },
+      workspace_mode: "worktree_write", job_id: "default-base-job"
+    )
+    assert_includes prompt, "- Default Branch: main"
+    assert_includes prompt, "klim(default-base-job): automated changes"
+    assert_includes prompt, "--no-verify"
+    assert_includes prompt, "KLIM_RUN_HOOKS=1"
+    assert_includes prompt, "KLIM_AUTOCOMMIT=0"
+    assert_includes prompt, "format/lint/test gate"
+  end
+
+  def test_runner_opt_in_fetch_runs_inert_fetch_and_records_failure
+    skip "sh hook scripts are not applicable on Windows" if AuditManager::Platform.windows?
+
+    `git -C #{@repo_dir} update-ref refs/remotes/origin/main HEAD`
+    AuditManager::JobStore.new(@config).save(
+      {
+        "id" => "fetch-opt-in-job", "name" => "Fetch Opt In Job", "enabled" => true,
+        "repo_dir" => @repo_dir, "source_type" => "inline", "workspace_mode" => "worktree_write",
+        "base_ref" => "origin/main", "timeout_sec" => 30
+      },
+      inline_script: "#!/usr/bin/env bash\necho '# fetched'\necho fetched > fetched.txt\n", creating: true
+    )
+
+    ENV["KLIM_FETCH_BEFORE_RUN"] = "1"
+    original_capture = AuditManager::ProcessRunner.method(:capture)
+    fetch_calls = []
+    success_spy = lambda do |*args, **kwargs|
+      fetch_calls << [args, kwargs] if args.include?("fetch")
+      if args.include?("fetch")
+        ["", "", AuditManager::ProcessRunner::ResultStatus.new(0)]
+      else
+        original_capture.call(*args, **kwargs)
+      end
+    end
+    rec = AuditManager::ProcessRunner.stub(:capture, success_spy) do
+      AuditManager::Runner.new(config: @config).run_job("fetch-opt-in-job")
+    end
+    assert_equal "ok", rec["status"]
+    assert_equal "origin/main", rec["worktree_base_ref"]
+    assert_equal 1, fetch_calls.size
+    args, kwargs = fetch_calls.first
+    assert_equal %w[fetch --prune origin], args.last(3)
+    assert_includes args, "core.hooksPath=#{AuditManager::WorktreeManager.no_hooks_dir(@config.data_dir)}"
+    assert kwargs[:env].key?("GIT_CONFIG_COUNT")
+
+    failure_spy = lambda do |*f_args, **f_kwargs|
+      if f_args.include?("fetch")
+        ["", "fatal: unable to access 'origin'\n", AuditManager::ProcessRunner::ResultStatus.new(128)]
+      else
+        original_capture.call(*f_args, **f_kwargs)
+      end
+    end
+    failed_rec = AuditManager::ProcessRunner.stub(:capture, failure_spy) do
+      AuditManager::Runner.new(config: @config).run_job("fetch-opt-in-job")
+    end
+    assert_equal "error", failed_rec["status"]
+    assert_equal 1, failed_rec["exit_code"]
+    assert_includes File.read(failed_rec["report_file"]), "Cannot fetch origin"
+    assert_includes File.read(failed_rec["report_file"]), "KLIM_FETCH_BEFORE_RUN"
+    assert_equal "error", AuditManager::HistoryStore.new(@config).all.first["status"]
+  end
+
+  def test_runner_dirty_and_wrong_branch_warnings_and_clean_repo_refusal
+    skip "sh hook scripts are not applicable on Windows" if AuditManager::Platform.windows?
+
+    `git -C #{@repo_dir} update-ref refs/remotes/origin/main HEAD`
+    `git -C #{@repo_dir} symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main`
+    assert_system("git", "checkout", "-b", "feature", chdir: @repo_dir)
+    File.write(File.join(@repo_dir, "dirty.txt"), "uncommitted\n")
+
+    AuditManager::JobStore.new(@config).save(
+      {
+        "id" => "safety-job", "name" => "Safety Job", "enabled" => true,
+        "repo_dir" => @repo_dir, "source_type" => "inline", "workspace_mode" => "worktree_write",
+        "timeout_sec" => 30
+      },
+      inline_script: "#!/usr/bin/env bash\necho '# safety'\n", creating: true
+    )
+
+    _out, warning = capture_io do
+      @allowed_rec = AuditManager::Runner.new(config: @config).run_job("safety-job")
+    end
+    assert_equal "ok", @allowed_rec["status"]
+    assert_includes warning, "dirty working tree"
+    assert_includes warning, "instead of default branch 'main'"
+    assert_equal "main", @allowed_rec["default_branch"]
+    assert_equal true, @allowed_rec["dirty_tree"]
+    refute_nil @allowed_rec["base_commit"]
+
+    ENV["KLIM_REQUIRE_CLEAN_REPO"] = "1"
+    refused = AuditManager::Runner.new(config: @config).run_job("safety-job")
+    assert_equal "error", refused["status"]
+    assert_equal 1, refused["exit_code"]
+    refusal_text = File.read(refused["report_file"])
+    assert_includes refusal_text, "KLIM_REQUIRE_CLEAN_REPO=1"
+    assert_includes refusal_text, "dirty tree"
+    assert_includes refusal_text, "instead of default branch 'main'"
+    assert_includes refusal_text, "KLIM_REQUIRE_CLEAN_REPO=0"
+    assert_equal "error", AuditManager::HistoryStore.new(@config).all.first["status"]
+
+    # Dry-run bypasses the gate entirely.
+    ENV["AUDIT_DRY_RUN"] = "1"
+    dry = AuditManager::Runner.new(config: @config).run_job("safety-job")
+    assert_equal "ok", dry["status"]
+    ENV.delete("AUDIT_DRY_RUN")
+    ENV.delete("KLIM_REQUIRE_CLEAN_REPO")
+
+    # Chain manifest step entries answer "what was this branch cut from?".
+    AuditManager::ChainStore.new(@config).save(
+      { "id" => "safety-chain", "name" => "Safety Chain", "steps" => ["safety-job"], "enabled" => false },
+      creating: true
+    )
+    manifest = AuditManager::ChainRunner.new(config: @config).run_chain("safety-chain")
+    assert_equal "ok", manifest["status"]
+    step = manifest["steps"].first
+    assert_equal "main", step["default_branch"]
+    assert_equal @allowed_rec["base_commit"], step["base_commit"]
+    assert_equal true, step["dirty_tree"]
+    chain_json = JSON.parse(run_cli(["chains", "runs", "safety-chain", "--json"])[1])
+    assert_equal "main", chain_json.first["steps"].first["default_branch"]
+    assert_equal @allowed_rec["base_commit"], chain_json.first["steps"].first["base_commit"]
+    assert_equal true, chain_json.first["steps"].first["dirty_tree"]
+  end
+
+  private
+
+  def assert_system(*cmd, chdir:)
+    _out, err, st = Open3.capture3(*cmd, chdir: chdir)
+    assert_predicate st, :success?, "#{cmd.join(" ")} failed: #{err}"
+  end
 end

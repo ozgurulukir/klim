@@ -221,6 +221,20 @@ module AuditManager
       end
     end
 
+    # Temporarily sets an opt-in env var for one CLI invocation, restoring the
+    # previous value (or deleting it) on exit even if the command raises.
+    def with_env(key, value, enabled: true)
+      return yield unless enabled
+
+      previous = ENV[key]
+      ENV[key] = value
+      yield
+    ensure
+      if enabled
+        previous.nil? ? ENV.delete(key) : ENV[key] = previous
+      end
+    end
+
     def maybe_print_update_notice(cmd, json_requested:)
       return if json_requested
       return unless PASSIVE_NOTICE_COMMANDS.include?(cmd)

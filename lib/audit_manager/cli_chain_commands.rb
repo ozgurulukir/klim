@@ -212,9 +212,11 @@ module AuditManager
     end
 
     def chains_run(args)
-      opts = { dry_run: false, json: false }
-      parser = build_option_parser("Usage: klim chains run <CHAIN_ID> [--dry-run] [--json]") do |o|
+      opts = { dry_run: false, fetch: false, require_clean: false, json: false }
+      parser = build_option_parser("Usage: klim chains run <CHAIN_ID> [--dry-run] [--fetch] [--require-clean] [--json]") do |o|
         o.on("-n", "--dry-run", "Run without invoking AI agents or custom scripts (AUDIT_DRY_RUN=1)") { opts[:dry_run] = true }
+        o.on("--fetch", "Fetch origin before resolving the worktree base (KLIM_FETCH_BEFORE_RUN=1)") { opts[:fetch] = true }
+        o.on("--require-clean", "Refuse worktree runs on dirty or non-default branches (KLIM_REQUIRE_CLEAN_REPO=1)") { opts[:require_clean] = true }
         o.on("-j", "--json", "Emit JSON output") { opts[:json] = true }
       end
       rest = parser.parse(args)
@@ -223,7 +225,13 @@ module AuditManager
       chain_id = rest.first
       raise ValidationError, "Cannot run chain because CHAIN_ID is missing. Usage: klim chains run <CHAIN_ID>." if chain_id.to_s.empty?
 
-      manifest = with_dry_run(opts[:dry_run]) { chain_runner.run_chain(chain_id) }
+      manifest = with_dry_run(opts[:dry_run]) do
+        with_env("KLIM_FETCH_BEFORE_RUN", "1", enabled: opts[:fetch]) do
+          with_env("KLIM_REQUIRE_CLEAN_REPO", "1", enabled: opts[:require_clean]) do
+            chain_runner.run_chain(chain_id)
+          end
+        end
+      end
 
       if opts[:json]
         @stdout.puts JSON.pretty_generate(manifest)

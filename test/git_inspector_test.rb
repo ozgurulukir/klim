@@ -70,6 +70,42 @@ class GitInspectorTest < AuditManagerTestCase
     assert_operator calls.size, :<=, 6, "unexpected subprocess count: #{calls.inspect}"
   end
 
+  def test_default_branch_and_default_base_ref_resolution
+    assert_nil AuditManager::GitInspector.default_info["default_branch"]
+
+    env = AuditManager::GitInspector.inert_git_env(chdir: @repo_dir)
+    # Local branch only (no origin/HEAD): falls back to local HEAD branch.
+    local_branch = `git -C #{@repo_dir} rev-parse --abbrev-ref HEAD`.strip
+    assert_equal local_branch, AuditManager::GitInspector.default_branch(@repo_dir, env: env)
+    assert_equal local_branch, AuditManager::GitInspector.default_base_ref(@repo_dir, env: env)
+    assert_equal local_branch, AuditManager::GitInspector.inspect_repo(@repo_dir)["default_branch"]
+    assert_equal local_branch, AuditManager::GitInspector.inspect_detailed(@repo_dir)["default_branch"]
+
+    # origin/HEAD points at a remote-tracking ref that exists locally.
+    first_commit = `git -C #{@repo_dir} rev-parse HEAD`.strip
+    `git -C #{@repo_dir} update-ref refs/remotes/origin/main #{first_commit}`
+    `git -C #{@repo_dir} symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main`
+    assert_equal "main", AuditManager::GitInspector.default_branch(@repo_dir, env: env)
+    assert_equal "origin/main", AuditManager::GitInspector.default_base_ref(@repo_dir, env: env)
+    assert_equal "main", AuditManager::GitInspector.inspect_detailed(@repo_dir)["default_branch"]
+    assert_equal "origin/main", AuditManager::WorktreeManager.default_base_ref(@repo_dir)
+
+    # origin/HEAD exists but its remote-tracking ref is missing: HEAD fallback.
+    `git -C #{@repo_dir} update-ref -d refs/remotes/origin/main`
+    assert_equal "main", AuditManager::GitInspector.default_branch(@repo_dir, env: env)
+    assert_equal "HEAD", AuditManager::GitInspector.default_base_ref(@repo_dir, env: env)
+
+    # Without origin/HEAD, the local HEAD branch becomes the default branch.
+    `git -C #{@repo_dir} symbolic-ref --delete refs/remotes/origin/HEAD`
+    assert_equal local_branch, AuditManager::GitInspector.default_branch(@repo_dir, env: env)
+    assert_equal local_branch, AuditManager::GitInspector.default_base_ref(@repo_dir, env: env)
+
+    # Detached HEAD: default_branch is nil and base falls back to HEAD.
+    `git -C #{@repo_dir} update-ref --no-deref HEAD #{first_commit}`
+    assert_nil AuditManager::GitInspector.default_branch(@repo_dir, env: env)
+    assert_equal "HEAD", AuditManager::GitInspector.default_base_ref(@repo_dir, env: env)
+  end
+
   def test_git_inspector_ignores_parent_git_dir_env_leak
     repo_a = File.join(@tmp_dir, "repo-a")
     repo_b = File.join(@tmp_dir, "repo-b")

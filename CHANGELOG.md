@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **Default-branch worktree base and opt-in fetch (#327):** Worktree runs with an empty `base_ref` now cut from the repository's default branch (`origin/<branch>` via `refs/remotes/origin/HEAD`, else the local default branch, else `HEAD`) instead of implicitly using `HEAD`, recorded as `worktree_base_source: "default_branch"`. `KLIM_FETCH_BEFORE_RUN=1` / `--fetch` opts into inert `git fetch --prune origin` before base resolution; `default_branch` is exposed in inspection, prompts, reports, and history.
+- **Dirty / non-default branch safety gate (#328):** Worktree runs warn on a dirty target tree or a checked-out branch other than the default branch; `KLIM_REQUIRE_CLEAN_REPO=1` / `--require-clean` refuses the run with a persisted error record and remediation instead of cutting a worktree. History records and chain step manifests now carry `default_branch`, `base_commit`, and `dirty_tree`.
+- **Autocommit and hook controls (#329):** `KLIM_AUTOCOMMIT=0` skips the finalize `git add -A` / `git commit` and preserves the dirty worktree and branch for inspection; `KLIM_RUN_HOOKS=1` allows the repository's own hooks on the finalize commit while keeping inert env and `commit.gpgsign=false`. Default behavior still commits with `--no-verify` and no repo hooks.
+
 ### Fixed
 
 - **Job `agent_args` validation at save time (#319):** `JobStore#normalize_and_validate` now enforces `AgentRegistry.validate_agent_args!` with the effective `agent_type`, so `klim jobs create --args` and direct `JobStore#save`/`#validate` reject directory overrides, sandbox/approval bypass flags, bare `--`, and malformed shell quoting immediately instead of persisting a job that fails at run time.

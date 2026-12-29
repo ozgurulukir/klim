@@ -10,11 +10,11 @@ Global option: `--lang <en|tr>` (or `KLIM_LANG=en|tr`). Default is canonical Eng
 
 | Command | Purpose | Key Options |
 |---|---|---|
-| `klim run [JOB_ID]` | Run one job or all enabled jobs | `--all`, `--dry-run`, `--json` |
+| `klim run [JOB_ID]` | Run one job or all enabled jobs | `--all`, `--dry-run`, `--fetch`, `--require-clean`, `--json` |
 | `klim status` | Show summary metrics and active data directory | `--json` |
 | `klim doctor` | Diagnose OS, Ruby, data dir, Git, scheduler, and agents | `--json`, `--no-update-check` |
 | `klim jobs <action>` | Manage jobs (`list`, `show`, `create`, `update`, `delete`, `enable`, `disable`) | `--id`, `--name`, `--repo`, `--agent`, `--prompt-id`, `--source`, `--workspace`, `--base-ref`, `--confirm-workspace-mode`, `--dry-run`, `--json` (all actions) |
-| `klim chains <action>` | Manage and run linear job chains (`list`, `show`, `create`, `update`, `delete`, `enable`, `disable`, `run`, `runs`) | `--id`, `--name`, `--steps`, `--cron`, `--handoff`, `--stop-on-error`, `--continue-on-error`, `--dry-run`, `--json` (all actions) |
+| `klim chains <action>` | Manage and run linear job chains (`list`, `show`, `create`, `update`, `delete`, `enable`, `disable`, `run`, `runs`) | `--id`, `--name`, `--steps`, `--cron`, `--handoff`, `--stop-on-error`, `--continue-on-error`, `--dry-run`, `--fetch`, `--require-clean`, `--json` (all actions) |
 | `klim prompts <action>` | Manage reusable prompts (`list`, `show`, `create`, `update`, `delete`) | `--id`, `--title`, `--content`, `--file`, `--dry-run`, `--json` (all actions) |
 | `klim agents` | List supported headless agents and local installation status | `--json` |
 | `klim history` | Inspect run history | `--job`, `--status`, `--limit`, `--json` |
@@ -96,7 +96,7 @@ outside every allowed root are rejected with `403`, so merely containing a
 - `enabled` (boolean, default `false`): Included in `klim run --all` and scheduler
 - `repo_dir` (string, required): Target local repository path
 - `workspace_mode` (string, default `read_only`): `read_only`, `worktree_write` (runs in an isolated `klim/<job_id>/<ts>` Git worktree branch, commits changes locally, never pushes, cleans up the worktree directory), or `worktree_autonomous` (opt-in isolated worktree mode whose prompt tells the agent it may push the isolated `klim/...` branch and open/update/merge PRs via `gh`/`glab` but must not force-push or push directly to `main`/`master`; these are prompt instructions, not Git-level enforcement; consecutive `worktree_autonomous` steps on the same repo in a chain reuse the existing `klim/...` branch)
-- `base_ref` (string, optional, default `""`): Worktree modes only — the revspec (branch, remote-tracking ref such as `origin/main`, tag, or commit) the isolated `klim/<job_id>/<ts>` branch is cut from when no earlier chain step supplies a branch. Empty means the repo's current `HEAD`. Priority at run time: continued chain branch > previous step's worktree branch > `base_ref` > `HEAD`. Klim never fetches, so a remote-tracking ref is only as fresh as the last `git fetch`; resolution failures fail the run with a hint. The effective ref and its source are recorded in the run history (`worktree_base_ref`, `worktree_base_source`: `continue`, `prev`, `job`, or `head`), the report's Worktree Summary, and the `AUDIT_BASE_REF` env var for script jobs
+- `base_ref` (string, optional, default `""`): Worktree modes only — the revspec (branch, remote-tracking ref such as `origin/main`, tag, or commit) the isolated `klim/<job_id>/<ts>` branch is cut from when no earlier chain step supplies a branch. Empty means the repository's default branch (`origin/<branch>` from `refs/remotes/origin/HEAD`, else the local default branch), falling back to `HEAD` when no default branch is known. Priority at run time: continued chain branch > previous step's worktree branch > `base_ref` > default branch > `HEAD`. Klim never fetches on its own, so a remote-tracking ref is only as fresh as the last `git fetch`; opt in with `KLIM_FETCH_BEFORE_RUN=1` or `--fetch` to run inert `git fetch --prune origin` first. Resolution failures fail the run with a hint. The effective ref and its source are recorded in the run history (`worktree_base_ref`, `worktree_base_source`: `continue`, `prev`, `job`, `default_branch`, or `head`), the report's Worktree Summary (including `Default Branch`), and the `AUDIT_BASE_REF` env var for script jobs
 - `agent_type` (string, default `agy`): `agy`, `claude`, `codex`, `opencode`, `gemini`, `custom`
 - `agent_bin`, `agent_model`, `agent_args` (string, optional)
 - `source_type` (string, default `prompt`): `prompt`, `inline`, or `file`
@@ -109,7 +109,7 @@ outside every allowed root are rejected with `403`, so merely containing a
 
 ### HistoryRecord (`<data_dir>/history.jsonl`)
 
-One JSON object per line: `run_id`, `timestamp`, `job_id`, `job_name`, `repo_dir`, `workspace_mode` (always emitted, defaults to `read_only`), `agent_type`, `source_type`, `duration_sec`, `exit_code`, `status` (`ok`, `error`, `timeout`, `skipped_locked`, `interrupted`), `dirty_tree`, `commit` (`hash`, `message`), `report_file`, optional `worktree_branch`, `changed_files_count`, `worktree_base_ref`, and `worktree_base_source` (present when the run kept a worktree branch), and optional chain fields (`chain_id`, `chain_run_id`, `step_index`) when executed inside a chain.
+One JSON object per line: `run_id`, `timestamp`, `job_id`, `job_name`, `repo_dir`, `workspace_mode` (always emitted, defaults to `read_only`), `agent_type`, `source_type`, `duration_sec`, `exit_code`, `status` (`ok`, `error`, `timeout`, `skipped_locked`, `interrupted`), `default_branch` (from `refs/remotes/origin/HEAD` or local `HEAD`, `null` when unknown), `base_commit` (worktree base commit or inspected `HEAD` hash), `dirty_tree` (target repo working tree state), `commit` (`hash`, `message`), `report_file`, optional `worktree_branch`, `changed_files_count`, `worktree_base_ref`, and `worktree_base_source` (present when the run kept a worktree branch), and optional chain fields (`chain_id`, `chain_run_id`, `step_index`) when executed inside a chain. Chain run manifests and `klim chains runs <id> --json` step entries also carry `default_branch`, `base_commit`, and `dirty_tree` from each step's run record.
 
 ### Chain (`<data_dir>/chains.json`)
 
