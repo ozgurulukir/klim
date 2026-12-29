@@ -153,7 +153,68 @@ Bir zincir içinde çalışan agent'lar, Markdown raporlarının sonuna çevreli
 }
 ```
 
-Son olmayan adımda `"continue": false` sonraki adımları temiz bir şekilde durdurur (`stop_reason: "stopped_by_handoff"`, kalan adımlar `skipped_by_handoff` olarak işaretlenir); son adımda uyarıyla yok sayılır. Bir adım iş yapmadıysa `"skip": true` kullanın (zincir devam eder). `blocker` 300 baytla, `data` ise `KLIM_HANDOFF_DATA_MAX_BYTES` ile (varsayılan 8192 bayt) sınırlanır; satır içi bağlam taşarsa tam `handoff.json` dosyasına `full_handoff_file` ile işaret edilir. Klim, adım başına yapıları `<data_dir>/chains/<chain_id>/runs/<chain_run_id>/step-NN-<job_id>/{input.json, handoff.json}` altında, koşum özetini ise `manifest.json` + `<data_dir>/chains/<chain_id>/latest.json` içinde saklar. Manifestler her zaman `budget_sec` (yapılandırılan `max_duration_sec`) ve `budget_spent_sec` (`duration_sec` ile aynı yuvarlanmış değer) alanlarını içerir. Bir kesinti (SIGINT/SIGTERM) `status: "aborted"` / `stop_reason: "interrupted"` içeren bir manifest yazar, devam eden adımı `aborted` olarak kaydeder (korunan worktree, dal ve çocuk PID dahil) ve `interrupted` geçmiş satırı ile rapor üretir. `manifest.json` içermeyen koşum dizinleri `klim chains runs` çıktısında `status: "incomplete"` olarak görünür ve `klim gc` tarafından belirli bir süre sonra temizlenir.
+#### `continue` ve `skip` anlamları
+
+| Alan değeri | Etki |
+|---|---|
+| `continue: true` veya atlanmış (varsayılan) | Sonraki adım çalışır. |
+| Son olmayan adımda `continue: false` | Zincir durur (`stop_reason: "stopped_by_handoff"`); kalan adımlar `skipped_by_handoff` olur. |
+| Son adımda `continue: false` | Uyarıyla yok sayılır. |
+| `skip: true` | Adım iş yapmadı (işlem yok); zincir devam eder. |
+
+#### Yük sınırları ve kırpma
+
+`data`, `KLIM_HANDOFF_DATA_MAX_BYTES` ile (varsayılan 8192 bayt, `1024..65536` aralığına sıkıştırılır) sınırlanır; `blocker` 300 baytla sınırlanır ve string uzunlukları, anahtar sayıları ile iç içe derinlik temizlenir. Önceki handoff 4096 baytlık satır içi bağlam bütçesini aştığında `ChainHandoff.build_inline_handoff_json` yapısal olarak geçerli JSON'a kırpar ve `"data_truncated": true` ile tam `handoff.json` dosyasına işaret eden `full_handoff_file` ekler. Ayrıştırılmış handoff'u olmayan `best_effort` zincirler kırpılmış rapor alıntısına geri döner.
+
+#### Doğrulama (`best_effort` ve `strict`)
+
+`strict` yalnızca `klim-handoff` bloğunun JSON nesnesi olarak ayrıştırılabildiğini ve yapılandırıldığında zorunlu `handoff_keys` / `handoff_data_keys` anahtarlarının boş olmadan bulunduğunu doğrular; key değerlerinin veya tiplerinin keyfi doğrulamasını **yapmaz**. `strict` modunda eksik/geçersiz JSON adımı `invalid_output` olarak işaretler. `best_effort` (varsayılan) geçerli handoff bloğu bulunamadığında rapor alıntısına geri döner.
+
+#### Kurallar
+
+Makine tarafından okunabilir kimlik/durum ve kısa bir `data.blocker` dizgesini `data` (veya `blocker`) içine, insan okunabilir özeti `summary` içine koyun; `blocker` kısa olsun. Normal ve iş yapmayan son olmayan adımlar her zaman `continue: true` üretir — "yapılacak iş yok" bir durdurma nedeni değildir. Bkz. [zincir yazma kontrol listesi](../skills/klim/SKILL.md#chain-authoring-checklist).
+
+#### Zincir koşum yapıları ve inceleme
+
+Klim, adım başına yapıları `<data_dir>/chains/<chain_id>/runs/<chain_run_id>/step-NN-<job_id>/{input.json, handoff.json}` altında, koşum özetini `manifest.json` içinde ve son koşum göstergesini `<data_dir>/chains/<chain_id>/latest.json` (`chain_id`, `chain_run_id`, `updated_at`) içinde saklar; bunlar hedef depolara asla dokunmaz.
+
+| Dosya | Anahtar alanlar |
+|---|---|
+| `input.json` | `chain_id`, `chain_run_id`, `step_index`, `total_steps`, `job_id`, `prev_job_id`, `prev_status`, `prev_report_file`, `prev_handoff_file`, `prev_worktree_branch`, `prev_handoff` |
+| `handoff.json` | `chain_id`, `chain_run_id`, `step_index`, `job_id`, `status`, `report_file`, `found`, `valid`, `error`, `blocker`, `data_truncated`, `data` |
+| `manifest.json` | `chain_id`, `chain_name`, `chain_run_id`, `status`, `stop_reason`, `handoff_mode`, `stop_on_error`, `started_at`, `finished_at`, `duration_sec`, `budget_sec`, `budget_spent_sec`, `run_dir`, `steps`, opsiyonel `warnings`, `cleanup`, `cleaned_worktrees`, `cleaned_branches`, `cleanup_errors` |
+
+`klim chains runs --json` son manifestleri (en yeni önce) döndürür; her `manifest.steps` girdisi `step_index`, `job_id`, `run_id`, `status`, `duration_sec`, `exit_code`, `report_file`, `repo_dir`, `default_branch`, `base_commit`, `dirty_tree`, `worktree_branch`, `worktree_dir`, `input_file`, `handoff_file`, `handoff_valid`, `handoff_error`, `handoff`, `blocker`, `handoff_data_keys`, `handoff_data_truncated` ve opsiyonel `noop` / `child_pid` alanlarını taşır; atlanan adımlarda `duration_sec: 0.0` ve yapı alanları `null`'dur.
+
+Manifestteki `stop_reason` zincirin neden durduğunu gösterir:
+
+| `stop_reason` | Anlamı ve sonraki adım |
+|---|---|
+| `nil` | Durdurma yok; adım durumlarını inceleyin. |
+| `step_failed` | `stop_on_error` açıkken bir adım `error`/`timeout`/`skipped_locked` ile bitti; o adımın raporunu ve `.err.log` dosyasını okuyun. |
+| `invalid_handoff` | Strict zincirde geçersiz/eksik `klim-handoff` bloğu; `handoff_error` ve rapor sonunu kontrol edin. |
+| `stopped_by_handoff` | Son olmayan bir adım `continue: false` verdi; `handoff.json` içindeki `blocker` ve `data` alanlarına bakın. |
+| `budget_exhausted` | `max_duration_sec` sonraki adıma yetmiyor; bütçeyi artırın veya adımları daraltın. |
+| `interrupted` | SIGINT/SIGTERM koşumu iptal etti; `aborted` adımı ve korunan worktree/dalı inceleyin. |
+| `locked` | Per-chain kilidi tutuluyordu (`status: "skipped_locked"`); bekleyip yeniden deneyin. |
+
+Manifest veya adımdaki `status` değerleri ve sonraki adımlar:
+
+| `status` | Sonraki adım |
+|---|---|
+| `ok` | İşlem gerekmez; gerekirse adım handoff'larını inceleyin. |
+| `error` | Adım raporunu ve `.err.log` dosyasını okuyup düzeltin ve yeniden çalıştırın. |
+| `timeout` | Adımın `timeout_sec` değerini artırın veya kapsamını daraltın. |
+| `aborted` | Kesintiye uğradı; korunan worktree/dalı inceleyip yeniden çalıştırın. |
+| `skipped_locked` | Aktif kilit sahibinin bitmesini bekleyip yeniden deneyin. |
+| `incomplete` | `manifest.json` içermeyen koşum dizini; `klim gc` bekleme süresi sonra kaldırır. |
+| `invalid_output` | Geçerli bir `klim-handoff` bloğu (veya `strict` modunda zorunlu anahtarlar) üretin. |
+| `skipped` | Bütçe durdurması veya kesinti sonrası beklenen durum; `stop_reason` değerine bakın. |
+| `skipped_by_handoff` | Son olmayan `continue: false` sonrası beklenen durum; `blocker`/`data` alanlarına bakın. |
+
+**Dry-run uyarısı:** `klim chains run <CHAIN_ID> --dry-run --json` hiçbir agent veya betik çağırmaz ve worktree oluşturmaz, ancak yine de sentetik adım raporları (`"data": {"dry_run": true}` içeren handoff'lar), `manifest.json`, `latest.json` ve `history.jsonl` kayıtlarıyla sentetik bir koşum dizini yazar. Bu koşumlar `dry_run` incelenmedikçe veya temizlenmedikçe `klim chains runs` içinde görünür.
+
+Manifestler her zaman `budget_sec` (yapılandırılan `max_duration_sec`) ve `budget_spent_sec` (`duration_sec` ile aynı yuvarlanmış değer) alanlarını içerir. Bir kesinti (SIGINT/SIGTERM) `status: "aborted"` / `stop_reason: "interrupted"` içeren bir manifest yazar, devam eden adımı `aborted` olarak kaydeder (korunan worktree, dal ve çocuk PID dahil) ve `interrupted` geçmiş satırı ile rapor üretir. `manifest.json` içermeyen koşum dizinleri `klim chains runs` çıktısında `status: "incomplete"` olarak görünür ve `klim gc` tarafından belirli bir süre sonra temizlenir.
 
 `klim chains run <CHAIN_ID> --cleanup[=success|always]`, o koşumun `<data_dir>/worktrees` altındaki korunan worktree'lerini ve oluşturduğu `klim/...` dallarını temizler; çıplak `--cleanup` varsayılan olarak `success` kullanır (yalnızca `status: "ok"` ve `stop_reason` null iken), `always` ise başarısız veya handoff ile durdurulmuş koşumları da temizler (kesintili koşumlarda asla çalışmaz). İstendiğinde manifeste `cleanup` (mod), `cleaned_worktrees`, `cleaned_branches` ve `cleanup_errors` (temizlenmiş; temizlik hataları zincir `status`'unu değiştirmez) eklenir. `--cleanup` verilmediğinde insan okunabilir çıktı, bu tür yapılar varsa tam `klim gc --dry-run` ve `git branch -D <klim/...>` sonraki adım komutlarını yazdırır (`--json` ipucunu atlar).
 

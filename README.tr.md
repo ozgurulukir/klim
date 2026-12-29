@@ -31,6 +31,9 @@ bundle exec exe/klim ui
 
 Dashboard `http://127.0.0.1:4567` adresinde açılır (varsayılan dil İngilizce `en`; topbar'daki `EN / TR` seçicisi veya `KLIM_LANG=tr` ile Türkçe açılır). İlk çalıştırmada `Config#bootstrap!` boş `jobs.json`, `PromptStore#bootstrap!` boş `prompts.json` dosyalarını kullanıcı veri dizininde oluşturur; `chains.json` ise ilk zincir kaydedildiğinde oluşturulur; böylece yalnızca açıkça tanımladığınız promptlar ve işler çalışır.
 
+> [!NOTE]
+> Ne prompt kütüphanesi ne de örnek zincir/iş JSON'u gönderilir: `data/` gitignore kapsamındadır ve gem'e dahil edilmez. Desen rehberi düz metin dokümanlarda ve adım listelerinde yaşar; bkz. [CONTRIBUTING.md](CONTRIBUTING.md#no-prompt-library-or-example-json-assets).
+
 ## Ekran görüntüleri
 
 ![Klim Çoklu Repo İş Paneli](docs/screenshots/dashboard.png)
@@ -101,6 +104,7 @@ Dokümantasyon Diátaxis yapısını izler (kanonik İngilizce ve `*.tr.md` Tür
 |---|---|---|---|
 | Hızlı başlangıç (Tutorial) | [docs/getting-started.tr.md](docs/getting-started.tr.md) | [docs/getting-started.md](docs/getting-started.md) | Kurulumdan ilk işe ve rapora adım adım rehber |
 | Kullanım senaryoları (How-to) | [docs/use-cases.tr.md](docs/use-cases.tr.md) | [docs/use-cases.md](docs/use-cases.md) | Gece denetimleri, çoklu agent zincirleri, izole worktree düzeltmeleri ve Web UI taslak akışları |
+| Zincir desenleri (How-to) | [docs/chain-patterns.tr.md](docs/chain-patterns.tr.md) | [docs/chain-patterns.md](docs/chain-patterns.md) | İş başına dalga, depo geneli tarama, doğrulama döngüsü ve prompt yerleşimi için düz metin tarifler |
 | Mimari (Explanation) | [docs/architecture.tr.md](docs/architecture.tr.md) | [docs/architecture.md](docs/architecture.md) | Bileşenler, çalıştırma modları (`prompt`/`inline`/`file`), `flock`/timeout ve güvenlik |
 | Kontratlar (Reference) | [docs/api-and-data-contracts.tr.md](docs/api-and-data-contracts.tr.md) | [docs/api-and-data-contracts.md](docs/api-and-data-contracts.md) | CLI komutları, çıkış kodları, HTTP uç noktaları ve JSON/JSONL şemaları |
 | Yapılandırma (Reference) | [docs/config-reference.tr.md](docs/config-reference.tr.md) | [docs/config-reference.md](docs/config-reference.md) | Ortam değişkenleri, betik değişkenleri ve kullanıcı veri dizini düzeni |

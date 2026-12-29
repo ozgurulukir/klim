@@ -153,7 +153,68 @@ Agents running inside a chain append a fenced JSON block at the end of their Mar
 }
 ```
 
-Setting `"continue": false` on a non-final step stops subsequent steps cleanly (`stop_reason: "stopped_by_handoff"`, remaining steps marked `skipped_by_handoff`); on the final step it is ignored with a warning. Use `"skip": true` when a step did no work (the chain continues). `blocker` is capped at 300 bytes and `data` at `KLIM_HANDOFF_DATA_MAX_BYTES` (8192 bytes by default); oversized inline context points to the full `handoff.json` via `full_handoff_file`. Klim stores per-step artifacts under `<data_dir>/chains/<chain_id>/runs/<chain_run_id>/step-NN-<job_id>/{input.json, handoff.json}` and a run summary in `manifest.json` + `<data_dir>/chains/<chain_id>/latest.json`. Manifests always include `budget_sec` (configured `max_duration_sec`) and `budget_spent_sec` (same rounded value as `duration_sec`). An interrupt (SIGINT/SIGTERM) persists a manifest with `status: "aborted"` / `stop_reason: "interrupted"`, records the in-flight step as `aborted` (including preserved worktree, branch, and child PID), and writes an `interrupted` history row plus report. Run directories without a manifest surface as `status: "incomplete"` in `klim chains runs` and are removed by `klim gc` after a bounded grace period.
+#### `continue` and `skip` semantics
+
+| Field value | Effect |
+|---|---|
+| `continue: true` or omitted (default) | Next step runs. |
+| `continue: false` on a non-final step | Chain stops (`stop_reason: "stopped_by_handoff"`); remaining steps are `skipped_by_handoff`. |
+| `continue: false` on the final step | Ignored with a warning. |
+| `skip: true` | Step did no work (no-op); the chain continues. |
+
+#### Payload limits and truncation
+
+`data` is capped at `KLIM_HANDOFF_DATA_MAX_BYTES` (8192 bytes by default, clamped to `1024..65536`); `blocker` is capped at 300 bytes, and string lengths, key counts, and nesting depth are sanitized. When the previous handoff exceeds the 4096-byte inline context budget, `ChainHandoff.build_inline_handoff_json` structurally truncates it to still-valid JSON with `"data_truncated": true` and a `full_handoff_file` pointer to the full `handoff.json`. `best_effort` chains with no parsed handoff fall back to a truncated report excerpt.
+
+#### Validation (`best_effort` vs `strict`)
+
+`strict` validates only that a `klim-handoff` block parses as a JSON object and that, when configured, required `handoff_keys` and `handoff_data_keys` are present and non-blank; it does **not** validate arbitrary key values or types. Missing or invalid JSON in `strict` mode marks the step `invalid_output`. `best_effort` (default) falls back to a report excerpt when no valid handoff block is found.
+
+#### Conventions
+
+Put machine-readable ids/status and a short `data.blocker` string in `data` (or `blocker`), and a human-readable summary in `summary`; keep `blocker` short. Normal and no-op non-final steps always emit `continue: true` — "nothing to do" is not a stop. See the [chain authoring checklist](../skills/klim/SKILL.md#chain-authoring-checklist).
+
+#### Chain run artifacts and inspection
+
+Klim stores per-step artifacts under `<data_dir>/chains/<chain_id>/runs/<chain_run_id>/step-NN-<job_id>/{input.json, handoff.json}`, a run summary in `manifest.json`, and a pointer in `<data_dir>/chains/<chain_id>/latest.json` (`chain_id`, `chain_run_id`, `updated_at`); these never touch target repositories.
+
+| File | Key fields |
+|---|---|
+| `input.json` | `chain_id`, `chain_run_id`, `step_index`, `total_steps`, `job_id`, `prev_job_id`, `prev_status`, `prev_report_file`, `prev_handoff_file`, `prev_worktree_branch`, `prev_handoff` |
+| `handoff.json` | `chain_id`, `chain_run_id`, `step_index`, `job_id`, `status`, `report_file`, `found`, `valid`, `error`, `blocker`, `data_truncated`, `data` |
+| `manifest.json` | `chain_id`, `chain_name`, `chain_run_id`, `status`, `stop_reason`, `handoff_mode`, `stop_on_error`, `started_at`, `finished_at`, `duration_sec`, `budget_sec`, `budget_spent_sec`, `run_dir`, `steps`, optional `warnings`, `cleanup`, `cleaned_worktrees`, `cleaned_branches`, `cleanup_errors` |
+
+`klim chains runs --json` returns recent manifests (newest first); each `manifest.steps` entry carries `step_index`, `job_id`, `run_id`, `status`, `duration_sec`, `exit_code`, `report_file`, `repo_dir`, `default_branch`, `base_commit`, `dirty_tree`, `worktree_branch`, `worktree_dir`, `input_file`, `handoff_file`, `handoff_valid`, `handoff_error`, `handoff`, `blocker`, `handoff_data_keys`, `handoff_data_truncated`, and optional `noop` / `child_pid`; skipped steps have `duration_sec: 0.0` and `null` artifact fields.
+
+`stop_reason` in the manifest tells you why a chain stopped:
+
+| `stop_reason` | Meaning and next action |
+|---|---|
+| `nil` | No stop; inspect individual step statuses. |
+| `step_failed` | A step ended `error`/`timeout`/`skipped_locked` with `stop_on_error` on; read that step's report and `.err.log`. |
+| `invalid_handoff` | Strict chain got an invalid/missing `klim-handoff` block; check `handoff_error` and the report tail. |
+| `stopped_by_handoff` | A non-final step set `continue: false`; check `blocker` and `data` in its `handoff.json`. |
+| `budget_exhausted` | `max_duration_sec` cannot fit the next step; raise the budget or narrow steps. |
+| `interrupted` | SIGINT/SIGTERM aborted the run; inspect the `aborted` step and preserved worktree/branch. |
+| `locked` | Per-chain lock was held (`status: "skipped_locked"`); wait and retry. |
+
+`status` values on the manifest or a step and their next action:
+
+| `status` | Next action |
+|---|---|
+| `ok` | None; inspect step handoffs if needed. |
+| `error` | Read the step report and `.err.log`, then fix and re-run. |
+| `timeout` | Raise the step's `timeout_sec` or narrow its scope. |
+| `aborted` | Interrupted; inspect the preserved worktree/branch and re-run. |
+| `skipped_locked` | Wait for the active lock holder and retry. |
+| `incomplete` | Run dir without `manifest.json`; `klim gc` removes it after a grace period. |
+| `invalid_output` | Emit a valid `klim-handoff` block (or required keys in `strict` mode). |
+| `skipped` | Expected after a budget stop or interrupt; check `stop_reason`. |
+| `skipped_by_handoff` | Expected after a non-final `continue: false`; check `blocker`/`data`. |
+
+**Dry-run caveat:** `klim chains run <CHAIN_ID> --dry-run --json` invokes no agent or script and creates no worktrees, but still writes a synthetic run directory with synthetic step reports whose handoffs contain `"data": {"dry_run": true}`, plus `manifest.json`, `latest.json`, and `history.jsonl` entries. Those runs appear in `klim chains runs` unless you inspect `dry_run` or clean them up.
+
+Manifests always include `budget_sec` (configured `max_duration_sec`) and `budget_spent_sec` (same rounded value as `duration_sec`). An interrupt (SIGINT/SIGTERM) persists a manifest with `status: "aborted"` / `stop_reason: "interrupted"`, records the in-flight step as `aborted` (including preserved worktree, branch, and child PID), and writes an `interrupted` history row plus report. Run directories without a manifest surface as `status: "incomplete"` in `klim chains runs` and are removed by `klim gc` after a bounded grace period.
 
 `klim chains run <CHAIN_ID> --cleanup[=success|always]` removes preserved worktrees under `<data_dir>/worktrees` and `klim/...` branches created by that run; bare `--cleanup` defaults to `success` (only when `status: "ok"` and `stop_reason` is null), while `always` also cleans failed or handoff-stopped runs (never an interrupted run). When requested, the manifest adds `cleanup` (mode), `cleaned_worktrees`, `cleaned_branches`, and `cleanup_errors` (sanitized; cleanup failures never change chain `status`). Without `--cleanup`, human output prints the exact `klim gc --dry-run` and `git branch -D <klim/...>` next-step hints when such artifacts exist (`--json` omits the hint).
 
