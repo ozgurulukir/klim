@@ -377,7 +377,7 @@ module AuditManager
                 '(-a --all)'{-a,--all}'[Run all enabled jobs]' \
                 '(-n --dry-run)'{-n,--dry-run}'[Dry-run without invoking agents or scripts]' \
                 '--fetch[Fetch origin before resolving the worktree base]' \
-                '--require-clean[Refuse worktree runs on dirty or non-default branches]' \
+                '--require-clean[Refuse worktree runs on dirty trees, non-default branches, or detached HEAD]' \
                 '(-j --json)'{-j,--json}'[Emit JSON output]' \
                 '1:job:_klim_jobs'
               ;;
@@ -502,7 +502,7 @@ module AuditManager
                       '1:chain:_klim_chains'
                     ;;
                   run)
-                    _arguments '(-n --dry-run)'{-n,--dry-run}'[Dry-run]' '--exclusive[Serialize chain runs with a global chain lock]' '--fetch[Fetch origin before resolving the worktree base]' '--require-clean[Refuse worktree runs on dirty or non-default branches]' '--cleanup[Clean up worktrees and klim branches]:mode:(success always)' '(-j --json)'{-j,--json}'[Emit JSON output]' '1:chain:_klim_chains'
+                    _arguments '(-n --dry-run)'{-n,--dry-run}'[Dry-run]' '--exclusive[Serialize chain runs with a global chain lock]' '--fetch[Fetch origin before resolving the worktree base]' '--require-clean[Refuse worktree runs on dirty trees, non-default branches, or detached HEAD]' '--cleanup[Clean up worktrees and klim branches]:mode:(success always)' '(-j --json)'{-j,--json}'[Emit JSON output]' '1:chain:_klim_chains'
                     ;;
                   runs)
                     _arguments '(-l --limit)'{-l,--limit}'[Max records]:count:' '(-j --json)'{-j,--json}'[Emit JSON output]' '1:chain:_klim_chains'
@@ -663,7 +663,7 @@ module AuditManager
         complete -c klim -n "__fish_seen_subcommand_from run" -s a -l all -d "Run all enabled jobs"
         complete -c klim -n "__fish_seen_subcommand_from run" -s n -l dry-run -d "Dry-run without invoking agents or scripts"
         complete -c klim -n "__fish_seen_subcommand_from run" -l fetch -d "Fetch origin before resolving the worktree base"
-        complete -c klim -n "__fish_seen_subcommand_from run" -l require-clean -d "Refuse worktree runs on dirty or non-default branches"
+        complete -c klim -n "__fish_seen_subcommand_from run" -l require-clean -d "Refuse worktree runs on dirty trees, non-default branches, or detached HEAD"
         complete -c klim -n "__fish_seen_subcommand_from run" -s j -l json -d "Emit JSON output"
         complete -c klim -n "__fish_seen_subcommand_from run" -a "(klim __complete jobs 2>/dev/null)"
 
@@ -755,7 +755,7 @@ module AuditManager
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from run" -s n -l dry-run -d "Dry-run without invoking agents or scripts"
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from run" -l exclusive -d "Serialize chain runs with a global chain lock"
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from run" -l fetch -d "Fetch origin before resolving the worktree base"
-        complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from run" -l require-clean -d "Refuse worktree runs on dirty or non-default branches"
+        complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from run" -l require-clean -d "Refuse worktree runs on dirty trees, non-default branches, or detached HEAD"
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from run" -l cleanup -r -a "success always" -d "Clean up worktrees and klim branches"
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from runs" -s l -l limit -r -d "Max records"
         complete -c klim -n "__fish_seen_subcommand_from chains chain; and __fish_seen_subcommand_from validate" -l check-refs -d "Resolve step base_refs inertly"

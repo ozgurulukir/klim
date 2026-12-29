@@ -30,7 +30,7 @@ module AuditManager
         o.on("-a", "--all", "Run all enabled jobs") { opts[:all] = true }
         o.on("-n", "--dry-run", "Run without invoking the AI agent or custom scripts (AUDIT_DRY_RUN=1)") { opts[:dry_run] = true }
         o.on("--fetch", "Fetch origin before resolving the worktree base (KLIM_FETCH_BEFORE_RUN=1)") { opts[:fetch] = true }
-        o.on("--require-clean", "Refuse worktree runs on dirty or non-default branches (KLIM_REQUIRE_CLEAN_REPO=1)") { opts[:require_clean] = true }
+        o.on("--require-clean", "Refuse worktree runs on dirty trees, non-default branches, or detached HEAD (KLIM_REQUIRE_CLEAN_REPO=1)") { opts[:require_clean] = true }
         o.on("-j", "--json", "Emit JSON output") { opts[:json] = true }
       end
       rest = parser.parse(args)

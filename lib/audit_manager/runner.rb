@@ -369,8 +369,11 @@ module AuditManager
       end
       default_branch = detailed_info["default_branch"]
       branch = detailed_info["branch"]
-      if default_branch && branch && branch != default_branch
-        warnings << "Warning - target repo '#{job["repo_dir"]}' is on branch '#{branch}' instead of default branch '#{default_branch}'; the worktree base may differ from the default branch."
+      if detached_head?(detailed_info, branch)
+        warnings << "Warning - target repo '#{job["repo_dir"]}' is in detached HEAD or its branch is unknown; " \
+                    "no reliable branch was detected, so the worktree base may fall back to #{detached_base_hint(default_branch)}."
+      elsif default_branch && branch && branch != default_branch
+        warnings << "Warning - target repo '#{job["repo_dir"]}' is on branch '#{LogSanitizer.sanitize_message(branch)}' instead of default branch '#{LogSanitizer.sanitize_message(default_branch)}'; the worktree base may differ from the default branch."
       end
       warnings.each { |message| warn_sanitized(message) }
     end
@@ -382,15 +385,31 @@ module AuditManager
       reasons << "the target working tree has uncommitted changes (dirty tree)" if detailed_info["dirty_tree"]
       default_branch = detailed_info["default_branch"]
       branch = detailed_info["branch"]
-      safe_default = default_branch ? LogSanitizer.sanitize_message(default_branch) : "the default branch"
-      if default_branch && branch && branch != default_branch
+      safe_default = default_branch ? LogSanitizer.sanitize_message(default_branch).strip : ""
+      safe_default = nil if safe_default.empty?
+      default_label = safe_default ? "'#{safe_default}'" : "the default branch"
+      if detached_head?(detailed_info, branch)
+        reasons << "the target repo is in detached HEAD or its branch is unknown " \
+                   "(no reliable branch was detected; the worktree base may fall back to #{detached_base_hint(default_branch)})"
+      elsif safe_default && branch && branch != default_branch
         reasons << "the target repo is on branch '#{LogSanitizer.sanitize_message(branch)}' instead of default branch '#{safe_default}'"
       end
       return nil if reasons.empty?
 
       "Cannot run job '#{job["id"]}' because KLIM_REQUIRE_CLEAN_REPO=1 and #{reasons.join("; ")}. " \
-        "To fix, commit or stash your changes and switch to '#{safe_default}' before running, " \
+        "To fix, commit or stash your changes and check out #{default_label} before running, " \
         "or set KLIM_REQUIRE_CLEAN_REPO=0 to allow this run.\n"
+    end
+
+    def detached_head?(detailed_info, branch)
+      detailed_info.fetch("is_git_repo", true) && (branch == "HEAD" || branch.nil?)
+    end
+
+    def detached_base_hint(default_branch)
+      safe_default = default_branch ? LogSanitizer.sanitize_message(default_branch).strip : ""
+      return "HEAD" if safe_default.empty?
+
+      "the default branch '#{safe_default}' or HEAD"
     end
 
     def warn_sanitized(message)

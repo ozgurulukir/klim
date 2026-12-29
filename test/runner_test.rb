@@ -1105,6 +1105,170 @@ class RunnerTest < AuditManagerTestCase
     assert_equal true, chain_json.first["steps"].first["dirty_tree"]
   end
 
+  def test_runner_detached_head_warning_and_clean_repo_refusal
+    skip "sh hook scripts are not applicable on Windows" if AuditManager::Platform.windows?
+
+    assert_system("git", "checkout", "--detach", "HEAD", chdir: @repo_dir)
+    assert_nil AuditManager::GitInspector.inspect_detailed(@repo_dir)["default_branch"]
+
+    AuditManager::JobStore.new(@config).save(
+      {
+        "id" => "detached-job", "name" => "Detached Job", "enabled" => true,
+        "repo_dir" => @repo_dir, "source_type" => "inline", "workspace_mode" => "worktree_write",
+        "timeout_sec" => 30
+      },
+      inline_script: "#!/usr/bin/env bash\necho '# detached'\necho detached > detached.txt\n", creating: true
+    )
+
+    _out, warning = capture_io do
+      @allowed_rec = AuditManager::Runner.new(config: @config).run_job("detached-job")
+    end
+    assert_equal "ok", @allowed_rec["status"]
+    assert_includes warning, "detached HEAD"
+    assert_includes warning, "no reliable branch was detected, so the worktree base may fall back to HEAD"
+    assert_nil @allowed_rec["default_branch"]
+    assert_equal false, @allowed_rec["dirty_tree"]
+    assert_equal "HEAD", @allowed_rec["worktree_base_ref"]
+    assert_equal "head", @allowed_rec["worktree_base_source"]
+
+    ENV["KLIM_REQUIRE_CLEAN_REPO"] = "1"
+    refused = nil
+    _out, refusal_warning = capture_io do
+      refused = AuditManager::Runner.new(config: @config).run_job("detached-job")
+    end
+    assert_empty refusal_warning, "a refusal should not also emit advisory warnings"
+    assert_equal "error", refused["status"]
+    assert_equal 1, refused["exit_code"]
+    refusal_text = File.read(refused["report_file"])
+    assert_includes refusal_text, "KLIM_REQUIRE_CLEAN_REPO=1"
+    assert_includes refusal_text, "detached HEAD"
+    assert_includes refusal_text, "check out the default branch before running"
+    refute_includes refusal_text, "set base_ref explicitly"
+    assert_includes refusal_text, "KLIM_REQUIRE_CLEAN_REPO=0"
+    assert_equal "error", AuditManager::HistoryStore.new(@config).all.first["status"]
+
+    runner = AuditManager::Runner.new(config: @config)
+    non_repo = { "exists" => true, "is_git_repo" => false, "branch" => nil, "default_branch" => nil, "dirty_tree" => false }
+    assert_nil runner.send(:clean_repo_refusal, { "id" => "detached-job" }, non_repo)
+    assert_nil runner.send(:clean_repo_refusal, { "id" => "detached-job" }, nil)
+    ENV.delete("KLIM_REQUIRE_CLEAN_REPO")
+  end
+
+  def test_runner_detached_head_with_known_default_branch_names_it_in_warning_and_refusal
+    skip "sh hook scripts are not applicable on Windows" if AuditManager::Platform.windows?
+
+    assert_system("git", "update-ref", "refs/remotes/origin/main", "HEAD", chdir: @repo_dir)
+    assert_system("git", "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main", chdir: @repo_dir)
+    assert_system("git", "checkout", "--detach", "HEAD", chdir: @repo_dir)
+    detailed = AuditManager::GitInspector.inspect_detailed(@repo_dir)
+    assert_equal "HEAD", detailed["branch"]
+    assert_equal "main", detailed["default_branch"]
+
+    AuditManager::JobStore.new(@config).save(
+      {
+        "id" => "detached-known-job", "name" => "Detached Known Job", "enabled" => true,
+        "repo_dir" => @repo_dir, "source_type" => "inline", "workspace_mode" => "worktree_write",
+        "timeout_sec" => 30
+      },
+      inline_script: "#!/usr/bin/env bash\necho '# detached known'\necho known > known.txt\n", creating: true
+    )
+
+    _out, warning = capture_io do
+      @allowed_rec = AuditManager::Runner.new(config: @config).run_job("detached-known-job")
+    end
+    assert_equal "ok", @allowed_rec["status"]
+    assert_equal 1, warning.lines.grep(/detached HEAD/).size
+    assert_includes warning, "the default branch 'main' or HEAD"
+    assert_equal "main", @allowed_rec["default_branch"]
+    assert_equal "origin/main", @allowed_rec["worktree_base_ref"]
+
+    ENV["KLIM_REQUIRE_CLEAN_REPO"] = "1"
+    refused = nil
+    _out, refusal_warning = capture_io do
+      refused = AuditManager::Runner.new(config: @config).run_job("detached-known-job")
+    end
+    assert_empty refusal_warning
+    assert_equal "error", refused["status"]
+    refusal_text = File.read(refused["report_file"])
+    assert_includes refusal_text, "detached HEAD"
+    assert_includes refusal_text, "the default branch 'main' or HEAD"
+    assert_includes refusal_text, "check out 'main' before running"
+    refute_includes refusal_text, "set base_ref explicitly"
+  end
+
+  def test_runner_clean_repo_refusal_treats_nil_branch_in_git_repo_as_detached
+    ENV["KLIM_REQUIRE_CLEAN_REPO"] = "1"
+    runner = AuditManager::Runner.new(config: @config)
+    detailed = { "exists" => true, "is_git_repo" => true, "branch" => nil, "default_branch" => "main", "dirty_tree" => false }
+    job = { "id" => "nil-branch-job" }
+
+    _out, warning = capture_io { runner.send(:warn_worktree_safety!, job, detailed) }
+    assert_equal 1, warning.lines.grep(/detached HEAD/).size
+    assert_includes warning, "the default branch 'main' or HEAD"
+
+    refusal = runner.send(:clean_repo_refusal, job, detailed)
+    assert_includes refusal, "detached HEAD or its branch is unknown"
+    assert_includes refusal, "the default branch 'main' or HEAD"
+    assert_includes refusal, "check out 'main' before running"
+    refute_includes refusal, "set base_ref explicitly"
+  end
+
+  def test_runner_require_clean_repo_zero_allows_clean_detached_head_without_refusal
+    skip "sh hook scripts are not applicable on Windows" if AuditManager::Platform.windows?
+
+    assert_system("git", "checkout", "--detach", "HEAD", chdir: @repo_dir)
+    AuditManager::JobStore.new(@config).save(
+      {
+        "id" => "detached-allowed-job", "name" => "Detached Allowed Job", "enabled" => true,
+        "repo_dir" => @repo_dir, "source_type" => "inline", "workspace_mode" => "worktree_write",
+        "timeout_sec" => 30
+      },
+      inline_script: "#!/usr/bin/env bash\necho '# detached allowed'\necho allowed > allowed.txt\n", creating: true
+    )
+
+    ENV["KLIM_REQUIRE_CLEAN_REPO"] = "0"
+    rec = nil
+    _out, warning = capture_io do
+      rec = AuditManager::Runner.new(config: @config).run_job("detached-allowed-job")
+    end
+    assert_equal "ok", rec["status"]
+    # KLIM_REQUIRE_CLEAN_REPO=0 keeps the warn-only default: advisory warning
+    # is emitted, but no refusal or detached-HEAD error is recorded.
+    assert_equal 1, warning.lines.grep(/detached HEAD/).size
+    refute_includes warning, "Cannot run job"
+    assert_equal "HEAD", rec["worktree_base_ref"]
+    refute_includes File.read(rec["report_file"]), "detached HEAD"
+    refute_includes File.read(rec["report_file"]), "KLIM_REQUIRE_CLEAN_REPO=1"
+  end
+
+  def test_runner_explicit_base_ref_does_not_bypass_clean_detached_head_refusal
+    skip "sh hook scripts are not applicable on Windows" if AuditManager::Platform.windows?
+
+    assert_system("git", "update-ref", "refs/remotes/origin/main", "HEAD", chdir: @repo_dir)
+    assert_system("git", "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main", chdir: @repo_dir)
+    assert_system("git", "checkout", "--detach", "HEAD", chdir: @repo_dir)
+    AuditManager::JobStore.new(@config).save(
+      {
+        "id" => "detached-base-ref-job", "name" => "Detached Base Ref Job", "enabled" => true,
+        "repo_dir" => @repo_dir, "source_type" => "inline", "workspace_mode" => "worktree_write",
+        "base_ref" => "origin/main", "timeout_sec" => 30
+      },
+      inline_script: "#!/usr/bin/env bash\necho '# detached base ref'\n", creating: true
+    )
+
+    ENV["KLIM_REQUIRE_CLEAN_REPO"] = "1"
+    refused = nil
+    _out, warning = capture_io do
+      refused = AuditManager::Runner.new(config: @config).run_job("detached-base-ref-job")
+    end
+    assert_empty warning
+    assert_equal "error", refused["status"]
+    refusal_text = File.read(refused["report_file"])
+    assert_includes refusal_text, "detached HEAD"
+    assert_includes refusal_text, "check out 'main' before running"
+    refute_includes refusal_text, "set base_ref explicitly"
+  end
+
   def test_runner_autocommit_skipped_is_recorded_in_history
     skip "sh hook scripts are not applicable on Windows" if AuditManager::Platform.windows?
 
