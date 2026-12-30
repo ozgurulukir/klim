@@ -478,6 +478,23 @@ class GitInspectorTest < AuditManagerTestCase
     assert_equal 5, AuditManager::GitInspector.discover_local_repos(roots: [root_a, root_b], limit: 100).size
   end
 
+  def test_unsafe_fetch_config_reports_exec_keys_and_fails_closed_on_truncation
+    assert_equal [], AuditManager::GitInspector.unsafe_fetch_config(@repo_dir)
+
+    Open3.capture3("git", "config", "protocol.ext.allow", "always", chdir: @repo_dir)
+    assert_equal ["protocol.ext.allow"], AuditManager::GitInspector.unsafe_fetch_config(@repo_dir)
+
+    original_capture = AuditManager::ProcessRunner.method(:capture)
+    truncated = lambda do |*args, **kwargs|
+      kwargs[:max_output_bytes] = 8 if args.include?("--null")
+      original_capture.call(*args, **kwargs)
+    end
+    result = AuditManager::ProcessRunner.stub(:capture, truncated) do
+      AuditManager::GitInspector.unsafe_fetch_config(@repo_dir)
+    end
+    assert_nil result
+  end
+
   private
 
   def create_malicious_git_repo

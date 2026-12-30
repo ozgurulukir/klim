@@ -112,13 +112,13 @@ module AuditManager
     # remote.*.uploadpack (multi-valued, so `-c` cannot override it, and it
     # runs even for local/filesystem remotes), and core.sshCommand. Returns
     # the offending keys so fetch callers can fail closed; nil means the
-    # config could not be read inertly.
+    # config could not be read inertly (including truncated raw output, which
+    # ProcessRunner reports as an unsuccessful status).
     def unsafe_fetch_config(repo_dir)
       out, _err, status = ProcessRunner.capture("git", "--no-pager", "-c", "core.fsmonitor=false",
                                                 "--no-optional-locks", "config", "--local", "--list", "--null",
                                                 chdir: repo_dir, timeout_sec: 10, raw_output: true)
       return nil unless status.success?
-      return nil if out.include?(ProcessRunner::TRUNCATION_MARKER)
 
       out.split("\0").filter_map do |entry|
         raw_key, raw_value = entry.split("\n", 2)
