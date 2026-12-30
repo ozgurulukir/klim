@@ -148,10 +148,18 @@ module AuditManager
         sleep(retry_delay) if attempt < attempts - 1
       end
       false
+    rescue Errno::ENOENT
+      raise unless readonly
+
+      false
     end
 
     def open_lock_file(path, readonly: false)
-      flags = readonly && !Platform.windows? ? File::RDONLY : File::RDWR | File::CREAT
+      flags = if readonly
+                Platform.windows? ? File::RDWR : File::RDONLY
+              else
+                File::RDWR | File::CREAT
+              end
       flags |= File::NOFOLLOW if !Platform.windows? && defined?(File::NOFOLLOW)
       File.open(path, flags, 0o600)
     end

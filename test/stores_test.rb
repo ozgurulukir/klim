@@ -230,6 +230,37 @@ class StoresTest < AuditManagerTestCase
     assert_equal "#!/usr/bin/env bash\necho library\n", scripts.find("shared")["content"]
   end
 
+  def test_missing_inline_script_never_falls_back_to_same_named_library_script
+    scripts = AuditManager::ScriptStore.new(@config)
+    scripts.save("myjob", "#!/usr/bin/env bash\necho SECRET_LIBRARY_SCRIPT\n")
+
+    jobs = AuditManager::JobStore.new(@config)
+    jobs.save({ "id" => "myjob", "name" => "Inline Job", "repo_dir" => @repo_dir,
+                "source_type" => "inline", "timeout_sec" => 30 },
+              inline_script: "#!/usr/bin/env bash\necho INLINE_SCRIPT\n", creating: true)
+    inline_path = jobs.script_path_for("myjob")
+    FileUtils.rm_f(inline_path)
+
+    assert_equal @config.default_inline_script, jobs.read_inline_script("myjob")
+
+    # A failed jobs.json write must not roll back with the library script either.
+    original_write_json = AuditManager::AtomicFile.method(:write_json)
+    fail_write = lambda do |path, payload|
+      raise Errno::ENOSPC, "No space left on device" if path == @config.jobs_file
+
+      original_write_json.call(path, payload)
+    end
+    assert_raises(Errno::ENOSPC) do
+      AuditManager::AtomicFile.stub(:write_json, fail_write) do
+        jobs.save({ "id" => "myjob", "name" => "Inline Job", "repo_dir" => @repo_dir,
+                    "source_type" => "inline", "timeout_sec" => 60 },
+                  inline_script: "#!/usr/bin/env bash\necho UPDATED_INLINE_SCRIPT\n")
+      end
+    end
+    refute_path_exists inline_path
+    assert_equal "#!/usr/bin/env bash\necho SECRET_LIBRARY_SCRIPT\n", scripts.find("myjob")["content"]
+  end
+
   def test_legacy_inline_script_path_migrates_to_inline_namespace
     jobs = AuditManager::JobStore.new(@config)
     jobs.save({ "id" => "legacy-job", "name" => "Legacy", "repo_dir" => @repo_dir,
@@ -242,6 +273,8 @@ class StoresTest < AuditManagerTestCase
     records = JSON.parse(File.read(@config.jobs_file))
     records.first["script_path"] = legacy
     File.write(@config.jobs_file, JSON.pretty_generate(records))
+
+    assert_includes jobs.read_inline_script("legacy-job"), "legacy"
 
     jobs.migrate_legacy_inline_scripts!
 
@@ -1327,5 +1360,16 @@ class StoresTest < AuditManagerTestCase
     assert_equal 2, calls, "a replaced inode must be re-opened before yielding"
     assert_equal true, claimed
     assert_equal :claimed, outcome
+  end
+
+  def test_open_lock_file_readonly_never_creates_missing_file_on_windows
+    path = File.join(@tmp_dir, "vanished.lock")
+    AuditManager::Platform.stub(:windows?, true) do
+      assert_raises(Errno::ENOENT) { AuditManager::AtomicFile.open_lock_file(path, readonly: true) }
+      refute_path_exists path
+      claimed = AuditManager::AtomicFile.with_locked_open(path, readonly: true) { flunk "missing lock must not be claimed" }
+      assert_equal false, claimed
+      refute_path_exists path
+    end
   end
 end

@@ -200,12 +200,29 @@ module AuditManager
     # The remote name is fixed so no user input reaches git argv, and the call
     # inherits ProcessRunner's default timeout and inert environment. Clear
     # credential helpers / askpass so a 401 challenge cannot execute repo-local
-    # credential.helper commands, and disable terminal prompts.
+    # credential.helper commands, disable terminal prompts, and fail closed on
+    # repo-local config that can execute code during fetch (ext:: transport,
+    # uploadpack, core.sshCommand, url.*.insteadOf -> ext::).
     def fetch_origin!(repo_dir)
       return unless @config.fetch_before_run?
 
+      unsafe_keys = GitInspector.unsafe_fetch_config(repo_dir)
+      if unsafe_keys.nil? || !unsafe_keys.empty?
+        detail = if unsafe_keys.nil?
+                   "repo-local git configuration could not be read inertly"
+                 else
+                   "repo-local git configuration sets unsafe fetch keys (#{unsafe_keys.map { |k| LogSanitizer.sanitize_message(k) }.join(", ")})"
+                 end
+        raise ValidationError,
+              "Cannot fetch origin for '#{repo_dir}' because #{detail}. " \
+              "To fix, remove those entries from '#{repo_dir}/.git/config' or unset KLIM_FETCH_BEFORE_RUN."
+      end
+
       _out, err, st = git_capture("fetch", "--prune", "origin", chdir: repo_dir,
-                                                                git_options: ["-c", "credential.helper=", "-c", "core.askPass="],
+                                                                git_options: [
+                                                                  "-c", "credential.helper=", "-c", "core.askPass=",
+                                                                  "-c", "protocol.ext.allow=never"
+                                                                ],
                                                                 env: { "GIT_TERMINAL_PROMPT" => "0" })
       return if st.success?
 

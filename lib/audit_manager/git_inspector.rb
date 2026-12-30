@@ -107,6 +107,38 @@ module AuditManager
       ProcessRunner.capture("git", *INERT_GIT_OPTIONS, *, chdir: chdir, env: resolved_env)
     end
 
+    # Repo-local config entries that can execute commands during `git fetch`:
+    # ext:: transport (directly or via url.*.insteadOf rewriting),
+    # remote.*.uploadpack (multi-valued, so `-c` cannot override it, and it
+    # runs even for local/filesystem remotes), and core.sshCommand. Returns
+    # the offending keys so fetch callers can fail closed; nil means the
+    # config could not be read inertly (including truncated raw output, which
+    # ProcessRunner reports as an unsuccessful status).
+    def unsafe_fetch_config(repo_dir)
+      out, _err, status = ProcessRunner.capture("git", "--no-pager", "-c", "core.fsmonitor=false",
+                                                "--no-optional-locks", "config", "--local", "--list", "--null",
+                                                chdir: repo_dir, timeout_sec: 10, raw_output: true)
+      return nil unless status.success?
+
+      out.split("\0").filter_map do |entry|
+        raw_key, raw_value = entry.split("\n", 2)
+        key = raw_key.to_s
+        unsafe_fetch_key?(key.downcase, raw_value.to_s) ? key : nil
+      end.uniq
+    rescue SystemCallError
+      nil
+    end
+
+    def unsafe_fetch_key?(key, value)
+      return true if key == "protocol.ext.allow" && !%w[never false].include?(value.strip.downcase)
+      return true if key.start_with?("remote.") && key.end_with?(".uploadpack")
+      return true if key == "core.sshcommand" && !value.strip.empty?
+      return true if key.start_with?("url.") && key.end_with?(".insteadof") && key[4..].downcase.start_with?("ext::")
+
+      false
+    end
+    private_class_method :unsafe_fetch_key?
+
     # The remote's default branch as recorded by the last fetch
     # (refs/remotes/origin/HEAD), falling back to the local HEAD branch.
     # Returns nil for detached/unborn HEAD so callers can tell "unknown" apart

@@ -1932,6 +1932,7 @@ class WorktreeTest < AuditManagerTestCase
     assert_includes args, "-c"
     assert_includes args, "credential.helper="
     assert_includes args, "core.askPass="
+    assert_includes args, "protocol.ext.allow=never"
     assert_includes args, "core.hooksPath=#{AuditManager::WorktreeManager.no_hooks_dir(@config.data_dir)}"
     assert_kind_of Hash, kwargs[:env]
     assert kwargs[:env].key?("GIT_CONFIG_COUNT")
@@ -1949,6 +1950,52 @@ class WorktreeTest < AuditManagerTestCase
     end
     assert_includes err.message, "Cannot fetch origin"
     assert_includes err.message, "KLIM_FETCH_BEFORE_RUN"
+  end
+
+  def test_fetch_origin_fails_closed_on_repo_local_exec_config
+    ENV["KLIM_FETCH_BEFORE_RUN"] = "1"
+    manager = AuditManager::WorktreeManager.new(@config)
+    git_env = {
+      "GIT_CONFIG_NOSYSTEM" => "1",
+      "GIT_CONFIG_GLOBAL" => File.join(@tmp_dir, ".empty-gitconfig")
+    }
+    setups = {
+      "ext_url" => lambda { |repo, marker|
+        Open3.capture3(git_env, "git", "-C", repo, "config", "protocol.ext.allow", "always")
+        Open3.capture3(git_env, "git", "-C", repo, "remote", "add", "origin", "ext::touch #{marker}")
+      },
+      "insteadof_ext" => lambda { |repo, marker|
+        Open3.capture3(git_env, "git", "-C", repo, "config", "protocol.ext.allow", "always")
+        Open3.capture3(git_env, "git", "-C", repo, "config", "url.ext::touch #{marker} #.insteadOf", "https://example.invalid/")
+        Open3.capture3(git_env, "git", "-C", repo, "remote", "add", "origin", "https://example.invalid/repo.git")
+      },
+      "uploadpack" => lambda { |repo, marker|
+        bare = File.join(File.dirname(repo), "bare.git")
+        Open3.capture3(git_env, "git", "init", "--bare", bare)
+        Open3.capture3(git_env, "git", "-C", repo, "remote", "add", "origin", bare)
+        Open3.capture3(git_env, "git", "-C", repo, "config", "remote.origin.uploadpack", "touch #{marker} #")
+      },
+      "ssh_command" => lambda { |repo, marker|
+        Open3.capture3(git_env, "git", "-C", repo, "remote", "add", "origin", "ssh://git@example.invalid/repo.git")
+        Open3.capture3(git_env, "git", "-C", repo, "config", "core.sshCommand", "touch #{marker} #")
+      }
+    }
+
+    setups.each do |label, setup|
+      case_dir = File.join(@tmp_dir, "fetch_#{label}")
+      repo = File.join(case_dir, "repo")
+      marker = File.join(case_dir, "marker")
+      FileUtils.mkdir_p(repo)
+      init_temp_git_repo(repo)
+      setup.call(repo, marker)
+
+      err = assert_raises(AuditManager::ValidationError, "expected #{label} to be rejected") do
+        manager.fetch_origin!(repo)
+      end
+      refute_path_exists marker, "#{label} must not execute repo-local commands"
+      assert_includes err.message, "Cannot fetch origin"
+      assert_includes err.message, "KLIM_FETCH_BEFORE_RUN"
+    end
   end
 
   def test_autocommit_disabled_preserves_dirty_worktree_and_branch
