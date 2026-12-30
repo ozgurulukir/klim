@@ -149,13 +149,19 @@ module AuditManager
 
     def latest_run(chain_id)
       latest_file = File.join(chain_dir(chain_id), "latest.json")
+      # Symlinks on latest.json are never followed, matching read_run's guard
+      # on manifest.json and build_incomplete_run's containment check.
+      return nil if File.symlink?(latest_file)
       return nil unless File.file?(latest_file)
+
+      root = File.realpath(chain_dir(chain_id))
+      return nil unless File.realpath(latest_file).start_with?("#{root}#{File::SEPARATOR}")
 
       pointer = read_utf8_json(latest_file)
       return nil unless pointer
 
       read_run(chain_id, pointer["chain_run_id"])
-    rescue ValidationError, TypeError, NoMethodError
+    rescue ValidationError, TypeError, NoMethodError, SystemCallError
       nil
     end
 
