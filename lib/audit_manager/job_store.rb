@@ -80,8 +80,9 @@ module AuditManager
       File.join(@config.scripts_dir, "#{job_id}#{@config.default_script_ext}")
     end
 
-    def read_inline_script(job_id)
-      read_inline_script_content(job_id) || @config.default_inline_script
+    def read_inline_script(job_id, legacy_owned: nil)
+      legacy_owned = legacy_inline_record?(job_id) if legacy_owned.nil?
+      read_inline_script_content(job_id, legacy_owned: legacy_owned) || @config.default_inline_script
     end
 
     # Read-only prompt/script text backing a job, used by chain lint.
@@ -129,11 +130,13 @@ module AuditManager
           end
 
           previous = idx ? jobs[idx] : nil
+          legacy_owned = legacy_owned_record?(previous, job_id: job["id"])
           previous_had_inline_file = previous && previous["source_type"] == "inline" &&
-                                     (File.exist?(script_path_for(job["id"])) || File.exist?(legacy_script_path_for(job["id"])))
+                                     (File.exist?(script_path_for(job["id"])) ||
+                                       (legacy_owned && File.exist?(legacy_script_path_for(job["id"]))))
           # Read the exact prior content for rollback; never fall back to the
           # default template, which would overwrite a custom unreadable script.
-          previous_inline = previous_had_inline_file ? read_inline_script_content(job["id"]) : nil
+          previous_inline = previous_had_inline_file ? read_inline_script_content(job["id"], legacy_owned: legacy_owned) : nil
           begin
             if job["source_type"] == "inline"
               write_inline_script!(job["id"], inline_script.to_s)
@@ -156,7 +159,7 @@ module AuditManager
 
           # A job that stopped being inline must not leave its old script behind.
           if previous_had_inline_file && job["source_type"] != "inline"
-            remove_inline_scripts!(job["id"], legacy_owned: previous["script_path"] == legacy_script_path_for(job["id"]))
+            remove_inline_scripts!(job["id"], legacy_owned: legacy_owned)
           end
         end
       end
@@ -183,7 +186,7 @@ module AuditManager
           write_jobs!(jobs)
           # Remove the inline script regardless of the current source_type so
           # stale files from an earlier inline period cannot survive deletion.
-          remove_inline_scripts!(job_id, legacy_owned: target["source_type"] == "inline" && target["script_path"] == legacy_script_path_for(job_id))
+          remove_inline_scripts!(job_id, legacy_owned: legacy_owned_record?(target, job_id: job_id))
           true
         end
       end
@@ -218,8 +221,12 @@ module AuditManager
     # Reads the first existing inline script without ever substituting the
     # default template. Only genuinely missing paths are skipped; permission or
     # IO errors fail loudly so a custom script is never silently overwritten.
-    def read_inline_script_content(job_id)
-      [script_path_for(job_id), legacy_script_path_for(job_id)].each do |path|
+    # The legacy scripts/<id>.sh path belongs to the inline job only when the
+    # stored record still points at it; otherwise it is the library namespace.
+    def read_inline_script_content(job_id, legacy_owned: false)
+      paths = [script_path_for(job_id)]
+      paths << legacy_script_path_for(job_id) if legacy_owned
+      paths.each do |path|
         next unless File.exist?(path)
 
         real = contained_script_realpath(path)
@@ -234,6 +241,16 @@ module AuditManager
       nil
     rescue SystemCallError => e
       raise ValidationError, "Cannot read inline script for job '#{job_id}' (#{e.message}). To fix, check file permissions or remove the broken script file."
+    end
+
+    def legacy_inline_record?(job_id)
+      legacy_owned_record?(find(job_id), job_id: job_id)
+    end
+
+    def legacy_owned_record?(record, job_id:)
+      return false unless record.is_a?(Hash) && record["source_type"] == "inline"
+
+      record["script_path"] == legacy_script_path_for(job_id)
     end
 
     def update_enabled!(job_id, &decide)
