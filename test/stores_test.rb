@@ -1061,6 +1061,39 @@ class StoresTest < AuditManagerTestCase
     assert_nil chain_store.read_run("symlink-manifest-chain", "run-3")
   end
 
+  def test_chain_store_latest_run_rejects_symlinked_latest_json
+    create_sample_job("sample-local-audit")
+    chain_store = AuditManager::ChainStore.new(@config)
+    chain_store.save({ "id" => "symlink-latest-chain", "name" => "Symlink Latest",
+                       "steps" => ["sample-local-audit"] }, creating: true)
+
+    chain_dir = chain_store.chain_dir("symlink-latest-chain")
+    latest_file = File.join(chain_dir, "latest.json")
+    run_dir = File.join(chain_store.runs_dir("symlink-latest-chain"), "run-1")
+    FileUtils.mkdir_p(run_dir)
+    File.write(File.join(run_dir, "manifest.json"),
+               JSON.generate({ "chain_run_id" => "run-1", "status" => "ok", "started_at" => "t1" }))
+    File.write(latest_file, JSON.generate({ "chain_run_id" => "run-1" }))
+    assert_equal "ok", chain_store.latest_run("symlink-latest-chain")["status"]
+
+    outside = File.join(@tmp_dir, "outside-latest.json")
+    File.write(outside, JSON.generate({ "chain_run_id" => "run-1" }))
+    begin
+      FileUtils.rm_f(latest_file)
+      File.symlink(outside, latest_file)
+    rescue NotImplementedError, Errno::EPERM, Errno::EACCES
+      skip "symlinks are not permitted on this platform"
+    end
+    assert_nil chain_store.latest_run("symlink-latest-chain"), "escaping latest.json symlink must not be followed"
+
+    # Even a contained symlink to a valid pointer inside chain_dir is rejected.
+    contained_target = File.join(chain_dir, "real-latest.json")
+    FileUtils.cp(outside, contained_target)
+    FileUtils.rm_f(latest_file)
+    File.symlink(contained_target, latest_file)
+    assert_nil chain_store.latest_run("symlink-latest-chain")
+  end
+
   def test_script_store_find_and_save_normalize_invalid_utf8_content
     scripts = AuditManager::ScriptStore.new(@config)
     bad_bytes = "#!/usr/bin/env bash\necho \xFF\n".b

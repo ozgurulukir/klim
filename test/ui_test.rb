@@ -389,6 +389,22 @@ class UiTest < AuditManagerTestCase
                                                "report_dir" => external
                                              })
 
+    # A web edit preserves the CLI-configured report_dir and still ignores
+    # any caller-supplied value.
+    post "/jobs/cli-external-report", {
+      "name" => "CLI External Report Edited",
+      "repo_dir" => @repo_dir,
+      "source_type" => "prompt",
+      "agent_type" => "agy",
+      "audit_prompt" => "Check",
+      "timeout_sec" => "60",
+      "report_dir" => @config.reports_dir
+    }
+    assert_equal 302, last_response.status
+    job = AuditManager::JobStore.new(@config).find("cli-external-report")
+    assert_equal "CLI External Report Edited", job["name"]
+    assert_equal File.expand_path(external), job["report_dir"]
+
     get "/reports", { "file" => secret, "view" => "raw" }
     assert_equal 403, last_response.status
 
@@ -937,6 +953,36 @@ class UiTest < AuditManagerTestCase
     assert_equal 422, last_response.status
     assert_includes last_response.body, "do not exist"
     assert_equal "UI Chain Renamed", AuditManager::ChainStore.new(@config).find("ui-chain")["name"]
+  end
+
+  def test_ui_chain_update_preserves_fields_not_on_the_form
+    create_sample_job("sample-local-audit")
+    chain_store = AuditManager::ChainStore.new(@config)
+    chain_store.save({
+                       "id" => "cli-chain",
+                       "name" => "CLI Chain",
+                       "steps" => ["sample-local-audit"],
+                       "handoff_mode" => "strict",
+                       "handoff_keys" => ["summary"],
+                       "handoff_data_keys" => ["findings"],
+                       "prompt_preamble" => "PREAMBLE",
+                       "prompt_suffix" => "SUFFIX",
+                       "max_duration_sec" => 600
+                     }, creating: true)
+
+    post "/chains/cli-chain", {
+      "name" => "CLI Chain Edited", "steps" => ["sample-local-audit"],
+      "cron_expr" => "", "stop_on_error" => "on", "handoff_mode" => "strict"
+    }
+    assert_equal 302, last_response.status
+    chain = chain_store.find("cli-chain")
+    assert_equal "CLI Chain Edited", chain["name"]
+    assert_equal true, chain["stop_on_error"]
+    assert_equal ["summary"], chain["handoff_keys"]
+    assert_equal ["findings"], chain["handoff_data_keys"]
+    assert_equal "PREAMBLE", chain["prompt_preamble"]
+    assert_equal "SUFFIX", chain["prompt_suffix"]
+    assert_equal 600, chain["max_duration_sec"]
   end
 
   def test_api_status_total_runs_counts_only_valid_history_records

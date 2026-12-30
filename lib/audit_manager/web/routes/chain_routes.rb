@@ -105,7 +105,7 @@ module AuditManager
                 "stop_on_error" => params["stop_on_error"] == "on",
                 "handoff_mode" => params["handoff_mode"]
               }
-              saved = chain_store.save(attrs, creating: false)
+              saved = chain_store.save(existing.merge(attrs), creating: false)
               redirect "/chains?notice=#{URI.encode_www_form_component(t("ui.chains.notice_updated", name: saved["name"]))}"
             rescue AuditManager::ValidationError => e
               @page_title = t("ui.chains.edit_title", name: existing["name"])

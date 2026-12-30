@@ -196,7 +196,10 @@ module AuditManager
 
               effective_agent = AuditManager::AgentRegistry.effective_agent_type(params["agent_type"], default: config.default_agent_type)
               AuditManager::AgentDrafter.validate_draft_agent_args!(params["agent_args"], agent_type: effective_agent)
-              merged = AuditManager::JobStore.sanitize_web_attrs(params).merge("id" => existing["id"])
+              merged = AuditManager::JobStore.sanitize_web_attrs(params).merge(
+                "id" => existing["id"],
+                "report_dir" => existing["report_dir"]
+              )
               job = job_store.save(merged, inline_script: params["inline_script"], creating: false)
               redirect "/?notice=#{URI.encode_www_form_component(t("ui.jobs.notice_updated", name: job["name"]))}"
             rescue AuditManager::ValidationError => e
