@@ -15,7 +15,7 @@ This guide shows five practical workflows with Klim: recurring read-only audits,
 
 Use `read_only` mode (the default) when you want scheduled reports without any file changes in your repositories.
 
-1. Author reusable prompts with `klim prompts create` (or pass `--prompt "..."` directly), then create one job per repository:
+1. Author your own reusable prompts with `klim prompts create` (or pass `--prompt "..."` directly), then create one job per repository:
 
 ```bash
 klim prompts create \
@@ -177,13 +177,20 @@ When you explicitly want an end-to-end PR workflow (`resolve issue -> open PR ->
 
 ## 5. Interactive drafting and report follow-ups in the Web UI
 
-Start the loopback dashboard with `klim ui` and open `http://127.0.0.1:4567`:
+When you prefer a visual workflow, start the loopback dashboard:
 
-1. **Draft forms with a local agent.** On `/jobs/new`, `/chains/new`, `/prompts/new`, and `/scripts/new`, describe the goal inside the AI Draft card and click **Draft Form**. Klim runs your selected agent in an empty temporary directory (read-only) and fills the form fields for your review before saving.
+```bash
+klim ui
+```
+
+Open `http://127.0.0.1:4567`:
+
+1. **Draft forms with a local agent.** On `/jobs/new`, `/chains/new`, `/prompts/new`, and `/scripts/new`, describe the goal in plain language inside the AI Draft card and click **Draft Form**. Klim runs your selected agent in an empty temporary directory (read-only) and fills the form fields for your review before saving. On `/chains/new`, if required jobs do not exist yet, Klim lists suggested jobs that you can create with one click.
 2. **Launch follow-ups from any report.** Open any Markdown report in `/reports` and click **Follow-Up Job** or **Follow-Up Chain**. Klim pre-fills the AI Draft intent with the report filename so you can immediately spin up a verification or fix workflow.
 
 ## Related documentation
 
-- [Getting Started](/docs/getting-started/) for installation and first-job setup
-- [CLI & API Reference](/docs/cli-and-api/) for exit codes, JSON schemas, and `klim-handoff` fields
+- [Getting started](/docs/getting-started/) for installation and first-job setup
+- [Chain patterns](/docs/chain-patterns/) for per-issue waves, repository sweeps, verification loops, and what belongs in `AGENTS.md` vs a chain prompt
+- [API and data contracts](/docs/cli-and-api/) for CLI exit codes, JSON schemas, and `klim-handoff` fields
 - [Runbook](/docs/runbook/) for OS scheduler management and troubleshooting

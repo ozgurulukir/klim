@@ -15,7 +15,7 @@ Bu rehber Klim ile en sık kullanılan beş pratik iş akışını gösterir: pe
 
 Depolarınızda hiçbir dosya değişikliği yapmadan düzenli rapor almak için varsayılan `read_only` modunu kullanın.
 
-1. Önce `klim prompts create` ile yeniden kullanılabilir promptlarınızı oluşturun (veya doğrudan `--prompt "..."` verin), ardından her repo için bir iş tanımlayın:
+1. Önce `klim prompts create` ile kendi yeniden kullanılabilir promptlarınızı oluşturun (veya doğrudan `--prompt "..."` verin), ardından her repo için bir iş tanımlayın:
 
 ```bash
 klim prompts create \
@@ -107,7 +107,7 @@ Birinci adım `klim-handoff` JSON bloğunda `"continue": false` dönerse (örne�
 
 Bir coding agent'ın aktif çalışma ağacınızı bozmadan ve uzak depoya push yapmadan düzeltme uygulayıp yerelde commit etmesini istediğinizde `--workspace worktree_write` kullanın.
 
-1. Git depo kökünü hedefleyen bir `worktree_write` işi oluşturun. İzole dalı `HEAD` yerine belirli bir ref'ten kesmek için `--base-ref <revspec>` (örneğin `origin/main`, bir tag veya commit) ekleyin; Klim asla fetch yapmaz:
+1. Git depo kökünü hedefleyen bir `worktree_write` işi oluşturun. İzole dalı `HEAD` yerine belirli bir ref'ten kesmek için `--base-ref <revspec>` (örneğin `origin/main`, bir tag veya commit) ekleyin; Klim asla fetch yapmaz, dolayısıyla remote-tracking ref'ler yalnızca son `git fetch` kadar tazedir:
 
 ```bash
 klim jobs create \
@@ -142,7 +142,7 @@ git branch -D klim/lint-and-fix/<timestamp>
 
 ## 4. Aynı repoda inceleme, düzeltme ve doğrulama zinciri
 
-Aynı zincirde `read_only` ve `worktree_write` işlerini bir arada kullanabilirsiniz. Klim zincir boyunca her repo için en son üretilen `worktree_branch` bilgisini korur.
+Aynı zincirde `read_only` ve `worktree_write` işlerini bir arada kullanabilirsiniz. Klim zincir boyunca her repo için en son üretilen `worktree_branch` bilgisini korur; araya `read_only` bir adım girse bile aynı repodaki sonraki adımlar önceki commit'leri görebilir veya onların üzerine devam edebilir.
 
 1. Aynı repo için üç iş tanımlayın:
    - `step-review` (`read_only`): somut hataları bulur ve `klim-handoff` özeti üretir.
@@ -165,23 +165,32 @@ klim chains create \
 klim chains run review-fix-verify
 ```
 
+Aynı repo için dördüncü bir `worktree_write` adımı eklerseniz Klim yeni worktree'yi `HEAD` yerine `step-fix` adımının oluşturduğu dal üzerinden açar ve önceki commit'leri korur.
+
 ### Otonom PR yaşam döngüsü (`worktree_autonomous`)
 
-Açık rızayla uçtan uca bir PR akışı kurmak istediğinizde `--workspace worktree_autonomous` kullanın:
+Açık rızayla uçtan uca bir PR akışı (`issue çöz -> PR aç -> review -> bulguları düzelt -> PR güncelle -> PR merge`) kurmak istediğinizde push veya PR yöneten adımlarda `--workspace worktree_autonomous` kullanın:
 
-- Agent'lar dosya düzenleyebilir, commit atabilir, yalnızca izole `klim/...` dalına push yapabilir ve `gh`/`glab` ile PR yönetebilir (prompt düzeyinde talimat, Git zorlaması olmadan).
-- Aynı repodaki ardışık `worktree_autonomous` adımları, önceki adımın açtığı **aynı `klim/...` dalını doğrudan devralır**.
-- Otonom merge için GitHub Branch Protection + zorunlu CI kontrollerini açık tutun ve merge adımından önce `read_only` bir doğrulama kapısı kullanın.
+- Agent'lar dosya düzenleyebilir, commit atabilir, yalnızca izole `klim/...` dalına push yapabilir ve `gh`/`glab` ile PR açıp güncelleyip merge edebilir; prompt onlara `--force` push ve `main`/`master`'a doğrudan push yapmamalarını talimat olarak verir (Klim bunu Git düzeyinde zorunlu kılmaz).
+- Aynı repodaki bir zincirde sonraki `worktree_autonomous` adımları, önceki adımın açtığı **aynı `klim/...` dalını doğrudan devralır**; böylece düzeltme commit'leri aynı açık PR dalına pushlanır.
+- Otonom merge için GitHub Branch Protection + zorunlu CI kontrollerini açık tutun ve merge adımından önce `read_only` bir doğrulama kapısı (`klim-handoff` içinde `"continue": false`) veya `gh pr merge --auto --squash` kullanın.
 
 ## 5. Web arayüzünde AI Taslak ve rapordan takip akışı
 
-`klim ui` ile `http://127.0.0.1:4567` adresini açın:
+Görsel bir akış tercih ediyorsanız yerel dashboard'u başlatın:
 
-1. **Yerel agent ile form taslağı oluşturma.** `/jobs/new`, `/chains/new`, `/prompts/new` ve `/scripts/new` sayfalarındaki AI Taslak kartıyla hedefinizi yazıp **Formu Doldur** düğmesine tıklayın. Klim seçili agent'ı boş geçici dizinde salt-okunur çalıştırır ve form alanlarını incelemeniz için doldurur.
-2. **Herhangi bir rapordan takip işi veya zinciri başlatma.** `/reports` sayfasından bir Markdown raporu açıp **Takip İşi** veya **Takip Zinciri** bağlantısına tıklayın.
+```bash
+klim ui
+```
+
+Tarayıcıda `http://127.0.0.1:4567` adresini açın:
+
+1. **Yerel agent ile form taslağı oluşturma.** `/jobs/new`, `/chains/new`, `/prompts/new` ve `/scripts/new` sayfalarındaki AI Taslak kartına ne yapmak istediğinizi düz metinle yazıp **Formu Doldur** düğmesine tıklayın. Klim seçili agent'ı boş bir geçici dizinde salt-okunur çalıştırır ve kaydetmeden önce inceleyebilmeniz için form alanlarını doldurur. `/chains/new` ekranında eksik işler varsa tek tıkla oluşturulabilecek önerilen iş listesi sunulur.
+2. **Herhangi bir rapordan takip işi veya zinciri başlatma.** `/reports` sayfasından bir Markdown raporu açıp **Takip İşi** veya **Takip Zinciri** bağlantısına tıklayın. Klim rapor dosya adını AI Taslak alanına önceden yerleştirerek hızlıca doğrulama veya düzeltme akışı kurmanızı sağlar.
 
 ## İlgili dokümantasyon
 
-- Kurulum ve ilk iş için [Hızlı Başlangıç](/tr/docs/getting-started/)
-- CLI çıkış kodları, JSON şemaları ve `klim-handoff` alanları için [CLI ve API Referansı](/tr/docs/cli-and-api/)
+- Kurulum ve ilk iş için [Hızlı başlangıç](/tr/docs/getting-started/)
+- İş başına dalga, depo geneli tarama, doğrulama döngüsü ve `AGENTS.md` ile zincir prompt'u ayrımı için [Zincir desenleri](/tr/docs/chain-patterns/)
+- CLI çıkış kodları, JSON şemaları ve `klim-handoff` alanları için [API ve veri kontratları](/tr/docs/cli-and-api/)
 - Zamanlayıcı yönetimi ve sorun giderme için [Runbook](/tr/docs/runbook/)

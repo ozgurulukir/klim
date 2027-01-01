@@ -5,7 +5,7 @@ repo_url: "https://github.com/ozgurulukir/klim"
 rubygems_url: "https://rubygems.org/gems/klim"
 skills_url: "https://skills.sh/ozgurulukir/klim"
 site_name: "Klim"
-project_version: "0.12.1"
+project_version: "0.13.0"
 default_branch: "master"
 
 text_extensions:

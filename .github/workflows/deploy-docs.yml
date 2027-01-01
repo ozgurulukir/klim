@@ -21,11 +21,20 @@ jobs:
       - name: Checkout docs-site
         uses: actions/checkout@v4
 
+      - name: Checkout master (docs source)
+        uses: actions/checkout@v4
+        with:
+          ref: master
+          path: master-src
+
       - name: Set up Ruby
         uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.4"
           bundler-cache: true
+
+      - name: Sync docs content from master
+        run: ruby lib/sync_docs.rb master-src
 
       - name: Configure Pages
         uses: actions/configure-pages@v5
