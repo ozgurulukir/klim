@@ -6,6 +6,9 @@ on:
     paths:
       - "README*.md"
       - "docs/**"
+      # Version bumps ship without docs/ changes; the docs site displays
+      # the gem version, so releases must retrigger the deployment.
+      - "lib/audit_manager/version.rb"
 
 permissions:
   contents: read
