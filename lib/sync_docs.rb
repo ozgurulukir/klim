@@ -17,7 +17,6 @@
 
 require 'fileutils'
 
-master_arg = ARGV[0] || abort("Usage: ruby lib/sync_docs.rb /path/to/master/checkout")
 SITE_ROOT = File.expand_path(File.join(__dir__, '..'))
 CONTENT_DIR = File.join(SITE_ROOT, 'content')
 REPO_URL = 'https://github.com/ozgurulukir/klim'
